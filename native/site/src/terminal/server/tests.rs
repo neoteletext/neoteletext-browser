@@ -72,6 +72,7 @@ fn every_frame_the_channel_sends_is_binary() {
         let (stream, _) = listener.accept().unwrap();
         let _ = serve(stream, &Settings::default());
     });
+    #[expect(clippy::disallowed_methods, reason = "network: a test's client of the developer tool's server on this computer")]
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(EXCHANGE_WITHIN)).unwrap();
     write!(

@@ -47,6 +47,17 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_mins(10);
 /// section 4.2.2).
 const HTTPS_PORT: u16 = 443;
 
+/// The addresses `host` and `port` resolve to: the updater's one call to
+/// the system resolver, for a name the one rule judged or the proxy's.
+fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "network: the updater's one call to the system resolver, for a judged name, until the broker resolves for it (TODO-7468)"
+    )]
+    let answer = (host, port).to_socket_addrs();
+    answer.map(Iterator::collect).map_err(|error| format!("cannot resolve {host}: {error}"))
+}
+
 /// HTTPS to one host.
 #[derive(Clone)]
 pub struct Https {
@@ -117,9 +128,7 @@ impl Https {
         let addresses: Vec<SocketAddr> = match judge_host(&self.host, self.local.as_ref()) {
             HostCheck::Refused(why) => return Err(format!("{}: refused before any lookup ({why:?})", self.host)),
             HostCheck::Address(address) => vec![SocketAddr::new(address, self.port)],
-            HostCheck::Resolve => {
-                (self.host.as_str(), self.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", self.host))?.collect()
-            }
+            HostCheck::Resolve => lookup(&self.host, self.port)?,
         };
         if let Some(local) = addresses.iter().find(|address| !self.reachable(address.ip())) {
             return Err(format!("{} resolves to {}, on this computer or the local network", self.host, local.ip()));
@@ -133,12 +142,17 @@ impl Https {
     fn connect(&self) -> Result<Tunnel, String> {
         let destinations = self.destinations()?;
         let targets = match &self.proxy {
-            Some(proxy) => (proxy.host.as_str(), proxy.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", proxy.host))?.collect(),
+            Some(proxy) => lookup(&proxy.host, proxy.port)?,
             None => destinations.clone(),
         };
         let mut last = String::from("no address to connect to");
         for address in targets {
-            match TcpStream::connect_timeout(&address, TIMEOUT) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "network: the updater's one connection, to an address the one rule allowed or the proxy's, until the broker connects for it (TODO-7468)"
+            )]
+            let connected = TcpStream::connect_timeout(&address, TIMEOUT);
+            match connected {
                 Ok(mut stream) => {
                     stream.set_read_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
                     stream.set_write_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;

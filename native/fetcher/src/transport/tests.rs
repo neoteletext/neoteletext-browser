@@ -650,7 +650,10 @@ fn hand_clock() -> (Arc<Mutex<Instant>>, shared::Clock) {
 /// A push stream's request to a port of this computer on which nothing
 /// listens over UDP, so that its QUIC connection is refused at once.
 fn request_to_nothing() -> PushRequest {
-    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    #[expect(clippy::disallowed_methods, reason = "network: a test takes a free UDP port of this computer, and sends nothing")]
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
     PushRequest {
         host: String::from("127.0.0.1"),
         port,

@@ -29,6 +29,10 @@ pub(super) enum ProxyAddress {
 /// The first address `host` and `port` resolve to: the core's one call to
 /// the system resolver. An address written out is not looked up.
 fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "network: the trusted core resolves the proxy the viewer configured, to show and pin its address (DEC-637 version 4 item 3)"
+    )]
     let answer = (host, port).to_socket_addrs();
     answer.map_err(|error| error.to_string())?.next().ok_or_else(|| format!("{host} has no address"))
 }

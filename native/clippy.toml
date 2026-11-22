@@ -76,6 +76,30 @@ disallowed-methods = [
     # call, made through libc::syscall, which is refused for that reason.
     { path = "libc::syscall", reason = "a system call outside the reviewed sites, openat2 among them (DEC-7471 item 1)" },
     # --- end of file access ---
+    # --- network (DEC-7470) ---
+    # DEC-7470 item 3, REQ-7484: nothing resolves a name or opens an
+    # outgoing socket but the fetcher's gateway (fetcher/src/gateway.rs)
+    # and the engine's connector it holds, through which every connection
+    # is made by the one local access rule. Each other site is allowed by
+    # an `#[expect]` whose reason starts "network:", and the commit gate
+    # holds the files to NETWORK_ALLOWANCES in scripts/check.sh.
+    { path = "std::net::TcpStream::connect", reason = "connect through the gateway (DEC-7470 item 3)" },
+    { path = "std::net::TcpStream::connect_timeout", reason = "connect through the gateway (DEC-7470 item 3)" },
+    { path = "std::net::UdpSocket::bind", reason = "take a connected UDP socket from the gateway (DEC-7470 item 3)" },
+    { path = "std::net::UdpSocket::connect", reason = "take a connected UDP socket from the gateway (DEC-7470 item 3)" },
+    { path = "std::net::UdpSocket::send_to", reason = "a socket the gateway connected sends to its peer alone (DEC-7470 item 3)" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "names are resolved by the gateway, after the local-name check (DEC-7467, DEC-7470 item 3)" },
+    { path = "tokio::net::TcpStream::connect", reason = "connect through the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "tokio::net::TcpSocket::connect", reason = "connect through the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "tokio::net::UdpSocket::bind", reason = "take a connected UDP socket from the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "tokio::net::UdpSocket::connect", reason = "take a connected UDP socket from the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "tokio::net::UdpSocket::send_to", reason = "a socket the gateway connected sends to its peer alone (DEC-7470 item 3)", allow-invalid = true },
+    { path = "tokio::net::lookup_host", reason = "names are resolved by the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "libc::socket", reason = "connect through the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "libc::connect", reason = "connect through the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "libc::getaddrinfo", reason = "names are resolved by the gateway (DEC-7470 item 3)", allow-invalid = true },
+    { path = "libc::gethostbyname", reason = "names are resolved by the gateway (DEC-7470 item 3)", allow-invalid = true },
+    # --- end of network ---
 ]
 disallowed-types = [
     # --- file access (DEC-7471 item 1) ---

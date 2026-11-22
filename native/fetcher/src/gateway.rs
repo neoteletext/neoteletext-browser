@@ -116,6 +116,7 @@ pub(crate) enum Judged {
 /// # Errors
 /// What the resolver said.
 pub(crate) fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    #[expect(clippy::disallowed_methods, reason = "network: the gateway's one call to the system resolver (DEC-7470 item 1)")]
     let answer = std::net::ToSocketAddrs::to_socket_addrs(&(host, port));
     answer.map(Iterator::collect)
 }
