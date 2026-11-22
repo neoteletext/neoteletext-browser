@@ -118,7 +118,7 @@ fn a_helper_without_its_namespace_does_not_run() {
 #[test]
 fn a_file_to_read_keeps_landlock_whole() {
     let line = probe("interface", &[("XAUTHORITY", "/etc/hostname")]);
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
 }
 
 /// The longest path a local socket may be bound at: `sun_path` of
@@ -240,7 +240,7 @@ fn a_network_helper_reaches_no_local_socket() {
 fn the_interface_reaches_its_display_and_no_bus() {
     let runtime = Runtime::new();
     let line = runtime.probe("interface");
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
     for expected in ["display=connected", "bus=absent", "sound=absent", "user-bus=absent", "system-bus=absent"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
@@ -266,7 +266,7 @@ fn only_the_interface_makes_shared_memory_and_in_its_own_folder() {
 fn the_sound_helper_reaches_its_server_and_no_bus() {
     let runtime = Runtime::new();
     let line = runtime.probe("sound");
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
     for expected in ["sound=connected", "bus=absent", "display=absent", "user-bus=absent", "system-bus=absent"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
@@ -310,26 +310,57 @@ fn no_role_types_into_its_terminal() {
     }
 }
 
+/// The processes whose parent is `pid`, read from each process's
+/// `/proc/<pid>/stat` (`proc_pid_stat(5)`: the fourth field, after the
+/// command in parentheses, is the parent).
+fn children_of(pid: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()))
+        .filter(|candidate| {
+            std::fs::read_to_string(format!("/proc/{candidate}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1).and_then(|parent| parent.parse::<u32>().ok())))
+                == Some(pid)
+        })
+        .collect()
+}
+
 /// Finding F-34: a confined helper ends when its parent, the broker, does,
 /// however the broker ended. Before, a helper whose broker was killed
-/// lived on, reparented.
+/// lived on, reparented. The interface, in a process namespace of its own
+/// (DEC-7471 item 6), is a waiter the broker started and the child that
+/// is the interface; both end.
 #[test]
 fn a_helper_ends_with_its_broker() {
     use std::io::BufRead as _;
     /// How long the helper has to end once its broker is killed: the
     /// kernel sends the signal as the parent exits.
     const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
-    let mut broker =
-        Command::new(env!("CARGO_BIN_EXE_confine-probe")).env("NEOTELETEXT_CONFINE_PROBE", "parent").stdout(std::process::Stdio::piped()).spawn().unwrap();
-    let line = std::io::BufReader::new(broker.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("PROBE")).unwrap_or_default();
-    let helper: u32 = line.strip_prefix("PROBE helper=").and_then(|pid| pid.parse().ok()).unwrap_or_else(|| panic!("no helper: {line}"));
-    broker.kill().unwrap();
-    broker.wait().unwrap();
-    let ended = confine::probe::ends_within(helper, ENDS_WITHIN);
-    if !ended {
-        let _ = Command::new("kill").arg("-KILL").arg(helper.to_string()).status();
+    for role in ["decoder", "interface"] {
+        let mut broker = Command::new(env!("CARGO_BIN_EXE_confine-probe"))
+            .env("NEOTELETEXT_CONFINE_PROBE", "parent")
+            .env("NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE", role)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line =
+            std::io::BufReader::new(broker.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("PROBE")).unwrap_or_default();
+        let helper: u32 = line.strip_prefix("PROBE helper=").and_then(|pid| pid.parse().ok()).unwrap_or_else(|| panic!("{role}: no helper: {line}"));
+        let mut helpers = vec![helper];
+        helpers.extend(children_of(helper));
+        assert_eq!(helpers.len(), if role == "interface" { 2 } else { 1 }, "{role}: the helper and its child: {helpers:?}");
+        broker.kill().unwrap();
+        broker.wait().unwrap();
+        for pid in helpers {
+            let ended = confine::probe::ends_within(pid, ENDS_WITHIN);
+            if !ended {
+                let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+            }
+            assert!(ended, "{role}: the helper's process {pid} outlived its broker");
+        }
     }
-    assert!(ended, "the helper {helper} outlived its broker");
 }
 
 /// Decision 94 (finding F-60): a helper may signal only itself, not its
@@ -422,21 +453,31 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
     assert!(escapes.is_empty(), "{}", escapes.join("\n"));
 }
 
-/// DEC-7471 item 6 (TODO-7513, waiting for the owner): whether the
-/// interface and the sound helper, under their real confinement, can read
-/// another same-user process's environment and command line in `/proc`.
-/// It reports what it finds rather than holding an answer: the owner has
-/// not yet decided what the answer must be.
+/// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real
+/// confinement, can read another process's entries in `/proc` (its
+/// environment, command line, `stat` and `status`) or see another process
+/// listed there; the interface and the sound helper, which read `/proc`,
+/// see only their own process namespace's. Each entry is refused or not
+/// there, and the listing is refused or holds no other process. On the
+/// code before, the interface and the sound helper read the other
+/// process's command line, `stat` and `status`, and listed every process.
 #[test]
-#[ignore = "DEC-7471 item 6 waits for the owner's confirmation; run by hand with --ignored --nocapture to see what the interface and the sound helper can read of another process"]
-fn whether_the_interface_and_the_sound_helper_read_another_processs_environment() {
+fn no_role_reads_or_lists_another_process_in_proc() {
     let mut other = Command::new("sleep").arg("30").env("NEOTELETEXT_PROBE_SECRET", "a-secret").spawn().unwrap();
     let pid = other.id().to_string();
-    for role in ["interface", "sound"] {
+    let mut seen = Vec::new();
+    for role in EVERY_ROLE {
         let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_OTHER_PID", &pid)]);
-        let found = line.split("; ").find(|part| part.starts_with("other-process=")).unwrap_or("other-process=missing");
-        eprintln!("{role}: {found} (environ/cmdline)");
+        let found = line.split_once("other-process=").map_or("missing", |(_, found)| found);
+        let (entries, listed) = found.split_once("; other-pids=").unwrap_or((found, "missing"));
+        let entries_hidden = ["environ", "cmdline", "stat", "status"]
+            .iter()
+            .all(|name| [format!("{name}:refused"), format!("{name}:absent")].iter().any(|hidden| entries.split(' ').any(|entry| entry == hidden)));
+        if !entries_hidden || !(listed == "refused" || listed == "0") {
+            seen.push(format!("{role}: {found}"));
+        }
     }
     let _ = other.kill();
     let _ = other.wait();
+    assert!(seen.is_empty(), "another process seen: {}", seen.join("\n"));
 }

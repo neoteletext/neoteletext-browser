@@ -66,7 +66,7 @@ pub use linux::probe;
 pub use linux::scheduling;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use macos::probe_command;
+pub use macos::{probe, probe_command};
 pub use process::{Input, Output, Process};
 pub use role::{Report, Role, SCRIPT_MEMORY_BYTES};
 pub use spawn::{Spawn, apply, spawn};

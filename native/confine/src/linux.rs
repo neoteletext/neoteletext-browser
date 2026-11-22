@@ -6,7 +6,9 @@
 //!    nothing to connect to at all, the network processes using only the
 //!    sockets the broker hands them (DEC-7502); and for the interface and the sound helper, which
 //!    open local sockets, their own `/run` and `/tmp` holding only the
-//!    sockets they need (decision 86).
+//!    sockets they need (decision 86), and a process namespace of their
+//!    own with its own `/proc`, which shows no other process (DEC-7471
+//!    item 6).
 //! 3. Landlock, all of what [`landlock::LANDLOCK_ABI`] can say: the directories the
 //!    helper may read (none for a decoder) and no TCP for one with no
 //!    network.
@@ -30,6 +32,7 @@ mod landlock;
 mod namespace;
 mod paths;
 pub mod probe;
+mod processes;
 mod runtime;
 pub mod scheduling;
 mod seccomp;
@@ -48,7 +51,8 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
     namespace::no_new_privileges().map_err(|error| format!("cannot refuse new privileges: {error}"))?;
     // Every helper: the network processes use the sockets the broker hands
     // them, which live in the broker's namespace (DEC-7502).
-    namespace::network_namespace().map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
+    let own_processes = processes::has_own_processes(role);
+    namespace::network_namespace(own_processes).map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
     report.layers.push(String::from("network namespace"));
     if matches!(role, Role::Interface | Role::Sound) {
         runtime::private_runtime(role).map_err(|error| format!("cannot make its own /run and /tmp: {error}"))?;
@@ -57,10 +61,25 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
     // After the namespaces, whose change of credentials could otherwise
     // clear it.
     namespace::end_with_parent().map_err(|error| format!("cannot end with its parent: {error}"))?;
+    // After its own /run and /tmp, which the child shares, and before
+    // Landlock, which forbids mounting (DEC-7471 item 6).
+    if own_processes {
+        processes::own_processes().map_err(|error| format!("cannot make its own process namespace: {error}"))?;
+        report.layers.push(String::from("process namespace"));
+    }
     landlock::landlock(role, writable).map_err(|error| format!("cannot apply Landlock: {error}"))?;
     report.layers.push(String::from("Landlock"));
     let arch = seccomp::architecture().ok_or("no system-call filter exists for this architecture")?;
     seccomp::seccomp(role, arch).map_err(|error| format!("cannot apply the system-call filter: {error}"))?;
     report.layers.push(String::from("seccomp"));
     Ok(report)
+}
+
+/// The confinement of the process that waits for a helper in its own
+/// process namespace (`processes`): a decoder's, as it reads nothing and
+/// connects nowhere.
+fn confine_waiter() -> Result<(), String> {
+    landlock::landlock(Role::Decoder, None)?;
+    let arch = seccomp::architecture().ok_or("no system-call filter exists for this architecture")?;
+    seccomp::seccomp(Role::Decoder, arch)
 }
