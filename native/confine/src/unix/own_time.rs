@@ -22,16 +22,24 @@ pub(crate) fn processor_time() -> Option<Duration> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test")]
 mod tests {
     use super::*;
 
-    /// The account is of work done and not of time passed: it grows by
-    /// about the time a thread spins, and by next to nothing while every
-    /// thread sleeps.
+    /// What a copy of this test binary does when this names it: measures
+    /// its own process's account over a sleep and over a spin, and prints
+    /// both.
+    const PROBE: &str = "NEOTELETEXT_CONFINE_OWN_TIME_PROBE";
+    const SPUN: Duration = Duration::from_millis(60);
+    const SLEPT: Duration = Duration::from_millis(200);
+
+    /// The probe: run by `the_process_time_counts_work_and_not_sleep`, in a
+    /// process of its own, never on its own.
     #[test]
-    fn the_process_time_counts_work_and_not_sleep() {
-        const SPUN: Duration = Duration::from_millis(60);
-        const SLEPT: Duration = Duration::from_millis(200);
+    fn own_time_probe() {
+        if std::env::var_os(PROBE).is_none() {
+            return;
+        }
         let before = processor_time().unwrap();
         std::thread::sleep(SLEPT);
         let asleep = processor_time().unwrap().saturating_sub(before);
@@ -40,10 +48,29 @@ mod tests {
         while processor_time().unwrap().saturating_sub(before) < SPUN {
             std::hint::spin_loop();
         }
-        // Other tests of this program run beside it and are counted too,
-        // so only what cannot be otherwise is held: the sleep itself did
-        // not count as work, and the work took at least its time.
+        println!("OWN-TIME {} {}", asleep.as_micros(), began.elapsed().as_micros());
+    }
+
+    /// The account is of work done and not of time passed: it grows by
+    /// about the time a thread spins, and by next to nothing while every
+    /// thread sleeps. Measured in a process of its own, where nothing but
+    /// the probe runs: in this one the suite's other tests work beside it,
+    /// and the process's account rightly counts them, which made the test
+    /// fail whenever the whole suite ran (it passed alone).
+    #[test]
+    fn the_process_time_counts_work_and_not_sleep() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "unix::own_time::tests::own_time_probe", "--nocapture", "--test-threads", "1"])
+            .env(PROBE, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        // The harness writes the test's name on the same line first.
+        let line = text.split("OWN-TIME ").nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("no measurement in {text}"));
+        let [asleep, elapsed] = [0, 1].map(|index| Duration::from_micros(line.split(' ').nth(index).unwrap().parse().unwrap()));
+        // The sleep itself did not count as work, and the work took at
+        // least its time on the processor.
         assert!(asleep < SLEPT, "{asleep:?} counted over a sleep of {SLEPT:?}");
-        assert!(began.elapsed() * 64 >= SPUN, "{SPUN:?} of work in {:?}", began.elapsed());
+        assert!(elapsed >= SPUN, "{SPUN:?} of work in {elapsed:?}");
     }
 }
