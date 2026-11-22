@@ -29,6 +29,9 @@ fn closing_its_input_ends_it_while_the_relay_never_answers() {
     let address = relay.local_addr().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_neoteletext-keyboard"))
         .arg(format!("http://{address}"))
+        // The relay is on this computer, which only the list reaches
+        // (DEC-7466).
+        .arg(format!("--allow-local-ips={}", address.ip()))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

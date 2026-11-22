@@ -12,6 +12,7 @@ use neoteletext_qrkeyboard::qr::{Correction, Matrix};
 use neoteletext_qrkeyboard::screen::{Event, Screen};
 use neoteletext_web::proxy::Proxy;
 use protocol::keyboard::{FromKeyboard, MAX_PHONE_TEXT, PhoneState, Qr, ToKeyboard, read_to_keyboard, write_to_core};
+use protocol::local_access::{FLAG as LOCAL_FLAG, LocalAccess};
 
 /// What the phone shows as the screen's name.
 const NAME: &str = "NeoTeletext";
@@ -89,15 +90,16 @@ fn press(output: &mut BufWriter<io::StdoutLock<'_>>, key: &str, count: usize, li
     Ok(())
 }
 
-fn run(relay: &str, pin: bool, proxy: Option<&Proxy>) -> Result<(), String> {
+fn run(relay: &str, pin: bool, local: Option<&LocalAccess>, proxy: Option<&Proxy>) -> Result<(), String> {
     let mut output = BufWriter::new(io::stdout().lock());
     send(&mut output, &FromKeyboard::State(PhoneState::Preparing))?;
     let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
     let finished = watch_input(Arc::clone(&waker));
     let config = ScreenConfig { name: NAME.into(), layout: Layout::Terminal, pin, rejoin_seconds: Some(REJOIN_SECONDS) };
-    // The relay is on the internet: no local access is given, and the
-    // proxy's name is resolved now, once (DEC-637 version 4 item 3).
-    let connector = match neoteletext_transport::SystemConnector::new(None, proxy) {
+    // Every relay connection through the engine's connector, by the one
+    // rule: nothing local without the list (DEC-7466), and the proxy's
+    // name resolved now, once (DEC-637 version 4 item 3).
+    let connector = match neoteletext_transport::SystemConnector::new(local.map(LocalAccess::list), proxy) {
         Ok(connector) => Arc::new(connector),
         Err(error) => {
             send(&mut output, &FromKeyboard::State(PhoneState::Finished))?;
@@ -178,18 +180,28 @@ fn reason(error: &neoteletext_qrkeyboard::Error) -> String {
 const TLS_REFUSED: &str = "TLS with the relay failed: its certificate was refused or the connection broke";
 
 /// What the trusted core started the keyboard with: `[relay] [--pin]
-/// [--proxy URL]`. The proxy is given only at the start, as a fetcher's is
-/// (requirement 19.12).
+/// [--allow-local-ips=LIST] [--proxy URL]`. The proxy is given only at the
+/// start, as a fetcher's is (requirement 19.12); the local access only
+/// with a test's own relay, and only when the browser was started with
+/// the flag (decision 100, DEC-7466).
 struct Arguments {
     relay: String,
     pin: bool,
+    local: Option<LocalAccess>,
     proxy: Option<Proxy>,
 }
 
 fn arguments(given: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
-    let mut read = Arguments { relay: neoteletext_qrkeyboard::RELAY.to_owned(), pin: false, proxy: None };
+    let mut read = Arguments { relay: neoteletext_qrkeyboard::RELAY.to_owned(), pin: false, local: None, proxy: None };
     let mut given = given.into_iter();
     while let Some(argument) = given.next() {
+        if let Some(list) = argument.strip_prefix(LOCAL_FLAG).and_then(|rest| rest.strip_prefix('=')) {
+            if read.local.is_some() {
+                return Err(format!("{LOCAL_FLAG} is given once"));
+            }
+            read.local = Some(LocalAccess::parse([list])?);
+            continue;
+        }
         match argument.as_str() {
             "--pin" => read.pin = true,
             "--proxy" => read.proxy = Some(Proxy::parse(&given.next().ok_or("--proxy needs an address")?).map_err(|error| error.to_string())?),
@@ -208,7 +220,7 @@ pub fn main() -> ExitCode {
     match confine::apply(confine::Role::Network, None)
         .map(drop)
         .and_then(|()| arguments(std::env::args().skip(1)))
-        .and_then(|read| run(&read.relay, read.pin, read.proxy.as_ref()))
+        .and_then(|read| run(&read.relay, read.pin, read.local.as_ref(), read.proxy.as_ref()))
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -250,5 +262,16 @@ mod tests {
         assert!(read(&["--proxy"]).is_err());
         assert!(read(&["--proxy", "ftp://p.example:21"]).is_err());
         assert!(read(&["--other"]).is_err());
+    }
+
+    /// DEC-7466: the keyboard reaches nothing local unless it is started
+    /// with the list, which it reads once, as a fetcher does.
+    #[test]
+    fn the_keyboard_reads_its_local_access_once() {
+        assert!(read(&[]).unwrap().local.is_none(), "nothing local without the list");
+        let given = read(&["http://127.0.0.1:9/", "--allow-local-ips=127.0.0.1"]).unwrap();
+        assert!(given.local.unwrap().allows("127.0.0.1".parse().unwrap()));
+        assert!(read(&["--allow-local-ips=127.0.0.1", "--allow-local-ips=::1"]).is_err(), "given once");
+        assert!(read(&["--allow-local-ips=printer.example"]).is_err(), "a name is no item");
     }
 }
