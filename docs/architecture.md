@@ -368,7 +368,7 @@ Discovery's design is `discovery.md` and its security analysis `discovery-securi
 
 These are the engine's user agent's rules, which the fetcher uses as they are:
 
-- **Addresses on this computer and the local network are refused** unless the user names a specific address, as the engine's requirement REQ-SEC-006 requires. The user names it in the settings panel (requirement 19.12, decision 51) or with `--allow-local` on the command line.
+- **Addresses on this computer and the local network are refused**, whoever asks, unless the browser is started with `--allow-local-ips=LIST`, whose items are `all`, `localhost`, IP addresses and ranges (the browser's DEC-7466, on the engine's REQ-SEC-006). The trusted core reads the list once and gives it to each fetcher and web client at its start; the one rule both apply is `fetcher::web::local::local_access`. No setting allows a local address. While the flag is given the strip says so for every tab, and every local access request, allowed or refused, is written to the channel's Log tab and the browser's log, bounded at 30 lines in 10 seconds. The engine's own check of a page load holds only four exact addresses, so `all` and ranges open pages only from those (or 127.0.0.1 and ::1) until the engine is changed.
 - **Compression is undone with a fixed limit** on the decompressed size.
 - **The declared media type is ignored** for acceptance (decision 13).
 - **Every response has limits** on size, time and redirects, all the engine's constants.

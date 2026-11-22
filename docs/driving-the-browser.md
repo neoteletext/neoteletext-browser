@@ -15,18 +15,18 @@ Measured on macOS 15 (Darwin 24.6), Apple Silicon, with the release build in `na
 | A keychain prompt when remembered keys are opened | The sealing key of the remembered viewer keys' file is in the login Keychain (neoteletext-common's `docs/viewer-state.md` VS-108; until 18 November 2026 it was the cookie file's key, removed with cookies by DEC-6471). It is asked for only when there is a `viewer-keys.bin` to open or the viewer chooses to be remembered. A rebuilt program is signed afresh, and the Keychain asks again ("neoteletext wants to use your confidential information stored in "NeoTeletext viewer keys" in your keychain"). The prompt, SecurityAgent, takes the front. |
 | "Frontmost" can be stale | `NSWorkspace.frontmostApplication` is updated by notifications a command-line tool's idle run loop never processes. It reported SecurityAgent while iTerm2 was in front. |
 | A click can land on another window | Other apps' windows may cover the browser's. A synthetic click goes to whatever is on top at that point, and a capture by window ID still shows the browser's window, hiding the problem. |
-| Local addresses are refused | The fetcher reaches this computer or the local network only when named with `--allow-local`, and it takes an IP address, not an address and port (`192.168.0.166:8098` made each fetcher stop and restart). |
+| Local addresses are refused | Nothing reaches this computer or the local network unless the browser is started with `--allow-local-ips=LIST` (DEC-7466). Its items are `all`, `localhost`, an IP address or a range such as `192.168.0.0/24`, never an address and port: `192.168.0.166:8098` stops the browser at start with a message naming the forms. |
 
 ## 2. What works
 
 ### 2.1 Launch
 
 ```
-neoteletext --no-keychain --allow-local 192.168.0.166 http://192.168.0.166:8098/kitchensink/
+neoteletext --no-keychain --allow-local-ips=192.168.0.166 http://192.168.0.166:8098/kitchensink/
 ```
 
 - **`--no-keychain`** (decision 113) keeps viewer keys for the run only. The trusted core never asks the broker for the sealing key, so no keychain prompt appears; `viewer-keys.bin` is neither read nor written, and "Remember me" is unavailable.
-- **`--allow-local`** takes the server's IP address.
+- **`--allow-local-ips=192.168.0.166`** allows the server's IP address, and the strip says "Local network access on: 1 address" for every tab while it is given. Up to four exact addresses (or `localhost`, which gives 127.0.0.1 and ::1) open pages; `all` and ranges reach scripts' requests but open pages only from those exact addresses until the engine's own check is changed (DEC-7466 version 4).
 - **Record the processes.** The harness starts the launcher with `posix_spawn` and records every process under it: the trusted core, the interface, the sound helper, and a fetcher and a decoder for each tab, ten in all. The list is kept in a file, so they can be ended by PID even if the launcher goes first.
 
 ### 2.2 Find the window
@@ -76,7 +76,7 @@ All of section 2 is one Objective-C program, built with `clang -fobjc-arc -Wall 
 A session with it:
 
 ```
-ntctl launch --no-keychain --allow-local 192.168.0.166 http://192.168.0.166:8098/kitchensink/
+ntctl launch --no-keychain --allow-local-ips=192.168.0.166 http://192.168.0.166:8098/kitchensink/
 ntctl keys text:301 wait:1500 down down down return    # choose an article, Enter reads it
 ntctl shot 813.png
 ntctl keys text:601 f4                                  # answer the quiz with cyan
@@ -95,7 +95,7 @@ It needs the Accessibility permission for posting events, which the terminal it 
 | Accessibility (`AXUIElementCreateApplication`, `AXRaise`, `AXFocused`) | `kAXErrorAPIDisabled` for the sandboxed interface |
 | A click at a point inside the window's frame | Reached iTerm2, which was in front at that point |
 | `NSWorkspace.frontmostApplication` to check focus | Stale in a command-line tool |
-| `--allow-local 192.168.0.166:8098` | "not an IP address"; the fetchers restarted in a loop |
+| `--allow-local 192.168.0.166:8098` (the switch `--allow-local-ips` replaced) | "not an IP address"; the fetchers restarted in a loop. Today the browser refuses such an item at start |
 
 ## 5. Limits
 
