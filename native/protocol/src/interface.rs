@@ -195,6 +195,11 @@ pub enum ToInterface {
     /// Updates, for the settings panel (`installation-and-updates.md`
     /// section 3.4).
     Update(settings::UpdateView),
+    /// The browser was started with `--allow-local-ips`: said once, at
+    /// the start, the strip's indication in the trusted core's words, at
+    /// most [`settings::MAX_LOCAL_ACCESS_TEXT`] bytes (the browser's
+    /// DEC-7466 item 3, REQ-7476).
+    LocalAccess(String),
     /// New entries for the developer console (requirement 19.9).
     Console(console::ConsoleUpdate),
     /// What the recording of the open tab's traffic is doing (REQ-6406).

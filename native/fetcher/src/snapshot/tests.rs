@@ -3,7 +3,7 @@
 //! viewer leaves it.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc;
 
 use protocol::snapshot::{FromSnapshot, SnapshotEnd, ToSnapshot, read_from_fetcher, write_to_fetcher};
@@ -158,10 +158,9 @@ fn fetch(channel: String) -> (Vec<FromSnapshot>, io::PipeWriter) {
     let (core_reads, fetcher_writes) = io::pipe().unwrap();
     let (fetcher_reads, core_writes) = io::pipe().unwrap();
     std::thread::spawn(move || {
-        let local = [IpAddr::from(Ipv4Addr::LOCALHOST)];
-        let config = super::snapshot_config(&local, false, page_100());
-        let allowed_local = config.allowed_local;
-        run_with(&channel, config, |wake| Tcp::new(wake, None, allowed_local), Box::new(fetcher_reads), Box::new(fetcher_writes))
+        let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
+        let config = super::snapshot_config(Some(&local), false, page_100());
+        run_with(&channel, config, |wake| Tcp::new(wake, crate::transport::LocalReach::new(Some(&local))), Box::new(fetcher_reads), Box::new(fetcher_writes))
     });
     let mut from_fetcher = BufReader::new(core_reads);
     let mut said = Vec::new();
@@ -219,10 +218,15 @@ fn a_snapshot_fetcher_accepts_only_close() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let channel = format!("http://127.0.0.1:{}/tt/", listener.local_addr().unwrap().port());
         let done = std::thread::spawn(move || {
-            let local = [IpAddr::from(Ipv4Addr::LOCALHOST)];
-            let config = super::snapshot_config(&local, false, page_100());
-            let allowed_local = config.allowed_local;
-            run_with(&channel, config, |wake| Tcp::new(wake, None, allowed_local), Box::new(fetcher_reads), Box::new(fetcher_writes))
+            let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
+            let config = super::snapshot_config(Some(&local), false, page_100());
+            run_with(
+                &channel,
+                config,
+                |wake| Tcp::new(wake, crate::transport::LocalReach::new(Some(&local))),
+                Box::new(fetcher_reads),
+                Box::new(fetcher_writes),
+            )
         });
         let mut from_fetcher = BufReader::new(core_reads);
         assert_eq!(read_from_fetcher(&mut from_fetcher).unwrap(), Some(FromSnapshot::Confined));

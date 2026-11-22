@@ -40,6 +40,12 @@ const KIND_CONNECT: u8 = 1;
 const KIND_CONNECTED: u8 = 2;
 /// An answer's: refused, and why.
 const KIND_REFUSED: u8 = 3;
+/// An answer's: the addresses a name resolved to, for a lookup.
+const KIND_RESOLVED: u8 = 4;
+/// The most addresses a lookup's answer carries: far more than a name has
+/// in practice (a happy-eyeballs client tries a handful), and few enough
+/// that an answer stays small; any more are left out.
+pub const MAX_RESOLVED_ADDRESSES: usize = 16;
 /// The longest request: its number, transport, purpose, port, the host's
 /// length and the host.
 pub const MAX_CONNECT_REQUEST: usize = 4 + 1 + 1 + 2 + 1 + MAX_HOST_BYTES;
@@ -50,8 +56,10 @@ const ADDRESS_BYTES: usize = 1 + 16 + 2;
 /// asserts fits; empty elsewhere, where the socket travels as a descriptor.
 pub const MAX_SOCKET_INFO: usize = 1024;
 /// The longest answer: its number, the peer, the destination's flag and
-/// address, and the socket's description with its length.
+/// address, and the socket's description with its length; a lookup's,
+/// its number, a count and its addresses, is shorter.
 pub const MAX_CONNECT_ANSWER: usize = 4 + ADDRESS_BYTES + 1 + ADDRESS_BYTES + 2 + MAX_SOCKET_INFO;
+const _: () = assert!(4 + 1 + MAX_RESOLVED_ADDRESSES * ADDRESS_BYTES <= MAX_CONNECT_ANSWER, "a lookup's answer fits an answer");
 /// The family codes of an address in an answer.
 const FAMILY_V4: u8 = 4;
 const FAMILY_V6: u8 = 6;
@@ -74,6 +82,11 @@ pub enum Purpose {
     /// (DEC-637 version 4): the host is resolved and judged, and the
     /// answer says the address to ask the proxy for.
     Proxy,
+    /// No connection: the host resolved through the system resolver for
+    /// the process's own judging (the browser's gateway judges a whole
+    /// answer before it asks for any address, REQ-7480); every address it
+    /// then asks to connect to is judged here again.
+    Lookup,
 }
 
 /// A request for a connection.
@@ -183,6 +196,14 @@ pub enum Answer {
         /// On Windows the duplicated socket's description; empty elsewhere.
         socket_info: Vec<u8>,
     },
+    /// The addresses a looked-up name resolved to, at most
+    /// [`MAX_RESOLVED_ADDRESSES`].
+    Resolved {
+        /// The request's number.
+        id: u32,
+        /// Its addresses, in the resolver's order.
+        addresses: Vec<SocketAddr>,
+    },
     /// Refused.
     Refused {
         /// The request's number.
@@ -224,6 +245,7 @@ pub fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
     payload.push(match request.purpose {
         Purpose::Direct => 1,
         Purpose::Proxy => 2,
+        Purpose::Lookup => 3,
     });
     payload.extend_from_slice(&request.port.to_be_bytes());
     payload.push(u8::try_from(request.host.len()).map_err(|_| io::ErrorKind::InvalidInput)?);
@@ -250,6 +272,7 @@ pub fn decode_request(kind: u8, payload: &[u8]) -> io::Result<Request> {
     let purpose = match fields.u8()? {
         1 => Purpose::Direct,
         2 => Purpose::Proxy,
+        3 => Purpose::Lookup,
         _ => return Err(invalid("no such purpose")),
     };
     let port = fields.u16()?;
@@ -312,6 +335,17 @@ pub fn encode_answer(answer: &Answer) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(socket_info);
             frame(KIND_CONNECTED, &payload)
         }
+        Answer::Resolved { id, addresses } => {
+            if addresses.len() > MAX_RESOLVED_ADDRESSES {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many addresses"));
+            }
+            payload.extend_from_slice(&id.to_be_bytes());
+            payload.push(u8::try_from(addresses.len()).map_err(|_| io::ErrorKind::InvalidInput)?);
+            for address in addresses {
+                push_address(&mut payload, *address);
+            }
+            frame(KIND_RESOLVED, &payload)
+        }
         Answer::Refused { id, refusal } => {
             payload.extend_from_slice(&id.to_be_bytes());
             payload.push(refusal.code());
@@ -340,6 +374,15 @@ pub fn decode_answer(kind: u8, payload: &[u8]) -> io::Result<Answer> {
             }
             let socket_info = fields.take(length)?.to_vec();
             Answer::Connected { id, peer, destination, socket_info }
+        }
+        KIND_RESOLVED => {
+            let id = fields.u32()?;
+            let count = usize::from(fields.u8()?);
+            if count > MAX_RESOLVED_ADDRESSES {
+                return Err(invalid("too many addresses"));
+            }
+            let addresses = (0..count).map(|_| take_address(&mut fields)).collect::<io::Result<Vec<_>>>()?;
+            Answer::Resolved { id, addresses }
         }
         KIND_REFUSED => {
             let id = fields.u32()?;
@@ -372,6 +415,7 @@ mod tests {
             request("2001:db8::1"),
             Request { id: u32::MAX, transport: Transport::Udp, purpose: Purpose::Direct, host: "192.0.2.1".into(), port: 1 },
             Request { id: 0, transport: Transport::Tcp, purpose: Purpose::Proxy, host: "b.example".into(), port: u16::MAX },
+            Request { id: 5, transport: Transport::Tcp, purpose: Purpose::Lookup, host: "c.example".into(), port: 443 },
         ] {
             let bytes = encode_request(&request).unwrap();
             assert!(bytes.len() - HEADER_BYTES <= MAX_CONNECT_REQUEST);
@@ -382,6 +426,8 @@ mod tests {
             Answer::Connected { id: 1, peer: "192.0.2.9:443".parse().unwrap(), destination: None, socket_info: Vec::new() },
             Answer::Connected { id: 2, peer: v6, destination: Some("198.51.100.4:80".parse().unwrap()), socket_info: vec![7; MAX_SOCKET_INFO] },
             Answer::Refused { id: 3, refusal: Refusal::NotThisHelpers },
+            Answer::Resolved { id: 4, addresses: vec![v6; MAX_RESOLVED_ADDRESSES] },
+            Answer::Resolved { id: 5, addresses: Vec::new() },
         ] {
             let bytes = encode_answer(&answer).unwrap();
             assert!(bytes.len() - HEADER_BYTES <= MAX_CONNECT_ANSWER);
@@ -412,6 +458,10 @@ mod tests {
         };
         assert!(with(4, 3).is_err(), "no such transport");
         assert!(with(5, 0).is_err(), "no such purpose");
+        assert!(with(5, 4).is_err(), "no such purpose");
+        let mut many = vec![0, 0, 0, 1, u8::try_from(MAX_RESOLVED_ADDRESSES + 1).unwrap()];
+        many.extend(std::iter::repeat_n([4, 192, 0, 2, 1, 0, 80], MAX_RESOLVED_ADDRESSES + 1).flatten());
+        assert!(decode_answer(KIND_RESOLVED, &many).is_err(), "more addresses than the bound");
         assert!(with(6, 0).and(with(7, 0)).is_ok(), "port 443 with either byte cleared is not 0");
         let mut zero_port = payload.to_vec();
         zero_port[6..8].copy_from_slice(&[0, 0]);

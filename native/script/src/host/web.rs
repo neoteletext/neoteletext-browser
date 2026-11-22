@@ -249,7 +249,12 @@ fn answer_bytes(answer: &FromWebClient) -> usize {
         FromWebClient::Event { event, data, last_id, .. } => event.len().saturating_add(data.len()).saturating_add(last_id.len()),
         FromWebClient::SocketClosed { reason, .. } => reason.len(),
         FromWebClient::Jar(piece) => piece.bytes.len(),
-        FromWebClient::Confined | FromWebClient::End(_) | FromWebClient::Failed { .. } | FromWebClient::Retrying(_) | FromWebClient::Sent { .. } => 0,
+        FromWebClient::Confined
+        | FromWebClient::End(_)
+        | FromWebClient::Failed { .. }
+        | FromWebClient::Retrying(_)
+        | FromWebClient::Sent { .. }
+        | FromWebClient::LocalAccess(_) => 0,
     };
     held.saturating_add(size_of::<FromWebClient>())
 }
@@ -267,7 +272,7 @@ const fn answer_id(answer: &FromWebClient) -> Option<u32> {
         | FromWebClient::Sent { id, .. }
         | FromWebClient::End(id)
         | FromWebClient::Retrying(id) => Some(*id),
-        FromWebClient::Confined | FromWebClient::Jar(_) => None,
+        FromWebClient::Confined | FromWebClient::Jar(_) | FromWebClient::LocalAccess(_) => None,
     }
 }
 

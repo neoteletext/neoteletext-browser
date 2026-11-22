@@ -11,7 +11,7 @@
 )]
 
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -96,10 +96,10 @@ fn served(port: u16) -> (PipeWriter, PipeReader, mpsc::Receiver<Result<(), Strin
     let (output, from_fetcher) = pipe();
     let (ended, end) = mpsc::channel();
     std::thread::spawn(move || {
-        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let config = agent_config(&[local], false);
-        let allowed = config.allowed_local;
-        let transport: MakeTransport = Arc::new(move |wake| Tcp::new(wake, None, allowed));
+        let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
+        let config = agent_config(Some(&local), false);
+        let reach = crate::transport::LocalReach::new(Some(&local));
+        let transport: MakeTransport = Arc::new(move |wake| Tcp::new(wake, reach.for_another_tab()));
         let _ = ended.send(serve(&format!("http://127.0.0.1:{port}/"), config, &transport, &mut input, Box::new(output)));
     });
     (to_fetcher, from_fetcher, end)

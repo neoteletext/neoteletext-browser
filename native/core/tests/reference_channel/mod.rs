@@ -116,7 +116,7 @@ impl Tab {
         // Started confined, as the broker starts one, with its connections
         // made by the broker's rule for a broker allowing this computer
         // (DEC-7502): the fetcher has no network of its own.
-        let arguments = [channel, "--allow-local", "127.0.0.1"].map(std::ffi::OsString::from);
+        let arguments = [channel, "--allow-local-ips=127.0.0.1"].map(std::ffi::OsString::from);
         let environment = confine::environment(confine::Role::Network);
         let mut fetcher = confine::spawn(&confine::Spawn {
             program,
@@ -128,7 +128,7 @@ impl Tab {
         })
         .unwrap();
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-        let grant = fetcher::broker_rules::fetcher_grant(&given, None, &[std::net::IpAddr::from([127, 0, 0, 1])]).unwrap();
+        let grant = fetcher::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
         confine::broker::connect::serve_connector(&mut fetcher, "fetcher", grant).unwrap();
         let input: Input = Arc::new(Mutex::new(Some(BufWriter::new(fetcher.stdin.take().unwrap()))));
         let output = fetcher.stdout.take().unwrap();

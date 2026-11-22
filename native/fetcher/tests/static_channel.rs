@@ -110,11 +110,11 @@ struct Fetcher {
 
 impl Fetcher {
     fn start(port: u16) -> Self {
-        Self::start_allowing(port, &["127.0.0.1".parse().unwrap()])
+        Self::start_allowing(port, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap()))
     }
 
     /// As [`Fetcher::start`], its broker started allowing `allowed`.
-    fn start_allowing(port: u16, allowed: &[std::net::IpAddr]) -> Self {
+    fn start_allowing(port: u16, allowed: Option<&protocol::local_access::LocalAccess>) -> Self {
         // Asked for without the exemption, the fetcher would wait for a
         // server it cannot reach: the test fails at once instead.
         #[cfg(windows)]
@@ -122,7 +122,7 @@ impl Fetcher {
         let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-fetcher"));
         // The fetcher's own first layer is told this computer is allowed;
         // the broker holds it to `allowed`.
-        let arguments = [OsString::from(format!("http://127.0.0.1:{port}/")), OsString::from("--allow-local"), OsString::from("127.0.0.1")];
+        let arguments = [OsString::from(format!("http://127.0.0.1:{port}/")), OsString::from("--allow-local-ips=127.0.0.1")];
         let environment = confine::environment(Role::Network);
         let mut process =
             confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, local_network: true, writable: None })
@@ -454,7 +454,7 @@ fn a_confined_fetcher_reaches_this_computer_only_by_the_broker_s_allowance() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut fetcher = Fetcher::start_allowing(port, &[]);
+    let mut fetcher = Fetcher::start_allowing(port, None);
     fetcher.until(|message| {
         matches!(message, FromFetcher::Notice(notice) if notice.starts_with("Blocked: the server's name leads to this computer or the local network"))
             .then_some(())

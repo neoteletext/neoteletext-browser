@@ -93,7 +93,7 @@ impl Connector {
                     Err(error) => break error.to_string(),
                 };
                 let id = match &answer {
-                    Answer::Connected { id, .. } | Answer::Refused { id, .. } => *id,
+                    Answer::Connected { id, .. } | Answer::Resolved { id, .. } | Answer::Refused { id, .. } => *id,
                 };
                 // A waiter that gave up is gone, and a socket for it is
                 // closed here, unread.
@@ -109,15 +109,8 @@ impl Connector {
         Ok(Self { writer: Mutex::new(end), waiting, next: AtomicU32::new(0), broken })
     }
 
-    /// Asks for a connection and waits for its answer until `until`.
-    fn ask(
-        &self,
-        transport: Transport,
-        purpose: Purpose,
-        host: &str,
-        port: u16,
-        until: Instant,
-    ) -> Result<(SocketAddr, Option<SocketAddr>, Vec<u8>, Received), Failed> {
+    /// Asks the broker and waits for its answer until `until`.
+    fn answer(&self, transport: Transport, purpose: Purpose, host: &str, port: u16, until: Instant) -> Result<Delivered, Failed> {
         if let Some(why) = self.broken.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return Err(Failed::NoChannel(why));
         }
@@ -138,13 +131,39 @@ impl Connector {
         let outcome = answer.recv_timeout(until.saturating_duration_since(Instant::now()));
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
         match outcome {
-            Ok((Answer::Connected { peer, destination, socket_info, .. }, Some(received))) => Ok((peer, destination, socket_info, received)),
-            Ok((Answer::Connected { .. }, None)) => Err(Failed::NoChannel(String::from("an answer without its socket"))),
             Ok((Answer::Refused { refusal, .. }, _)) => Err(Failed::Refused(refusal)),
+            Ok(delivered) => Ok(delivered),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(Failed::TimedOut),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 Err(Failed::NoChannel(self.broken.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| String::from("closed"))))
             }
+        }
+    }
+
+    /// Asks for a connection and waits for its answer until `until`.
+    fn ask(
+        &self,
+        transport: Transport,
+        purpose: Purpose,
+        host: &str,
+        port: u16,
+        until: Instant,
+    ) -> Result<(SocketAddr, Option<SocketAddr>, Vec<u8>, Received), Failed> {
+        match self.answer(transport, purpose, host, port, until)? {
+            (Answer::Connected { peer, destination, socket_info, .. }, Some(received)) => Ok((peer, destination, socket_info, received)),
+            _ => Err(Failed::NoChannel(String::from("an answer without its socket"))),
+        }
+    }
+
+    /// The addresses `host` resolves to, through the system resolver in the
+    /// broker, which judged the name before looking it up (DEC-7502).
+    ///
+    /// # Errors
+    /// When the broker refused the name, or did not answer by `until`.
+    pub fn lookup(&self, host: &str, port: u16, until: Instant) -> Result<Vec<SocketAddr>, Failed> {
+        match self.answer(Transport::Tcp, Purpose::Lookup, host, port, until)? {
+            (Answer::Resolved { addresses, .. }, _) => Ok(addresses),
+            _ => Err(Failed::NoChannel(String::from("a lookup answered with something else"))),
         }
     }
 

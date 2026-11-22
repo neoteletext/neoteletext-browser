@@ -64,6 +64,9 @@ const KIND_SOCKET_CLOSED: u8 = 252;
 const KIND_JAR: u8 = 253;
 const KIND_CONTEXT_CLOSES: u8 = 254;
 const KIND_SENT: u8 = 255;
+// A local access request for the trusted core's log (DEC-7466 item 4), in
+// a number no pipe used on 23 November 2026.
+const KIND_LOCAL_ACCESS: u8 = 199;
 
 /// Every kind of this module, for the test that no two pipes that share a
 /// process confuse a kind.
@@ -92,6 +95,7 @@ pub(crate) const KINDS: &[u8] = &[
     KIND_JAR,
     KIND_CONTEXT_CLOSES,
     KIND_SENT,
+    KIND_LOCAL_ACCESS,
 ];
 
 /// The longest address, in bytes: the engine's `MAX_URL_LENGTH`, which the
@@ -437,6 +441,17 @@ coded! {
         /// (DEC-7315). Refused until the browser can ask, as
         /// [`Reason::LocalPermission`] is.
         DevicePermission = 26,
+        /// An address on this computer or the local network, and the
+        /// browser was not started with `--allow-local-ips`: nothing
+        /// there is reached, whoever asks (the browser's DEC-7466 item 1).
+        LocalOff = 27,
+        /// An address on this computer or the local network that the
+        /// list of `--allow-local-ips` does not name (DEC-7466 item 2).
+        LocalNotListed = 28,
+        /// A host name refused before any lookup (the browser's REQ-7478):
+        /// a local name without `--allow-local-ips`, or one that is no DNS
+        /// name or that the system would read as an address.
+        LocalName = 29,
     }
 }
 
@@ -831,6 +846,10 @@ pub enum FromWebClient {
     /// A piece of the partition's cookie jar, written out after a change
     /// for the trusted core to keep. Never relayed to a script host.
     Jar(JarPiece),
+    /// A request of the tab for an address on this computer or the local
+    /// network, allowed or refused, for the trusted core's log (the
+    /// browser's DEC-7466 item 4). Never relayed to a script host.
+    LocalAccess(crate::local_access::LocalAccessRecord),
 }
 
 /// Whether `byte` is a token character (RFC 9110 section 5.6.2), of which
@@ -1329,6 +1348,11 @@ impl FromWebClient {
                 (KIND_SENT, payload)
             }
             Self::Jar(piece) => (KIND_JAR, piece.write()?),
+            Self::LocalAccess(record) => {
+                let mut payload = Vec::new();
+                record.write(&mut payload)?;
+                (KIND_LOCAL_ACCESS, payload)
+            }
         })
     }
 
@@ -1378,6 +1402,7 @@ impl FromWebClient {
                 Self::Sent { id, bytes }
             }
             KIND_JAR => Self::Jar(JarPiece::read(&mut fields)?),
+            KIND_LOCAL_ACCESS => Self::LocalAccess(crate::local_access::LocalAccessRecord::read(&mut fields)?),
             other => return Err(ProtocolError::UnknownKind(other)),
         };
         fields.end()?;
@@ -1556,6 +1581,14 @@ pub enum FromClientFrame {
         /// script host as it stands.
         frame: Vec<u8>,
     },
+    /// A request of the tab `tab` for an address on this computer or the
+    /// local network, for the trusted core's log (DEC-7466 item 4).
+    LocalAccess {
+        /// The tab.
+        tab: u32,
+        /// What was asked and what it was given.
+        record: crate::local_access::LocalAccessRecord,
+    },
 }
 
 /// The trusted core's relay from a web client: reads one message in the
@@ -1574,6 +1607,13 @@ pub fn relay_from_client(input: &mut dyn Read) -> Result<Option<FromClientFrame>
         let mut frame = Vec::with_capacity(HEADER_BYTES.saturating_add(payload.len()));
         write_frame(&mut frame, kind, &payload)?;
         return Ok(Some(FromClientFrame::Answer { tab, frame }));
+    }
+    if kind == KIND_LOCAL_ACCESS {
+        check_tab(tab, false)?;
+        let mut fields = Fields::new(&payload);
+        let record = crate::local_access::LocalAccessRecord::read(&mut fields)?;
+        fields.end()?;
+        return Ok(Some(FromClientFrame::LocalAccess { tab, record }));
     }
     if !matches!(kind, KIND_CONFINED | KIND_JAR) {
         return Err(ProtocolError::UnknownKind(kind));

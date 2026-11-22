@@ -55,7 +55,8 @@ pub struct Live {
 impl Live {
     /// Starts the web client for the channel at `channel_url`. `local`
     /// says the channel is served from this computer (`--serve`), so its
-    /// script may ask this computer (DEC-7315).
+    /// script may ask this computer (DEC-7315), the web client started
+    /// with `--allow-local-ips=localhost` (DEC-7466).
     ///
     /// # Errors
     /// Status 4: the program is not beside the runner's, or cannot be
@@ -73,8 +74,16 @@ impl Live {
             text
         });
         let mut arguments: Vec<OsString> = vec![channel_url.into(), "--web-client".into(), token_text.into()];
+        // The channel served from this computer is of this computer's
+        // space, and the runner is started as a developer starts the
+        // browser to try it: with this computer's addresses allowed
+        // (DEC-7466 item 2).
         if local {
-            arguments.extend(["--page-space".into(), "loopback".into()]);
+            arguments.extend([
+                "--page-space".into(),
+                "loopback".into(),
+                format!("{}={}", protocol::local_access::FLAG, protocol::local_access::LOCALHOST).into(),
+            ]);
         }
         let environment = confine::environment(confine::Role::Network);
         let mut process = confine::spawn(&confine::Spawn {
@@ -89,8 +98,8 @@ impl Live {
         // The broker's connections for it (DEC-7502), as a broker started
         // allowing this computer for a local channel makes them.
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-        let allowed: Vec<std::net::IpAddr> = if local { vec![std::net::IpAddr::from([127, 0, 0, 1])] } else { Vec::new() };
-        let grant = fetcher::broker_rules::fetcher_grant(&given, None, &allowed).map_err(fail)?;
+        let allowed = if local { Some(protocol::local_access::LocalAccess::parse(["127.0.0.1"]).map_err(fail)?) } else { None };
+        let grant = fetcher::broker_rules::fetcher_grant(&given, None, allowed.as_ref()).map_err(fail)?;
         confine::broker::connect::serve_connector(&mut process, "web client", grant).map_err(|error| fail(error.to_string()))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else { return Err(fail("it has no pipes".into())) };
         let (give, answers) = channel();
@@ -101,7 +110,13 @@ impl Live {
             let mut output = BufReader::new(output);
             while let Ok(Some((tab, answer))) = read_from_client(&mut output) {
                 // The process's own messages (that it is confined, its
-                // cookie jar written out) are the trusted core's business.
+                // cookie jar written out) are the trusted core's business,
+                // and a record of local access its log's (DEC-7466 item 4),
+                // here said on standard error.
+                if let FromWebClient::LocalAccess(record) = &answer {
+                    eprintln!("local access: {} to {} port {}: {}", record.kind.words(), record.target, record.port, record.outcome.words());
+                    continue;
+                }
                 if tab == TAB && give.send(answer).is_err() {
                     break;
                 }

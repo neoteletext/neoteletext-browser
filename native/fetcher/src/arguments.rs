@@ -1,17 +1,19 @@
 //! The arguments the trusted core starts the fetcher with: the channel,
-//! the local addresses allowed, and the proxy.
-
-use std::net::IpAddr;
+//! the local access allowed, and the proxy.
 
 use neoteletext_web::proxy::Proxy;
+use protocol::local_access::{FLAG as LOCAL_FLAG, LocalAccess};
 use protocol::web::{AddressSpace, PARTITION_TOKEN_BYTES};
 
 /// What the trusted core started the fetcher with.
 pub struct Arguments {
     /// The channel's address.
     pub channel: String,
-    /// The servers on this computer or the local network it may reach.
-    pub allowed: Vec<IpAddr>,
+    /// The local access the browser was started with (the browser's
+    /// DEC-7466): `--allow-local-ips=LIST`, as the trusted core wrote it,
+    /// once; none when the browser was started without it, and then
+    /// nothing on this computer or the local network is reached.
+    pub local: Option<LocalAccess>,
     /// The proxy every connection goes through, if one.
     pub proxy: Option<Proxy>,
     /// In snapshot mode, the page and the sub-code to fetch as a stranger
@@ -79,21 +81,30 @@ fn snapshot_place(page: &str, sub: &str) -> Result<(u16, u16), String> {
 }
 
 /// Reads the fetcher's arguments, `<channel address> [--snapshot <PPP>
-/// <SSSS>] [--web-client <token> [--page-space <space>]] [--allow-local
-/// <ip>]... [--proxy <url>] [--no-http3]`.
+/// <SSSS>] [--web-client <token> [--page-space <space>]]
+/// [--allow-local-ips=LIST] [--proxy <url>] [--no-http3]`.
 ///
 /// # Errors
 /// The usage or what is wrong, when the arguments are not these.
 pub fn arguments(given: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
     let mut given = given.into_iter();
     let channel =
-        given.next().ok_or("usage: neoteletext-fetcher <channel address> [--snapshot <PPP> <SSSS>] [--allow-local <ip>]... [--proxy <url>] [--no-http3]")?;
-    let mut read = Arguments { channel, allowed: Vec::new(), proxy: None, snapshot: None, http3: true, web_client: None, page_space: AddressSpace::Public };
+        given.next().ok_or("usage: neoteletext-fetcher <channel address> [--snapshot <PPP> <SSSS>] [--allow-local-ips=LIST] [--proxy <url>] [--no-http3]")?;
+    let mut read = Arguments { channel, local: None, proxy: None, snapshot: None, http3: true, web_client: None, page_space: AddressSpace::Public };
     let mut spaced = false;
     while let Some(argument) = given.next() {
         // The one argument without a value, once.
         if argument == "--no-http3" && read.http3 {
             read.http3 = false;
+            continue;
+        }
+        // The one argument with its value after `=`, once: the trusted
+        // core writes the list it read as one argument.
+        if let Some(list) = argument.strip_prefix(LOCAL_FLAG).and_then(|rest| rest.strip_prefix('=')) {
+            if read.local.is_some() {
+                return Err(format!("{LOCAL_FLAG} is given once"));
+            }
+            read.local = Some(LocalAccess::parse([list])?);
             continue;
         }
         let value = given.next().ok_or_else(|| format!("{argument} needs a value"))?;
@@ -109,7 +120,6 @@ pub fn arguments(given: impl IntoIterator<Item = String>) -> Result<Arguments, S
                 read.page_space = AddressSpace::named(&value).ok_or_else(|| format!("{value}: not an address space"))?;
                 spaced = true;
             }
-            "--allow-local" => read.allowed.push(value.parse::<IpAddr>().map_err(|_| format!("{value}: not an IP address"))?),
             "--proxy" if read.proxy.is_none() => read.proxy = Some(Proxy::parse(&value).map_err(|error| error.to_string())?),
             _ => return Err(format!("{argument}: not understood")),
         }
@@ -134,11 +144,11 @@ mod tests {
     #[test]
     fn the_fetcher_reads_its_proxy_argument() {
         let plain = read(&["https://a.example/"]).unwrap();
-        assert!(plain.proxy.is_none() && plain.allowed.is_empty());
-        let given = read(&["https://a.example/", "--allow-local", "10.0.0.2", "--proxy", "http://p.example:3128"]).unwrap();
+        assert!(plain.proxy.is_none() && plain.local.is_none());
+        let given = read(&["https://a.example/", "--allow-local-ips=10.0.0.2", "--proxy", "http://p.example:3128"]).unwrap();
         let proxy = given.proxy.unwrap();
         assert_eq!((proxy.kind, proxy.host.as_str(), proxy.port), (neoteletext_web::proxy::ProxyKind::Http, "p.example", 3128));
-        assert_eq!(given.allowed, ["10.0.0.2".parse::<IpAddr>().unwrap()]);
+        assert_eq!(given.local, Some(LocalAccess::parse(["10.0.0.2"]).unwrap()));
         assert!(read(&["https://a.example/", "--proxy", "ftp://p.example:21"]).is_err());
         assert!(read(&["https://a.example/", "--proxy"]).is_err());
         assert!(read(&["https://a.example/", "--proxy", "http://p:1", "--proxy", "http://q:1"]).is_err(), "one proxy");
@@ -151,9 +161,9 @@ mod tests {
     #[test]
     fn http3_is_off_with_its_argument_or_a_proxy() {
         assert!(read(&["https://a.example/"]).unwrap().http3);
-        assert!(read(&["https://a.example/", "--allow-local", "10.0.0.2"]).unwrap().http3);
+        assert!(read(&["https://a.example/", "--allow-local-ips=10.0.0.2"]).unwrap().http3);
         assert!(!read(&["https://a.example/", "--no-http3"]).unwrap().http3);
-        assert!(!read(&["https://a.example/", "--allow-local", "10.0.0.2", "--no-http3"]).unwrap().http3);
+        assert!(!read(&["https://a.example/", "--allow-local-ips=10.0.0.2", "--no-http3"]).unwrap().http3);
         assert!(!read(&["https://a.example/", "--proxy", "http://p.example:3128"]).unwrap().http3, "nothing goes direct");
         assert!(read(&["https://a.example/", "--no-http3", "--no-http3"]).is_err(), "once");
         assert!(read(&["https://a.example/", "--no-http3=1"]).is_err());
@@ -172,8 +182,7 @@ mod tests {
         assert_eq!(plain.page_space, AddressSpace::Public, "a channel is from the internet unless the trusted core says otherwise");
         let given = read(&[
             "https://a.example/home/",
-            "--allow-local",
-            "10.0.0.2",
+            "--allow-local-ips=10.0.0.2",
             "--web-client",
             TOKEN,
             "--page-space",
@@ -182,7 +191,7 @@ mod tests {
             "http://p.example:3128",
         ])
         .unwrap();
-        assert_eq!((given.web_client.is_some(), given.page_space, given.allowed.len(), given.proxy.is_some()), (true, AddressSpace::Loopback, 1, true));
+        assert_eq!((given.web_client.is_some(), given.page_space, given.local.is_some(), given.proxy.is_some()), (true, AddressSpace::Loopback, true, true));
         assert_eq!(read(&["https://a.example/home/", "--web-client", TOKEN, "--page-space", "local"]).unwrap().page_space, AddressSpace::Local);
         for wrong in [
             &["--web-client"][..],
@@ -211,7 +220,7 @@ mod tests {
     #[test]
     fn the_snapshot_arguments_are_read_strictly() {
         assert!(read(&["https://a.example/"]).unwrap().snapshot.is_none());
-        let given = read(&["https://a.example/", "--snapshot", "100", "3F7F", "--allow-local", "10.0.0.2"]).unwrap();
+        let given = read(&["https://a.example/", "--snapshot", "100", "3F7F", "--allow-local-ips=10.0.0.2"]).unwrap();
         assert_eq!(given.snapshot, Some((0x100, 0x3F7F)));
         assert_eq!(read(&["https://a.example/", "--snapshot", "899", "0001"]).unwrap().snapshot, Some((0x899, 1)));
         for wrong in [
@@ -231,5 +240,27 @@ mod tests {
         }
         assert!(read(&["https://a.example/", "--snapshot", "100"]).is_err(), "a page needs its sub-code");
         assert!(read(&["https://a.example/", "--snapshot", "100", "0000", "--snapshot", "101", "0000"]).is_err(), "once");
+    }
+
+    /// DEC-7466 item 2: the local access list comes as one argument, once,
+    /// read as the trusted core wrote it; the old switch is no argument,
+    /// and a list that is wrong stops the fetcher.
+    #[test]
+    fn the_local_access_list_is_one_argument_given_once() {
+        let given = read(&["https://a.example/", "--allow-local-ips=localhost,192.168.1.0/24"]).unwrap();
+        assert_eq!(given.local, Some(LocalAccess::parse(["localhost,192.168.1.0/24"]).unwrap()));
+        assert_eq!(read(&["https://a.example/", "--allow-local-ips=all"]).unwrap().local, Some(LocalAccess::parse(["all"]).unwrap()));
+        for wrong in [
+            &["--allow-local", "10.0.0.2"][..],
+            &["--allow-local-ips", "10.0.0.2"],
+            &["--allow-local-ips="],
+            &["--allow-local-ips=nas.lan"],
+            &["--allow-local-ips=8.8.8.8"],
+            &["--allow-local-ips=all", "--allow-local-ips=all"],
+        ] {
+            let mut arguments = vec!["https://a.example/"];
+            arguments.extend_from_slice(wrong);
+            assert!(read(&arguments).is_err(), "{wrong:?}");
+        }
     }
 }

@@ -4,16 +4,11 @@
 //! the trusted core checks. The interface receives a security setting only
 //! as this text, and acts on none (requirement 3.6).
 
-use super::{Fields, MAX_ADDRESS, ProtocolError, push_count_u8, push_flag, push_text};
+use super::{Fields, MAX_ADDRESS, ProtocolError, push_flag, push_text};
 
 #[cfg(test)]
 mod tests;
 
-/// The most local addresses allowed (`settings-home-console-proxy.md`
-/// section 1.1).
-pub const MAX_LOCAL: usize = 16;
-/// The longest local address as text: an IPv6 address written in full.
-pub const MAX_LOCAL_TEXT: usize = 45;
 /// The longest proxy host: SOCKS5 carries a name of at most 255 bytes.
 pub const MAX_PROXY_HOST: usize = 255;
 /// The loudest volume.
@@ -43,8 +38,8 @@ const CHANGE_HOME_IS_THIS_PAGE: u8 = 2;
 const CHANGE_SOUND: u8 = 3;
 const CHANGE_VOLUME: u8 = 4;
 const CHANGE_PROXY: u8 = 5;
-const CHANGE_ADD_LOCAL: u8 = 6;
-const CHANGE_REMOVE_LOCAL: u8 = 7;
+// 6 and 7 added and removed a local address, which no setting holds since
+// DEC-7466; never reused.
 // 8 was "Remember history", removed by decision 65; never reused.
 const CHANGE_RESTORE_SESSION: u8 = 9;
 // 10 was cookies' Keep, Close and Block, removed with cookies (DEC-6471);
@@ -97,17 +92,13 @@ fn read_volume(fields: &mut Fields<'_>) -> Result<u8, ProtocolError> {
 }
 
 pub(crate) fn push_view(payload: &mut Vec<u8>, view: &SettingsView) -> Result<(), ProtocolError> {
-    if view.volume > MAX_VOLUME || view.local.len() > MAX_LOCAL {
+    if view.volume > MAX_VOLUME {
         return Err(ProtocolError::BadValue("settings"));
     }
     push_text(payload, &view.home, MAX_ADDRESS)?;
     push_flag(payload, view.sound);
     payload.push(view.volume);
     push_proxy(payload, &view.proxy)?;
-    push_count_u8(payload, view.local.len(), MAX_LOCAL, "settings")?;
-    for address in &view.local {
-        push_text(payload, address, MAX_LOCAL_TEXT)?;
-    }
     push_flag(payload, view.restore_session);
     push_flag(payload, view.channels_may_know);
     push_flag(payload, view.aspect);
@@ -140,8 +131,6 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<SettingsView, Protoco
     let sound = fields.flag("flag")?;
     let volume = read_volume(fields)?;
     let proxy = read_proxy(fields)?;
-    let count = fields.count_u8(MAX_LOCAL, "too many local addresses")?;
-    let local = (0..count).map(|_| fields.text(MAX_LOCAL_TEXT)).collect::<Result<Vec<_>, _>>()?;
     let restore_session = fields.flag("flag")?;
     let channels_may_know = fields.flag("flag")?;
     let aspect = fields.flag("flag")?;
@@ -159,7 +148,6 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<SettingsView, Protoco
         sound,
         volume,
         proxy,
-        local,
         restore_session,
         channels_may_know,
         aspect,
@@ -196,11 +184,6 @@ pub(crate) fn push_change(payload: &mut Vec<u8>, change: &SettingChange) -> Resu
             payload.push(CHANGE_PROXY);
             push_proxy(payload, proxy)?;
         }
-        SettingChange::AddLocal(address) => {
-            payload.push(CHANGE_ADD_LOCAL);
-            push_text(payload, address, MAX_LOCAL_TEXT)?;
-        }
-        SettingChange::RemoveLocal(index) => payload.extend_from_slice(&[CHANGE_REMOVE_LOCAL, *index]),
         SettingChange::RestoreSession(on) => {
             payload.push(CHANGE_RESTORE_SESSION);
             push_flag(payload, *on);
@@ -249,6 +232,18 @@ pub(crate) fn push_change(payload: &mut Vec<u8>, change: &SettingChange) -> Resu
     Ok(())
 }
 
+/// The longest indication of local access the strip shows (REQ-7476):
+/// its words, the counts and the page loads' addition, with room.
+pub const MAX_LOCAL_ACCESS_TEXT: usize = 160;
+
+pub(crate) fn push_local_access(payload: &mut Vec<u8>, said: &str) -> Result<(), ProtocolError> {
+    push_text(payload, said, MAX_LOCAL_ACCESS_TEXT)
+}
+
+pub(crate) fn read_local_access(fields: &mut Fields<'_>) -> Result<String, ProtocolError> {
+    fields.text(MAX_LOCAL_ACCESS_TEXT)
+}
+
 pub(crate) fn push_update(payload: &mut Vec<u8>, view: &UpdateView) -> Result<(), ProtocolError> {
     push_text(payload, &view.version, MAX_VERSION)?;
     push_text(payload, &view.status, MAX_UPDATE_STATUS)?;
@@ -278,8 +273,6 @@ pub(crate) fn read_change(fields: &mut Fields<'_>) -> Result<SettingChange, Prot
         CHANGE_SOUND => SettingChange::Sound(fields.flag("flag")?),
         CHANGE_VOLUME => SettingChange::Volume(read_volume(fields)?),
         CHANGE_PROXY => SettingChange::Proxy(read_proxy(fields)?),
-        CHANGE_ADD_LOCAL => SettingChange::AddLocal(fields.text(MAX_LOCAL_TEXT)?),
-        CHANGE_REMOVE_LOCAL => SettingChange::RemoveLocal(fields.u8()?),
         CHANGE_RESTORE_SESSION => SettingChange::RestoreSession(fields.flag("flag")?),
         CHANGE_CHANNELS_MAY_KNOW => SettingChange::ChannelsMayKnow(fields.flag("flag")?),
         CHANGE_REMOTE => SettingChange::Remote(read_remote(fields)?),

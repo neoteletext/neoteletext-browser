@@ -23,7 +23,7 @@
 )]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -234,17 +234,17 @@ impl Fetcher {
     fn start(channel: &str, sharing: bool) -> Self {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from(CERTIFICATE.to_vec())).unwrap();
-        Self::start_trusting(channel, sharing, roots, &[IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        Self::start_trusting(channel, sharing, roots, Some(&protocol::local_access::LocalAccess::parse(["localhost"]).unwrap()))
     }
 
     /// A fetcher for `channel` that trusts `roots` and may reach the
     /// local addresses `allowed`, as the program's arguments allow them.
-    fn start_trusting(channel: &str, sharing: bool, roots: rustls::RootCertStore, allowed: &[IpAddr]) -> Self {
+    fn start_trusting(channel: &str, sharing: bool, roots: rustls::RootCertStore, allowed: Option<&protocol::local_access::LocalAccess>) -> Self {
         let config = agent_config(allowed, false);
-        let allowed = config.allowed_local;
-        let shared = if sharing { Shared::new(roots.clone(), allowed) } else { None };
+        let reach = crate::transport::LocalReach::new(allowed);
+        let shared = if sharing { Shared::new(roots.clone()) } else { None };
         let theirs = shared.clone();
-        let transport: MakeTransport = Arc::new(move |wake| Tcp::with_roots(roots.clone(), wake, None, allowed).sharing(theirs.clone()));
+        let transport: MakeTransport = Arc::new(move |wake| Tcp::with_roots(roots.clone(), wake, reach.for_another_tab()).sharing(theirs.clone()));
         let (written, chunks) = mpsc::channel();
         let (told, mut input) = (PipeWriter(written), Waiting { chunks, pending: Vec::new(), limit: None });
         let (written, chunks) = mpsc::channel();
@@ -590,7 +590,7 @@ fn a_second_tabs_first_page_is_timed_on_a_real_path() {
     let pushed = |tab: u32| move |said: u32, message: &FromFetcher| said == tab && matches!(message, FromFetcher::Page { origin: Origin::PushedPackets, .. });
     let mut results = Vec::new();
     for sharing in [true, false] {
-        let mut fetcher = Fetcher::start_trusting(&channel, sharing, neoteletext_transport::mozilla_roots(), &[]);
+        let mut fetcher = Fetcher::start_trusting(&channel, sharing, neoteletext_transport::mozilla_roots(), None);
         fetcher.open(1);
         let asked = fetcher.ask(1, 0x100);
         fetcher.until_since(asked, "the first tab's first page", pushed(1));

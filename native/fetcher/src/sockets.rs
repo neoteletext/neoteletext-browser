@@ -1,90 +1,87 @@
-//! Where this process's sockets come from: the broker, on the connector
-//! channel it started the process with (DEC-7469, DEC-7502). The process
-//! has no network of its own on any platform, resolves no name, and reaches
-//! nothing the broker did not judge. The browser's gateway (DEC-7470) is to
-//! call these in place of the connect sites that call them today.
+//! The gateway's connect step and lookups through the broker (DEC-7469,
+//! DEC-7502): this process has no network of its own on any platform, so
+//! every name is looked up, and every socket connected, by the broker on
+//! the connector channel it started the process with, which judges each
+//! by the one rule again outside this process. The gateway in front
+//! (`crate::gateway`, DEC-7470 layer 1) judges first.
 //!
-//! The shared HTTP/3 connection's UDP socket comes from the broker too
-//! once the engine's `Http3Connection` takes a socket it did not make
-//! (asked of the engine's session); until then it cannot start in a
-//! confined fetcher, and its tabs use TCP (DEC-7502 item 11).
-//!
-//! This crate's own unit tests have no broker; they connect directly, with
-//! the system's resolver, as the broker would.
+//! [`BrokerStep`] is the engine's `Connector` the gateway holds in place of
+//! the engine's `SystemConnector`, and the phone keyboard's.
 
-use std::net::{SocketAddr, TcpStream};
+// This crate's unit tests have no broker; the gateway uses the engine's own
+// step there.
+#![cfg_attr(test, allow(dead_code, reason = "this crate's unit tests have no broker"))]
+
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Instant;
 
-use confine::broker::connect::Failed;
-#[cfg(not(test))]
-use confine::broker::connect::connector;
+use confine::broker::connect::{CONNECT_DEADLINE, Failed, Refusal, connector};
+use neoteletext_local_access::{Access, NameRefusal};
+use neoteletext_transport::{Connector, LocalRefusal, Purpose, ReachError, Reached};
 
 /// The broker's own deadline for one connection is the engine's connect
 /// limit, which the fetcher's opening keeps too.
 const _: () = assert!(
-    confine::broker::connect::CONNECT_DEADLINE.as_micros() == neoteletext_web::consts::DEFAULT_CONNECT_TIMEOUT_US as u128,
+    CONNECT_DEADLINE.as_micros() == neoteletext_web::consts::DEFAULT_CONNECT_TIMEOUT_US as u128,
     "the broker works on a connection as long as the fetcher waits for it"
 );
 
-/// A TCP connection to `host` and `port`, and the address it reached.
-///
-/// # Errors
-/// When the broker refused it or did not answer by `until`.
-pub(crate) fn tcp(host: &str, port: u16, until: Instant) -> Result<(TcpStream, SocketAddr), Failed> {
-    #[cfg(not(test))]
-    return connector()?.tcp(host, port, until);
-    #[cfg(test)]
-    direct::tcp(host, port, until)
+/// When an answer is given up on: the broker's own deadline from now.
+fn until() -> Instant {
+    let now = Instant::now();
+    now.checked_add(CONNECT_DEADLINE).unwrap_or(now)
 }
 
-/// A TCP connection to the proxy this process was started with, for
-/// `host` and `port`, and the destination's checked address (DEC-637
-/// version 4).
-///
-/// # Errors
-/// As [`tcp`].
-pub(crate) fn through_proxy(proxy: (&str, u16), host: &str, port: u16, until: Instant) -> Result<(TcpStream, SocketAddr), Failed> {
-    #[cfg(not(test))]
-    {
-        let _ = proxy;
-        connector()?.through_proxy(host, port, until)
-    }
-    #[cfg(test)]
-    {
-        // The tests' destinations are names no resolver knows, which the
-        // proxy alone is asked for: the proxy's own address stands in.
-        let _ = (host, port);
-        direct::tcp(proxy.0, proxy.1, until)
+/// The engine's word for the broker's refusal of `host`, or its failure.
+fn reach_error(host: &str, failed: Failed) -> ReachError {
+    let refused = |refusal| ReachError::Refused { host: host.to_owned(), refusal };
+    let by_address =
+        |access: Access| host.parse().map_or_else(|_| refused(LocalRefusal::Name(NameRefusal::Local)), |ip| refused(LocalRefusal::Address(ip, access)));
+    match failed {
+        Failed::Refused(Refusal::LocalName) => refused(LocalRefusal::Name(NameRefusal::Local)),
+        Failed::Refused(Refusal::LocalRefused) => by_address(Access::NoFlag),
+        Failed::Refused(Refusal::NotListed) => by_address(Access::NotListed),
+        Failed::Refused(Refusal::NeedsPermission) => by_address(Access::NeedsLocalNetwork),
+        Failed::Refused(Refusal::NoSuchName) => ReachError::NoAddress { host: host.to_owned() },
+        other => ReachError::Connect { name: host.to_owned(), error: std::io::Error::other(other.to_string()) },
     }
 }
 
-/// The broker's refusal of a local address or name, which the fetcher
-/// reports as its own refusal of one.
-pub(crate) fn refused_as_local(failed: &Failed) -> bool {
-    use confine::broker::connect::Refusal;
-    matches!(failed, Failed::Refused(Refusal::LocalRefused | Refusal::NotListed | Refusal::NeedsPermission | Refusal::LocalName))
+/// The addresses `host` resolves to, through the system resolver in the
+/// broker.
+///
+/// # Errors
+/// When the broker refused the name or the resolver found none.
+pub(crate) fn lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    let found = connector().and_then(|connector| connector.lookup(host, port, until()));
+    found.map_err(|failed| std::io::Error::other(failed.to_string()))
 }
 
-/// The unit tests' sockets, made directly.
-#[cfg(test)]
-mod direct {
-    use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
-    use std::time::Instant;
+/// A socket to the proxy this process was started with, for the checked
+/// address `destination` (DEC-637 version 4): the broker judges the
+/// destination again and connects the proxy's own address and port.
+///
+/// # Errors
+/// The broker's refusal or failure.
+pub(crate) fn through_proxy(destination: SocketAddr) -> Result<TcpStream, ReachError> {
+    let host = destination.ip().to_string();
+    let reached = connector().and_then(|connector| connector.through_proxy(&host, destination.port(), until()));
+    reached.map(|(socket, _)| socket).map_err(|failed| reach_error(&host, failed))
+}
 
-    use confine::broker::connect::{Failed, Refusal};
+/// The connect step through the broker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrokerStep;
 
-    /// Each address `host` resolves to, in turn, as the broker tries them.
-    pub(super) fn tcp(host: &str, port: u16, until: Instant) -> Result<(TcpStream, SocketAddr), Failed> {
-        let addresses = (host, port).to_socket_addrs().map_err(|_| Failed::Refused(Refusal::NoSuchName))?;
-        for address in addresses {
-            let wait = until.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                return Err(Failed::TimedOut);
-            }
-            if let Ok(socket) = TcpStream::connect_timeout(&address, wait) {
-                return Ok((socket, address));
-            }
-        }
-        Err(Failed::Refused(Refusal::Unreachable))
+impl Connector for BrokerStep {
+    fn connect_tcp(&self, host: &str, port: u16, _purpose: Purpose) -> Result<Reached, ReachError> {
+        let reached = connector().and_then(|connector| connector.tcp(host, port, until()));
+        let (socket, peer) = reached.map_err(|failed| reach_error(host, failed))?;
+        Ok(Reached { socket, peer, early: Vec::new() })
+    }
+
+    fn connect_udp(&self, host: &str, port: u16, _purpose: Purpose) -> Result<(UdpSocket, SocketAddr), ReachError> {
+        let reached = connector().and_then(|connector| connector.udp(host, port, until()));
+        reached.map_err(|failed| reach_error(host, failed))
     }
 }

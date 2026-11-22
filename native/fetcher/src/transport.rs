@@ -22,11 +22,14 @@
 //! offer it.
 //!
 //! A server on this computer or the local network is reached only when
-//! the channel's arguments name its address (the engine's REQ-SEC-006):
-//! each address a name resolves to is checked by the engine's rule before
-//! any connection to it is made, so such a server never sees the
-//! handshake, or a TLS hello naming a host of the channel's choosing.
-//! The engine checks the peer again once the connection is open.
+//! the list of `--allow-local-ips` allows its address (the browser's
+//! DEC-7466, by the one rule of `crate::web::local::local_access`, which
+//! the web client uses too): each address a name resolves to is checked
+//! before any connection to it is made, so such a server never sees the
+//! handshake, or a TLS hello naming a host of the channel's choosing, and
+//! each is logged for the trusted core. The engine checks the peer again
+//! once the connection is open, by its own list of at most four exact
+//! addresses (`agent_config`).
 //!
 //! With a proxy (requirement 19.10), every connection is a tunnel the
 //! proxy opens, asked for by the engine's encoding before TLS starts, so
@@ -38,16 +41,21 @@
 //! The opening's one deadline, its address checks and its cancelling, and
 //! the writer thread, are this process's alone (the engine's DEC-1906).
 
-use std::sync::Arc;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use neoteletext_transport::{CONNECT_TIMEOUT, client_config, mozilla_roots};
-use neoteletext_web::consts::ALLOWED_LOCAL;
+use neoteletext_local_access::NameRefusal;
+use neoteletext_transport::{CONNECT_TIMEOUT, Connector, LocalRefusal, MAX_ATTEMPTS, Purpose, ReachError, Reached, client_config, mozilla_roots};
 use neoteletext_web::port::ConnectionId;
-use neoteletext_web::proxy::Proxy;
 use neoteletext_web::url::IpAddress;
 use protocol::fetcher::CertificateProblem;
+use protocol::local_access::{LocalAccess, LocalAccessRecord, LocalKind, LocalOutcome};
+
+use crate::gateway::{Gateway, Judged};
+use crate::web::local::{Access, local_access, space_of};
 
 mod cancel;
 mod connection;
@@ -57,6 +65,7 @@ mod shared;
 mod writer;
 
 use cancel::Cancel;
+use opening::{Resolution, resolve};
 use shared::StreamLink;
 pub(crate) use shared::{PushRequest, Shared, SharedConnection};
 use writer::Outgoing;
@@ -79,10 +88,217 @@ pub(crate) const MAX_RESOLVING: usize = 3;
 /// Wakes the fetcher's loop.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// The addresses on this computer or the local network the channel may
-/// reach: the agent's own list (`Config::allowed_local`), so both refuse
-/// the same.
-pub type AllowedLocal = [Option<IpAddress>; ALLOWED_LOCAL];
+/// The most local access records a tab's transport holds for the trusted
+/// core between two times the loop sends them: a page that makes its
+/// channel's connections fail over and over cannot grow them; past it,
+/// they are counted and the count goes with the next record sent
+/// (DEC-7466 item 4).
+const MAX_PENDING_LOCAL_RECORDS: usize = 32;
+
+/// The local access a tab's connections are opened under (the browser's
+/// DEC-7466), as the trusted core gave it, the process's gateway they go
+/// through (DEC-7470), and the record of each connection asked for to an
+/// address on this computer or the local network, for the trusted core's
+/// log. A clone shares the record.
+#[derive(Clone)]
+pub struct LocalReach {
+    gateway: Arc<Gateway>,
+    log: Arc<Mutex<LocalLog>>,
+}
+
+#[derive(Default)]
+struct LocalLog {
+    records: Vec<LocalAccessRecord>,
+    unwritten: u32,
+}
+
+impl LocalReach {
+    /// The reach of a tab whose browser was started with `access`, none
+    /// when it was started without the flag, with no proxy: a test's.
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(access: Option<&LocalAccess>) -> Self {
+        Self::through(Gateway::new(access, None))
+    }
+
+    /// The reach of a tab whose connections go through `gateway`.
+    #[must_use]
+    pub fn through(gateway: Gateway) -> Self {
+        Self { gateway: Arc::new(gateway), log: Arc::default() }
+    }
+
+    /// The same gateway, with a record of its own: another tab's.
+    #[must_use]
+    pub fn for_another_tab(&self) -> Self {
+        Self { gateway: Arc::clone(&self.gateway), log: Arc::default() }
+    }
+
+    /// The gateway the tab's connections go through.
+    pub(crate) fn gateway(&self) -> &Gateway {
+        &self.gateway
+    }
+
+    /// What `host` is before any lookup, by the gateway; a name refused
+    /// is recorded with `port`.
+    pub(crate) fn judge(&self, host: &str, port: u16) -> Judged {
+        let judged = self.gateway.judge(host);
+        if judged == Judged::Refused {
+            let shown = if host.len() > protocol::local_access::MAX_TARGET_BYTES {
+                String::from("(a name too long to log)")
+            } else {
+                protocol::clean(host, protocol::local_access::MAX_TARGET_BYTES)
+            };
+            self.record(shown, port, LocalOutcome::LocalName);
+        }
+        judged
+    }
+
+    /// What the one rule gives the browser's own fetch of a channel's
+    /// files asking `target`; an address on this computer or the local
+    /// network is recorded either way.
+    pub(crate) fn judged(&self, target: SocketAddr) -> Access {
+        let access = local_access(self.gateway.access(), None, target.ip());
+        if space_of(target.ip()) != protocol::web::AddressSpace::Public {
+            let outcome = match access {
+                Access::Public | Access::Allowed => LocalOutcome::Allowed,
+                Access::NoFlag => LocalOutcome::NoFlag,
+                Access::NotListed => LocalOutcome::NotListed,
+                Access::NeedsLocalNetwork | Access::NeedsThisDevice => LocalOutcome::NeedsPermission,
+                Access::Refused => LocalOutcome::Refused,
+            };
+            self.record(target.ip().to_string(), target.port(), outcome);
+        }
+        access
+    }
+
+    /// Records a page load's local access request.
+    pub(crate) fn record(&self, target: String, port: u16, outcome: LocalOutcome) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        if log.records.len() >= MAX_PENDING_LOCAL_RECORDS {
+            log.unwritten = log.unwritten.saturating_add(1);
+            return;
+        }
+        let unwritten = std::mem::take(&mut log.unwritten);
+        log.records.push(LocalAccessRecord { target, port, kind: LocalKind::PageLoad, outcome, unwritten });
+    }
+
+    /// The records since this was last asked.
+    pub fn take_records(&self) -> Vec<LocalAccessRecord> {
+        std::mem::take(&mut self.log.lock().unwrap_or_else(PoisonError::into_inner).records)
+    }
+
+    /// The local access itself.
+    pub(crate) fn access(&self) -> Option<&LocalAccess> {
+        self.gateway.access()
+    }
+}
+
+/// A tab's way through the gateway for one opening, which must be done by
+/// `until`: the engine's [`Connector`], so that the engine's HTTP/3
+/// connection is made through it as the tab's TCP connections are. In
+/// front of the gateway's connect step it judges the host before any
+/// lookup (REQ-7478), resolves a name on a thread of its own within the
+/// deadline and the bound on resolutions, refuses an answer holding any
+/// address the rule refuses (REQ-7480), each recorded; after the step it
+/// judges the address reached.
+pub(crate) struct Within<'a> {
+    pub(crate) reach: &'a LocalReach,
+    pub(crate) until: Instant,
+    pub(crate) resolving: &'a Arc<AtomicUsize>,
+}
+
+/// A refusal by the front, as the engine's connector words one.
+fn refused(host: &str, refusal: LocalRefusal) -> ReachError {
+    ReachError::Refused { host: host.to_owned(), refusal }
+}
+
+/// A name that was not resolved, for the reason `kind`:
+/// [`std::io::ErrorKind::TimedOut`] when the deadline or the bound on
+/// resolutions ended it, [`std::io::ErrorKind::QuotaExceeded`] past the
+/// bound on new names (REQ-7482), [`std::io::ErrorKind::NotFound`] when
+/// the resolver failed.
+fn unresolved(host: &str, kind: std::io::ErrorKind) -> ReachError {
+    ReachError::Resolve { host: host.to_owned(), error: kind.into() }
+}
+
+impl Within<'_> {
+    /// The addresses `host` and `port` may be connected to, each judged
+    /// and recorded, the answer refused whole if any is refused.
+    pub(crate) fn destinations(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ReachError> {
+        let destinations = match self.reach.judge(host, port) {
+            Judged::Address(ip) => vec![SocketAddr::new(ip, port)],
+            Judged::Refused => {
+                let why = match crate::web::local::judge_host(host, self.reach.access()) {
+                    crate::web::local::HostCheck::Refused(why) => why,
+                    crate::web::local::HostCheck::Address(_) | crate::web::local::HostCheck::Resolve => NameRefusal::Local,
+                };
+                return Err(refused(host, LocalRefusal::Name(why)));
+            }
+            Judged::Busy => return Err(unresolved(host, std::io::ErrorKind::QuotaExceeded)),
+            Judged::Resolve => match resolve(host, port, self.until, self.resolving) {
+                Resolution::Addresses(targets) => targets,
+                Resolution::Failed => return Err(unresolved(host, std::io::ErrorKind::NotFound)),
+                Resolution::TimedOut => return Err(unresolved(host, std::io::ErrorKind::TimedOut)),
+            },
+        };
+        let mut first_refusal = None;
+        for target in &destinations {
+            let access = self.reach.judged(*target);
+            if !access.is_reached() && first_refusal.is_none() {
+                first_refusal = Some(LocalRefusal::Address(target.ip(), access));
+            }
+        }
+        match first_refusal {
+            Some(refusal) => Err(refused(host, refusal)),
+            None if destinations.is_empty() => Err(ReachError::NoAddress { host: host.to_owned() }),
+            None => Ok(destinations),
+        }
+    }
+
+    /// Whether the step, asked for `asked`, reached `reached`: the same
+    /// address and port, still allowed by the rule.
+    fn check_reached(&self, host: &str, asked: SocketAddr, reached: SocketAddr) -> Result<(), ReachError> {
+        let same = reached.ip().to_canonical() == asked.ip().to_canonical() && reached.port() == asked.port();
+        if same && local_access(self.reach.access(), None, reached.ip()).is_reached() { Ok(()) } else { Err(refused(host, LocalRefusal::Reached(reached))) }
+    }
+}
+
+impl Connector for Within<'_> {
+    fn connect_tcp(&self, host: &str, port: u16, purpose: Purpose) -> Result<Reached, ReachError> {
+        let destinations = self.destinations(host, port)?;
+        if self.reach.gateway.proxied() {
+            // The first checked address is the one the proxy is asked for
+            // (DEC-637 version 4), within the socket's own time limits.
+            let destination = *destinations.first().ok_or_else(|| ReachError::NoAddress { host: host.to_owned() })?;
+            let (mut socket, kind) = self.reach.gateway.connect_proxy(destination, purpose)?;
+            let early = neoteletext_web::proxy::tunnel(&mut socket, kind, destination).map_err(|error| ReachError::Tunnel { host: host.to_owned(), error })?;
+            return Ok(Reached { socket, peer: destination, early });
+        }
+        let mut last = None;
+        for target in destinations.into_iter().take(MAX_ATTEMPTS) {
+            if Instant::now() >= self.until {
+                break;
+            }
+            match self.reach.gateway.connect_tcp_to(target, purpose) {
+                Ok(reached) => {
+                    self.check_reached(host, target, reached.peer)?;
+                    return Ok(reached);
+                }
+                Err(error @ ReachError::Refused { .. }) => return Err(error),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| unresolved(host, std::io::ErrorKind::TimedOut)))
+    }
+
+    fn connect_udp(&self, host: &str, port: u16, purpose: Purpose) -> Result<(UdpSocket, SocketAddr), ReachError> {
+        let destinations = self.destinations(host, port)?;
+        let target = *destinations.first().ok_or_else(|| ReachError::NoAddress { host: host.to_owned() })?;
+        let (socket, reached) = self.reach.gateway.connect_udp_to(target, purpose)?;
+        self.check_reached(host, target, reached)?;
+        Ok((socket, reached))
+    }
+}
 
 /// One open connection.
 struct Connection {
@@ -158,18 +374,18 @@ pub struct Tcp {
     live: Option<Link>,
     tls: Arc<rustls::ClientConfig>,
     wake: Wake,
-    /// Every connection goes through it, if set.
-    proxy: Option<Proxy>,
     /// The proxy failed a connection since this was last asked.
     proxy_failed: bool,
     /// A certificate was refused since this was last asked, and why.
     refused: Option<CertificateProblem>,
-    /// The local addresses that may be reached directly.
-    allowed_local: AllowedLocal,
+    /// The local access connections are opened under, and their record.
+    allowed_local: LocalReach,
     /// An address was refused as local since this was last asked.
     local_refused: bool,
     /// An opening ran out of its deadline since this was last asked.
     timed_out: bool,
+    /// How many names are being resolved, of at most [`MAX_RESOLVING`].
+    resolving: Arc<AtomicUsize>,
     /// The channel's shared HTTP/3 connection, in a process that may have
     /// one (REQ-6989).
     shared: SharedConnection,
@@ -182,24 +398,26 @@ pub struct Tcp {
 }
 
 impl Tcp {
-    pub fn new(wake: Wake, proxy: Option<Proxy>, allowed_local: AllowedLocal) -> Self {
-        Self::with_roots(mozilla_roots(), wake, proxy, allowed_local)
+    /// The transport of a tab whose connections go through
+    /// `allowed_local`'s gateway, with its proxy if it has one.
+    pub fn new(wake: Wake, allowed_local: LocalReach) -> Self {
+        Self::with_roots(mozilla_roots(), wake, allowed_local)
     }
 
     /// The transport trusting `roots`: Mozilla's, or a test's own.
-    pub(crate) fn with_roots(roots: rustls::RootCertStore, wake: Wake, proxy: Option<Proxy>, allowed_local: AllowedLocal) -> Self {
+    pub(crate) fn with_roots(roots: rustls::RootCertStore, wake: Wake, allowed_local: LocalReach) -> Self {
         Self {
             fetch: None,
             push: None,
             live: None,
             tls: Arc::new(client_config(roots)),
             wake,
-            proxy,
             proxy_failed: false,
             refused: None,
             allowed_local,
             local_refused: false,
             timed_out: false,
+            resolving: Arc::new(AtomicUsize::new(0)),
             shared: None,
             stream_request: None,
             no_stream: None,
@@ -211,7 +429,7 @@ impl Tcp {
     /// proxy never uses it: nothing goes direct (requirement 19.10).
     #[must_use]
     pub(crate) fn sharing(mut self, shared: SharedConnection) -> Self {
-        self.shared = if self.proxy.is_some() { None } else { shared };
+        self.shared = if self.allowed_local.gateway().proxied() { None } else { shared };
         self
     }
 
@@ -254,6 +472,12 @@ impl Tcp {
     /// Whether an address was refused as local since this was last asked.
     pub fn take_local_refusal(&mut self) -> bool {
         std::mem::take(&mut self.local_refused)
+    }
+
+    /// The tab's local access, and the record of what its connections
+    /// asked.
+    pub fn local_reach(&self) -> &LocalReach {
+        &self.allowed_local
     }
 
     /// Whether the proxy failed a connection since this was last asked.
@@ -317,13 +541,14 @@ impl Tcp {
 /// What a connection's thread opens it with.
 struct Opener {
     tls: Arc<rustls::ClientConfig>,
-    proxy: Option<Proxy>,
-    allowed: AllowedLocal,
+    allowed: LocalReach,
     wake: Wake,
     cancel: Cancel,
     /// When the whole opening must be done by: `CONNECT_DEADLINE` from
     /// its start.
     until: Instant,
+    /// The fetcher's count of names being resolved.
+    resolving: Arc<AtomicUsize>,
 }
 
 #[cfg(test)]

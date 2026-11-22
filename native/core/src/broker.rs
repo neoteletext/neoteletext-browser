@@ -16,7 +16,6 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{PipeWriter, Read as _, Write};
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,12 +29,13 @@ use neoteletext::address::{self, Address};
 use neoteletext::grants;
 use neoteletext::launch::{self, Launch};
 use neoteletext::settings as stored;
+use protocol::local_access::LocalAccess;
 use update::layout::{HEALTHY_LINE, LAUNCHED_VARIABLE, Layout, STARTED_LINE};
 use update::platform::Platform;
 use update::state::MAX_STATE;
 
 use crate::source;
-use crate::trusted_core::{given_addresses, given_allowed_local};
+use crate::trusted_core::{given_addresses, given_local_access};
 
 mod access;
 mod file_log;
@@ -146,7 +146,7 @@ pub(crate) fn broker() -> Result<(), String> {
     // The local addresses allowed, read here from the broker's own command
     // line by the core's own reader, for the broker's judging of every
     // connection (DEC-7502 item 3).
-    let allowed_local = given_allowed_local(given.iter().map(|argument| argument.to_string_lossy().into_owned()));
+    let local_access = given_local_access(given.iter().map(|argument| argument.to_string_lossy().into_owned()));
     let mut arguments = vec![OsString::from(CORE_FLAG)];
     arguments.extend(given);
     let environment = confine::environment(Role::Core);
@@ -207,7 +207,7 @@ pub(crate) fn broker() -> Result<(), String> {
         read_font: &read_font,
         save: &save,
         declared: Arc::new(declared),
-        connections: &|program, arguments, udp_port| connections(program, arguments, udp_port, &allowed_local),
+        connections: &|program, arguments, udp_port| connections(program, arguments, udp_port, local_access.as_ref()),
     };
     let exit = confine::broker::serve(core, &programs, &handlers).map_err(|error| format!("cannot wait for the trusted core: {error}"))?;
     if exit.success { Ok(()) } else { Err(format!("the trusted core ended abnormally ({exit})")) }
@@ -750,8 +750,8 @@ fn updater_grant(arguments: &[String]) -> Result<UpdaterGrant, String> {
 /// reader, with the local addresses this broker was itself started
 /// allowing, which no core or helper can widen; the updater to its pinned
 /// host alone.
-fn connections(program: Program, arguments: &[String], udp_port: Option<u16>, allowed: &[IpAddr]) -> Result<confine::broker::connect::Grant, String> {
-    fetcher::broker_rules::grant(program, arguments, udp_port, allowed, (release_identity::HOST, release_identity::PORT))
+fn connections(program: Program, arguments: &[String], udp_port: Option<u16>, access: Option<&LocalAccess>) -> Result<confine::broker::connect::Grant, String> {
+    fetcher::broker_rules::grant(program, arguments, udp_port, access, (release_identity::HOST, release_identity::PORT))
 }
 
 /// The least time between two web pages the broker opens for the core:

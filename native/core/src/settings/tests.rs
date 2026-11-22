@@ -14,7 +14,6 @@ fn settings_round_trip_through_their_file() {
         sound: false,
         volume: 40,
         proxy: Some(Proxy::Socks5 { host: "127.0.0.1".into(), port: 1080 }),
-        local: vec!["192.168.1.20".parse().unwrap()],
         bar: true,
         aspect: true,
         wheel_inverted: true,
@@ -137,11 +136,13 @@ fn the_file_is_read_strictly() {
     assert!(settings.sound, "the default stands");
     assert_eq!(settings.home, HOME_CHANNEL);
     assert_eq!(settings.proxy, None);
-    assert_eq!(settings.local, ["10.0.0.1".parse::<IpAddr>().unwrap()], "only a local address may be allowed");
     assert!(!settings.bar);
     // A bookmark line is no longer a setting: bookmarks are in their own
     // file (requirement 19.2, amended by decision 57).
+    // The two lines that once allowed a local address are one line of the
+    // log: no setting allows one (DEC-7466).
     assert_eq!(dropped.len(), 9, "{dropped:?}");
+    assert_eq!(dropped.lines().iter().filter(|line| *line == RETIRED_LOCAL_NOTICE).count(), 1);
     assert_eq!(Settings::read("volume 30\n").0.volume, MAX_VOLUME, "no version line: the defaults");
     // Decision 65: "Remember history" is gone; its line is dropped and said.
     assert_eq!(Settings::read(&format!("{VERSION_LINE}\nhistory off\n")).1.len(), 1);
@@ -195,14 +196,19 @@ fn the_home_is_the_home_channel_unless_the_user_has_one() {
     assert_eq!(Settings::read(&format!("{VERSION_LINE}\nhome {START_PAGE}\n")).0.home, START_PAGE);
 }
 
+/// DEC-7466 item 2: a settings file that holds the lines that once
+/// allowed local addresses is read without error, the lines ignored and
+/// said once, and they are not written back.
 #[test]
-fn at_most_16_local_addresses() {
-    let mut text = String::from("neoteletext-settings 1\n");
+fn the_retired_local_address_lines_are_ignored_and_said_once() {
+    let mut text = String::from("neoteletext-settings 1\nvolume 40\n");
     for n in 0..20 {
         let _ = writeln!(text, "allow-local 10.0.0.{n}");
     }
-    let (settings, _) = Settings::read(&text);
-    assert_eq!(settings.local.len(), MAX_LOCAL);
+    let (settings, dropped) = Settings::read(&text);
+    assert_eq!(settings.volume, 40);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(!settings.text().contains("allow-local"));
 }
 
 /// Requirement 19.1: a write that stops before its rename leaves the

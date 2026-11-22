@@ -66,7 +66,7 @@ use neoteletext::outbox::Outbox;
 use neoteletext::settings::Settings;
 
 /// The address the fetchers may reach on this computer, as the browser's
-/// command line gives it (`--allow-local`).
+/// command line gives it (`--allow-local-ips`).
 const LOCAL: &str = "127.0.0.1";
 /// What the reference channel puts before each line it says.
 const SITE_PREFIX: &str = "neoteletext-site: ";
@@ -246,7 +246,9 @@ impl Browser {
         .unwrap();
         let mut core = Core::new(
             Session::new(Bookmarks::default()),
-            vec![String::from(LOCAL)],
+            // The browser as a developer starts it to serve a channel on this
+            // computer: with the flag that allows its address (DEC-7466).
+            Some(protocol::local_access::LocalAccess::parse([LOCAL]).unwrap()),
             // Tab pictures off: the filmstrip's anonymous snapshots are
             // REQ-687's fifth exception, which the stand-in harness checks
             // (`watch.rs`); this run compares every request each channel
@@ -497,7 +499,7 @@ fn helpers_started(requests: &[Request], addresses: &[String; 2]) -> Vec<(Progra
             Request::Spawn { program: Program::Fetcher, local_network: true, udp_port: None, arguments } => {
                 let place = addresses.iter().position(|address| arguments.first() == Some(address));
                 let place = place.unwrap_or_else(|| panic!("a fetcher for {arguments:?}, no channel's address"));
-                assert_eq!(arguments[1..], ["--allow-local", LOCAL], "a fetcher's reach");
+                assert_eq!(arguments[1..], [format!("--allow-local-ips={LOCAL}")], "a fetcher's reach");
                 started.push((Program::Fetcher, vec![place.to_string()]));
             }
             Request::Spawn { .. }

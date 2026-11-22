@@ -300,13 +300,13 @@ fn a_socket_opens_and_carries_messages_each_way() {
 /// DEC-7315 version 3 (TODO-7395 step 1): a page opened from disk opens
 /// a socket as the origin `null`, plain or not, with no cookie. The
 /// test's server is on this computer, which a page from disk reaches
-/// only by the viewer's leave, so its address is named as
-/// `--allow-local` names one, and taken as public.
+/// only by the viewer's leave, so it stands for a server on the
+/// internet.
 #[test]
 fn a_file_pages_socket_says_the_origin_null() {
     let (port, seen) = socket_server(Answering::Accepts, false);
     let mut page =
-        Client::with(protocol::web::FILE_PAGE_IDENTITY, |setup| (setup.space, setup.settings.allowed) = (protocol::web::FILE_PAGE_SPACE, vec![HERE]));
+        Client::with(protocol::web::FILE_PAGE_IDENTITY, |setup| (setup.space, setup.settings.taken_as_public) = (protocol::web::FILE_PAGE_SPACE, vec![HERE]));
     let id = page.start(&format!("ws://localhost:{port}/live"), as_socket(&[]));
     assert_eq!(page.next_event(), FromWebClient::Opened { id, protocol: String::new(), url: String::new() });
     let head = seen.lock().unwrap()[0].clone();

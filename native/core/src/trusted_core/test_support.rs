@@ -23,7 +23,7 @@ use crate::session::Session;
 #[cfg(unix)]
 pub(super) fn test_core() -> Core {
     let (events, _incoming) = mpsc::channel();
-    Core::new(Session::new(Bookmarks::default()), Vec::new(), (Settings::default(), None), events, Outbox::new(Vec::new()), None)
+    Core::new(Session::new(Bookmarks::default()), None, (Settings::default(), None), events, Outbox::new(Vec::new()), None)
 }
 
 /// A trusted core with a stand-in broker, its clock ten seconds along so
@@ -77,7 +77,7 @@ pub(super) fn core_with_helpers<W: Write + Send + 'static>(
     let session =
         Session::with_reader(Bookmarks::default(), Box::new(move |path: &std::path::Path| reader.read_source(path).map(crate::source::Source::from_bytes)));
     let (events, _incoming) = mpsc::channel();
-    let mut core = Core::new(session, Vec::new(), (Settings::default(), None), events, Outbox::new(interface), Some(broker));
+    let mut core = Core::new(session, None, (Settings::default(), None), events, Outbox::new(interface), Some(broker));
     core.started = std::time::Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
     core.session.open(address).unwrap();
     (core, stand_in)
@@ -166,8 +166,7 @@ impl Test {
         std::fs::create_dir_all(&folder).unwrap();
         let (sender, written) = mpsc::channel();
         let (events, _incoming) = mpsc::channel();
-        let core =
-            Core::new(Session::new(Bookmarks::default()), Vec::new(), (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), None);
+        let core = Core::new(Session::new(Bookmarks::default()), None, (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), None);
         Self { core, written, folder }
     }
 
@@ -312,5 +311,8 @@ pub(super) fn selects_sent(core: &mut Core, channel: u32, written: &mpsc::Receiv
 /// channels on 127.0.0.1 need; the updater's host is one no test reaches.
 pub(super) fn real_connections() -> confine::broker::stand_in::Connections {
     const UPDATE_HOST: (&str, u16) = ("update.invalid", 443);
-    Box::new(|program, arguments, udp_port| fetcher::broker_rules::grant(program, arguments, udp_port, &[std::net::IpAddr::from([127, 0, 0, 1])], UPDATE_HOST))
+    Box::new(|program, arguments, udp_port| {
+        let here = protocol::local_access::LocalAccess::parse(["127.0.0.1"])?;
+        fetcher::broker_rules::grant(program, arguments, udp_port, Some(&here), UPDATE_HOST)
+    })
 }

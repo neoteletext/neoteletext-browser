@@ -42,6 +42,7 @@ pub mod keyboard;
 pub mod library;
 #[cfg(feature = "links")]
 pub mod links;
+pub mod local_access;
 pub mod picture;
 pub mod regis;
 pub mod rules;

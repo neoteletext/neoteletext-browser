@@ -15,19 +15,17 @@
 //! proxy or with sharing turned off: the process is then started with no
 //! shared connection at all (requirement 19.10, REQ-6982).
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use neoteletext_transport::quic::{ConnectionState, Http3Connection, Lost, QuicTls, StreamRequest, StreamState, WebSocketStream, quic_tls};
-use neoteletext_transport::web_address;
+use neoteletext_transport::{Purpose, web_address};
 use neoteletext_web::consts::PUSH_UNSENT_BOUND;
 use neoteletext_web::url::IpAddress;
 
-use super::opening::{Resolution, refused_local, resolve};
 use super::writer::MAX_UNSENT;
-use super::{AllowedLocal, Wake};
+use super::{LocalReach, Wake};
 
 /// How long a connection that could not be made is not tried again
 /// (REQ-6989 item 5, DEC-6990 item 5): long enough that a path which does
@@ -83,7 +81,6 @@ pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 pub(crate) struct Shared {
     tls: QuicTls,
     clock: Clock,
-    allowed: AllowedLocal,
     state: Mutex<State>,
     /// The process's count of names being resolved is each tab's own; the
     /// shared connection's resolutions are counted apart, one at a time
@@ -124,17 +121,16 @@ impl Shared {
     /// The shared connection of a process that may have one, trusting
     /// `roots` as its TCP connections do; `None` when the TLS library
     /// cannot serve QUIC, which the `ring` provider always can.
-    pub(crate) fn new(roots: rustls::RootCertStore, allowed: AllowedLocal) -> SharedConnection {
-        Self::timed_by(roots, allowed, Arc::new(Instant::now))
+    pub(crate) fn new(roots: rustls::RootCertStore) -> SharedConnection {
+        Self::timed_by(roots, Arc::new(Instant::now))
     }
 
     /// As [`Self::new`], with the remembered failure timed by `clock`.
-    pub(crate) fn timed_by(roots: rustls::RootCertStore, allowed: AllowedLocal, clock: Clock) -> SharedConnection {
+    pub(crate) fn timed_by(roots: rustls::RootCertStore, clock: Clock) -> SharedConnection {
         let tls = quic_tls(roots).ok()?;
         Some(Arc::new(Self {
             tls,
             clock,
-            allowed,
             state: Mutex::new(State { connection: None, failed_until: None }),
             resolving: Arc::new(AtomicUsize::new(0)),
             made: AtomicUsize::new(0),
@@ -171,9 +167,9 @@ impl Shared {
     }
 
     /// The connection to open a stream on: the one held while it is of
-    /// use, else a new one to the first address of `host` that may be
-    /// reached.
-    fn connection(&self, request: &PushRequest, until: Instant) -> Result<Http3Connection, Unavailable> {
+    /// use, else a new one to the first address of `host` that the tab's
+    /// `reach` allows, each local one recorded in the tab's log.
+    fn connection(&self, request: &PushRequest, until: Instant, reach: &LocalReach) -> Result<Http3Connection, Unavailable> {
         let now = (self.clock)();
         let mut state = self.lock();
         if state.failed_until.is_some_and(|retry| now < retry) {
@@ -187,18 +183,12 @@ impl Shared {
             // (REQ-6989 item 4).
             state.connection = None;
         }
-        let targets = match resolve(&request.host, request.port, until, &self.resolving) {
-            Resolution::Addresses(targets) => targets,
-            Resolution::Failed => return Err(format!("{} does not resolve", request.host)),
-            Resolution::TimedOut => return Err(format!("{} did not resolve in time", request.host)),
-        };
-        // Each address is checked before a datagram is sent to it, as
-        // before a TCP connection (finding F-62).
-        let target: SocketAddr = targets
-            .into_iter()
-            .find(|target| !refused_local(target.ip(), &self.allowed))
-            .ok_or_else(|| format!("{} leads only to addresses this channel may not reach", request.host))?;
-        let connection = Http3Connection::connect(&self.tls, target, &request.host, Arc::new(|| {}))
+        // Through the gateway, as a TCP connection: the host judged before
+        // any lookup, each address checked before a datagram is sent to it
+        // (finding F-62), an answer holding any refused address refused
+        // whole (REQ-7480), and the socket the connect step gives.
+        let within = super::Within { reach, until, resolving: &self.resolving };
+        let connection = Http3Connection::connect(&self.tls, &within, &request.host, request.port, Purpose::Push, Arc::new(|| {}))
             .map_err(|error| format!("no QUIC connection could be started: {error}"))?;
         state.connection = Some(connection.clone());
         self.made.fetch_add(1, Ordering::Relaxed);
@@ -208,20 +198,20 @@ impl Shared {
     /// Opens a tab's push stream and waits for the server's answer, until
     /// `until`: on the tab's opening thread, as a TCP connection is opened.
     /// `wake` wakes the tab's loop for everything the stream brings.
-    pub(super) fn open(&self, request: &PushRequest, until: Instant, wake: &Wake) -> Result<StreamLink, Unavailable> {
+    pub(super) fn open(&self, request: &PushRequest, until: Instant, wake: &Wake, reach: &LocalReach) -> Result<StreamLink, Unavailable> {
         // The connection held may have ended without this side yet knowing,
         // as when its server restarted: a stream that ends with it is asked
         // for once more, on the connection made in its place (REQ-6989
         // item 4).
-        match self.open_on(request, until, wake) {
-            Err(Ended::WithItsConnection) => self.open_on(request, until, wake).map_err(Ended::said),
+        match self.open_on(request, until, wake, reach) {
+            Err(Ended::WithItsConnection) => self.open_on(request, until, wake, reach).map_err(Ended::said),
             opened => opened.map_err(Ended::said),
         }
     }
 
     /// One attempt at [`Self::open`], on the connection held or a new one.
-    fn open_on(&self, request: &PushRequest, until: Instant, wake: &Wake) -> Result<StreamLink, Ended> {
-        let connection = self.connection(request, until).map_err(Ended::Because)?;
+    fn open_on(&self, request: &PushRequest, until: Instant, wake: &Wake, reach: &LocalReach) -> Result<StreamLink, Ended> {
+        let connection = self.connection(request, until, reach).map_err(Ended::Because)?;
         let arrival = Arc::new(Arrival { came: Mutex::new(false), signal: Condvar::new() });
         let (arrived, tab) = (Arc::clone(&arrival), Arc::clone(wake));
         let stream = connection

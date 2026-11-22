@@ -32,7 +32,7 @@ fn a_fetcher_says_it_is_confined_before_it_opens_its_channel() {
     // The broker's connections for it (DEC-7502), with no local address
     // allowed: it has no network of its own.
     let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-    confine::broker::connect::serve_connector(&mut process, "fetcher", fetcher::broker_rules::fetcher_grant(&given, None, &[]).unwrap()).unwrap();
+    confine::broker::connect::serve_connector(&mut process, "fetcher", fetcher::broker_rules::fetcher_grant(&given, None, None).unwrap()).unwrap();
     // Closing its input ends a fetcher, and it is closed at once: one that
     // opened its channel before saying it is confined sends what it has of
     // the channel first, or ends having said nothing, so its first message

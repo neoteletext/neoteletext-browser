@@ -503,8 +503,8 @@ fn redirects_across_origins_and_partitions_are_bounded() {
     client.finish().unwrap();
 }
 
-/// A channel from the internet that is no secure context, its server's
-/// address taken as public by `--allow-local`, is not led to this
+/// A channel from the internet that is no secure context, its server
+/// standing for one on the internet, is not led to this
 /// computer by a redirect, to an address or to a name; nor by a name that
 /// resolves to the public address first and to this computer the second
 /// time (DNS rebinding), each connection's address being checked anew.
@@ -528,7 +528,7 @@ fn a_redirect_or_a_second_resolution_does_not_lead_to_this_computer() {
     let resolved = Arc::clone(&resolutions);
     let mut client = Client::with(&server.url("/a/"), move |setup| {
         setup.space = protocol::web::AddressSpace::Public;
-        setup.settings.allowed = vec![HERE];
+        setup.settings.taken_as_public = vec![HERE];
         setup.settings.names = Some(Rc::new(move |name: &str, asked: u16| {
             let mut count = resolved.lock().unwrap();
             *count += 1;

@@ -154,6 +154,8 @@ pub enum Incoming {
     PictureStatus(interface_core::picture::PictureStatus),
     /// Updates, for the settings panel.
     Update(interface_core::settings::UpdateView),
+    /// The browser was started with `--allow-local-ips` (DEC-7466 item 3).
+    LocalAccess(String),
     /// New entries for the developer console.
     Console(interface_core::console::ConsoleUpdate),
     /// What the recording of the open tab's traffic is doing (REQ-6406).

@@ -97,8 +97,12 @@ impl Core {
             arguments.push(String::from("--proxy"));
             arguments.push(proxy.url());
         }
-        // The local network only for a test's own relay (decision 100).
-        let mut child = spawn(self.broker()?, Program::Keyboard, &arguments, test_relay.is_some())?;
+        // The local network only for a test's own relay (decision 100),
+        // and then only what the browser's --allow-local-ips names
+        // (DEC-7466): the keyboard's connector refuses anything else.
+        let local = test_relay.as_ref().and(self.allow_local.as_ref());
+        arguments.extend(local.map(protocol::local_access::LocalAccess::argument));
+        let mut child = spawn(self.broker()?, Program::Keyboard, &arguments, local.is_some())?;
         let output = child.stdout.take().ok_or("the phone keyboard has no output")?;
         let input = Outbox::new(child.stdin.take().ok_or("the phone keyboard has no input")?);
         let events = self.events.clone();

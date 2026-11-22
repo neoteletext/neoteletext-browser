@@ -65,6 +65,10 @@ impl Write for TabWriter {
 /// When the trusted core breaks the pipe's protocol: a message that is not
 /// one, a tab opened under the process's own number or one it holds, or
 /// more than [`MAX_FETCHER_TABS`] tabs; and when writing to it fails.
+#[allow(
+    clippy::large_types_passed_by_value,
+    reason = "the agent's settings, which hold the local access list in place (the engine's AllowList, copied without allocating), go whole to the thread or agent that owns them"
+)]
 pub(crate) fn serve(channel: &str, config: Config, transport: &MakeTransport, input: &mut dyn Read, output: Box<dyn Write + Send>) -> Result<(), String> {
     let output: CoreOutput = Arc::new(Mutex::new(output));
     {

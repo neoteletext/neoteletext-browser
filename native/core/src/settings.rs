@@ -5,7 +5,6 @@
 //! whole. The bookmarks are in a file of their own (`bookmarks.rs`).
 
 use crate::dropped::Dropped;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use interface_core::settings::{MAX_REMOTE_PLACE, RemoteMode, RemotePlace};
@@ -17,8 +16,14 @@ use crate::private_file::{Read, read_text};
 pub(crate) const VERSION_LINE: &str = "neoteletext-settings 1";
 /// The longest value: an address as long as the address field allows.
 pub const MAX_VALUE: usize = protocol::MAX_ADDRESS;
-/// The name of a local address's line.
-const ALLOW_LOCAL: &str = "allow-local";
+/// The name of the line that once allowed a local address, which no
+/// setting does since the browser's DEC-7466: a file that holds one is
+/// read without error, the line ignored, and the log says so once.
+const RETIRED_ALLOW_LOCAL: &str = "allow-local";
+/// What the strip and the log say, once, of a settings file that held
+/// them (REQ-7474 item 2), whose file is then written back without them.
+pub const RETIRED_LOCAL_NOTICE: &str =
+    "The local addresses setting no longer exists: start the browser with --allow-local-ips to reach this computer or the local network";
 /// The name of a blocked channel's line (neoteletext-common's
 /// `docs/viewer-state.md` VS-112), the longest name a line starts with.
 const STATE_BLOCK: &str = "viewer-state-block";
@@ -28,15 +33,13 @@ const STATE_ALLOWED: &str = "viewer-state";
 /// The longest line read: a name, a space and a value, so whatever the
 /// address rules accept is kept.
 pub const MAX_LINE: usize = STATE_BLOCK.len() + 1 + MAX_VALUE;
-const _: () = assert!(STATE_BLOCK.len() >= ALLOW_LOCAL.len(), "the longest name sets the longest line");
+const _: () = assert!(STATE_BLOCK.len() >= RETIRED_ALLOW_LOCAL.len(), "the longest name sets the longest line");
 /// The most channels blocked from knowing the viewer (VS-112).
 pub const MAX_BLOCKED: usize = crate::viewer_keys::MOST_BLOCKED_CHANNELS;
 /// The longest file read (section 1.2): every blocked channel at the
 /// longest line, with room for the rest, rounded up to 8 MiB.
 pub const MAX_FILE: usize = 8 * 1024 * 1024;
 const _: () = assert!(MAX_BLOCKED * (MAX_LINE + 1) + 256 * 1024 <= MAX_FILE, "the file bound holds every blocked channel");
-/// The most local addresses allowed (section 1.1).
-pub const MAX_LOCAL: usize = 16;
 /// The loudest volume.
 pub const MAX_VOLUME: u8 = 100;
 pub use crate::address::{HOME_CHANNEL, START_PAGE};
@@ -62,8 +65,6 @@ pub struct Settings {
     pub volume: u8,
     /// The proxy, if any.
     pub proxy: Option<Proxy>,
-    /// Addresses on this computer or the local network allowed.
-    pub local: Vec<IpAddr>,
     /// The bookmarks bar is shown (requirement 20.18).
     pub bar: bool,
     /// Pages are drawn with the 4:3 aspect correction (REQ-737).
@@ -104,7 +105,6 @@ impl Default for Settings {
             sound: true,
             volume: MAX_VOLUME,
             proxy: None,
-            local: Vec::new(),
             bar: false,
             aspect: false,
             wheel_inverted: false,
@@ -142,16 +142,6 @@ fn remote_line(place: RemotePlace) -> String {
     }
 }
 
-/// Whether `address` is on this computer or the local network, as the
-/// engine's policy decides (requirement 5.10).
-#[must_use]
-pub fn is_local(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => neoteletext_core::policy::ipv4_blocked(v4.octets()),
-        IpAddr::V6(v6) => neoteletext_core::policy::ipv6_blocked(v6.segments()),
-    }
-}
-
 /// An address the home may hold: the start page, or one the address rules
 /// accept, in their form, without its page.
 #[must_use]
@@ -178,9 +168,16 @@ impl Settings {
             dropped.push(|| "the settings file has no version line; defaults used".to_owned());
             return (settings, dropped);
         }
+        let mut retired_told = false;
         for (index, line) in lines.enumerate() {
             let number = index.saturating_add(2);
             if line.is_empty() {
+                continue;
+            }
+            if line.split_once(' ').is_some_and(|(name, _)| name == RETIRED_ALLOW_LOCAL) {
+                if !std::mem::replace(&mut retired_told, true) {
+                    dropped.push(|| String::from(RETIRED_LOCAL_NOTICE));
+                }
                 continue;
             }
             if line.len() > MAX_LINE || !settings.take(line) {
@@ -258,13 +255,6 @@ impl Settings {
                 };
                 port.parse::<u16>().ok().and_then(|port| Proxy::from_parts(kind, host, port)).map(|proxy| self.proxy = Some(proxy)).is_some()
             }
-            ALLOW_LOCAL => match value.parse::<IpAddr>() {
-                Ok(address) if is_local(address) && self.local.len() < MAX_LOCAL && !self.local.contains(&address) => {
-                    self.local.push(address);
-                    true
-                }
-                _ => false,
-            },
             _ => false,
         }
     }
@@ -279,7 +269,6 @@ impl Settings {
             format!("volume {}", self.volume),
         ];
         lines.extend(self.proxy.iter().map(Proxy::line));
-        lines.extend(self.local.iter().map(|address| format!("{ALLOW_LOCAL} {address}")));
         lines.push(format!("bar {}", if self.bar { "on" } else { "off" }));
         lines.push(format!("aspect {}", if self.aspect { "on" } else { "off" }));
         lines.push(format!("wheel {}", if self.wheel_inverted { "inverted" } else { "normal" }));

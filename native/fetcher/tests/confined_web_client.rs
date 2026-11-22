@@ -59,14 +59,14 @@ fn a_confined_web_client_fetches_through_its_pipes() {
     let channel = format!("http://127.0.0.1:{port}/a/");
     let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-fetcher"));
     // Its channel was loaded from this computer, so it may ask it.
-    let arguments = [channel.as_str(), "--web-client", TOKEN_ARGUMENT, "--page-space", "loopback"].map(OsString::from);
+    let arguments = [channel.as_str(), "--web-client", TOKEN_ARGUMENT, "--page-space", "loopback", "--allow-local-ips=127.0.0.1"].map(OsString::from);
     let environment = confine::environment(Role::Network);
     let mut process =
         confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, local_network: true, writable: None }).unwrap();
     // The broker's connections for it (DEC-7502), as a broker started with
     // `--allow-local 127.0.0.1` makes them: it has no network of its own.
     let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-    let grant = fetcher::broker_rules::fetcher_grant(&given, None, &["127.0.0.1".parse().unwrap()]).unwrap();
+    let grant = fetcher::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
     confine::broker::connect::serve_connector(&mut process, "fetcher", grant).unwrap();
     let mut input = process.stdin.take().unwrap();
     let mut output = BufReader::new(process.stdout.take().unwrap());
@@ -97,9 +97,11 @@ fn a_confined_web_client_fetches_through_its_pipes() {
     input.flush().unwrap();
     let mut jar = 0;
     let mut said = Vec::new();
+    let mut local = Vec::new();
     loop {
         match next() {
             Ok(Some((PROCESS_TAB, FromWebClient::Jar(_)))) => jar += 1,
+            Ok(Some((TAB, FromWebClient::LocalAccess(record)))) => local.push(record),
             Ok(Some((TAB, FromWebClient::End(1)))) => break,
             Ok(Some((TAB, other))) => said.push(other),
             other => panic!("the web client ended early: {other:?}, having said {said:?}"),
@@ -110,6 +112,10 @@ fn a_confined_web_client_fetches_through_its_pipes() {
     assert!(head.headers.iter().all(|(name, _)| name != "set-cookie"));
     assert_eq!(bytes, BODY.as_bytes());
     assert_eq!(jar, 2, "the jar written out, its lasting part and its session's");
+    // The request to this computer is told for the log, allowed by the
+    // flag the trusted core gave (DEC-7466 item 4).
+    let told: Vec<(&str, protocol::local_access::LocalOutcome)> = local.iter().map(|record| (record.target.as_str(), record.outcome)).collect();
+    assert_eq!(told, [("127.0.0.1", protocol::local_access::LocalOutcome::Allowed)]);
     assert!(asked.recv().unwrap().starts_with("GET /a/100.tti HTTP/1.1\r\n"));
     // Its pipe closed, it ends by itself, having failed at nothing.
     drop(input);

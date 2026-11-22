@@ -293,7 +293,11 @@ fn check_starts(core: &Core, requests: &[Request], described: &str) {
                         == Some(&[place.channel.clone(), String::from("--snapshot"), format!("{:03X}", place.page_asked()), format!("{:04X}", place.sub)][..])
                 });
                 assert!(asked && core.settings.tab_pictures, "{described} started a snapshot fetcher with {arguments:?}, which no tab's place is");
-                assert_eq!(*local_network, arguments.iter().any(|argument| argument == "--allow-local"), "{described}: a snapshot fetcher's local network");
+                assert_eq!(
+                    *local_network,
+                    arguments.iter().any(|argument| argument.starts_with(protocol::local_access::FLAG)),
+                    "{described}: a snapshot fetcher's local network"
+                );
                 assert_eq!(*udp_port, None, "{described} gave a snapshot fetcher a UDP port");
             }
             Program::Fetcher => {
@@ -304,7 +308,7 @@ fn check_starts(core: &Core, requests: &[Request], described: &str) {
                 );
                 assert_eq!(
                     *local_network,
-                    arguments.iter().any(|argument| argument == "--allow-local"),
+                    arguments.iter().any(|argument| argument.starts_with(protocol::local_access::FLAG)),
                     "{described}: a fetcher's local network as not asked for"
                 );
                 // REQ-6981: no UDP port but its own channel's, and none

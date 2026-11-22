@@ -11,6 +11,7 @@ mod cookies;
 mod fetching;
 mod file_page;
 mod hostile;
+mod local_access;
 mod protections;
 mod sockets;
 mod standards;

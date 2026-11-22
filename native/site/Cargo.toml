@@ -23,6 +23,8 @@ neoteletext-core.workspace = true
 # (neoteletext-common's DEC-1459).
 neoteletext-formats.workspace = true
 neoteletext-qrkeyboard.workspace = true
+# The engine's connector, which the relay's connections are made through.
+neoteletext-transport.workspace = true
 
 [lints]
 workspace = true

@@ -25,7 +25,7 @@ use super::cors::{Allowed, PreflightCache, cors_check, exposed};
 use super::fetch::{Engine, Reader, redirected};
 use super::integrity;
 use super::limits::{DECODED_RATIO_FLOOR, MAX_COOKIES_PER_JAR, MAX_DECODED_BODY, MAX_DECOMPRESSED_RATIO, MAX_GZIP_HEADER, MAX_SUFFIX_LIST_BYTES, PIECE};
-use super::local::{Access, Asker, is_as_declared, known_local, local_access, space_of};
+use super::local::{Access, is_as_declared, known_local, local_access, space_of};
 use super::policy::{ChannelPolicy, Relation};
 use super::pool::Pool;
 use super::referrer::{policy_of, referer};
@@ -179,7 +179,7 @@ fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
 fn engine(channel: &str, suffixes: Suffixes, space: AddressSpace) -> Option<Engine> {
     let policy = ChannelPolicy::new(channel)?;
     let jar = if policy.is_file_page() { Jar::unkept(suffixes) } else { Jar::new(suffixes) };
-    let settings = Settings::new(&[], None, rustls::RootCertStore::empty());
+    let settings = Settings::new(None, None, rustls::RootCertStore::empty());
     Some(Engine { policy, pool: Pool::new(settings), jar: RefCell::new(jar), preflights: RefCell::new(PreflightCache::default()), space })
 }
 
@@ -507,8 +507,10 @@ pub fn referrer(policy: u8, page: &str, target: &str, same: bool, header: &[u8])
 /// one in its mapped form), asked by a page of the space `page_space`
 /// that is a secure context or not: the peer's space as its code, whether
 /// the address is known local before it is resolved, whether the peer is
-/// as declared, and the rule's answer (0 allowed, 1 needs the
-/// local-network permission, 2 needs this computer's, 3 refused). `None`
+/// as declared, and the rule's answer with the flag allowing everything
+/// local (0 allowed, 1 needs the local-network permission, 2 needs this
+/// computer's, 3 refused). Without the flag, nothing that is not public
+/// is allowed, whoever asks (DEC-7466 item 1). `None`
 /// when a number is no space's or the address is none.
 ///
 /// # Panics
@@ -538,19 +540,30 @@ pub fn address_space(url: &str, declared: Option<u8>, peer: [u8; 16], page_space
         None => false,
     };
     assert_eq!(known, declared == Some(AddressSpace::Local) || written, "{url} declared {declared:?}");
-    let access = local_access(Asker { space: page_space, secure }, peer, &[]);
+    let asker = Some(super::local::asker(page_space, secure));
+    let without = local_access(None, asker, peer);
+    assert_eq!(without.is_reached(), space == AddressSpace::Public, "{peer} without the flag");
+    let all = protocol::local_access::LocalAccess::parse(["all"]).ok()?;
+    let access = local_access(Some(&all), asker, peer);
     let expected = match (page_space, space, secure) {
-        (AddressSpace::Local | AddressSpace::Loopback, _, _) | (AddressSpace::Public, AddressSpace::Public, _) => Access::Allowed,
+        (AddressSpace::Local | AddressSpace::Loopback, _, _) | (AddressSpace::Public, AddressSpace::Public, _) => {
+            if space == AddressSpace::Public {
+                Access::Public
+            } else {
+                Access::Allowed
+            }
+        }
         (AddressSpace::Public, _, false) => Access::Refused,
         (AddressSpace::Public, AddressSpace::Local, true) => Access::NeedsLocalNetwork,
         (AddressSpace::Public, AddressSpace::Loopback, true) => Access::NeedsThisDevice,
     };
     assert_eq!(access, expected, "{page_space:?} (secure: {secure}) asking {peer}");
     let answer = match access {
-        Access::Allowed => 0,
+        Access::Public | Access::Allowed => 0,
         Access::NeedsLocalNetwork => 1,
         Access::NeedsThisDevice => 2,
         Access::Refused => 3,
+        Access::NoFlag | Access::NotListed => return None,
     };
     Some((space.code(), known, as_declared, answer))
 }

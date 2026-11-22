@@ -22,11 +22,12 @@
 mod agent;
 mod arguments;
 pub mod broker_rules;
+pub mod gateway;
 mod live;
 mod pictured;
 mod process;
 mod snapshot;
-mod sockets;
+pub mod sockets;
 mod state;
 mod tabs;
 mod transport;

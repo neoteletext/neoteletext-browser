@@ -18,6 +18,7 @@ mod invalid_packets;
 mod library;
 #[cfg(feature = "links")]
 mod links;
+mod local_access;
 mod loopback;
 mod navigating;
 mod numbers;
@@ -78,7 +79,7 @@ use protocol::{ToCore, ToInterface, write_to_interface};
 use crate::session::Session;
 
 use processes::{Decoder, Fetcher};
-pub(crate) use run::{given_addresses, given_allowed_local, run};
+pub(crate) use run::{given_addresses, given_local_access, run};
 use windows::Shown;
 
 /// How often timed work waits on is looked at: the console's news, a
@@ -193,8 +194,12 @@ struct Core {
     /// core (decision 56); none in a test.
     broker: Option<Arc<Broker>>,
     fetchers: BTreeMap<u32, Fetcher>,
-    /// Local-network servers the user allowed with `--allow-local`.
-    allow_local: Vec<String>,
+    /// The local access the browser was started with: the list of
+    /// `--allow-local-ips`, read once from the command line and given to
+    /// every fetcher and web client at its start; none without the flag,
+    /// and nothing on this computer or the local network is reached (the
+    /// browser's DEC-7466).
+    allow_local: Option<protocol::local_access::LocalAccess>,
     /// The settings and where they are kept (requirement 19.1).
     settings: Settings,
     settings_folder: Option<PathBuf>,
@@ -346,6 +351,9 @@ struct Core {
     thumbnails: thumbnails::Thumbnails,
     /// The channels' script hosts and their web clients (`scripts.rs`).
     scripts: scripts::Scripts,
+    /// Each channel's bound over the log of local access (DEC-7466 item
+    /// 4, REQ-7477).
+    local_access_bounds: local_access::Bounds,
     /// The gate between the viewer and a page's program (`script_gate.rs`).
     #[cfg(feature = "interaction")]
     script_gate: script_gate::Gate,
@@ -405,7 +413,7 @@ impl Core {
 impl Core {
     fn new(
         session: Session,
-        allow_local: Vec<String>,
+        allow_local: Option<protocol::local_access::LocalAccess>,
         kept: (Settings, Option<PathBuf>),
         events: Sender<Event>,
         to_interface: Outbox,
@@ -488,6 +496,7 @@ impl Core {
             fonts: fonts::PictureFonts::default(),
             thumbnails,
             scripts: scripts::Scripts::default(),
+            local_access_bounds: local_access::Bounds::new(),
             #[cfg(feature = "interaction")]
             script_gate: script_gate::Gate::default(),
         }

@@ -67,7 +67,6 @@ impl Core {
             sound: self.settings.sound,
             volume: self.settings.volume,
             proxy,
-            local: self.settings.local.iter().map(ToString::to_string).collect(),
             restore_session: self.settings.restore,
             channels_may_know: self.settings.channels_may_know,
             aspect: self.settings.aspect,
@@ -192,8 +191,6 @@ fn checked_change(settings: &mut Settings, change: SettingChange, current: Optio
             Ok(was.map(|_| "No proxy: channels opened from now connect directly".to_owned()))
         }
         SettingChange::Proxy(view) => proxy_change(settings, &view),
-        SettingChange::AddLocal(typed) => add_local(settings, &typed),
-        SettingChange::RemoveLocal(index) => remove_local(settings, usize::from(index)),
         // Where the remote control is: the window's arrangement, said
         // nowhere (decision 68).
         SettingChange::Remote(place) => {
@@ -272,34 +269,6 @@ fn proxy_change(settings: &mut Settings, view: &ProxyView) -> Result<Option<Stri
     Ok(Some(text))
 }
 
-/// A local address allowed, as `typed`: what the strip says of it, or why
-/// it is refused.
-fn add_local(settings: &mut Settings, typed: &str) -> Result<Option<String>, String> {
-    const NOT_LOCAL: &str = "Not an address on this computer or the local network";
-    let address: std::net::IpAddr = typed.trim().parse().map_err(|_| NOT_LOCAL)?;
-    if !stored::is_local(address) {
-        return Err(NOT_LOCAL.into());
-    }
-    if settings.local.contains(&address) {
-        return Err(format!("{address} is allowed already"));
-    }
-    if settings.local.len() >= stored::MAX_LOCAL {
-        return Err(format!("At most {} local addresses can be allowed", stored::MAX_LOCAL));
-    }
-    settings.local.push(address);
-    Ok(Some(format!("{address} on the local network allowed for channels opened from now")))
-}
-
-/// The local address at `index` no longer allowed: what the strip says of
-/// it, or why there is none.
-fn remove_local(settings: &mut Settings, index: usize) -> Result<Option<String>, String> {
-    if index >= settings.local.len() {
-        return Err("No such address".into());
-    }
-    let address = settings.local.remove(index);
-    Ok(Some(format!("{address} on the local network no longer allowed")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,16 +307,6 @@ mod tests {
         let said = change(SettingChange::Proxy(ProxyView::Socks5 { host: " 127.0.0.1 ".into(), port: 1080 })).unwrap().unwrap();
         assert!(said.contains("socks5://127.0.0.1:1080"), "{said}");
         assert!(change(SettingChange::Proxy(ProxyView::None)).unwrap().is_some(), "removing it is said");
-        for refused in ["93.184.216.34", "not an address", "8.8.8.8", "2001:4860::8888"] {
-            assert_eq!(change(SettingChange::AddLocal(refused.into())), Err("Not an address on this computer or the local network".into()), "{refused}");
-        }
-        assert!(change(SettingChange::AddLocal("192.168.1.20".into())).unwrap().is_some());
-        assert!(change(SettingChange::AddLocal("192.168.1.20".into())).is_err(), "once");
-        for n in 0..20 {
-            let _ = change(SettingChange::AddLocal(format!("10.0.0.{n}")));
-        }
-        assert!(change(SettingChange::RemoveLocal(16)).is_err());
-        assert!(change(SettingChange::RemoveLocal(0)).unwrap().is_some());
         assert_eq!(change(SettingChange::HomeIsThisPage), Ok(None));
         // A privacy setting, not a security one: nothing said in the strip.
         assert_eq!(change(SettingChange::RestoreSession(false)), Ok(None));
@@ -364,8 +323,6 @@ mod tests {
         assert!(!settings.share_connections, "REQ-6982");
         assert_eq!(settings.home, "https://open.example/");
         assert_eq!((settings.volume, settings.sound, settings.proxy.is_none()), (30, false, true));
-        assert_eq!(settings.local.len(), stored::MAX_LOCAL - 1);
-        assert!(!settings.local.contains(&"192.168.1.20".parse().unwrap()));
         assert_eq!(checked_change(&mut settings, SettingChange::HomeIsThisPage, None), Err("No channel is open".into()));
     }
 

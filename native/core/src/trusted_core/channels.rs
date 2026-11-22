@@ -153,7 +153,7 @@ impl Core {
                 && !self.given_up.contains(id)
             {
                 self.generation = self.generation.wrapping_add(1);
-                let key = FetcherKey::of(address, *private, &Reach::of(&self.allow_local, &self.settings));
+                let key = FetcherKey::of(address, *private, &Reach::of(self.allow_local.as_ref(), &self.settings));
                 // A tab of a channel and jar another tab shows joins that
                 // tab's process; the first starts one.
                 let fetcher = match self.fetchers.values().find(|fetcher| fetcher.serves(&key)) {
@@ -234,6 +234,7 @@ impl Core {
         if let Some(fetcher) = self.fetchers.remove(&id) {
             fetcher.stop();
         }
+        self.local_access_closed(id);
     }
 
     /// A decoder that broke the protocol is closed; its channel's pages stay
@@ -553,7 +554,7 @@ mod tests {
         );
         assert_eq!(core.fetchers.len(), 4, "each tab has its place");
         let channels: Vec<u32> = core.session.tabs.iter().map(|tab| tab.channel.id).collect();
-        let key = |address: &str, private: bool| FetcherKey::of(address, private, &Reach::of(&[], &core.settings));
+        let key = |address: &str, private: bool| FetcherKey::of(address, private, &Reach::of(None, &core.settings));
         assert!(core.fetchers[&channels[0]].serves(&key(CHANNEL, false)) && core.fetchers[&channels[1]].serves(&key(CHANNEL, false)));
         assert!(!core.fetchers[&channels[2]].serves(&key(CHANNEL, false)), "REQ-881: a private tab never shares an ordinary tab's process");
         assert!(core.fetchers[&channels[2]].serves(&key(CHANNEL, true)));

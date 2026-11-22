@@ -9,104 +9,76 @@ use std::sync::Arc;
 
 use confine::broker::Program;
 use confine::broker::connect::{Grant, Judge, Refusal, Verdict};
-use protocol::web::AddressSpace;
+use protocol::local_access::LocalAccess;
 
 use crate::arguments::arguments;
-use crate::web::local::{Access, Asker, local_access, space_of};
+use crate::web::local::{Access, Asker, HostCheck, NameRefusal, asker, judge_host, local_access};
 use crate::web::policy::ChannelPolicy;
 
-/// Who asks: the browser's own load of a channel's files, or a page's
-/// scripts in a web client, with the page's place as the trusted core
-/// started that client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Who {
-    /// A channel's or a snapshot's files, or the updater's host: what the
-    /// viewer asked for itself.
-    Load,
-    /// A page's requests.
-    Page(Asker),
-}
-
-/// The rule for one helper.
+/// The rule for one helper: the page asking, or none for the browser's own
+/// fetch of a channel's or page's files (or the updater's host), and the
+/// local access the broker itself was started with, never a helper's or
+/// the core's word for it.
 #[derive(Debug)]
 struct Rule {
-    who: Who,
-    /// The local addresses the browser was started allowing, from the
-    /// broker's own command line, never from a helper or the core.
-    allowed: Vec<IpAddr>,
+    asker: Option<Asker>,
+    access: Option<LocalAccess>,
 }
 
-/// What the rule says of `ip` for `who`, with `allowed` the local
-/// addresses allowed (DEC-7466 item 1: none, nothing local at all).
-#[must_use]
-fn judge_address(who: Who, ip: IpAddr, allowed: &[IpAddr]) -> Verdict {
-    let ip = ip.to_canonical();
-    let local = space_of(ip) != AddressSpace::Public;
-    if !local {
-        return Verdict { refusal: None, local };
+/// The broker's refusal for the one rule's `access`, if it refuses.
+const fn refusal(access: Access) -> Option<Refusal> {
+    match access {
+        Access::Public | Access::Allowed => None,
+        Access::NoFlag | Access::Refused => Some(Refusal::LocalRefused),
+        Access::NotListed => Some(Refusal::NotListed),
+        Access::NeedsLocalNetwork | Access::NeedsThisDevice => Some(Refusal::NeedsPermission),
     }
-    // DEC-7466 item 1: the gate, before any page rule.
-    if !allowed.iter().any(|named| named.to_canonical() == ip) {
-        return Verdict { refusal: Some(if allowed.is_empty() { Refusal::LocalRefused } else { Refusal::NotListed }), local };
-    }
-    let refusal = match who {
-        Who::Load => None,
-        // DEC-7315's page rules, as the web client applies them.
-        Who::Page(asker) => match local_access(asker, ip, allowed) {
-            Access::Allowed => None,
-            Access::NeedsLocalNetwork | Access::NeedsThisDevice => Some(Refusal::NeedsPermission),
-            Access::Refused => Some(Refusal::LocalRefused),
-        },
-    };
-    Verdict { refusal, local }
-}
-
-/// Why `host` may not even be looked up: a local name while no local
-/// address is allowed (DEC-7467 item 3), by the engine's list of local
-/// names.
-#[must_use]
-fn judge_name(host: &str, allowed: &[IpAddr]) -> Option<Refusal> {
-    (allowed.is_empty() && neoteletext_web::proxy::hidden_local(host)).then_some(Refusal::LocalName)
 }
 
 impl Judge for Rule {
     fn name(&self, host: &str) -> Option<Refusal> {
-        judge_name(host, &self.allowed)
+        match judge_host(host, self.access.as_ref()) {
+            HostCheck::Refused(NameRefusal::Local) => Some(Refusal::LocalName),
+            // A numeric name the system would read as an address, or no
+            // DNS name at all: never given to the resolver.
+            HostCheck::Refused(_) => Some(Refusal::NoSuchName),
+            HostCheck::Address(_) | HostCheck::Resolve => None,
+        }
     }
 
     fn address(&self, ip: IpAddr) -> Verdict {
-        judge_address(self.who, ip, &self.allowed)
+        let access = local_access(self.access.as_ref(), self.asker, ip);
+        Verdict { refusal: refusal(access), local: access.is_local_request() }
     }
 }
 
 /// The grant of a helper of the fetcher program started with `given`, its
-/// UDP port `udp_port`, with `allowed` the local addresses allowed: who it
-/// is, its proxy and its port, read by the fetcher's own reader of its
-/// arguments, so the broker judges exactly what the helper was told.
+/// UDP port `udp_port`, with `access` the local access the broker was
+/// started with: who it is and its proxy, read by the fetcher's own reader
+/// of its arguments, so the broker judges exactly what the helper was told.
 ///
 /// # Errors
 /// When the arguments are not a fetcher's.
-pub fn fetcher_grant(given: &[String], udp_port: Option<u16>, allowed: &[IpAddr]) -> Result<Grant, String> {
+pub fn fetcher_grant(given: &[String], udp_port: Option<u16>, access: Option<&LocalAccess>) -> Result<Grant, String> {
     let read = arguments(given.iter().cloned())?;
-    let who = match read.web_client {
+    let page = match read.web_client {
         Some(_) => {
             let policy = ChannelPolicy::new(&read.channel).ok_or_else(|| format!("{}: not a channel identity", read.channel))?;
-            Who::Page(Asker { space: read.page_space, secure: policy.is_secure_context() })
+            Some(asker(read.page_space, policy.is_secure_context()))
         }
-        None => Who::Load,
+        None => None,
     };
     let proxy = read.proxy.map(|proxy| (proxy.host, proxy.port));
-    Ok(Grant { judge: Arc::new(Rule { who, allowed: allowed.to_vec() }), proxy, udp_port, only: None })
+    Ok(Grant { judge: Arc::new(Rule { asker: page, access: access.cloned() }), proxy, udp_port, only: None })
 }
 
-/// The grant of the updater: its one host and port, through `proxy` if the
-/// trusted core named one (`--proxy URL`), judged as a load of the
-/// viewer's own (the update host is public; a local one is refused unless
-/// allowed).
+/// The grant of a helper that fetches only its own pinned host: the
+/// updater, through `proxy` if the trusted core named one (`--proxy URL`),
+/// judged as the browser's own fetch.
 ///
 /// # Errors
 /// When the arguments are not the updater's.
-pub fn updater_grant(given: &[String], host: &str, port: u16, allowed: &[IpAddr]) -> Result<Grant, String> {
+pub fn updater_grant(given: &[String], host: &str, port: u16, access: Option<&LocalAccess>) -> Result<Grant, String> {
     let proxy = match given {
         [] => None,
         [flag, proxy] if flag == "--proxy" => {
@@ -115,7 +87,26 @@ pub fn updater_grant(given: &[String], host: &str, port: u16, allowed: &[IpAddr]
         }
         _ => return Err(String::from("the updater takes a proxy and nothing else")),
     };
-    Ok(Grant { judge: Arc::new(Rule { who: Who::Load, allowed: allowed.to_vec() }), proxy, udp_port: None, only: Some((host.to_owned(), port)) })
+    Ok(Grant { judge: Arc::new(Rule { asker: None, access: access.cloned() }), proxy, udp_port: None, only: Some((host.to_owned(), port)) })
+}
+
+/// The grant of the phone keyboard started with `given`: its relay, at
+/// any host the relay names, judged as the browser's own fetch, through
+/// its proxy if one was given.
+///
+/// # Errors
+/// When the arguments name a proxy that is not one.
+pub fn keyboard_grant(given: &[String], access: Option<&LocalAccess>) -> Result<Grant, String> {
+    let mut proxy = None;
+    let mut arguments = given.iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--proxy" {
+            let value = arguments.next().ok_or("--proxy needs a value")?;
+            let parsed = neoteletext_web::proxy::Proxy::parse(value).map_err(|error| error.to_string())?;
+            proxy = Some((parsed.host, parsed.port));
+        }
+    }
+    Ok(Grant { judge: Arc::new(Rule { asker: None, access: access.cloned() }), proxy, udp_port: None, only: None })
 }
 
 /// The grant of `program` started with `given`, as the broker asks it
@@ -124,10 +115,11 @@ pub fn updater_grant(given: &[String], host: &str, port: u16, allowed: &[IpAddr]
 /// # Errors
 /// When it is no program the broker connects for, or its arguments are
 /// not its own.
-pub fn grant(program: Program, given: &[String], udp_port: Option<u16>, allowed: &[IpAddr], update_host: (&str, u16)) -> Result<Grant, String> {
+pub fn grant(program: Program, given: &[String], udp_port: Option<u16>, access: Option<&LocalAccess>, update_host: (&str, u16)) -> Result<Grant, String> {
     match program {
-        Program::Fetcher => fetcher_grant(given, udp_port, allowed),
-        Program::Updater => updater_grant(given, update_host.0, update_host.1, allowed),
+        Program::Fetcher => fetcher_grant(given, udp_port, access),
+        Program::Updater => updater_grant(given, update_host.0, update_host.1, access),
+        Program::Keyboard => keyboard_grant(given, access),
         other => Err(format!("the broker connects for no {}", other.name())),
     }
 }
@@ -135,6 +127,7 @@ pub fn grant(program: Program, given: &[String], udp_port: Option<u16>, allowed:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::web::AddressSpace;
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
@@ -146,20 +139,25 @@ mod tests {
     /// are allowed and not logged.
     #[test]
     fn the_broker_s_rule_gates_local_addresses_on_the_flag() {
-        let page = Who::Page(Asker { space: AddressSpace::Public, secure: true });
-        for who in [Who::Load, page] {
+        let listed = LocalAccess::parse(["10.9.9.9"]).unwrap();
+        let here = LocalAccess::parse(["127.0.0.1"]).unwrap();
+        for page in [None, Some(asker(AddressSpace::Local, false))] {
+            let rule = |access: Option<&LocalAccess>| Rule { asker: page, access: access.cloned() };
             for local in ["127.0.0.1", "::1", "192.168.1.10", "::ffff:10.0.0.1", "fe80::1"] {
-                assert_eq!(judge_address(who, ip(local), &[]), Verdict { refusal: Some(Refusal::LocalRefused), local: true }, "{who:?} {local}");
-                assert_eq!(judge_address(who, ip(local), &[ip("10.9.9.9")]).refusal, Some(Refusal::NotListed), "{who:?} {local}");
+                assert_eq!(rule(None).address(ip(local)), Verdict { refusal: Some(Refusal::LocalRefused), local: true }, "{page:?} {local}");
+                assert_eq!(rule(Some(&listed)).address(ip(local)).refusal, Some(Refusal::NotListed), "{page:?} {local}");
             }
-            assert_eq!(judge_address(who, ip("8.8.8.8"), &[]), Verdict { refusal: None, local: false });
-            assert_eq!(judge_address(who, ip("127.0.0.1"), &[ip("127.0.0.1")]), Verdict { refusal: None, local: true }, "{who:?}");
-            assert_eq!(judge_address(who, ip("::ffff:127.0.0.1"), &[ip("127.0.0.1")]).refusal, None, "an IPv4 address written as IPv6 is itself");
+            assert_eq!(rule(None).address(ip("8.8.8.8")), Verdict { refusal: None, local: false });
+            assert_eq!(rule(Some(&here)).address(ip("127.0.0.1")), Verdict { refusal: None, local: true }, "{page:?}");
+            assert_eq!(rule(Some(&here)).address(ip("::ffff:127.0.0.1")).refusal, None, "an IPv4 address written as IPv6 is itself");
         }
-        assert_eq!(judge_name("printer.local", &[]), Some(Refusal::LocalName));
-        assert_eq!(judge_name("localhost", &[]), Some(Refusal::LocalName));
-        assert_eq!(judge_name("a.example", &[]), None);
-        assert_eq!(judge_name("localhost", &[ip("127.0.0.1")]), None, "with local access on, a local name is looked up and its address judged");
+        let public_page = Rule { asker: Some(asker(AddressSpace::Public, true)), access: Some(here.clone()) };
+        assert_eq!(public_page.address(ip("127.0.0.1")).refusal, Some(Refusal::NeedsPermission), "the page rules after the gate");
+        let off = Rule { asker: None, access: None };
+        assert_eq!(off.name("printer.local"), Some(Refusal::LocalName));
+        assert_eq!(off.name("localhost"), Some(Refusal::LocalName));
+        assert_eq!(off.name("a.example"), None);
+        assert_eq!(Rule { asker: None, access: Some(here) }.name("localhost"), None, "with local access on, a local name is looked up and its address judged");
     }
 
     /// DEC-7502 item 3: the grant is read from the helper's own arguments:
@@ -168,15 +166,19 @@ mod tests {
     #[test]
     fn a_grant_is_read_from_what_the_helper_was_started_with() {
         let strings = |given: &[&str]| given.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>();
-        let fetcher = fetcher_grant(&strings(&["https://a.example/", "--proxy", "http://p.example:3128"]), None, &[]).unwrap();
+        let fetcher = fetcher_grant(&strings(&["https://a.example/", "--proxy", "http://p.example:3128"]), None, None).unwrap();
         assert_eq!(fetcher.proxy, Some((String::from("p.example"), 3128)));
         let token = "00".repeat(protocol::web::PARTITION_TOKEN_BYTES);
-        let client = fetcher_grant(&strings(&["https://a.example/", "--web-client", &token]), None, &[ip("127.0.0.1")]).unwrap();
+        let client = fetcher_grant(&strings(&["https://a.example/", "--web-client", &token]), None, None).unwrap();
         assert_eq!(client.judge.address(ip("8.8.8.8")).refusal, None);
-        assert!(fetcher_grant(&strings(&["https://a.example/", "--bogus", "x"]), None, &[]).is_err());
-        let updater = updater_grant(&[], "update.example", 443, &[]).unwrap();
+        assert!(fetcher_grant(&strings(&["https://a.example/", "--bogus", "x"]), None, None).is_err());
+        let updater = updater_grant(&[], "update.example", 443, None).unwrap();
         assert_eq!(updater.only, Some((String::from("update.example"), 443)));
-        assert!(updater_grant(&strings(&["--other"]), "update.example", 443, &[]).is_err());
-        assert!(grant(Program::Decoder, &[], None, &[], ("update.example", 443)).is_err());
+        assert!(updater_grant(&strings(&["--other"]), "update.example", 443, None).is_err());
+        assert_eq!(
+            keyboard_grant(&strings(&["relay.example", "--proxy", "http://p.example:3128"]), None).unwrap().proxy,
+            Some((String::from("p.example"), 3128))
+        );
+        assert!(grant(Program::Decoder, &[], None, None, ("update.example", 443)).is_err());
     }
 }

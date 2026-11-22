@@ -18,16 +18,15 @@ const AT_ONCE: Duration = Duration::from_millis(150);
 
 /// An opener of the test's own, its deadline `deadline` from now, which may
 /// reach this computer.
-fn opener(deadline: Duration) -> Opener {
-    let mut allowed = [None; neoteletext_web::consts::ALLOWED_LOCAL];
-    allowed[0] = Some(neoteletext_web::url::IpAddress::V4([127, 0, 0, 1]));
+fn opener(deadline: Duration, resolving: &Arc<AtomicUsize>) -> Opener {
+    let allowed = super::super::LocalReach::new(Some(&protocol::local_access::LocalAccess::parse(["localhost"]).unwrap()));
     Opener {
         tls: Arc::new(neoteletext_transport::client_config(neoteletext_transport::mozilla_roots())),
-        proxy: None,
         allowed,
         wake: Arc::new(|| {}),
         cancel: Cancel::default(),
         until: Instant::now() + deadline,
+        resolving: Arc::clone(resolving),
     }
 }
 
@@ -46,7 +45,7 @@ fn a_handshake_that_runs_out_of_the_deadline_is_a_timeout() {
         // Says nothing, and holds the connection, until the test is done.
         let _ = finished.recv();
     });
-    let Err(failure) = opener(SHORT).open("127.0.0.1", port, Security::Tls) else { panic!("it opened") };
+    let Err(failure) = opener(SHORT, &Arc::new(AtomicUsize::new(0))).open("127.0.0.1", port, Security::Tls) else { panic!("it opened") };
     assert!(failure.timed_out, "the deadline ended it");
     assert_eq!(failure.certificate, None, "no certificate was refused");
     drop(done);

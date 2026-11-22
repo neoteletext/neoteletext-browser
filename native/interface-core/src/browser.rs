@@ -44,6 +44,7 @@ mod input_trace;
 mod keys;
 mod known_channels;
 mod list_focus;
+mod local_access;
 mod menu;
 mod remember;
 pub use remember::REMEMBERED_DAYS;
@@ -215,6 +216,10 @@ pub struct Browser {
     body: Rect,
     /// The settings panel (requirement 19.3).
     settings: settings_panel::SettingsUi,
+    /// The local access the browser was started with, as the trusted core
+    /// said it once at the start; none without `--allow-local-ips`
+    /// (DEC-7466 item 3).
+    local_access: Option<String>,
     /// The Tools menu's picture panel (`docs/picture-tools.md`).
     picture: picture_panel::PictureUi,
     /// The developer console (requirement 19.8).
@@ -334,6 +339,7 @@ impl Browser {
             outputs: Vec::new(),
             body: Rect::ZERO,
             settings: settings_panel::SettingsUi::default(),
+            local_access: None,
             picture: picture_panel::PictureUi::default(),
             console: console_panel::ConsoleUi::default(),
             history: history::HistoryUi::default(),

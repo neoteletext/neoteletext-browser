@@ -4,21 +4,18 @@
 //! checked before it is connected to (finding F-62).
 
 use std::io::{ErrorKind as IoErrorKind, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-
-use confine::broker::connect::{Failed, Refusal};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use neoteletext_transport::{SOCKET_READ, TlsFailure, start_tls, web_address};
+use neoteletext_transport::{Connector, Purpose, ReachError, Reached, SOCKET_READ, TlsFailure, start_tls, web_address};
 use neoteletext_web::port::Security;
 
 use super::cancel::hold;
 use super::writer::Outgoing;
-use super::{AllowedLocal, Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
-use crate::sockets;
+use super::{Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, Within, certificate_problem};
 
 /// A socket whose every read and write must finish by one moment: each
 /// is given only the time left, so no number of slow ones together takes
@@ -55,41 +52,47 @@ impl Write for Deadline<'_> {
 }
 
 impl Opener {
-    /// A socket to `host` and `port`: direct, or a tunnel the proxy
-    /// opened, and the host's first bytes when the proxy's answer came with
-    /// them (the engine's E.102). The broker resolves the name, judges every
-    /// address and connects (DEC-7502); the address it reached is judged
-    /// here again by the engine's rule, the first layer (DEC-7470 item 4).
-    /// Through a proxy the broker judged the destination and connected the
-    /// proxy's own address, which the user chose; the agent refuses local
-    /// names before asking it (the engine's REQ-WEB-032).
+    /// A socket to `host` and `port` through the gateway (DEC-7470):
+    /// direct, or a tunnel the proxy opened, and the host's first bytes
+    /// when the proxy's answer came with them (the engine's E.102). The
+    /// host is judged before any lookup, every address of the answer
+    /// before any connection, through a proxy too (finding F-62, DEC-637
+    /// version 4), and the address reached after.
     fn reach(&self, host: &str, port: u16) -> Result<(TcpStream, IpAddr, Vec<u8>), Failure> {
-        let proxy = self.proxy.as_ref();
-        let failure = Failure { proxy: proxy.is_some(), ..Failure::default() };
-        let reached = match proxy {
-            Some(proxy) => sockets::through_proxy((proxy.host.as_str(), proxy.port), host, port, self.until),
-            None => sockets::tcp(host, port, self.until),
+        let gateway = self.allowed.gateway();
+        let proxied = gateway.proxied();
+        let failure = || Failure { proxy: proxied, ..Failure::default() };
+        let failed = |error: ReachError| match error {
+            ReachError::Refused { .. } => Failure { local: true, ..failure() },
+            ReachError::Tunnel { .. } => Failure { proxy: true, ..Failure::default() },
+            ReachError::Resolve { error, .. } if error.kind() == IoErrorKind::TimedOut => Failure { timed_out: true, ..failure() },
+            _ => Failure { timed_out: self.out_of_time(), ..failure() },
         };
-        let (socket, address) = reached.map_err(|failed| Failure {
-            local: sockets::refused_as_local(&failed),
-            timed_out: matches!(failed, Failed::TimedOut | Failed::Refused(Refusal::TimedOut)) || self.out_of_time(),
-            ..failure
-        })?;
-        if proxy.is_none() && refused_local(address.ip(), &self.allowed) {
-            return Err(Failure { local: true, ..Failure::default() });
+        let within = Within { reach: &self.allowed, until: self.until, resolving: &self.resolving };
+        if gateway.proxied() {
+            // The proxy's own address and port by the gateway's step, then
+            // the tunnel to the first checked address within the opening's
+            // one deadline, and shut if the connection is closed meanwhile
+            // (finding F-63).
+            let destination = *within.destinations(host, port).map_err(failed)?.first().ok_or_else(failure)?;
+            let (socket, kind) = gateway.connect_proxy(destination, Purpose::PageLoad).map_err(failed)?;
+            if !hold(&self.cancel, &socket) {
+                return Err(failure());
+            }
+            let early = neoteletext_web::proxy::tunnel(&mut Deadline { socket: &socket, until: self.until }, kind, destination).map_err(|_| Failure {
+                proxy: true,
+                timed_out: self.out_of_time(),
+                ..Failure::default()
+            })?;
+            return Ok((socket, destination.ip(), early));
         }
+        let Reached { socket, peer, early } = within.connect_tcp(host, port, Purpose::PageLoad).map_err(failed)?;
         // Closed while connecting, and no one hears how it went; or no
         // handle for closing, and the opening could not be cut short.
         if !hold(&self.cancel, &socket) {
-            return Err(Failure { proxy: proxy.is_some(), ..Failure::default() });
+            return Err(failure());
         }
-        let early = match proxy {
-            Some(proxy) => proxy
-                .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, host, port)
-                .map_err(|_| Failure { proxy: true, ..Failure::default() })?,
-            None => Vec::new(),
-        };
-        Ok((socket, address.ip(), early))
+        Ok((socket, peer.ip(), early))
     }
 
     /// Whether the opening's deadline has passed.
@@ -139,13 +142,6 @@ impl Opener {
     }
 }
 
-/// Whether `ip` may not be connected to: the engine's rule (REQ-SEC-006),
-/// as its agent applies it to a peer.
-pub(super) fn refused_local(ip: IpAddr, allowed: &AllowedLocal) -> bool {
-    let ip = web_address(ip);
-    ip.is_blocked() && !allowed.contains(&Some(ip))
-}
-
 /// How a name's resolution went.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolution {
@@ -191,7 +187,7 @@ impl Drop for Resolving {
 /// limits; the connection does not wait for it, and at most
 /// [`MAX_RESOLVING`] such threads run at once.
 pub(super) fn resolve(host: &str, port: u16, until: Instant, resolving: &Arc<AtomicUsize>) -> Resolution {
-    resolve_with(host, port, until, resolving, |host, port| (host, port).to_socket_addrs().map(Iterator::collect))
+    resolve_with(host, port, until, resolving, crate::gateway::system_lookup)
 }
 
 /// [`resolve`], with `lookup` as the resolver.

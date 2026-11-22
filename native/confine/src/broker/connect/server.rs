@@ -219,9 +219,16 @@ pub(crate) fn serve(end: ConnectorEnd, name: &str, grant: Grant) {
             let served = Arc::clone(&served);
             std::thread::spawn(move || {
                 let id = request.id;
-                match carry_out(&served, &request) {
-                    Ok((handed, peer, destination)) => answer(&served, Answer::Connected { id, peer, destination, socket_info: Vec::new() }, Some(handed)),
-                    Err(refusal) => answer(&served, Answer::Refused { id, refusal }, None),
+                if request.purpose == Purpose::Lookup {
+                    match look_up(&served, &request) {
+                        Ok(addresses) => answer(&served, Answer::Resolved { id, addresses }, None),
+                        Err(refusal) => answer(&served, Answer::Refused { id, refusal }, None),
+                    }
+                } else {
+                    match carry_out(&served, &request) {
+                        Ok((handed, peer, destination)) => answer(&served, Answer::Connected { id, peer, destination, socket_info: Vec::new() }, Some(handed)),
+                        Err(refusal) => answer(&served, Answer::Refused { id, refusal }, None),
+                    }
                 }
                 drop(slot);
             });
@@ -300,12 +307,39 @@ fn permitted(grant: &Grant, request: &Request) -> bool {
         // UDP goes direct to its channel's own port alone, never with a
         // proxy (REQ-6981, REQ-6982).
         (Transport::Udp, Purpose::Direct) => grant.proxy.is_none() && grant.udp_port == Some(request.port),
-        (Transport::Udp, Purpose::Proxy) => false,
+        // No UDP through a proxy, and a lookup is of no transport.
+        (Transport::Udp, Purpose::Proxy | Purpose::Lookup) => false,
         // With a proxy nothing goes direct (requirement 19.10).
         (Transport::Tcp, Purpose::Direct) => grant.proxy.is_none(),
         (Transport::Tcp, Purpose::Proxy) => grant.proxy.is_some(),
+        // A lookup connects nothing; through a proxy the destination is
+        // resolved here too (DEC-637 version 4 item 2).
+        (Transport::Tcp, Purpose::Lookup) => true,
     };
     kind && grant.only.as_ref().is_none_or(|(host, port)| host.eq_ignore_ascii_case(&request.host) && *port == request.port)
+}
+
+/// The name of a lookup's request, judged before any lookup and bounded as
+/// a connection's is, and resolved through the system resolver: the
+/// addresses for the process's own judging, at most
+/// [`super::MAX_RESOLVED_ADDRESSES`].
+fn look_up(served: &Served, request: &Request) -> Result<Vec<SocketAddr>, Refusal> {
+    let until = Instant::now().checked_add(CONNECT_DEADLINE).ok_or(Refusal::TimedOut)?;
+    if !permitted(&served.grant, request) {
+        return Err(Refusal::NotThisHelpers);
+    }
+    if request.host.parse::<IpAddr>().is_err() {
+        if let Some(refusal) = served.grant.judge.name(&request.host) {
+            log_attempt(served, request, None, Err(refusal));
+            return Err(refusal);
+        }
+        if !served.names.lock().unwrap_or_else(PoisonError::into_inner).admit(&request.host, Instant::now()) {
+            return Err(Refusal::Busy);
+        }
+    }
+    let mut addresses = resolve(&request.host, request.port, until)?;
+    addresses.truncate(super::MAX_RESOLVED_ADDRESSES);
+    Ok(addresses)
 }
 
 /// Carries out one request: the steps of DEC-7502 items 4 and 5.
@@ -483,6 +517,14 @@ pub(crate) mod tests {
                 other => panic!("{other:?}"),
             }
             assert!(logged("asked TCP to printer.local:9, refused: a local name"));
+            // A lookup for the gateway's own judging: the name judged first,
+            // the answer the system resolver's, connecting nothing.
+            let addresses = connector.lookup("localhost", 9, until()).unwrap();
+            assert!(!addresses.is_empty() && addresses.iter().all(|address| address.ip().is_loopback() && address.port() == 9), "{addresses:?}");
+            match connector.lookup("printer.local", 9, until()) {
+                Err(crate::broker::connect::Failed::Refused(Refusal::LocalName)) => {}
+                other => panic!("{other:?}"),
+            }
         }
 
         /// REQ-7491: the broker hands over a UDP socket connected to the one

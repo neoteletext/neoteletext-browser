@@ -360,6 +360,9 @@ pub(super) struct Client {
     /// session's.
     pub(super) jar: [Vec<u8>; 2],
     writing: [Vec<u8>; 2],
+    /// Each local access request the client told, with its tab, in turn
+    /// (DEC-7466 item 4): kept apart from the requests' own events.
+    pub(super) local: Vec<(u32, protocol::local_access::LocalAccessRecord)>,
 }
 
 /// What a test changes of a web client's start.
@@ -399,7 +402,11 @@ impl Client {
         });
         let identity = channel.to_owned();
         let ran = std::thread::spawn(move || {
-            let mut settings = Settings::new(&[], None, test_roots());
+            // The browser as a developer starts it to test against servers
+            // on this computer: with every local address allowed, under
+            // DEC-7315's rules (DEC-7466 item 2); a test of the flag's
+            // absence or its list says so.
+            let mut settings = Settings::new(Some(protocol::local_access::LocalAccess::parse(["all"]).unwrap()), None, test_roots());
             settings.names = Some(Rc::new(|_: &str, port: u16| vec![SocketAddr::new(HERE, port)]));
             let mut setup = Setup { settings, suffixes: true, space: AddressSpace::Loopback };
             change(&mut setup);
@@ -417,6 +424,7 @@ impl Client {
             makes_room: true,
             jar: [Vec::new(), Vec::new()],
             writing: [Vec::new(), Vec::new()],
+            local: Vec::new(),
         };
         if channel == protocol::web::FILE_PAGE_IDENTITY || Url::parse(channel).is_ok_and(|url| url.path().ends_with('/')) {
             assert_eq!(client.next_event(), FromWebClient::Confined);
@@ -494,6 +502,7 @@ impl Client {
             let (tab, message) = self.from.recv_timeout(wait).ok()?;
             self.tab = tab;
             match message {
+                FromWebClient::LocalAccess(record) => self.local.push((tab, record)),
                 FromWebClient::Jar(piece) => {
                     assert_eq!(tab, PROCESS_TAB, "the jar is the process's");
                     let part = usize::from(piece.session);

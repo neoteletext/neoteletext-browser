@@ -236,7 +236,6 @@ fn every_message_to_the_interface_round_trips() {
             sound: false,
             volume: 30,
             proxy: settings::ProxyView::None,
-            local: Vec::new(),
             restore_session: true,
             channels_may_know: true,
             aspect: false,
@@ -251,6 +250,7 @@ fn every_message_to_the_interface_round_trips() {
             loopback_exemption: None,
         }),
         ToInterface::Update(settings::UpdateView { version: "0.1.0".into(), status: "NeoTeletext is up to date".into(), offer: None, checking: true }),
+        ToInterface::LocalAccess("Local network access on: this computer, 2 addresses, 1 range; page loads: 4 addresses".into()),
         ToInterface::Known(viewer_state::KnownView { query: "news".into(), total: 0, ..viewer_state::KnownView::default() }),
         ToInterface::PageControls(interface_core::controls::PageControls {
             channel: 9,

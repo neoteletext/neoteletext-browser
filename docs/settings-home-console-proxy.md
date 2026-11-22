@@ -17,7 +17,6 @@ The browser keeps a few settings between runs, and the bookmarks with them. The 
 | Sound | On or off | On | The settings panel |
 | Volume | 0 to 100 | 100 | The settings panel |
 | Proxy | None, an HTTP proxy or a SOCKS5 proxy, with its host and port | None | The settings panel (a security setting) |
-| Local addresses allowed | Up to 16 addresses on this computer or the local network | None | The settings panel (a security setting) |
 | Bookmarks | Up to 1 000 addresses | None | The star in the strip |
 | 4:3 aspect correction (REQ-737) | On or off | Off | The View menu and the menu button's menu |
 | Mouse wheel (REQ-6351) | Normal or inverted, for a wheel that moves in notches | Normal | The settings panel |
@@ -35,7 +34,7 @@ One text file, `settings.txt`, in the platform's place for an application's sett
 - Windows: `%APPDATA%\NeoTeletext\`
 - Linux and other Unix systems: `$XDG_CONFIG_HOME/neoteletext/`, or `~/.config/neoteletext/` when that is not set.
 
-Each line is a name, one space, and a value: `home neoteletext:home`, `sound on`, `volume 80`, `proxy socks5 127.0.0.1 1080`, `allow-local 192.168.1.20`, `aspect on`, `bookmark https://news.example/teletext/`. The first line is `neoteletext-settings 1`, the format's version. The file is at most 256 KB and a line at most its name, a space and a value of 2 048 bytes, the longest address; a value is checked as the setting's own rule says (an address by the trusted core's address rules of requirement 11.3, a number within its range). A line that breaks a rule, or a name not known, is dropped and written to the log; the rest stand. The file is written whole to a temporary file beside it and renamed over it, so a crash never leaves half a file.
+Each line is a name, one space, and a value: `home neoteletext:home`, `sound on`, `volume 80`, `proxy socks5 127.0.0.1 1080`, `aspect on`, `bookmark https://news.example/teletext/`. The first line is `neoteletext-settings 1`, the format's version. The file is at most 256 KB and a line at most its name, a space and a value of 2 048 bytes, the longest address; a value is checked as the setting's own rule says (an address by the trusted core's address rules of requirement 11.3, a number within its range). A line that breaks a rule, or a name not known, is dropped and written to the log; the rest stand. The file is written whole to a temporary file beside it and renamed over it, so a crash never leaves half a file.
 
 ### 1.3 The settings panel
 
@@ -44,7 +43,7 @@ A panel of the trusted strip (requirement 11.1), opened by a gear button at the 
 - **Home:** the address, a field that takes an address on Enter, and "Use this page", which takes the open channel's address.
 - **Sound:** a switch, and the volume with minus and plus buttons in steps of 10.
 - **Proxy:** None, HTTP or SOCKS5, and a host and port field.
-- **Local addresses:** the list, each with a remove button, and a field to add one.
+- **Local network:** a line saying that only `--allow-local-ips`, given when the browser starts, reaches this computer or the local network. No setting does (the browser's DEC-7466 item 2): a compromised interface can change any setting the panel offers, so none of them may open the local network. A settings file from before, holding `allow-local` lines, is read without error; the lines are ignored, and the log says so once.
 
 The trusted core checks every change; a refused one is said in the panel ("Not an address on this computer or the local network"), and nothing is kept. The interface receives the security settings only as the cleaned text the panel shows, as it receives the strip's "Not secure": it acts on none of them, and a change it asks for is checked by the trusted core as any strip input is (requirement 3.6, amended by decision 51).
 
@@ -103,9 +102,9 @@ Every connection the fetcher makes: descriptors, contents files, pages, push. Th
 
 ### 4.3 The local network
 
-With a proxy, the proxy resolves names, so the browser does not learn the addresses a name resolves to. The local-network rule (requirement 5.10, the engine's REQ-SEC-006) is then kept on what the browser can see: an address written as a local IP address, `localhost` and names under `.local` and `.internal` are refused unless allowed, before anything is sent to the proxy. A public name that resolves, at the proxy, to an address on the proxy's own network reaches it; that network is the proxy's to protect (residual risk 2 of the security analysis). The proxy's own address may be local: it is the user's choice.
+With a proxy, the proxy resolves names, so the browser does not learn the addresses a name resolves to. The local-network rule (requirement 5.10, the engine's REQ-SEC-006, the browser's DEC-7466) is then kept on what the browser can see: an address written as a local IP address is judged as any address is, and `localhost` and names under `.local` and `.internal` are refused before anything is sent to the proxy unless `--allow-local-ips=all` was given, since no address of them can be seen to be named. A public name that resolves, at the proxy, to an address on the proxy's own network reaches it; that network is the proxy's to protect (residual risk 2 of the security analysis). The proxy's own address may be local: it is the user's choice.
 
-On Windows a fetcher runs in an AppContainer, which reaches this computer's own addresses (`localhost` and the loopback addresses) only after an administrator exempts that container once with `CheckNetIsolation.exe LoopbackExempt -a -p=<SID>` (decision 78); allowing the address in the panel is not enough there. The trusted core derives the fetcher container's SID and sends the whole command to the panel, which shows it under the local network with a Copy button that puts it on the clipboard; when nothing answers a channel on this computer, the strip says that Windows blocks it until an administrator runs that command (TODO-1251). On macOS and Linux nothing of this is shown.
+On Windows a fetcher runs in an AppContainer, which reaches this computer's own addresses (`localhost` and the loopback addresses) only after an administrator exempts that container once with `CheckNetIsolation.exe LoopbackExempt -a -p=<SID>` (decision 78); allowing the address with `--allow-local-ips` is not enough there. The trusted core derives the fetcher container's SID and sends the whole command to the panel, which shows it under the local network with a Copy button that puts it on the clipboard; when nothing answers a channel on this computer, the strip says that Windows blocks it until an administrator runs that command (TODO-1251). On macOS and Linux nothing of this is shown.
 
 ### 4.4 Errors
 
@@ -115,7 +114,7 @@ A proxy that refuses, answers with anything but success, or does not answer with
 
 | Message | From | To | Carries |
 |---|---|---|---|
-| `Settings` | Trusted core | Interface | The settings view: home, sound, volume, proxy, local addresses, the last refusal |
+| `Settings` | Trusted core | Interface | The settings view: home, sound, volume, proxy, the last refusal |
 | `ChangeSetting` | Interface (strip input) | Trusted core | One change, checked again by the trusted core |
 | `Home` | Interface (strip input) | Trusted core | Open the home address |
 | `Console(open)` | Interface | Trusted core | Start or stop sending the console |
@@ -140,7 +139,7 @@ Built on 21 October 2026. Building changed these:
 6. **The console** docks in the overview's place while it is open. Clear empties the interface's view; the trusted core keeps its own entries.
 7. **The settings panel** is centred over the window below the strip, not over the page area, which is too small for it at the smallest window. The gear sits to the left of the mute-all and menu buttons. Volume steps by 10. A proxy's kind, host and port go together with Apply or Enter; None goes at once.
 8. **Shortcuts.** The interface core is the same on every platform, so it takes each platform's shortcut everywhere: Home is Command-Shift-H (Control-Shift-H away from macOS) and Alt-Home; the console is Command-Option-I and Command-Shift-I (Control-Shift-I away from macOS). Shortcuts are read from the key without its modifiers, as Option changes the character a key types on macOS.
-9. **Local addresses** allowed in the settings reach fetchers started after the change, as the proxy does (requirement 19.12); `--allow-local` on the command line still adds to them.
+9. **Local addresses** are allowed only by `--allow-local-ips=LIST` on the command line, read once by the trusted core and given to each fetcher and web client when it starts; no setting allows one (the browser's DEC-7466, which removed the panel's list of 16 addresses and the `--allow-local` switch).
 10. **The start page** lists 15 bookmarks on page 100, with a line naming the pages of the rest; pages 201 to 299 hold the first 99 bookmarks, and later ones are kept but have no page. Its page list shows each bookmark's address as the title. It is written when the tab opens it, so a bookmark added while it is shown appears the next time it opens. Characters the English G0 set draws as other symbols (`#`, `[`, `\`, `]`, `^`, `_`, `` ` ``, `{`, `|`, `}`, `~`) show as `?`. The strip names it "NeoTeletext" where a channel shows its padlock or "Not secure". Going back from a bookmark it opened returns to page 100, not to the bookmark's page, which would open it again.
 11. **The phone keyboard** process takes `--proxy` when it starts, as the fetcher does.
 12. **The view types** of the settings and the console live in the interface core, as the strip's do, and the protocol encodes them.

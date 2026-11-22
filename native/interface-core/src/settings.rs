@@ -5,7 +5,6 @@
 //! strip input the trusted core checks.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 /// A proxy, as the panel shows it and asks for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,8 +39,6 @@ pub struct SettingsView {
     pub volume: u8,
     /// The proxy.
     pub proxy: ProxyView,
-    /// The local addresses allowed, as text.
-    pub local: Vec<String>,
     /// The last session is restored at start (requirement 20.24).
     pub restore_session: bool,
     /// Channels may ask to know the viewer: "Allow", or "Never", which
@@ -91,10 +88,6 @@ pub enum SettingChange {
     Volume(u8),
     /// The proxy, as typed.
     Proxy(ProxyView),
-    /// A local address to allow, as typed.
-    AddLocal(String),
-    /// Stop allowing the local address at this place in the list.
-    RemoveLocal(u8),
     /// Restore the last session at start, or open the home address
     /// (requirement 20.24).
     RestoreSession(bool),

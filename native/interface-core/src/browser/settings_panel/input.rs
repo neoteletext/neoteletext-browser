@@ -1,8 +1,6 @@
 //! The settings panel's input: the keys of its fields, and presses on
 //! its controls, each a change asked of the trusted core.
 
-use alloc::string::String;
-
 use super::{Field, Kind, MAX_VOLUME, PANEL_WIDTH, VOLUME_STEP};
 use crate::browser::widgets::panel_rect;
 use crate::browser::{Browser, Key, Modifiers, OpenKind, Output};
@@ -136,12 +134,6 @@ impl Browser {
             Some(SettingChange::Volume(volume.saturating_add(VOLUME_STEP).min(MAX_VOLUME)))
         } else if controls.apply.contains(point) {
             Some(SettingChange::Proxy(self.settings.proxy()))
-        } else if controls.add.contains(point) {
-            let typed = String::from(self.settings.local.text().trim());
-            self.settings.local.set("");
-            Some(SettingChange::AddLocal(typed))
-        } else if let Some(&(index, _)) = controls.removes.iter().find(|(_, rect)| rect.contains(point)) {
-            u8::try_from(index).ok().map(SettingChange::RemoveLocal)
         } else if let Some(&(kind, _)) = controls.kinds.iter().find(|(_, rect)| rect.contains(point)) {
             self.settings.kind = kind;
             // None goes at once; a proxy waits for its host and port.

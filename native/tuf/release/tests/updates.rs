@@ -160,7 +160,7 @@ impl Fixture {
         let staging = self.folder.join(staging);
         std::fs::create_dir_all(&staging).unwrap();
         Config {
-            https: Https::new("localhost", self.port, Some(&tls_root), None).unwrap(),
+            https: Https::new("localhost", self.port, Some(&tls_root), None).unwrap().allowing_this_computer(),
             host: String::from("localhost"),
             port: self.port,
             root: std::fs::read(self.identity.join("root.json")).unwrap(),
@@ -462,7 +462,7 @@ fn fault_child() {
     let tls_root = std::fs::read(identity.join("tls-root.der")).unwrap();
     let port: u16 = port.parse().unwrap();
     let client = Config {
-        https: Https::new("localhost", port, Some(&tls_root), None).unwrap(),
+        https: Https::new("localhost", port, Some(&tls_root), None).unwrap().allowing_this_computer(),
         host: String::from("localhost"),
         port,
         root: std::fs::read(identity.join("root.json")).unwrap(),

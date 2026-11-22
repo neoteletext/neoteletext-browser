@@ -46,8 +46,9 @@ impl Core {
                 }
             }
             FromFetcher::Contents(entries) => self.contents(channel, &entries)?,
-            // It lists nothing, and the Log has said why.
-            FromFetcher::NoContents => {}
+            // It lists nothing, and the Log has said why; an exchange is the
+            // console's alone.
+            FromFetcher::NoContents | FromFetcher::Exchange { .. } => {}
             FromFetcher::BundleSettled => self.bundle_settled(channel),
             FromFetcher::Refresh(seconds) => self.refresh_declared(channel, seconds),
             FromFetcher::Page { origin: Origin::Fetched, bytes } => {
@@ -87,7 +88,7 @@ impl Core {
             FromFetcher::CertificateRefused(problem) => self.certificate_refused(channel, problem)?,
             FromFetcher::ProxyFailed => self.proxy_failed(channel)?,
             FromFetcher::TimedOut => self.timed_out(channel)?,
-            FromFetcher::Exchange { .. } => {}
+            FromFetcher::LocalAccess(record) => self.local_access_told(channel, &record),
             message @ (FromFetcher::StateChallenged { .. } | FromFetcher::StateEndReceived { .. } | FromFetcher::StateKeepOffered) => {
                 self.state_message(channel, &message)?;
             }
