@@ -9,6 +9,7 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use crate::browser::toolbar::{TOOLBAR_HEIGHT, TOOLBAR_TOP};
 use crate::browser::{Browser, DropPlace, TabInfo};
@@ -16,6 +17,18 @@ use crate::geometry::{Point, Rect};
 
 mod drag;
 mod draw;
+
+/// How long a tab's speaker stays shown after its channel last sounded,
+/// restarted by each new sound (REQ-7515, the owner, 23 November 2026:
+/// "the audio icon must display for 30 seconds after the last time a sound
+/// played"): a key click or a chime was gone before the viewer could see
+/// which tab made it or reach its speaker to mute it.
+pub const SOUND_ICON_HOLD: Duration = Duration::from_secs(30);
+
+/// [`SOUND_ICON_HOLD`] in the interface's milliseconds.
+fn sound_icon_hold_milliseconds() -> u64 {
+    u64::try_from(SOUND_ICON_HOLD.as_millis()).unwrap_or(u64::MAX)
+}
 
 pub(in crate::browser) const STRIP_HEIGHT: f64 = 44.0;
 const TAB_TOP: f64 = 6.0;
@@ -164,17 +177,49 @@ impl Browser {
     }
 
     /// The channels playing sound, muted or not, as the host's mixers
-    /// report. Returns whether that changed what the tabs show.
-    pub fn set_sounding(&mut self, sounding: BTreeSet<u32>) -> bool {
-        let changed = sounding != self.sounding;
+    /// report at `now`. A channel that stops keeps its tab's speaker for
+    /// [`SOUND_ICON_HOLD`] (REQ-7515). Returns whether that changed what
+    /// the tabs show.
+    pub fn set_sounding(&mut self, sounding: BTreeSet<u32>, now: u64) -> bool {
+        let before = self.sound_shown();
+        for &stopped in self.sounding.difference(&sounding) {
+            self.sound_heard.insert(stopped, now);
+        }
+        for started in &sounding {
+            self.sound_heard.remove(started);
+        }
         self.sounding = sounding;
-        changed
+        self.sound_shown() != before
     }
 
-    /// Whether the tab plays sound, muted or not.
+    /// Ends the speaker's hold of each channel that last sounded
+    /// [`SOUND_ICON_HOLD`] or longer before `now` (REQ-7515); returns
+    /// whether that changed what the tabs show, so the host draws the
+    /// window and retitles it without any input.
+    pub fn settle_sound(&mut self, now: u64) -> bool {
+        let hold = sound_icon_hold_milliseconds();
+        let before = self.sound_heard.len();
+        self.sound_heard.retain(|_, &mut at| now.saturating_sub(at) < hold);
+        self.sound_heard.len() != before
+    }
+
+    /// When the first speaker held after its sound ends goes: a frame is
+    /// drawn then, without it.
+    pub(super) fn sound_hold_deadline(&self, now: u64) -> Option<u64> {
+        let hold = sound_icon_hold_milliseconds();
+        self.sound_heard.values().map(|&at| at.saturating_add(hold).saturating_sub(now).max(1)).min()
+    }
+
+    /// The channels whose tabs show the speaker: sounding, or held.
+    fn sound_shown(&self) -> BTreeSet<u32> {
+        self.sounding.iter().chain(self.sound_heard.keys()).copied().collect()
+    }
+
+    /// Whether the tab shows the speaker for sound, muted or not: its
+    /// channel sounds, or sounded less than [`SOUND_ICON_HOLD`] ago.
     #[must_use]
     pub fn tab_sounding(&self, tab: &TabInfo) -> bool {
-        self.sounding.contains(&tab.channel)
+        self.sounding.contains(&tab.channel) || self.sound_heard.contains_key(&tab.channel)
     }
 
     /// Whether every tab is muted: the mute-all button then unmutes them.

@@ -31,13 +31,6 @@ impl Browser {
     /// second for the overview's dots, which need no more.
     #[must_use]
     pub fn frame_interval(&self, now: u64) -> Option<u64> {
-        // An update glows and is marked with its age where its page is
-        // drawn: on the wall and in the list, which show the bank. The
-        // overview's ring bursts for every page, while the overview shows.
-        let in_bank = |index: usize| index / PAGES_PER_BANK == self.bank;
-        let since_update =
-            |limit: u64, everywhere: bool| self.updates.iter().any(|&(index, at)| (everywhere || in_bank(index)) && now.saturating_sub(at) < limit);
-        let rings = self.overview_open() && !self.console.open();
         // A held Back or Forward opens its list at its time; Undo ends.
         let deadline = self
             .hold_deadline(now)
@@ -50,6 +43,7 @@ impl Browser {
             .chain(self.subpages_deadline(now))
             .chain(self.held_label_deadline(now))
             .chain(self.digits_deadline(now))
+            .chain(self.sound_hold_deadline(now))
             .min();
         // A move still under way when the last frame was drawn wants one
         // more frame, drawn at its end: the host asks after drawing, and
@@ -60,9 +54,24 @@ impl Browser {
         let moving = |at: u64| self.wall.animating(at) || self.remote_animating(at) || self.filmstrip_animating(at);
         if moving(now) || moving(self.drawn_at) {
             Some(SMOOTH_FRAME_MILLISECONDS)
-        } else if deadline.is_some() {
-            deadline
-        } else if self.pulses.iter().any(|&(_, start)| now.saturating_sub(start) < PULSE_MILLISECONDS)
+        } else {
+            // A deadline far off, as a speaker held for half a minute,
+            // must not hold back the frames of what moves meanwhile.
+            deadline.into_iter().chain(self.idle_frame_interval(now)).min()
+        }
+    }
+
+    /// How often to draw for what moves slowly while nothing on the page
+    /// area does: the dots, the glows and the age marks.
+    fn idle_frame_interval(&self, now: u64) -> Option<u64> {
+        // An update glows and is marked with its age where its page is
+        // drawn: on the wall and in the list, which show the bank. The
+        // overview's ring bursts for every page, while the overview shows.
+        let in_bank = |index: usize| index / PAGES_PER_BANK == self.bank;
+        let since_update =
+            |limit: u64, everywhere: bool| self.updates.iter().any(|&(index, at)| (everywhere || in_bank(index)) && now.saturating_sub(at) < limit);
+        let rings = self.overview_open() && !self.console.open();
+        if self.pulses.iter().any(|&(_, start)| now.saturating_sub(start) < PULSE_MILLISECONDS)
             || since_update(UPDATE_GLOW_MILLISECONDS, false)
             || (rings && since_update(UPDATE_RING_MILLISECONDS, true))
         {
@@ -117,6 +126,19 @@ mod tests {
         assert_eq!(browser.frame_interval(100 + UPDATE_RING_MILLISECONDS), Some(PULSE_FRAME_MILLISECONDS), "the glow on the wall");
         assert_eq!(browser.frame_interval(100 + UPDATE_GLOW_MILLISECONDS), Some(MARK_FRAME_MILLISECONDS), "the age mark on the wall");
         assert_eq!(browser.frame_interval(100 + UPDATE_MARK_MILLISECONDS), None, "the mark has gone");
+    }
+
+    /// A speaker held for 30 seconds after its sound (REQ-7515) waits
+    /// for its end without holding back the frames of an update's glow
+    /// meanwhile: the nearer of the two is asked for. Before, any wait
+    /// came first, and the glow would have stood still for half a minute.
+    #[test]
+    fn a_held_speaker_s_wait_does_not_hold_back_an_update_s_glow() {
+        let (mut browser, _) = browser();
+        browser.set_sounding(alloc::collections::BTreeSet::from([8]), 0);
+        browser.set_sounding(alloc::collections::BTreeSet::new(), 0);
+        browser.page_updated(7, 0x101, 100);
+        assert_eq!(browser.frame_interval(200), Some(PULSE_FRAME_MILLISECONDS), "the glow on the wall");
     }
 
     /// The frame that ends a zoom is drawn even when the zoom's time ran

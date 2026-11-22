@@ -132,6 +132,11 @@ pub struct Browser {
     active: usize,
     /// The channels playing sound, muted or not.
     sounding: BTreeSet<u32>,
+    /// The channels that have stopped sounding within the last
+    /// [`SOUND_ICON_HOLD`](crate::browser::tab_strip::SOUND_ICON_HOLD),
+    /// each with when it last sounded: their tabs still show the speaker
+    /// (REQ-7515).
+    sound_heard: BTreeMap<u32, u64>,
     strip: StripState,
     /// Where a redirect's notice was last drawn; empty while none shows.
     redirecting_area: Rect,
@@ -291,6 +296,7 @@ impl Browser {
             tabs: Vec::new(),
             active: 0,
             sounding: BTreeSet::new(),
+            sound_heard: BTreeMap::new(),
             strip: StripState::default(),
             redirecting_area: Rect::ZERO,
             navigating_area: Rect::ZERO,

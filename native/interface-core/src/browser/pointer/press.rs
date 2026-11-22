@@ -86,12 +86,13 @@ impl Browser {
         if self.refused_press(self.pointer) {
             return Some(true);
         }
-        // A redirect's notice and the words of a tab going to another
-        // channel have no buttons, and the pages they cover take no press.
-        if self.redirecting_area.contains(self.pointer) || self.navigating_area.contains(self.pointer) {
+        // The remote is drawn over the body, and so over what clears it.
+        if self.remote_press(self.pointer, now) {
             return Some(true);
         }
-        if self.remote_press(self.pointer, now) {
+        // A redirect's notice and the words of a tab going to another
+        // channel have no buttons, and what they cover takes no press.
+        if self.redirecting_area.contains(self.pointer) || self.navigating_area.contains(self.pointer) {
             return Some(true);
         }
         None
