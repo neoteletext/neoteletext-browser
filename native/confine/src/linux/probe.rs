@@ -14,6 +14,14 @@ use std::io;
 use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
 
+/// The paths `role` may read, of those that exist, as its Landlock rules
+/// name them: what the escape test holds each role can still read
+/// (DEC-7471 item 3).
+#[must_use]
+pub fn readable(role: crate::Role) -> Vec<std::path::PathBuf> {
+    super::paths::readable(role)
+}
+
 /// A result of a system call that returns -1 and sets `errno` on failure.
 fn checked(result: libc::c_long) -> io::Result<libc::c_long> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
