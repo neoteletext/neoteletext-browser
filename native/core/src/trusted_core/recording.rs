@@ -230,6 +230,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test reports a failure by panicking, and indexes what it made")]
+    #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
     use neoteletext::recording::{EXTENSION, FOLDER};
     use protocol::ToCore;

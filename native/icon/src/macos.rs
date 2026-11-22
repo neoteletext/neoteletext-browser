@@ -5,6 +5,11 @@
 //! every size, pixel for pixel (measured on 28 October 2026: `iconutil`
 //! keeps PNG images as PNG and stores 16 and 32 as its own ARGB, each
 //! with the pixels it was given).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the icon tool, used by build scripts and the release tool only (DEC-7471 item 1)"
+)]
 
 use std::io::Read as _;
 use std::path::Path;

@@ -272,6 +272,7 @@ impl Core {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test")]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod tests {
     use super::*;
     use neoteletext::snapshots::{INITIAL_PAGE_ASKED, WHOLE_PAGE};

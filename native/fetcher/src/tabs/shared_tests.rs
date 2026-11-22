@@ -21,6 +21,7 @@
     clippy::arithmetic_side_effects,
     reason = "a test reports a failure by panicking, so it uses `unwrap` on results it expects to be good, `expect` naming what it expected, indexing into data it built, `panic!` on outcomes it rules out and arithmetic on small values it chose"
 )]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};

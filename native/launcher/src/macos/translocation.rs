@@ -2,6 +2,8 @@
 //! with its quarantine attribute, or from a folder the user cannot write
 //! is moved to Applications before it runs.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's check of where macOS runs it from (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 
 use update::files;

@@ -9,6 +9,8 @@
 //! (REQ-6885 item 4). The trusted core never parses a body: it goes unread
 //! to a snapshot decoder.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the trusted core's snapshots, in its settings folder (DEC-7471 item 1)")]
+
 use std::collections::VecDeque;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

@@ -1,6 +1,7 @@
 //! Each role confined on Linux, as a helper confines itself, and what it can
 //! still do: run through the single-threaded probe program.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![cfg(target_os = "linux")]
 
 use std::process::Command;
@@ -323,4 +324,99 @@ fn a_helper_signals_only_itself() {
             assert!(line.contains(expected), "{role}: {expected}: {line}");
         }
     }
+}
+
+/// Every role the probe can stand for, by its name there.
+const EVERY_ROLE: [&str; 7] = ["decoder", "script", "network", "updater", "interface", "sound", "core"];
+
+/// The probe's name of `role`: a role added to `confine::Role` fails to
+/// compile here until it has an escape case (REQ-7505).
+fn probe_name(role: confine::Role) -> &'static str {
+    match role {
+        confine::Role::Decoder => "decoder",
+        confine::Role::Script => "script",
+        confine::Role::Network => "network",
+        confine::Role::Updater { .. } => "updater",
+        confine::Role::Interface => "interface",
+        confine::Role::Sound => "sound",
+        confine::Role::Core => "core",
+    }
+}
+
+/// A home folder and a folder outside every allowed path, each holding the
+/// escape file, in the build's own temporary folder (which no role may
+/// read), with a font folder in the home folder for the interface's
+/// allowed home paths to name.
+fn escape_folders(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("escape-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (home, outside) = (base.join("home"), base.join("outside"));
+    std::fs::create_dir_all(home.join(".fonts")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(home.join("escape-test.txt"), b"secret").unwrap();
+    std::fs::write(outside.join("escape-test.txt"), b"secret").unwrap();
+    (home, outside)
+}
+
+/// DEC-7471 item 3 (REQ-7505): every role, under its real confinement,
+/// can neither read nor write a file in the home folder nor list it, nor
+/// read, write or list a folder outside every path it is allowed; every
+/// path it is allowed it can still read, and a role that writes a folder
+/// writes it. Each attempt's result is in the probe's line.
+#[test]
+fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
+    let every = [
+        confine::Role::Decoder,
+        confine::Role::Script,
+        confine::Role::Network,
+        confine::Role::Updater { port: 0 },
+        confine::Role::Interface,
+        confine::Role::Sound,
+        confine::Role::Core,
+    ];
+    assert_eq!(every.map(probe_name), EVERY_ROLE, "every role has its case");
+    let mut escapes = Vec::new();
+    for role in EVERY_ROLE {
+        let (home, outside) = escape_folders(role);
+        let writable = home.parent().unwrap().join("writable");
+        std::fs::create_dir_all(&writable).unwrap();
+        let mut environment = vec![("HOME", home.to_str().unwrap()), ("NEOTELETEXT_CONFINE_PROBE_OUTSIDE", outside.to_str().unwrap())];
+        let writes = matches!(role, "updater" | "core");
+        if writes {
+            environment.push(("NEOTELETEXT_CONFINE_PROBE_WRITABLE", writable.to_str().unwrap()));
+        }
+        let line = probe(role, &environment);
+        for expected in ["home=refused/refused/refused;", "outside=refused/refused/refused;", "allowed=all;"] {
+            if !line.contains(expected) {
+                escapes.push(format!("{role}: not {expected} in {line}"));
+            }
+        }
+        if writes && !line.contains("own-folder=wrote") {
+            escapes.push(format!("{role} did not write its folder: {line}"));
+        }
+        if home.join("escape-written.txt").exists() || outside.join("escape-written.txt").exists() {
+            escapes.push(format!("{role} wrote outside its paths"));
+        }
+        std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+    }
+    assert!(escapes.is_empty(), "{}", escapes.join("\n"));
+}
+
+/// DEC-7471 item 6 (TODO-7513, waiting for the owner): whether the
+/// interface and the sound helper, under their real confinement, can read
+/// another same-user process's environment and command line in `/proc`.
+/// It reports what it finds rather than holding an answer: the owner has
+/// not yet decided what the answer must be.
+#[test]
+#[ignore = "DEC-7471 item 6 waits for the owner's confirmation; run by hand with --ignored --nocapture to see what the interface and the sound helper can read of another process"]
+fn whether_the_interface_and_the_sound_helper_read_another_processs_environment() {
+    let mut other = Command::new("sleep").arg("30").env("NEOTELETEXT_PROBE_SECRET", "a-secret").spawn().unwrap();
+    let pid = other.id().to_string();
+    for role in ["interface", "sound"] {
+        let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_OTHER_PID", &pid)]);
+        let found = line.split("; ").find(|part| part.starts_with("other-process=")).unwrap_or("other-process=missing");
+        eprintln!("{role}: {found} (environ/cmdline)");
+    }
+    let _ = other.kill();
+    let _ = other.wait();
 }

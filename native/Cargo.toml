@@ -220,6 +220,10 @@ unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# Every direct file operation outside the reviewed sites is refused
+# (DEC-7471 item 1, REQ-7504; the lists are in clippy.toml).
+disallowed_methods = "deny"
+disallowed_types = "deny"
 # Every exception says why, at the site.
 allow_attributes_without_reason = "warn"
 # Debugging leftovers and unfinished code never reach a commit.

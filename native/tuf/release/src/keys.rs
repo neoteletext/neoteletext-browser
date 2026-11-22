@@ -6,6 +6,8 @@
 //! 64-byte Ed25519 signature on its standard output (a PKCS #11 tool, an
 //! `OpenPGP` card's, or this tool's own `sign-stdin` for a test of the path).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the release tool (DEC-7471 item 1)")]
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

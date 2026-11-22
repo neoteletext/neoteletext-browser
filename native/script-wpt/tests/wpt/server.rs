@@ -9,6 +9,8 @@
 //! cookies) is applied, so the folders that test those rules are not
 //! run against it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 
 use neoteletext_script::web::mock::{Answer, MockWebClient, Requested, Response};

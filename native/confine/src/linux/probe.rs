@@ -3,12 +3,24 @@
 //! refuse, made here because the standard library offers none of them and
 //! unsafe code is confined to this platform module (requirement 10.12).
 //! Nothing the browser ships calls them.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the sandbox tests' probes, never called by the browser (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "the system calls the sandbox tests probe, which the standard library does not offer (requirement 10.12)")]
 
 use std::io;
 use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
+
+/// The paths `role` may read, of those that exist, as its Landlock rules
+/// name them: what the escape test holds each role can still read
+/// (DEC-7471 item 3).
+#[must_use]
+pub fn readable(role: crate::Role) -> Vec<std::path::PathBuf> {
+    super::paths::readable(role)
+}
 
 /// A result of a system call that returns -1 and sets `errno` on failure.
 fn checked(result: libc::c_long) -> io::Result<libc::c_long> {

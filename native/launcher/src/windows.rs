@@ -2,6 +2,8 @@
 //! uninstaller (`installation-and-updates.md` sections 4.2 and 7,
 //! requirement 13.20).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation on Windows (DEC-7471 item 1)")]
+
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

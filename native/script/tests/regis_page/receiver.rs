@@ -4,6 +4,7 @@
 //! animation operations each batch carries, and the kept pictures its
 //! pictures are compared with.
 #![allow(dead_code, reason = "each test file uses its own part of this receiver")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

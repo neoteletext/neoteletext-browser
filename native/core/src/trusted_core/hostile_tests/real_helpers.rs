@@ -43,6 +43,7 @@
 //! catch: `a_tabs_reconnection_leaves_the_other_tab_on_its_channel_untouched`
 //! (`fetcher_messages.rs`) catches it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::arithmetic_side_effects, reason = "a test's counts and deadlines")]
 
 use std::net::TcpListener;

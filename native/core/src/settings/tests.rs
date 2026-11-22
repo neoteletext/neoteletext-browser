@@ -1,5 +1,6 @@
 //! Tests of the settings file (requirements 19.1 and 19.2).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use super::*;
 use crate::dropped::Dropped;

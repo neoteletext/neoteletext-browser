@@ -5,6 +5,8 @@
 //! the browser runs outside its bundle. On Windows the program also
 //! carries the icon as a resource, as the browser's other programs do.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a build script (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 
 fn main() {

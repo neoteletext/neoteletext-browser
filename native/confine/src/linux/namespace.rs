@@ -1,7 +1,11 @@
 //! The first two layers: no new privileges, and an empty network
 //! namespace, with a mount namespace of the helper's own; and the helper's
 //! end with its parent's.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the confinement's own setup: the new namespace's identity maps (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "the C library calls for the namespaces and no-new-privileges (requirement 10.12)")]
 
 /// No new privileges: nothing started from here on can gain any, and

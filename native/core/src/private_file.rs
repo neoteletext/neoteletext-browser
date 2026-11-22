@@ -1,6 +1,11 @@
 //! A file the user alone may read and write (`history-and-bookmarks.md`
 //! section 2.3): how every kept file is opened, and how one is written
 //! whole through a temporary, and how one is read within its bound.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the trusted core's writer of its kept files, in its settings folder (DEC-7471 item 1)"
+)]
 
 use std::path::Path;
 

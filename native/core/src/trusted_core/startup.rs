@@ -125,6 +125,7 @@ pub(super) fn open_home(session: &mut Session, home: &str) -> Result<(), String>
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod tests {
     use super::*;
 

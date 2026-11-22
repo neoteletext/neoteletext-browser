@@ -89,7 +89,10 @@ impl Session {
     #[cfg(test)]
     #[must_use]
     pub fn new(bookmarks: Bookmarks) -> Self {
-        Self::with_reader(bookmarks, Box::new(|path: &Path| Source::read(path, &crate::source::Places::new(None, Vec::new())).map_err(String::from)))
+        Self::with_reader(
+            bookmarks,
+            Box::new(|path: &Path| Source::read(path, &crate::source::Places::new(None, Vec::new())).map_err(|refusal| refusal.sentence().to_owned())),
+        )
     }
 
     /// A session that reads file channels with `reader`.

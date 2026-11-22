@@ -9,6 +9,8 @@
 //! The samples are broadcast recordings: what this writes stays on this
 //! computer and is never committed.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a development tool, not shipped (DEC-7471 item 1)")]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;

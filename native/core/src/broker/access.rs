@@ -4,6 +4,11 @@
 //! a compromised core reading a file nobody gave it, and it needs two
 //! parties: the core's word alone is never enough, and the interface's only
 //! for [`DECLARED_FOR`].
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker's table of given files, which resolves what was given (DEC-7471 item 1)"
+)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,7 +45,19 @@ pub(super) enum Admission {
     Fresh {
         /// The grant is kept.
         keep: bool,
+        /// Who gave it.
+        by: Given,
     },
+}
+
+/// Who gave a file just now, as the broker's log says (REQ-7506).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Given {
+    /// Named to the broker itself: on its command line, by a second start
+    /// or in the chooser.
+    Named,
+    /// Declared by the interface on its own channel.
+    Declared,
 }
 
 /// The broker's table.
@@ -58,9 +75,9 @@ pub(super) struct Access {
 }
 
 impl Access {
-    /// The table kept in `folder`.
-    pub(super) fn load(folder: Option<PathBuf>) -> Self {
-        let kept = folder.as_deref().map(|folder| Grants::load(folder).0).unwrap_or_default();
+    /// The table kept in `folder`, read at `wall`, in seconds since 1970.
+    pub(super) fn load(folder: Option<PathBuf>, wall: u64) -> Self {
+        let kept = folder.as_deref().map(|folder| Grants::load(folder, wall).0).unwrap_or_default();
         Self { kept, folder, ..Self::default() }
     }
 
@@ -90,16 +107,21 @@ impl Access {
         self.declared.drain(..excess);
     }
 
-    /// Whether `canonical` may be read at `now`. What was given just now
+    /// Whether `canonical` may be read at `now`, and at `wall` in seconds
+    /// since 1970 for the grants' expiry (REQ-7507). What was given just now
     /// comes before a grant, so that choosing a file again renews a grant
     /// whose file was replaced.
-    pub(super) fn admit(&mut self, canonical: &Path, now: Instant) -> Admission {
+    pub(super) fn admit(&mut self, canonical: &Path, now: Instant, wall: u64) -> Admission {
+        self.run.expire(wall);
+        if self.kept.expire(wall) {
+            self.write();
+        }
         self.declared.retain(|declared| now.saturating_duration_since(declared.at) < DECLARED_FOR);
         if let Some((_, keep)) = self.named.iter().find(|(named, _)| named == canonical) {
-            return Admission::Fresh { keep: *keep };
+            return Admission::Fresh { keep: *keep, by: Given::Named };
         }
         if let Some(declared) = self.declared.iter().find(|declared| declared.path == canonical) {
-            return Admission::Fresh { keep: declared.keep };
+            return Admission::Fresh { keep: declared.keep, by: Given::Declared };
         }
         match self.run.find(canonical).or_else(|| self.kept.find(canonical)) {
             Some(grant) => Admission::Granted(grant.identity),
@@ -107,17 +129,25 @@ impl Access {
         }
     }
 
-    /// `canonical` was read as `identity`: it is granted, and what allowed
-    /// it is spent.
-    pub(super) fn read(&mut self, canonical: &Path, identity: FileIdentity, keep: bool) {
+    /// `canonical` was read as `identity` at `wall`: it is granted, and
+    /// what allowed it is spent.
+    pub(super) fn read(&mut self, canonical: &Path, identity: FileIdentity, keep: bool, wall: u64) {
         self.named.retain(|(named, _)| named != canonical);
         self.declared.retain(|declared| declared.path != canonical);
-        let grant = Grant { path: canonical.to_path_buf(), identity };
+        let grant = Grant { path: canonical.to_path_buf(), identity, used: wall };
         if keep {
             self.kept.record(grant);
             self.write();
         } else {
             self.run.record(grant);
+        }
+    }
+
+    /// `canonical` was read through its grant at `wall`: the grant is
+    /// renewed (REQ-7507).
+    pub(super) fn used(&mut self, canonical: &Path, wall: u64) {
+        if !self.run.used(canonical, wall) && self.kept.used(canonical, wall) {
+            self.write();
         }
     }
 
@@ -161,6 +191,8 @@ mod tests {
     }
 
     const IDENTITY: FileIdentity = FileIdentity { volume: 1, file: 2, born: 3 };
+    /// The tests' wall clock, in seconds since 1970.
+    const WALL: u64 = 1_800_000_000;
 
     fn declaration(path: &Path, keep: bool) -> Declaration {
         Declaration { paths: vec![path.display().to_string()], keep }
@@ -171,7 +203,7 @@ mod tests {
     fn nobody_gave_it_so_it_is_refused() {
         let home = folder("refused");
         let path = file(&home, "a.tti");
-        assert_eq!(Access::default().admit(&path, Instant::now()), Admission::Refused);
+        assert_eq!(Access::default().admit(&path, Instant::now(), WALL), Admission::Refused);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -184,15 +216,18 @@ mod tests {
         let now = Instant::now();
         let mut access = Access::default();
         access.declare(&declaration(&path, true), None, now);
-        assert_eq!(access.admit(&path, now + DECLARED_FOR.saturating_sub(Duration::from_millis(1))), Admission::Fresh { keep: true });
-        assert_eq!(access.admit(&path, now + DECLARED_FOR), Admission::Refused);
+        assert_eq!(
+            access.admit(&path, now + DECLARED_FOR.saturating_sub(Duration::from_millis(1)), WALL),
+            Admission::Fresh { keep: true, by: Given::Declared }
+        );
+        assert_eq!(access.admit(&path, now + DECLARED_FOR, WALL), Admission::Refused);
 
         // A typed `~` is the home folder on macOS and Linux; on Windows a
         // path is typed whole (`address::typed_path`).
         if cfg!(unix) {
             let mut access = Access::default();
             access.declare(&Declaration { paths: vec!["~/a.tti".into()], keep: true }, Some(&home), now);
-            assert_eq!(access.admit(&path, now), Admission::Fresh { keep: true });
+            assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true, by: Given::Declared });
         }
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -205,17 +240,17 @@ mod tests {
         let (kept, private) = (file(&home, "kept.tti"), file(&home, "private.tti"));
         let store = home.join("broker");
         let now = Instant::now();
-        let mut access = Access::load(Some(store.clone()));
+        let mut access = Access::load(Some(store.clone()), WALL);
         access.declare(&declaration(&kept, true), None, now);
         access.declare(&declaration(&private, false), None, now);
-        access.read(&kept, IDENTITY, true);
-        access.read(&private, IDENTITY, false);
+        access.read(&kept, IDENTITY, true, WALL);
+        access.read(&private, IDENTITY, false, WALL);
         let later = now + 2 * DECLARED_FOR;
-        assert_eq!(access.admit(&kept, later), Admission::Granted(IDENTITY));
-        assert_eq!(access.admit(&private, later), Admission::Granted(IDENTITY), "for the run");
-        let mut next_run = Access::load(Some(store.clone()));
-        assert_eq!(next_run.admit(&kept, later), Admission::Granted(IDENTITY));
-        assert_eq!(next_run.admit(&private, later), Admission::Refused);
+        assert_eq!(access.admit(&kept, later, WALL), Admission::Granted(IDENTITY));
+        assert_eq!(access.admit(&private, later, WALL), Admission::Granted(IDENTITY), "for the run");
+        let mut next_run = Access::load(Some(store.clone()), WALL);
+        assert_eq!(next_run.admit(&kept, later, WALL), Admission::Granted(IDENTITY));
+        assert_eq!(next_run.admit(&private, later, WALL), Admission::Refused);
         assert_eq!(std::fs::read_to_string(store.join("grants.txt")).unwrap().lines().count(), 2, "its first line, and the one grant kept");
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -229,9 +264,9 @@ mod tests {
         let now = Instant::now();
         let mut access = Access::default();
         access.name(&path, true);
-        assert_eq!(access.admit(&path, now + 2 * DECLARED_FOR), Admission::Fresh { keep: true });
-        access.read(&path, IDENTITY, true);
-        assert_eq!(access.admit(&path, now), Admission::Granted(IDENTITY));
+        assert_eq!(access.admit(&path, now + 2 * DECLARED_FOR, WALL), Admission::Fresh { keep: true, by: Given::Named });
+        access.read(&path, IDENTITY, true, WALL);
+        assert_eq!(access.admit(&path, now, WALL), Admission::Granted(IDENTITY));
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -242,9 +277,33 @@ mod tests {
         let path = file(&home, "a.tti");
         let now = Instant::now();
         let mut access = Access::default();
-        access.read(&path, IDENTITY, false);
+        access.read(&path, IDENTITY, false, WALL);
         access.name(&path, true);
-        assert_eq!(access.admit(&path, now), Admission::Fresh { keep: true });
+        assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true, by: Given::Named });
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// REQ-7507: a kept grant unused for `GRANT_UNUSED_EXPIRY` is refused
+    /// and gone from the file; one used within it stands, its use renews
+    /// it, and a run's grant expires alike. On the code before, both stood.
+    #[test]
+    fn a_grant_unused_for_its_expiry_is_refused() {
+        use neoteletext::grants::GRANT_UNUSED_EXPIRY;
+        let home = folder("expiry");
+        let (kept, private) = (file(&home, "kept.tti"), file(&home, "private.tti"));
+        let store = home.join("broker");
+        let now = Instant::now();
+        let mut access = Access::load(Some(store.clone()), WALL);
+        access.read(&kept, IDENTITY, true, WALL);
+        access.read(&private, IDENTITY, false, WALL);
+        let almost = WALL + GRANT_UNUSED_EXPIRY - 1;
+        assert_eq!(access.admit(&kept, now, almost), Admission::Granted(IDENTITY));
+        access.used(&kept, almost);
+        assert_eq!(access.admit(&private, now, WALL + GRANT_UNUSED_EXPIRY), Admission::Refused, "the run's grant, unused");
+        assert_eq!(access.admit(&kept, now, WALL + GRANT_UNUSED_EXPIRY), Admission::Granted(IDENTITY), "renewed by its use");
+        assert_eq!(Access::load(Some(store.clone()), almost + 1).admit(&kept, now, almost + 1), Admission::Granted(IDENTITY), "renewed in the file");
+        assert_eq!(access.admit(&kept, now, almost + GRANT_UNUSED_EXPIRY), Admission::Refused);
+        assert_eq!(Access::load(Some(store.clone()), WALL).admit(&kept, now, WALL), Admission::Refused, "gone from the file");
         std::fs::remove_dir_all(&home).unwrap();
     }
 

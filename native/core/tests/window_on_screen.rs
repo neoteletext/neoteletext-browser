@@ -13,6 +13,7 @@
 //! which only a debug build reads, so a release build has no such check.
 #![cfg(all(target_os = "macos", debug_assertions))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a test")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

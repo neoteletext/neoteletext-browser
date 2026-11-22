@@ -10,6 +10,8 @@
 //! kept after. A run's folder `runs/PAGE` holds its input script and its
 //! network table, when it has them, and its kept results.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

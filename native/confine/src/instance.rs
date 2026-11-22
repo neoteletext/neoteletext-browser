@@ -6,6 +6,11 @@
 //! runtime folder, which the two roles allowed local sockets do not see
 //! (`linux/runtime.rs`). On Windows it is a named pipe with the default
 //! access list, which gives an `AppContainer` no access.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the single-instance channel's socket, replaced where a dead browser left it (DEC-7471 item 1)"
+)]
 
 use std::time::Duration;
 

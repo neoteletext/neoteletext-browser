@@ -8,6 +8,8 @@
 //! `scripts/updates-e2e.sh` stage with it, since a click on the window
 //! cannot be posted to it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test tool, never shipped (DEC-7471 item 1)")]
+
 use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::PathBuf;

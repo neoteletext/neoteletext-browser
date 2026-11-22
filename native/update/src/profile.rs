@@ -5,6 +5,8 @@
 //! an older format's file, so a version rolled back finds its own file as
 //! it left it. Format 1 is `settings.txt`, as every release so far wrote.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the installation's shell profile entry (DEC-7471 item 1)")]
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};

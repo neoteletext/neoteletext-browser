@@ -21,6 +21,7 @@
 //! MEASURE_TABS=8 MEASURE_SECONDS=10 cargo test -p neoteletext-script-host --test deadline -- --ignored --nocapture
 //! ```
 #![cfg(target_os = "linux")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::io::{BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};

@@ -5,6 +5,8 @@
 //! sixel, with what the script drew and with kept pictures. The hostile
 //! scripts that attack the bitmap are here too (TODO-7336), and one timed
 //! full-page animation through the script API (TODO-7297 step 4).
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod common;
 #[allow(dead_code, reason = "the teletext tests' receiver, of which this file uses the grid and not the text picture")]
 #[path = "teletext/receiver.rs"]

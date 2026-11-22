@@ -1,6 +1,8 @@
 //! The launcher's state file: read, rebuilt from what is installed when
 //! it is missing or unreadable, and written whole.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation and its state (DEC-7471 item 1)")]
+
 use std::io;
 
 use update::files;

@@ -16,7 +16,11 @@
 //! it (the scheduler's `PREEMPT_SHORT`) at the next scheduling point, at
 //! most a timer tick away. It needs no privilege and changes no share of
 //! the processor: the slice says how soon a thread runs, not how much.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the confinement's own reading of this process's scheduling in /proc (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "sched_setattr, getpriority and getrusage, which neither the standard library nor libc's safe items offer")]
 
 use std::io;

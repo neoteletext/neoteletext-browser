@@ -2,6 +2,8 @@
 //! accepted as the trial, its starts counted, and a healthy trial
 //! committed.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's trial of a staged version (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use update::fault;

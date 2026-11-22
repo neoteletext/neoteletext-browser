@@ -2,6 +2,8 @@
 //! lines ask for (the suite's `docs/writing-tests/testharness.md`,
 //! "Auto-generated test boilerplate").
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 /// Where a test file can run.

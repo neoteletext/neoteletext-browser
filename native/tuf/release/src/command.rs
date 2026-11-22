@@ -1,6 +1,8 @@
 //! The command line: each command's arguments read, and the step it
 //! names run.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the release tool (DEC-7471 item 1)")]
+
 use std::io::{Read as _, Write as _};
 #[cfg(windows)]
 use std::path::Path;

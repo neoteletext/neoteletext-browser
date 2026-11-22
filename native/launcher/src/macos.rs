@@ -12,6 +12,8 @@
 //! - The state is written before each exchange, so it names what the
 //!   installed bundle is to be, and [`reconcile`] makes it so.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation on macOS (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use update::fault;

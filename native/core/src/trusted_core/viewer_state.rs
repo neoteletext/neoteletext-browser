@@ -4,6 +4,11 @@
 //! (VS-103); the viewer's controls (VS-109, VS-112); the strip's mark and
 //! offer (VS-114, VS-208); and the remembered keys kept, sealed under a key
 //! from the platform's secret store, which the broker reads (VS-108).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the trusted core's viewer state file, in its settings folder (DEC-7471 item 1)"
+)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};

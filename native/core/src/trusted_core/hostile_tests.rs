@@ -40,6 +40,8 @@
 //! a way to start another would be a way into a release build. The core is
 //! the same code either way; its pipe is the only difference.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::io::Write;
 use std::sync::mpsc;
 

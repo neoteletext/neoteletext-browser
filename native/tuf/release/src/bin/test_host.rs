@@ -9,6 +9,7 @@
 //! line names: a test that found a free port and let it go before the
 //! host bound it could lose it to another process (TODO-1996).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test tool, never shipped (DEC-7471 item 1)")]
 #![deny(
     clippy::indexing_slicing,
     clippy::string_slice,

@@ -1,6 +1,8 @@
 //! The launcher of one installation, and what a start runs, under the
 //! installation's lock (section 3.1).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation and its state (DEC-7471 item 1)")]
+
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;

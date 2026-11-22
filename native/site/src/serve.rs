@@ -7,6 +7,8 @@
 //! Each live page rotates through the versions the builder kept, and is
 //! stamped on row 23 with the time it changed, so every update is visible.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a development tool, not shipped (DEC-7471 item 1)")]
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};

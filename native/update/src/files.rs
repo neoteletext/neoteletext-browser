@@ -5,6 +5,8 @@
 //! Windows 10 1607 and later `std::fs::rename` replaces in one call on
 //! NTFS, and `File::sync_all` is `FlushFileBuffers` (section 4.2).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the installation's safe file operations of a switch (DEC-7471 item 1)")]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

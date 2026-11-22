@@ -11,6 +11,7 @@
 //! ignored otherwise, and run by hand with `--ignored` where there is one.
 #![cfg(all(feature = "interaction", feature = "links"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a test")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};

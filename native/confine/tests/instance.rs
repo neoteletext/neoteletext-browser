@@ -8,6 +8,7 @@
 //! was closed accept a connection. In the crate's unit test program that was
 //! 139 of 200 runs on 1 November 2026.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "a test")]
 

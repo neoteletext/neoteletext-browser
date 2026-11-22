@@ -280,6 +280,17 @@ pub(crate) fn apply(role: Role) -> Result<Report, String> {
     Ok(report)
 }
 
+/// The command that runs a program under `spawn`'s profile, as a helper is
+/// run, for the escape test alone (DEC-7471 item 3): nothing the browser
+/// ships starts a process but through [`crate::spawn`].
+///
+/// # Errors
+/// When the profile cannot be made.
+#[doc(hidden)]
+pub fn probe_command(spawn: &Spawn<'_>) -> Result<Command, String> {
+    command(spawn)
+}
+
 /// The command that runs the helper under its profile, each path a `-D`
 /// parameter (finding F-51).
 pub(crate) fn command(spawn: &Spawn<'_>) -> Result<Command, String> {

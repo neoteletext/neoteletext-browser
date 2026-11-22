@@ -10,6 +10,11 @@
 //! `.ico` file, a `BITMAPINFOHEADER` with the colour bits and then the AND
 //! mask, or since Windows Vista a PNG. No crate and no resource compiler
 //! is needed.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the icon tool, used by build scripts and the release tool only (DEC-7471 item 1)"
+)]
 
 use std::path::{Path, PathBuf};
 

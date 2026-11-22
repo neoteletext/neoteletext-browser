@@ -2,6 +2,8 @@
 //! section 4.3): the version checked and copied into the user's data
 //! folder, a menu entry and a command on the path.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation on Linux (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 
 use os_install::LINK_SCHEME_NAME;
