@@ -1,6 +1,11 @@
 //! The bookmarks file, `bookmarks.txt` (`history-and-bookmarks.md` section
 //! 3.6, requirements 20.19 and 20.20): its lines read strictly, written
 //! whole, and exported beside it.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the trusted core's bookmarks file, in its settings folder (DEC-7471 item 1)"
+)]
 
 use crate::dropped::Dropped;
 use std::collections::BTreeMap;

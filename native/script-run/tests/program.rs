@@ -3,6 +3,8 @@
 //! channel's folder run with one command, `--watch`, and the confined
 //! worker.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

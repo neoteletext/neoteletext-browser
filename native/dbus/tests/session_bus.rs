@@ -3,6 +3,7 @@
 //! is touched.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a test")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};

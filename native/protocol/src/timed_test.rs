@@ -12,6 +12,8 @@
 //! that rather than take a system call library for an instrument
 //! (DEC-6659 item 12). A form it cannot read is said, not guessed.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the timed test's reading of its scheduling in /proc (DEC-7471 item 1)")]
+
 use std::time::Instant;
 
 /// The environment variable holding the test's settings, a list of names

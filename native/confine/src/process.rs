@@ -1,5 +1,7 @@
 //! A helper the trusted core started: its pipes and the process.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a helper's processor time, from /proc (DEC-7471 item 1)")]
+
 use std::io;
 use std::process::ExitStatus;
 

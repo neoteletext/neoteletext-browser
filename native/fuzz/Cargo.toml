@@ -53,6 +53,11 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# The fuzz targets are tests, never shipped, and the fuzzing library's
+# own macro writes a file: the file ban does not apply here (DEC-7471
+# item 1, REQ-7504; native/clippy.toml).
+disallowed_methods = "allow"
+disallowed_types = "allow"
 
 [[bin]]
 name = "interface_messages"

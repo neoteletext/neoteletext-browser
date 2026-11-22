@@ -1,6 +1,8 @@
 //! The WAVE files an episode is read from: RIFF chunks, a `fmt ` chunk
 //! of 16-bit PCM, mono or stereo, at a rate the audio profile carries.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a development tool, not shipped (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use neoteletext_audio::rate_code;

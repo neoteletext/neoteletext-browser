@@ -285,6 +285,12 @@ impl App {
     /// be drawn.
     pub(super) fn pace(&mut self, event_loop: &ActiveEventLoop) -> Option<Instant> {
         let now = self.now();
+        // A tab's speaker held after its sound goes at its time, without
+        // input, from the strip and from the window's title (REQ-7515).
+        if self.view.browser.settle_sound(now) {
+            self.show_tabs();
+            self.request_redraw();
+        }
         if self.view.browser.settle(now) {
             // What settling asked for, as a held Back's list, goes now.
             self.act(event_loop);

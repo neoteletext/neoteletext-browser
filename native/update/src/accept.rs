@@ -17,6 +17,8 @@
 //! signed manifest, elsewhere the mark in the broker's bytes, which on
 //! Windows must also be the signed manifest's.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the installation's switch to a staged version (DEC-7471 item 1)")]
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 

@@ -4,6 +4,8 @@
 //! as a decoder would give them, with the sprites' Object page written by
 //! the engine's own authoring code, and what a Level 2.5 receiver then
 //! shows compared with a kept picture.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod common;
 #[allow(dead_code, reason = "the page's own receiver, of which the sprites' uses the packets and the picture's form")]
 #[path = "teletext/receiver.rs"]

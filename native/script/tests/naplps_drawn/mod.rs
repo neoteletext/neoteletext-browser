@@ -5,6 +5,7 @@
 //! character sets from its Noto Teletext glyphs with the joining data of
 //! the plain Arabic-script sets.
 #![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::indexing_slicing, reason = "each test file uses its own part of this; tests")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::sync::OnceLock;
 

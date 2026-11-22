@@ -26,7 +26,7 @@ impl App {
             Incoming::Tabs(tabs, active) => self.tabs_changed(tabs, active),
             // The sound helper said which channels sound, through the
             // trusted core (decision 55).
-            Incoming::Sounding(channels) => return self.sounding(channels),
+            Incoming::Sounding(channels) => return self.sounding(channels, now),
             Incoming::Dock(choice) => return self.dock_chosen(event_loop, choice),
             Incoming::OpenedBySystem(opened) => return self.opened_by_system(event_loop, opened),
             Incoming::Menu(item) => {
@@ -154,10 +154,10 @@ impl App {
         self.show_tabs();
     }
 
-    /// The channels that sound: the strip is drawn again only when that
-    /// changed what it shows.
-    fn sounding(&mut self, channels: BTreeSet<u32>) {
-        if self.view.browser.set_sounding(channels) {
+    /// The channels that sound at `now`: the strip is drawn again only
+    /// when that changed what it shows.
+    fn sounding(&mut self, channels: BTreeSet<u32>, now: u64) {
+        if self.view.browser.set_sounding(channels, now) {
             self.show_tabs();
             self.request_redraw();
         }

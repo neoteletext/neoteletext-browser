@@ -22,6 +22,8 @@
 //! resource file (`icon::windows`), which the MSVC linker takes as an
 //! input, so Explorer, the Start menu and the taskbar show it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a build script (DEC-7471 item 1)")]
+
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 

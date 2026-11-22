@@ -1,6 +1,8 @@
 //! The episode read from a WAVE file and streamed as live sound, heard
 //! through the engine's own receiver.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use super::*;
 use crate::podcast::wave::{BITS_16, WAVE_PCM};
 use neoteletext_audio::port::{SoundFormat, SoundId, Start, VoiceSink};

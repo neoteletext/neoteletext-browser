@@ -6,6 +6,11 @@
 //! launcher it started (decision 93) and that the version is healthy, reads the launcher's state for the
 //! core, and gives the updater its staging folder and its one port
 //! (`installation-and-updates.md` sections 3 and 5).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker: its own folders, the saved page it writes where the viewer chose, and its tests (DEC-7471 item 1)"
+)]
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -33,8 +38,11 @@ use crate::source;
 use crate::trusted_core::{given_addresses, given_allowed_local};
 
 mod access;
+mod file_log;
 
-use access::{Access, Admission};
+use access::{Access, Admission, Given};
+use file_log::{Allowed, FileLog, Use};
+use neoteletext::source::Refusal;
 
 /// The trusted core's own flag: the broker starts this program again
 /// with it (decision 56).
@@ -112,7 +120,7 @@ pub(crate) fn broker() -> Result<(), String> {
     {
         return Ok(());
     }
-    let access = Arc::new(Mutex::new(Access::load(Some(own_folder.clone()))));
+    let access = Arc::new(Mutex::new(Access::load(Some(own_folder.clone()), grants::now())));
     for file in &files {
         lock(&access).name(Path::new(file), true);
     }
@@ -161,13 +169,18 @@ pub(crate) fn broker() -> Result<(), String> {
         save: Arc::new(Mutex::new(None)),
         font: Arc::new(Mutex::new(None)),
     };
-    let read_source = |path: &Path| read_given(path, &access, &places());
-    let read_script = |path: &Path, name: &str| read_script_given(path, name, &access, &places());
+    // Every file read or written for the core, and every refusal (REQ-7506).
+    let file_log = Arc::new(Mutex::new(FileLog::default()));
+    let read_source = |path: &Path| read_given(path, &access, &places(), &file_log);
+    let read_script = |path: &Path, name: &str| read_script_given(path, name, &access, &places(), &file_log);
     let (chosen_picture, chosen_save) = (Arc::clone(&chooser.picture), Arc::clone(&chooser.save));
-    let read_picture = move |path: &Path| read_chosen_picture(path, &chosen_picture, &places());
+    let picture_log = Arc::clone(&file_log);
+    let read_picture = move |path: &Path| read_chosen_picture(path, &chosen_picture, &places(), &picture_log);
     let chosen_font = Arc::clone(&chooser.font);
-    let read_font = move |path: &Path| read_chosen_font(path, &chosen_font, &places());
-    let save = move |kind: ChooseKind, bytes: &[u8]| save_chosen(kind, bytes, &chosen_save);
+    let font_log = Arc::clone(&file_log);
+    let read_font = move |path: &Path| read_chosen_font(path, &chosen_font, &places(), &font_log);
+    let save_log = Arc::clone(&file_log);
+    let save = move |kind: ChooseKind, bytes: &[u8]| save_chosen(kind, bytes, &chosen_save, &places(), &save_log);
     let openings_reader = std::cell::Cell::new(Some(file_of(openings_reader)));
     let declared_access = Arc::clone(&access);
     let declared = move |declaration: Declaration| lock(&declared_access).declare(&declaration, home().as_deref(), Instant::now());
@@ -224,34 +237,73 @@ fn lock(access: &Mutex<Access>) -> std::sync::MutexGuard<'_, Access> {
     access.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Writes the log's line for one file access (REQ-7506), and gives the
+/// outcome on: what the core is told of a refusal is its one sentence.
+fn logged<T>(log: &Mutex<FileLog>, used: Use, outcome: Result<(T, Allowed, PathBuf), (Refusal, PathBuf)>) -> Result<T, String> {
+    let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+    match outcome {
+        Ok((value, allowed, path)) => {
+            log.record(used, &path, Ok(allowed));
+            Ok(value)
+        }
+        Err((refusal, path)) => {
+            log.record(used, &path, Err(refusal));
+            Err(refusal.sentence().to_owned())
+        }
+    }
+}
+
 /// A file's bytes, read for the core only when `access` says it was given
 /// (REQ-1698), then by the rules of decision 88 in `places`; every refusal in
-/// one sentence. The table is not held while the file is read.
-fn read_given(path: &Path, access: &Mutex<Access>, places: &source::Places) -> Result<Vec<u8>, String> {
-    let canonical = path.canonicalize().map_err(|_| String::from(source::REFUSAL))?;
-    let admission = lock(access).admit(&canonical, Instant::now());
-    let expected = match admission {
-        Admission::Refused => return Err(source::REFUSAL.to_owned()),
-        Admission::Granted(identity) => Some(identity),
-        Admission::Fresh { .. } => None,
+/// one sentence. The table is not held while the file is read. The file is
+/// opened first, no link followed anywhere in its path, and the table and
+/// the rules judge where the file opened lies, so that nothing put at the
+/// path between a look and the open is read (DEC-7471 item 2).
+fn read_given(path: &Path, access: &Mutex<Access>, places: &source::Places, log: &Mutex<FileLog>) -> Result<Vec<u8>, String> {
+    logged(log, Use::Channel, judge_given(path, access, places))
+}
+
+/// [`read_given`]'s read, with what allowed it or why it was refused, and
+/// the path the log names: the file opened, or the path asked for.
+fn judge_given(path: &Path, access: &Mutex<Access>, places: &source::Places) -> Result<(Vec<u8>, Allowed, PathBuf), (Refusal, PathBuf)> {
+    let asked = |refusal| (refusal, path.to_path_buf());
+    let canonical = path.canonicalize().map_err(|_| asked(Refusal::Missing))?;
+    let opened = source::Opened::open(&canonical).map_err(|refusal| (refusal, canonical.clone()))?;
+    let opened_at = opened.path().to_path_buf();
+    let refused = |refusal| (refusal, opened_at.clone());
+    let admission = lock(access).admit(&opened_at, Instant::now(), grants::now());
+    let (expected, allowed) = match admission {
+        Admission::Refused => return Err(refused(Refusal::NotGiven)),
+        Admission::Granted(identity) => (Some(identity), Allowed::Grant),
+        Admission::Fresh { by: Given::Named, .. } => (None, Allowed::Named),
+        Admission::Fresh { by: Given::Declared, .. } => (None, Allowed::Declaration),
     };
-    let (read, identity) = source::Source::read_as(&canonical, places, expected).map_err(String::from)?;
-    if let Admission::Fresh { keep } = admission {
-        lock(access).read(&canonical, identity, keep);
+    let (read, identity) = source::Source::read_opened(opened, places, expected).map_err(refused)?;
+    match admission {
+        Admission::Fresh { keep, .. } => lock(access).read(&opened_at, identity, keep, grants::now()),
+        Admission::Granted(_) => lock(access).used(&opened_at, grants::now()),
+        Admission::Refused => {}
     }
-    Ok(read.into_bytes())
+    Ok((read.into_bytes(), allowed, opened_at))
 }
 
 /// The script `name` of the page file at `path`, read for the core only
 /// when that file's grant stands, which it does once the file was given
 /// and read (the script API's specification section 12.7): from the
-/// file's own folder and nowhere else, by `source::read_script`'s rules.
-fn read_script_given(path: &Path, name: &str, access: &Mutex<Access>, places: &source::Places) -> Result<Vec<u8>, String> {
-    let canonical = path.canonicalize().map_err(|_| String::from(source::REFUSAL))?;
-    if !matches!(lock(access).admit(&canonical, Instant::now()), Admission::Granted(_)) {
-        return Err(source::REFUSAL.to_owned());
-    }
-    source::read_script(&canonical, name, places).map_err(String::from)
+/// file's own folder and nowhere else, by `source::read_script`'s rules,
+/// the grant judged by where the file opened lies (DEC-7471 item 2).
+fn read_script_given(path: &Path, name: &str, access: &Mutex<Access>, places: &source::Places, log: &Mutex<FileLog>) -> Result<Vec<u8>, String> {
+    let judged = (|| {
+        let canonical = path.canonicalize().map_err(|_| (Refusal::Missing, path.to_path_buf()))?;
+        let given = source::Opened::open(&canonical).map_err(|refusal| (refusal, canonical.clone()))?.path().to_path_buf();
+        if !matches!(lock(access).admit(&given, Instant::now(), grants::now()), Admission::Granted(_)) {
+            return Err((Refusal::NotGiven, given));
+        }
+        let folder = if given.is_dir() { given.clone() } else { given.parent().map_or_else(|| given.clone(), Path::to_path_buf) };
+        let script = folder.join(name);
+        source::read_script(&given, name, places).map(|bytes| (bytes, Allowed::Grant, script.clone())).map_err(|refusal| (refusal, script))
+    })();
+    logged(log, Use::Script, judged)
 }
 
 /// The home folder, as `places` takes it.
@@ -365,7 +417,7 @@ struct Chooser {
     picture: Arc<Mutex<Option<PathBuf>>>,
     /// Where the user last chose to save a converted page, and as what:
     /// written once, then forgotten.
-    save: Arc<Mutex<Option<(ChooseKind, PathBuf)>>>,
+    save: Arc<Mutex<Option<ChosenSave>>>,
     /// The font for pictures last chosen, and for which language: the one
     /// file a font read may name (renderer parity PAR-35).
     font: Arc<Mutex<Option<(ChooseKind, PathBuf)>>>,
@@ -396,7 +448,7 @@ impl Chooser {
                     // A font likewise, read only as a font of its kind.
                     ChooseKind::RegisFont | ChooseKind::NaplpsFont => *font.lock().unwrap_or_else(PoisonError::into_inner) = Some((kind, path.clone())),
                     ChooseKind::SaveTti | ChooseKind::SaveT42 | ChooseKind::SaveRegis | ChooseKind::SaveNaplps => {
-                        *save.lock().unwrap_or_else(PoisonError::into_inner) = Some((kind, path.clone()));
+                        *save.lock().unwrap_or_else(PoisonError::into_inner) = ChosenSave::new(kind, &path);
                     }
                     ChooseKind::File | ChooseKind::Folder | ChooseKind::Bookmarks => lock(&access).name(&path, keep),
                 }
@@ -413,51 +465,92 @@ impl Chooser {
 /// The picture the user last chose to convert, when `path` names it, read
 /// by the rules of a file channel (decision 88) but only as one of the five
 /// picture formats; every refusal in one sentence.
-fn read_chosen_picture(path: &Path, chosen: &Mutex<Option<PathBuf>>, places: &source::Places) -> Result<Vec<u8>, String> {
-    let refusal = || String::from(source::REFUSAL);
-    let canonical = path.canonicalize().map_err(|_| refusal())?;
-    let named = chosen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if named.and_then(|named| named.canonicalize().ok()).as_deref() != Some(canonical.as_path()) {
-        return Err(refusal());
+fn read_chosen_picture(path: &Path, chosen: &Mutex<Option<PathBuf>>, places: &source::Places, log: &Mutex<FileLog>) -> Result<Vec<u8>, String> {
+    let judged = (|| {
+        let canonical = path.canonicalize().map_err(|_| (Refusal::Missing, path.to_path_buf()))?;
+        let named = chosen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if named.and_then(|named| named.canonicalize().ok()).as_deref() != Some(canonical.as_path()) {
+            return Err((Refusal::NotChosen, canonical));
+        }
+        source::read_picture(&canonical, places).map(|bytes| (bytes, Allowed::Chosen, canonical.clone())).map_err(|refusal| (refusal, canonical))
+    })();
+    logged(log, Use::Picture, judged)
+}
+
+/// Where the user chose to save a page, as the choice was made (REQ-7503
+/// item 1): the folder by its canonical path and its identity, and the
+/// file's name in it.
+#[derive(Debug)]
+struct ChosenSave {
+    kind: ChooseKind,
+    folder: PathBuf,
+    identity: confine::FileIdentity,
+    name: OsString,
+}
+
+impl ChosenSave {
+    /// The choice of `path` to save a page of `kind`: nothing when its folder
+    /// cannot be opened without a link, so that the save is refused.
+    fn new(kind: ChooseKind, path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_os_string();
+        let folder = path.parent()?.canonicalize().ok()?;
+        let identity = source::Opened::open(&folder).ok().filter(source::Opened::is_folder)?.identity()?;
+        Some(Self { kind, folder, identity, name })
     }
-    source::read_picture(&canonical, places).map_err(|_| refusal())
 }
 
 /// Writes `bytes` where the user last chose to save a page of `kind`, once:
 /// the choice is forgotten whatever happens. The path is the system's save
-/// dialog's, which asked before replacing a file; a link in its place is
-/// refused rather than followed.
-fn save_chosen(kind: ChooseKind, bytes: &[u8], chosen: &Mutex<Option<(ChooseKind, PathBuf)>>) -> Result<(), String> {
+/// dialog's, which asked before replacing a file. The folder is opened
+/// again without a link at any step and must be the folder chosen, in no
+/// refused place of decision 88; the file is made in that open folder, and
+/// a link or a file with a second name in its place is refused rather than
+/// written through (REQ-7503).
+fn save_chosen(kind: ChooseKind, bytes: &[u8], chosen: &Mutex<Option<ChosenSave>>, places: &source::Places, log: &Mutex<FileLog>) -> Result<(), String> {
     let taken = chosen.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let Some((chosen_kind, path)) = taken.filter(|(chosen_kind, _)| *chosen_kind == kind) else {
+    let Some(chosen) = taken.filter(|chosen| chosen.kind == kind) else {
         return Err(String::from("no place to save was chosen"));
     };
-    debug_assert_eq!(chosen_kind, kind);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
+    let shown = chosen.folder.join(&chosen.name);
+    let refusing = |refusal: Refusal| {
+        log.lock().unwrap_or_else(PoisonError::into_inner).record(Use::Save, &shown, Err(refusal));
+        let why = match refusal {
+            Refusal::Link | Refusal::HardLinked | Refusal::NotAFile => "it is a link, has a second name or is not a file",
+            _ => "its folder is not the one chosen or is not one this browser writes in",
+        };
+        format!("{}: not written, as {why}", shown.display())
+    };
+    let folder = source::Opened::open(&chosen.folder).map_err(refusing)?;
+    if !folder.is_folder() {
+        return Err(refusing(Refusal::NotAFile));
     }
-    let mut file = options.open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    file.write_all(bytes).and_then(|()| file.flush()).map_err(|error| format!("{}: {error}", path.display()))
+    if folder.identity() != Some(chosen.identity) {
+        return Err(refusing(Refusal::NotTheSameFile));
+    }
+    if places.refuses(folder.path()) {
+        return Err(refusing(Refusal::RefusedPlace));
+    }
+    let mut file = folder.create_in(&chosen.name).map_err(refusing)?;
+    log.lock().unwrap_or_else(PoisonError::into_inner).record(Use::Save, &shown, Ok(Allowed::Chosen));
+    file.set_len(0).and_then(|()| file.write_all(bytes)).and_then(|()| file.flush()).map_err(|error| format!("{}: {error}", shown.display()))
 }
 
 /// The font for pictures the user last chose (renderer parity PAR-35), when
 /// `path` names it, read by the rules of a file channel (decision 88) within
 /// its language's bound, which is checked before the file is read whole:
 /// the decoders parse it, never the core or the broker.
-fn read_chosen_font(path: &Path, chosen: &Mutex<Option<(ChooseKind, PathBuf)>>, places: &source::Places) -> Result<Vec<u8>, String> {
-    let refusal = || String::from(source::REFUSAL);
-    let canonical = path.canonicalize().map_err(|_| refusal())?;
-    let named = chosen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let Some((kind, named)) = named.and_then(|(kind, named)| Some((kind, named.canonicalize().ok()?))) else { return Err(refusal()) };
-    if named != canonical {
-        return Err(refusal());
-    }
-    let most = if kind == ChooseKind::NaplpsFont { protocol::regis::MAX_NAPLPS_FONT_BYTES } else { protocol::regis::MAX_REGIS_FONT_BYTES };
-    source::read_font(&canonical, places, most).map_err(str::to_owned)
+fn read_chosen_font(path: &Path, chosen: &Mutex<Option<(ChooseKind, PathBuf)>>, places: &source::Places, log: &Mutex<FileLog>) -> Result<Vec<u8>, String> {
+    let judged = (|| {
+        let canonical = path.canonicalize().map_err(|_| (Refusal::Missing, path.to_path_buf()))?;
+        let named = chosen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some((kind, named)) = named.and_then(|(kind, named)| Some((kind, named.canonicalize().ok()?))) else { return Err((Refusal::NotChosen, canonical)) };
+        if named != canonical {
+            return Err((Refusal::NotChosen, canonical));
+        }
+        let most = if kind == ChooseKind::NaplpsFont { protocol::regis::MAX_NAPLPS_FONT_BYTES } else { protocol::regis::MAX_REGIS_FONT_BYTES };
+        source::read_font(&canonical, places, most).map(|bytes| (bytes, Allowed::Chosen, canonical.clone())).map_err(|refusal| (refusal, canonical))
+    })();
+    logged(log, Use::Font, judged)
 }
 
 /// What the chooser printed, bounded, read as one absolute path; nothing when
@@ -769,11 +862,68 @@ mod tests {
 
     use crate::source::{Places, REFUSAL};
 
+    /// A log of its own for one call.
+    fn log() -> Mutex<FileLog> {
+        Mutex::new(FileLog::default())
+    }
+
+    /// The lines a log wrote, each without its time.
+    fn lines(log: &Mutex<FileLog>) -> Vec<String> {
+        let log = log.lock().unwrap();
+        log.written_lines.iter().map(|line| line.split_once(" UTC: ").map_or_else(|| line.clone(), |(_, rest)| rest.to_owned())).collect()
+    }
+
+    /// REQ-7506: a declared read, a read through its grant, a refusal of a
+    /// file nobody gave, of a refused place, of a hard link and of a file
+    /// that is not teletext, and a save, each give exactly their line, and
+    /// no line holds a byte of a file's contents. On the code before,
+    /// nothing of file access was logged.
+    #[cfg(unix)]
+    #[test]
+    fn every_file_access_is_logged_with_what_allowed_or_refused_it() {
+        let home = home("log");
+        let places = places(&home);
+        let path = home.join("recordings/news.t42");
+        write(&path, &recording());
+        write(&home.join(".private/key.t42"), &recording());
+        write(&home.join(".private/linked.t42"), &recording());
+        write(&home.join("notes.txt"), b"my bank's PIN is 1234\n");
+        std::fs::hard_link(home.join(".private/linked.t42"), home.join("linked.t42")).unwrap();
+        let access = Mutex::new(Access::default());
+        let log = log();
+        assert!(read_given(&path, &access, &places, &log).is_err());
+        lock(&access).declare(&Declaration { paths: vec![path.display().to_string()], keep: false }, None, Instant::now());
+        assert!(read_given(&path, &access, &places, &log).is_ok());
+        assert!(read_given(&path, &access, &places, &log).is_ok());
+        for other in [home.join(".private/key.t42"), home.join("linked.t42"), home.join("notes.txt")] {
+            lock(&access).name(&other, false);
+            assert!(read_given(&other, &access, &places, &log).is_err());
+        }
+        let place = home.join("page.tti");
+        let chosen = Mutex::new(ChosenSave::new(ChooseKind::SaveTti, &place));
+        save_chosen(ChooseKind::SaveTti, b"PN,10000\n", &chosen, &places, &log).unwrap();
+        let at = |path: &Path| path.display().to_string();
+        assert_eq!(
+            lines(&log),
+            [
+                format!("the trusted core: read a channel {}, refused: nobody gave it", at(&path)),
+                format!("the trusted core: read a channel {}, allowed by the interface's declaration", at(&path)),
+                format!("the trusted core: read a channel {}, allowed by its grant", at(&path)),
+                format!("the trusted core: read a channel {}, refused: a place no file is read from or written to", at(&home.join(".private/key.t42"))),
+                format!("the trusted core: read a channel {}, refused: it has a second name (a hard link)", at(&home.join("linked.t42"))),
+                format!("the trusted core: read a channel {}, refused: not teletext", at(&home.join("notes.txt"))),
+                format!("the trusted core: write a saved page {}, allowed as chosen in the dialog", at(&place)),
+            ]
+        );
+        assert!(lines(&log).iter().all(|line| !line.contains("PIN") && !line.contains("PN,")), "no contents");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// A file's bytes as the broker reads one the user gave.
     fn read_within(path: &Path, places: &Places) -> Result<Vec<u8>, String> {
         let access = Mutex::new(Access::default());
         lock(&access).name(path, false);
-        read_given(path, &access, places)
+        read_given(path, &access, places, &log())
     }
 
     /// REQ-1698, finding F-03: the core's word alone reads nothing, even a
@@ -786,14 +936,14 @@ mod tests {
         let path = home.join("recordings/news.t42");
         let places = places(&home);
         let access = Mutex::new(Access::default());
-        assert_eq!(read_given(&path, &access, &places), Err(REFUSAL.to_owned()));
+        assert_eq!(read_given(&path, &access, &places, &log()), Err(REFUSAL.to_owned()));
         let declaration = Declaration { paths: vec![path.display().to_string()], keep: false };
         lock(&access).declare(&declaration, None, Instant::now());
-        assert_eq!(read_given(&path, &access, &places).unwrap(), recording());
-        assert_eq!(read_given(&path, &access, &places).unwrap(), recording(), "through its grant");
+        assert_eq!(read_given(&path, &access, &places, &log()).unwrap(), recording());
+        assert_eq!(read_given(&path, &access, &places, &log()).unwrap(), recording(), "through its grant");
         std::fs::remove_file(&path).unwrap();
         write(&path, &recording());
-        assert_eq!(read_given(&path, &access, &places), Err(REFUSAL.to_owned()), "another file at its path");
+        assert_eq!(read_given(&path, &access, &places, &log()), Err(REFUSAL.to_owned()), "another file at its path");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -903,6 +1053,99 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    /// DEC-7471 item 2, REQ-3286: a folder of a granted file's path swapped
+    /// for a symbolic link to a refused folder while the broker reads never
+    /// makes it read the file there. A thread swaps the folder back and
+    /// forth as fast as it can while the broker reads the granted file
+    /// again and again; the test also holds that some reads met the link,
+    /// so that the race was run. It passed on the code before too (none of
+    /// 10,000 reads, 9,977 refused, on foundintelquiet4060 on 23 November
+    /// 2026): the old open compared the opened file's own path with the
+    /// one judged, so the race was not real; it stays as the guard.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_into_the_path_while_reading_reads_nothing_nobody_chose() {
+        use std::sync::atomic::AtomicUsize;
+        /// Reads tried, as REQ-3286's verification asks.
+        const READS: usize = 10_000;
+        let home = home("swap");
+        let chosen = home.join("chosen");
+        let secret = home.join(".secret");
+        let mut secret_recording = recording();
+        secret_recording[2] = b'S';
+        write(&chosen.join("news.t42"), &recording());
+        write(&secret.join("news.t42"), &secret_recording);
+        let path = chosen.join("news.t42");
+        let places = places(&home);
+        let access = Mutex::new(Access::default());
+        lock(&access).name(&path, false);
+        let swapped_away = home.join("chosen-away");
+        // The swapping runs while a read runs, and stops with the folder in
+        // its place.
+        let (started, ended) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        let (reading, finished) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (mut secret_reads, mut refused) = (0_usize, 0_usize);
+        let swaps = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                loop {
+                    started.wait();
+                    if finished.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    while reading.load(Ordering::SeqCst) {
+                        std::fs::rename(&chosen, &swapped_away).unwrap();
+                        std::os::unix::fs::symlink(&secret, &chosen).unwrap();
+                        std::fs::remove_file(&chosen).unwrap();
+                        std::fs::rename(&swapped_away, &chosen).unwrap();
+                        swaps.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ended.wait();
+                }
+            });
+            for _ in 0..READS {
+                reading.store(true, Ordering::SeqCst);
+                started.wait();
+                match read_given(&path, &access, &places, &log()) {
+                    Ok(bytes) if bytes == secret_recording => secret_reads += 1,
+                    Ok(bytes) => assert_eq!(bytes, recording()),
+                    Err(_) => refused += 1,
+                }
+                reading.store(false, Ordering::SeqCst);
+                ended.wait();
+            }
+            finished.store(true, Ordering::SeqCst);
+            started.wait();
+        });
+        eprintln!("{READS} reads, {} swaps: {secret_reads} read the refused file, {refused} refused", swaps.load(Ordering::Relaxed));
+        assert_eq!(secret_reads, 0, "the broker read a refused file through a link swapped into the path");
+        assert!(refused > 0, "no read met the link, so the race was not run");
+        assert!(refused < READS, "no read was of the granted file");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// REQ-3286 item 4: a hard link in a chosen folder to a file in a
+    /// refused place is a second path to that file, and is refused, as a
+    /// granted file that gains a second name is. On the code before, both
+    /// were read.
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_to_a_refused_file_is_not_read() {
+        let home = home("hard");
+        write(&home.join(".private/news.t42"), &recording());
+        write(&home.join("recordings/news.t42"), &recording());
+        std::fs::hard_link(home.join(".private/news.t42"), home.join("recordings/linked.t42")).unwrap();
+        let places = places(&home);
+        assert_eq!(read_within(&home.join("recordings/linked.t42"), &places), Err(REFUSAL.to_owned()), "a hard link to a refused file");
+        assert_eq!(read_within(&home.join("recordings/news.t42"), &places).unwrap(), recording());
+        let pages = home.join("pages");
+        write(&pages.join("100.tti"), b"PN,10000\nOL,1,Hello\n");
+        write(&home.join(".private/101.tti"), b"PN,10100\nOL,1,Secret\n");
+        std::fs::hard_link(home.join(".private/101.tti"), pages.join("101.tti")).unwrap();
+        assert_eq!(read_within(&pages, &places).unwrap(), b"PN,10000\nOL,1,Hello\n\n", "a folder's hard-linked file is left out");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// Decision 88: nothing under a dot-entry of the home folder is read,
     /// even bytes that look like teletext.
     #[test]
@@ -963,12 +1206,12 @@ mod tests {
         write(&other, &png);
         write(&text, b"not a picture at all");
         let chosen = Mutex::new(None);
-        assert!(read_chosen_picture(&picture, &chosen, &places).is_err(), "nothing chosen yet");
+        assert!(read_chosen_picture(&picture, &chosen, &places, &log()).is_err(), "nothing chosen yet");
         *chosen.lock().unwrap() = Some(picture.clone());
-        assert_eq!(read_chosen_picture(&picture, &chosen, &places).unwrap(), png);
-        assert!(read_chosen_picture(&other, &chosen, &places).is_err(), "another file");
+        assert_eq!(read_chosen_picture(&picture, &chosen, &places, &log()).unwrap(), png);
+        assert!(read_chosen_picture(&other, &chosen, &places, &log()).is_err(), "another file");
         *chosen.lock().unwrap() = Some(text.clone());
-        assert!(read_chosen_picture(&text, &chosen, &places).is_err(), "not a picture");
+        assert!(read_chosen_picture(&text, &chosen, &places, &log()).is_err(), "not a picture");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -977,23 +1220,57 @@ mod tests {
     #[test]
     fn a_page_is_saved_once_where_chosen() {
         let home = home("save");
+        let places = places(&home);
         let place = home.join("page.tti");
-        let chosen = Mutex::new(Some((ChooseKind::SaveTti, place.clone())));
-        assert!(save_chosen(ChooseKind::SaveT42, b"x", &chosen).is_err(), "another kind");
-        *chosen.lock().unwrap() = Some((ChooseKind::SaveTti, place.clone()));
-        save_chosen(ChooseKind::SaveTti, b"PN,10000\n", &chosen).unwrap();
+        let chosen = Mutex::new(ChosenSave::new(ChooseKind::SaveTti, &place));
+        assert!(save_chosen(ChooseKind::SaveT42, b"x", &chosen, &places, &log()).is_err(), "another kind");
+        *chosen.lock().unwrap() = ChosenSave::new(ChooseKind::SaveTti, &place);
+        save_chosen(ChooseKind::SaveTti, b"PN,10000\n", &chosen, &places, &log()).unwrap();
         assert_eq!(std::fs::read(&place).unwrap(), b"PN,10000\n");
-        assert!(save_chosen(ChooseKind::SaveTti, b"again", &chosen).is_err(), "once only");
+        assert!(save_chosen(ChooseKind::SaveTti, b"again", &chosen, &places, &log()).is_err(), "once only");
+        *chosen.lock().unwrap() = ChosenSave::new(ChooseKind::SaveTti, &place);
+        save_chosen(ChooseKind::SaveTti, b"PN", &chosen, &places, &log()).unwrap();
+        assert_eq!(std::fs::read(&place).unwrap(), b"PN", "a shorter page replaces the file whole");
         #[cfg(unix)]
         {
             let target = home.join("target.txt");
             write(&target, b"kept");
             let link = home.join("link.tti");
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            *chosen.lock().unwrap() = Some((ChooseKind::SaveTti, link));
-            assert!(save_chosen(ChooseKind::SaveTti, b"over", &chosen).is_err());
+            *chosen.lock().unwrap() = ChosenSave::new(ChooseKind::SaveTti, &link);
+            assert!(save_chosen(ChooseKind::SaveTti, b"over", &chosen, &places, &log()).is_err());
             assert_eq!(std::fs::read(&target).unwrap(), b"kept");
         }
+        *chosen.lock().unwrap() = ChosenSave::new(ChooseKind::SaveTti, &home.join("settings/page.tti"));
+        assert!(save_chosen(ChooseKind::SaveTti, b"PN", &chosen, &places, &log()).is_err(), "the browser's own folder");
+        assert!(!home.join("settings/page.tti").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// REQ-7503: a folder of the chosen path swapped for a link to another
+    /// folder between the choice and the write leaves that folder untouched
+    /// and the save refused, and a chosen name that is a hard link to
+    /// another file is refused. On the code before, the write followed the
+    /// link and wrote through the hard link.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_is_not_redirected_by_a_link_or_a_hard_link() {
+        let home = home("save-swap");
+        let places = places(&home);
+        std::fs::create_dir_all(home.join("out")).unwrap();
+        std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+        let chosen = Mutex::new(ChosenSave::new(ChooseKind::SaveTti, &home.join("out/page.tti")));
+        std::fs::rename(home.join("out"), home.join("out-away")).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere"), home.join("out")).unwrap();
+        assert!(save_chosen(ChooseKind::SaveTti, b"PN", &chosen, &places, &log()).is_err(), "through a link swapped in");
+        assert!(!home.join("elsewhere/page.tti").exists(), "the other folder is untouched");
+        std::fs::remove_file(home.join("out")).unwrap();
+        std::fs::rename(home.join("out-away"), home.join("out")).unwrap();
+        write(&home.join("target.txt"), b"kept");
+        std::fs::hard_link(home.join("target.txt"), home.join("out/page.tti")).unwrap();
+        *chosen.lock().unwrap() = ChosenSave::new(ChooseKind::SaveTti, &home.join("out/page.tti"));
+        assert!(save_chosen(ChooseKind::SaveTti, b"PN", &chosen, &places, &log()).is_err(), "a hard link");
+        assert_eq!(std::fs::read(home.join("target.txt")).unwrap(), b"kept");
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

@@ -2,6 +2,8 @@
 //! (script-api.md sections 8 and 16; work package U3): a NAPLPS page of
 //! all thirteen kinds run against its kept results.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::path::Path;
 use std::process::{Command, Output};
 

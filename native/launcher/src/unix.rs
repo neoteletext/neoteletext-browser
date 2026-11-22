@@ -5,6 +5,8 @@
 //! each is removed by `--uninstall`, which asks before removing the user's
 //! settings and bookmarks.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation on macOS and Linux (DEC-7471 item 1)")]
+
 use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 

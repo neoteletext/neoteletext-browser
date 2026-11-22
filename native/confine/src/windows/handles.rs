@@ -223,6 +223,18 @@ pub(crate) fn final_path_of(file: &File) -> io::Result<std::path::PathBuf> {
 /// The volume and file index of the open file `file`, what names it whatever
 /// its path (DEC-1551 item 1).
 pub(crate) fn identity_of(file: &File) -> io::Result<(u64, u64)> {
+    let information = information_of(file)?;
+    Ok((u64::from(information.dwVolumeSerialNumber), (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow)))
+}
+
+/// How many names the open file `file` has: more than one is a hard link
+/// (REQ-3286 item 4).
+pub(crate) fn links_of(file: &File) -> io::Result<u64> {
+    information_of(file).map(|information| u64::from(information.nNumberOfLinks))
+}
+
+/// What `GetFileInformationByHandle` says of the open file `file`.
+fn information_of(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle as _;
     // SAFETY: every field is an integer, for which zero is a value.
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -231,5 +243,5 @@ pub(crate) fn identity_of(file: &File) -> io::Result<(u64, u64)> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &raw mut information) } == 0 {
         return Err(last_error());
     }
-    Ok((u64::from(information.dwVolumeSerialNumber), (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow)))
+    Ok(information)
 }

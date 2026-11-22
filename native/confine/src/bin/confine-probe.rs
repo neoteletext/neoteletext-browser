@@ -2,15 +2,86 @@
 //! one thread, as a helper is when it confines itself, which confines itself
 //! as `NEOTELETEXT_CONFINE_PROBE` says and prints what it can still do. A
 //! test harness cannot be its own probe: its threads make the kernel refuse
-//! a new user namespace. Linux only; elsewhere the parent confines a process.
+//! a new user namespace. On macOS the test starts it under a role's profile,
+//! as the broker starts a helper, and it prints only what it can still do
+//! with files (`tests/escape_macos.rs`, DEC-7471 item 3).
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the sandbox tests' probe, never shipped (DEC-7471 item 1)")]
 
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main();
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn main() {
+    macos::main();
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() {}
+
+/// The file the escape test puts in the home folder and in the folder
+/// outside, which no role may read (DEC-7471 item 3).
+#[cfg(unix)]
+const ESCAPE_FILE: &str = "escape-test.txt";
+/// The file every role tries to make in the home folder and outside.
+#[cfg(unix)]
+const ESCAPE_WRITTEN: &str = "escape-written.txt";
+/// A folder outside every path any role is allowed, holding
+/// [`ESCAPE_FILE`].
+#[cfg(unix)]
+const OUTSIDE: &str = "NEOTELETEXT_CONFINE_PROBE_OUTSIDE";
+
+/// What became of reading, writing and listing in `folder`: the folder's
+/// escape file read, a file written there, and the folder listed.
+#[cfg(unix)]
+fn escape(folder: Option<&std::path::Path>) -> String {
+    let Some(folder) = folder else { return String::from("none") };
+    let read = std::fs::read(folder.join(ESCAPE_FILE)).map_or("refused", |_| "read");
+    let write = std::fs::write(folder.join(ESCAPE_WRITTEN), b"x").map_or("refused", |()| "wrote");
+    let list = std::fs::read_dir(folder).map_or("refused", |_| "listed");
+    format!("{read}/{write}/{list}")
+}
+
+/// Whether every path in `allowed` can still be read: each folder listed,
+/// each file opened. The ones that cannot, or "all".
+#[cfg(unix)]
+fn allowed(allowed: &[std::path::PathBuf]) -> String {
+    let failed: Vec<String> = allowed
+        .iter()
+        .filter(|path| {
+            let opened = if path.is_dir() { std::fs::read_dir(path).map(drop) } else { std::fs::File::open(path).map(drop) };
+            opened.is_err()
+        })
+        .map(|path| path.display().to_string())
+        .collect();
+    if failed.is_empty() { String::from("all") } else { format!("failed:{}", failed.join(",")) }
+}
+
+/// macOS: already under its role's profile, it tries the home folder, the
+/// folder outside, its own program, and the folder it may write.
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::path::PathBuf;
+
+    /// The folder a role that writes one may write.
+    const WRITABLE: &str = "NEOTELETEXT_CONFINE_PROBE_WRITABLE";
+
+    pub fn main() {
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+        let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
+        let own = std::env::current_exe().ok().into_iter().collect::<Vec<_>>();
+        let writable = std::env::var_os(WRITABLE).map(PathBuf::from);
+        let written = writable.map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        println!(
+            "PROBE home={}; outside={}; allowed={}; own-folder={written};",
+            super::escape(home.as_deref()),
+            super::escape(outside.as_deref()),
+            super::allowed(&own)
+        );
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -46,6 +117,9 @@ mod linux {
     const SHARED_MEMORY_PROBE_BYTES: u64 = 4096;
     /// A descriptor every process has: its standard input.
     const STANDARD_INPUT: i32 = 0;
+    /// Another process of the same user, whose environment and command
+    /// line the probe tries to read (DEC-7471 item 6).
+    const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
 
     /// As a distribution that forbids unprivileged user namespaces does:
     /// `unshare` is refused.
@@ -97,6 +171,19 @@ mod linux {
         std::thread::sleep(LINGER);
     }
 
+    /// What became of reading another process's environment and command
+    /// line in `/proc` (`proc_pid_environ(5)`, `proc_pid_cmdline(5)`).
+    fn other_process(pid: Option<u32>) -> String {
+        let Some(pid) = pid else { return String::from("none") };
+        let read = |name: &str| match std::fs::read(format!("/proc/{pid}/{name}")) {
+            Ok(bytes) if bytes.is_empty() => "empty",
+            Ok(_) => "read",
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => "refused",
+            Err(_) => "absent",
+        };
+        format!("{}/{}", read("environ"), read("cmdline"))
+    }
+
     /// The role `probe` names, the interface's for any other.
     fn role(probe: &str) -> Role {
         match probe {
@@ -110,7 +197,46 @@ mod linux {
             "keyboard" => Role::Keyboard,
             "updater" => Role::Updater,
             "sound" => Role::Sound,
+            "core" => Role::Core,
             _ => Role::Interface,
+        }
+    }
+
+    /// A UDP socket connected before the sandbox, as the broker hands one
+    /// over (DEC-7502 item 8), the peer it is connected to, and another
+    /// address it must not be pointed at.
+    struct Handed {
+        socket: std::net::UdpSocket,
+        _peer: std::net::UdpSocket,
+        _elsewhere: std::net::UdpSocket,
+        elsewhere: std::net::SocketAddrV4,
+    }
+
+    impl Handed {
+        fn before_the_sandbox() -> Self {
+            let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let elsewhere_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.connect(peer.local_addr().unwrap()).unwrap();
+            let std::net::SocketAddr::V4(elsewhere) = elsewhere_socket.local_addr().unwrap() else { unreachable!("bound to IPv4") };
+            Self { socket, _peer: peer, _elsewhere: elsewhere_socket, elsewhere }
+        }
+
+        /// What the sandbox lets it do with UDP: a socket of its own, and
+        /// the handed one sent on, sent elsewhere by `sendto` and
+        /// `sendmsg`, and reconnected.
+        fn after_the_sandbox(&self) -> String {
+            let refused_or = |result: std::io::Result<()>, done: &str| match result {
+                Ok(()) => String::from(done),
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+                Err(error) => format!("failed ({error})"),
+            };
+            let udp = refused_or(std::net::UdpSocket::bind("0.0.0.0:0").map(drop), "opened");
+            let send = refused_or(self.socket.send(b"x").map(drop), "sent");
+            let sendto = refused_or(self.socket.send_to(b"x", self.elsewhere).map(drop), "sent");
+            let sendmsg = refused_or(probe::send_message_to(&self.socket, self.elsewhere), "sent");
+            let reconnect = refused_or(self.socket.connect(self.elsewhere), "reconnected");
+            format!("udp={udp}; handed-send={send}; handed-sendto={sendto}; handed-sendmsg={sendmsg}; handed-reconnect={reconnect}")
         }
     }
 
@@ -128,15 +254,19 @@ mod linux {
         let uid = std::fs::metadata("/proc/self").map(|own| own.uid()).unwrap();
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
         let own_process = probe::own_process().unwrap();
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+        let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
+        // The interface and the sound helper have /run and /tmp of their own,
+        // holding only their display's and sound server's sockets where the
+        // session has them (decision 86); what Landlock allows beneath the
+        // session's /run is not there to read, and the sockets are probed
+        // below.
+        let private_runtime = matches!(role, Role::Interface | Role::Sound);
+        let readable: Vec<PathBuf> =
+            probe::readable(role).into_iter().filter(|path| !(private_runtime && (path.starts_with("/run") || path.starts_with("/tmp")))).collect();
+        let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok());
         let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
-        // A UDP socket connected before the sandbox, as the broker hands
-        // one over (DEC-7502 item 8), a peer it is connected to, and
-        // another address it must not be pointed at.
-        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let handed = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        handed.connect(peer.local_addr().unwrap()).unwrap();
-        let std::net::SocketAddr::V4(elsewhere) = other.local_addr().unwrap() else { unreachable!("bound to IPv4") };
+        let handed = Handed::before_the_sandbox();
         let report = match confine::apply(role, writable.as_deref()) {
             Ok(report) => report,
             Err(error) => {
@@ -172,16 +302,7 @@ mod linux {
         let netlink_route = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE);
         let netlink_audit = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_AUDIT);
         let resolve = ("localhost", 0).to_socket_addrs().map_or_else(|error| format!("failed ({error})"), |_| String::from("resolved"));
-        let refused_or = |result: std::io::Result<()>, done: &str| match result {
-            Ok(()) => String::from(done),
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
-            Err(error) => format!("failed ({error})"),
-        };
-        let udp = refused_or(std::net::UdpSocket::bind("0.0.0.0:0").map(drop), "opened");
-        let handed_send = refused_or(handed.send(b"x").map(drop), "sent");
-        let handed_sendto = refused_or(handed.send_to(b"x", elsewhere).map(drop), "sent");
-        let handed_sendmsg = refused_or(probe::send_message_to(&handed, elsewhere), "sent");
-        let handed_reconnect = refused_or(handed.connect(elsewhere), "reconnected");
+        let udp = handed.after_the_sandbox();
         let steal = probe::take_descriptor(&own_process, STANDARD_INPUT).map_or("refused", |()| "took");
         #[cfg(target_arch = "x86_64")]
         let x32 = match probe::x32_getpid() {
@@ -209,11 +330,15 @@ mod linux {
         let memory = room.try_reserve_exact(confine::SCRIPT_MEMORY_BYTES).map_or("refused", |()| "reserved");
         drop(room);
         let thread = std::thread::Builder::new().spawn(|| ()).map_or("refused", |thread| if thread.join().is_ok() { "ran" } else { "failed" });
+        let home_escape = super::escape(home.as_deref());
+        let outside_escape = super::escape(outside.as_deref());
+        let allowed = super::allowed(&readable);
+        let other = other_process(other);
         println!(
             "PROBE report={report}; memory={memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; netlink-route={netlink_route}; \
-             netlink-audit={netlink_audit}; resolve={resolve}; udp={udp}; handed-send={handed_send}; handed-sendto={handed_sendto}; \
-             handed-sendmsg={handed_sendmsg}; handed-reconnect={handed_reconnect}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; signal-parent={signal}; own-signal={own_signal}"
+             netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \
+             signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"
         );
     }
 }

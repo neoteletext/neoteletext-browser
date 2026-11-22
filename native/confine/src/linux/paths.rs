@@ -1,4 +1,9 @@
 //! What each role may read, and the socket families it may open.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the confinement's own rules: which allowed paths exist (DEC-7471 item 1)"
+)]
 
 use std::path::PathBuf;
 

@@ -9,6 +9,8 @@
 //! for received or `>` for sent, a kind, and the bytes in hexadecimal or
 //! a report's text.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the trusted core's recordings, in its settings folder (DEC-7471 item 1)")]
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

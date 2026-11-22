@@ -1,6 +1,8 @@
 //! One test file as a page's script, run in the standalone runner, and
 //! what its cases reported.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::fmt::Write as _;
 use std::path::Path;
 

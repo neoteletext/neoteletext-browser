@@ -9,6 +9,8 @@
 //! stopped for time before it ran is tried again, as the script
 //! library's own tests are.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 #[path = "../../script/tests/common/mod.rs"]
 mod common;
 

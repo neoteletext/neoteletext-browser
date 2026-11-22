@@ -3,6 +3,8 @@
 //! container, its batches given to the engine as a decoder would give
 //! them, and what a Level 2.5 receiver then shows compared with a kept
 //! picture.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod common;
 #[path = "teletext/receiver.rs"]
 mod receiver;

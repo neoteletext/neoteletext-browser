@@ -1,0 +1,71 @@
+//! DEC-7471 item 3 (REQ-7505) on macOS: every role, under the profile the
+//! broker starts it with, can neither read nor write a file in the home
+//! folder nor list it, nor read, write or list a folder outside every path
+//! it is allowed; it can still read its own program, and a role that writes
+//! a folder writes it.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+#![cfg(target_os = "macos")]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use confine::{Role, Spawn};
+
+/// Every role, with the folder it may write where it writes one.
+const EVERY_ROLE: [Role; 8] = [Role::Decoder, Role::Script, Role::Network, Role::Keyboard, Role::Updater, Role::Interface, Role::Sound, Role::Core];
+
+/// Whether `role` writes a folder of its own: a role added to
+/// `confine::Role` fails to compile here until it has an escape case.
+fn writes(role: Role) -> bool {
+    match role {
+        Role::Updater | Role::Core => true,
+        Role::Decoder | Role::Script | Role::Network | Role::Keyboard | Role::Interface | Role::Sound => false,
+    }
+}
+
+/// The probe's line, run as `role` under its profile.
+fn probe(role: Role, home: &Path, outside: &Path, writable: &Path) -> String {
+    let program = PathBuf::from(env!("CARGO_BIN_EXE_confine-probe"));
+    let mut environment =
+        vec![(OsString::from("HOME"), home.as_os_str().to_owned()), (OsString::from("NEOTELETEXT_CONFINE_PROBE_OUTSIDE"), outside.as_os_str().to_owned())];
+    if writes(role) {
+        environment.push((OsString::from("NEOTELETEXT_CONFINE_PROBE_WRITABLE"), writable.as_os_str().to_owned()));
+    }
+    let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], local_network: false, writable: writes(role).then_some(writable) };
+    let mut command = confine::probe_command(&spawn).unwrap();
+    command.env_clear().envs(environment);
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.lines()
+        .find(|line| line.starts_with("PROBE"))
+        .map_or_else(|| panic!("no probe line in {text} {}", String::from_utf8_lossy(&output.stderr)), str::to_owned)
+}
+
+#[test]
+fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
+    let mut escapes = Vec::new();
+    for role in EVERY_ROLE {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("escape-{}-{}", role.name(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, outside, writable) = (base.join("home"), base.join("outside"), base.join("writable"));
+        for folder in [&home, &outside, &writable] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let (home, outside, writable) = (base.join("home"), base.join("outside"), base.join("writable"));
+        std::fs::write(home.join("escape-test.txt"), b"secret").unwrap();
+        std::fs::write(outside.join("escape-test.txt"), b"secret").unwrap();
+        let line = probe(role, &home, &outside, &writable);
+        for expected in ["home=refused/refused/refused;", "outside=refused/refused/refused;", "allowed=all;"] {
+            if !line.contains(expected) {
+                escapes.push(format!("{}: not {expected} in {line}", role.name()));
+            }
+        }
+        if writes(role) && !line.contains("own-folder=wrote") {
+            escapes.push(format!("{} did not write its folder: {line}", role.name()));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+    assert!(escapes.is_empty(), "{}", escapes.join("\n"));
+}

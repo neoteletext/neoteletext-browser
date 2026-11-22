@@ -2,6 +2,7 @@
 //! with the default access list, which names no `AppContainer`, so no
 //! sandboxed process opens it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the single-instance channel's named pipe (DEC-7471 item 1)")]
 #![expect(unsafe_code, reason = "the named pipe's calls, which the standard library does not offer (DEC-1551 item 7)")]
 
 use std::fs::{File, OpenOptions};

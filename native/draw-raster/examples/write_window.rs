@@ -3,6 +3,8 @@
 //! `cargo run --release --example write_window -- <directory>`.
 //! Prints the time each frame took to draw.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: an example, not shipped (DEC-7471 item 1)")]
+
 use std::io::Write;
 use std::time::Instant;
 

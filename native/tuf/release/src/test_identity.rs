@@ -6,6 +6,8 @@
 //! keychain: the production identity's keys are hardware keys, made at
 //! the key ceremony.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the release tool's test identity (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};

@@ -8,6 +8,7 @@
 //! shortcut and the uninstall entry Settings › Apps removes it by, and
 //! starts the browser.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the Windows installer's copy of the release (DEC-7471 item 1)")]
 // A desktop program: no console window opens with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![deny(

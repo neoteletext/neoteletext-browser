@@ -4,6 +4,8 @@
 //! Windows's two copies; the old one is kept until the new one has started
 //! a healthy version.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's installation and its state (DEC-7471 item 1)")]
+
 use update::files;
 use update::platform::{Family, LAUNCHER_PROGRAM};
 use update::version::Version;

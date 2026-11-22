@@ -1,5 +1,6 @@
 //! Tests of the bookmarks and their file (requirements 20.15 to 20.20).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "a test")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use super::file::VERSION_LINE;
 use super::*;
