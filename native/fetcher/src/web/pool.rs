@@ -336,7 +336,7 @@ impl Pool {
 
     /// A kept connection to `place` that the page `page` may use.
     fn kept(&self, place: &Place, page: Asker) -> Option<Connection> {
-        let usable = |peer: Option<IpAddr>| peer.is_none_or(|peer| self.settings.refusal(peer, page).is_none());
+        let usable = |peer: Option<IpAddr>| peer.is_none_or(|peer| self.settings.refusal(peer, place.port, page).is_none());
         {
             let mut shared = self.shared.borrow_mut();
             match shared.get(place) {

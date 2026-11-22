@@ -32,7 +32,7 @@ use super::*;
 use crate::session::Session;
 
 /// The address the fetcher may reach on this computer, as the browser's
-/// command line gives it (`--allow-local`).
+/// command line gives it (`--allow-local-ips`).
 const LOCAL: &str = "127.0.0.1";
 /// How long anything may take before the test gives up: a loaded machine
 /// builds nothing here, but starts four confined programs.
@@ -215,7 +215,9 @@ impl Browser {
         let settings = Settings { tab_pictures: false, ..Settings::default() };
         let mut core = Core::new(
             Session::new(Bookmarks::default()),
-            vec![String::from(LOCAL)],
+            // The browser as a developer starts it to serve a channel on this
+            // computer: with the flag that allows its address (DEC-7466).
+            Some(protocol::local_access::LocalAccess::parse([LOCAL]).unwrap()),
             (settings, None),
             events,
             Outbox::new(Sink(mpsc::channel().0)),
@@ -353,7 +355,7 @@ fn a_file_opened_from_disk_runs_the_script_its_page_names() {
     let session =
         Session::with_reader(Bookmarks::default(), Box::new(move |path: &std::path::Path| reader.read_source(path).map(crate::source::Source::from_bytes)));
     let settings = Settings { tab_pictures: false, ..Settings::default() };
-    let mut core = Core::new(session, Vec::new(), (settings, None), events, Outbox::new(Sink(mpsc::channel().0)), Some(broker));
+    let mut core = Core::new(session, None, (settings, None), events, Outbox::new(Sink(mpsc::channel().0)), Some(broker));
     core.session.open(page.to_str().unwrap()).unwrap();
     core.session.active = 0;
     core.send_window_whole().unwrap();

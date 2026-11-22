@@ -7,7 +7,7 @@
 //! trusted core on standard output.
 //!
 //! Usage: `neoteletext-fetcher <channel address> [--snapshot <PPP> <SSSS>]
-//! [--web-client <token> [--page-space <space>]] [--allow-local <ip>]...
+//! [--web-client <token> [--page-space <space>]] [--allow-local-ips=LIST]
 //! [--proxy <url>] [--no-http3]`; with `--web-client` it is the general web
 //! client of the one partition whose channel identity the address is,
 //! speaking only `protocol::web`; otherwise one process serves
@@ -16,7 +16,9 @@
 //! keeps every tab's push connection on HTTP/1.1 (REQ-6982); with `--snapshot` it fetches
 //! one page as a stranger would and speaks only `protocol::snapshot`
 //! (REQ-6884). A server on this computer or the local network is
-//! refused unless named with `--allow-local` (the engine's REQ-SEC-006).
+//! refused unless the list of `--allow-local-ips`, which the trusted core
+//! gives as it read it from the browser's command line, allows it (the
+//! browser's DEC-7466; the engine's REQ-SEC-006).
 //! With `--proxy http://host:port` or `socks5://host:port` every
 //! connection goes through that proxy (requirement 19.10); it is given only
 //! here, when the fetcher starts (requirement 19.12).
@@ -65,12 +67,12 @@ fn main() -> ExitCode {
     // given as the address with the token and address space the trusted
     // core gave it, and speaks only protocol::web (the browser's DEC-7268).
     let ran = match (read.snapshot, read.web_client) {
-        (Some((page, sub)), _) => snapshot(&read.channel, page, sub, &read.allowed, read.proxy),
+        (Some((page, sub)), _) => snapshot(&read.channel, page, sub, read.local.as_ref(), read.proxy),
         (None, Some(token)) => {
             let partition = WebPartition { channel: &read.channel, token: protocol::web::PartitionToken::new(token), space: read.page_space };
-            web_client(&read.allowed, read.proxy, &partition)
+            web_client(read.local, read.proxy, &partition)
         }
-        (None, None) => run(&read.channel, &read.allowed, read.proxy, read.http3),
+        (None, None) => run(&read.channel, read.local.as_ref(), read.proxy, read.http3),
     };
     match ran {
         Ok(()) => ExitCode::SUCCESS,

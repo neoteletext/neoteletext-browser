@@ -21,7 +21,7 @@ use crate::session::Session;
 #[cfg(unix)]
 pub(super) fn test_core() -> Core {
     let (events, _incoming) = mpsc::channel();
-    Core::new(Session::new(Bookmarks::default()), Vec::new(), (Settings::default(), None), events, Outbox::new(Vec::new()), None)
+    Core::new(Session::new(Bookmarks::default()), None, (Settings::default(), None), events, Outbox::new(Vec::new()), None)
 }
 
 /// A trusted core with a stand-in broker, its clock ten seconds along so
@@ -75,7 +75,7 @@ pub(super) fn core_with_helpers<W: Write + Send + 'static>(
     let session =
         Session::with_reader(Bookmarks::default(), Box::new(move |path: &std::path::Path| reader.read_source(path).map(crate::source::Source::from_bytes)));
     let (events, _incoming) = mpsc::channel();
-    let mut core = Core::new(session, Vec::new(), (Settings::default(), None), events, Outbox::new(interface), Some(broker));
+    let mut core = Core::new(session, None, (Settings::default(), None), events, Outbox::new(interface), Some(broker));
     core.started = std::time::Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
     core.session.open(address).unwrap();
     (core, stand_in)
@@ -173,8 +173,7 @@ impl Test {
         std::fs::create_dir_all(&folder).unwrap();
         let (sender, written) = mpsc::channel();
         let (events, _incoming) = mpsc::channel();
-        let core =
-            Core::new(Session::new(Bookmarks::default()), Vec::new(), (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), None);
+        let core = Core::new(Session::new(Bookmarks::default()), None, (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), None);
         Self { core, written, folder }
     }
 

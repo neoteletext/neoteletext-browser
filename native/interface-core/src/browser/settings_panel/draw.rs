@@ -1,21 +1,21 @@
-//! The settings panel drawn: a row of controls for each setting, the
-//! local addresses as chips, and the trusted core's word; and its tips.
+//! The settings panel drawn: a row of controls for each setting, and the
+//! trusted core's word; and its tips.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    BUTTON_WIDTH, CHIP_GAP, CHIP_HEIGHT, CHIPS_PER_ROW, Controls, FIELD_PADDING, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, MAX_VOLUME, PADDING,
-    PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON, WIDE_BUTTON,
+    BUTTON_WIDTH, Controls, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, MAX_VOLUME, PADDING, PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON,
+    WIDE_BUTTON,
 };
 use crate::browser::Browser;
-use crate::browser::widgets::{RADIUS, button, field, panel, panel_rect};
+use crate::browser::widgets::{button, field, panel, panel_rect};
 use crate::canvas::Canvas;
 use crate::geometry::Rect;
 use crate::settings::SettingsView;
-use crate::text::{border, centred, left_centred};
-use crate::theme::{BUTTON, HEADING, INSECURE, MUTED, ROW_STATUS, ROW_TITLE, RULE, WHITE};
+use crate::text::{centred, left_centred};
+use crate::theme::{HEADING, INSECURE, MUTED, ROW_STATUS, ROW_TITLE, WHITE};
 
 impl Browser {
     /// The panel's symbol buttons.
@@ -24,9 +24,6 @@ impl Browser {
         tips.push((controls.close, format!("Close settings ({})", self.keys_named("Cmd+,", "Ctrl+,"))));
         tips.push((controls.quieter, "Quieter".into()));
         tips.push((controls.louder, "Louder".into()));
-        for &(_, rect) in &controls.removes {
-            tips.push((rect, "Stop allowing this local address".into()));
-        }
     }
 
     /// The panel, over the window below the strip, while it is open.
@@ -73,7 +70,7 @@ impl Browser {
         y = draw_settings_font(canvas, view.as_ref(), &mut controls, row(y), field_left, true);
         y = draw_settings_known(canvas, view.as_ref(), &mut controls, row(y), field_left);
         y = self.draw_settings_updates(canvas, &mut controls, row(y), field_left);
-        y = self.draw_settings_local(canvas, view.as_ref(), &mut controls, row(y), field_left);
+        y = draw_settings_local(canvas, row(y), field_left);
         // Below the local network it concerns, across the panel's whole
         // width, which the container's SID needs.
         if let Some(command) = view.as_ref().and_then(|view| view.loopback_exemption.as_deref()) {
@@ -157,56 +154,22 @@ impl Browser {
         y
     }
 
-    /// The local addresses allowed: a field to add one in `line`, then
-    /// each as a chip below. Returns where what follows starts.
-    fn draw_settings_local<C: Canvas + ?Sized>(
-        &mut self,
-        canvas: &mut C,
-        view: Option<&SettingsView>,
-        controls: &mut Controls,
-        line: Rect,
-        field_left: f64,
-    ) -> f64 {
-        let (right, mut y) = (line.x1, line.y0);
-        left_centred(canvas, line, 0.0, "Local network", ROW_TITLE, WHITE);
-        controls.add = Rect::new(right - BUTTON_WIDTH, y, right, y + ROW);
-        button(canvas, controls.add, "Allow", false);
-        let local = Rect::new(field_left, y, controls.add.x0 - GAP, y + ROW);
-        self.draw_settings_field(canvas, Field::Local, local);
-        controls.fields.push((Field::Local, local));
-        y += ROW + GAP;
-        let addresses = view.map(|view| view.local.clone()).unwrap_or_default();
-        if addresses.is_empty() {
-            left_centred(canvas, Rect::new(field_left, y, right, y + CHIP_HEIGHT), 0.0, "No address on the local network is allowed", ROW_STATUS, MUTED);
-        }
-        #[allow(clippy::cast_precision_loss, reason = "three chips a row")]
-        let chip_width = (right - field_left - CHIP_GAP * (CHIPS_PER_ROW - 1) as f64) / CHIPS_PER_ROW as f64;
-        for (index, address) in addresses.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss, reason = "at most 16 addresses")]
-            let (column, line) = ((index % CHIPS_PER_ROW) as f64, (index / CHIPS_PER_ROW) as f64);
-            let x = field_left + column * (chip_width + CHIP_GAP);
-            let top = y + line * (CHIP_HEIGHT + CHIP_GAP);
-            let chip = Rect::new(x, top, x + chip_width, top + CHIP_HEIGHT);
-            canvas.fill(chip, RADIUS, BUTTON);
-            border(canvas, chip, 1.0, RULE);
-            let remove = Rect::new(chip.x1 - CHIP_HEIGHT, chip.y0, chip.x1, chip.y1);
-            canvas.push_clip(Rect::new(chip.x0, chip.y0, remove.x0, chip.y1));
-            left_centred(canvas, chip, FIELD_PADDING, address, ROW_STATUS, WHITE);
-            canvas.pop_clip();
-            centred(canvas, remove, "\u{00D7}", ROW_TITLE, WHITE);
-            controls.removes.push((index, remove));
-        }
-        // The chips' rows, or the one line saying there are none.
-        let rows = addresses.len().div_ceil(CHIPS_PER_ROW).max(1);
-        #[allow(clippy::cast_precision_loss, reason = "at most six rows")]
-        let rows = rows as f64;
-        y + rows * (CHIP_HEIGHT + CHIP_GAP)
-    }
-
     fn draw_settings_field<C: Canvas + ?Sized>(&mut self, canvas: &mut C, which: Field, rect: Rect) {
         let focused = self.settings.focus == Some(which);
         field(canvas, rect, self.settings.editor(which), focused);
     }
+}
+
+/// The local network: no setting reaches it, only the flag the browser is
+/// started with (the browser's DEC-7466 item 2), which the line says, in
+/// `line`. Returns where what follows starts.
+fn draw_settings_local<C: Canvas + ?Sized>(canvas: &mut C, line: Rect, field_left: f64) -> f64 {
+    left_centred(canvas, line, 0.0, "Local network", ROW_TITLE, WHITE);
+    let said = Rect::new(field_left, line.y0, line.x1, line.y1);
+    canvas.push_clip(said);
+    left_centred(canvas, said, 0.0, crate::browser::local_access::LOCAL_NETWORK_SETTING, ROW_STATUS, MUTED);
+    canvas.pop_clip();
+    line.y1 + ROW_GAP
 }
 
 /// Sound: on or off, and the volume, in `line`. Returns where the next row

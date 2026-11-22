@@ -9,7 +9,6 @@ fn view() -> SettingsView {
         sound: true,
         volume: 70,
         proxy: ProxyView::Socks5 { host: "127.0.0.1".into(), port: 1080 },
-        local: vec!["192.168.1.20".into()],
         restore_session: true,
         channels_may_know: false,
         aspect: true,
@@ -37,8 +36,6 @@ fn the_view_and_every_change_round_trip() {
         SettingChange::Volume(100),
         SettingChange::Proxy(ProxyView::Http { host: "proxy.example".into(), port: 3128 }),
         SettingChange::Proxy(ProxyView::None),
-        SettingChange::AddLocal("10.0.0.1".into()),
-        SettingChange::RemoveLocal(0),
         SettingChange::RestoreSession(false),
         SettingChange::ChannelsMayKnow(false),
         SettingChange::Remote(RemotePlace { mode: RemoteMode::Floating, x: 900, y: 140 }),
@@ -62,12 +59,15 @@ fn the_view_and_every_change_round_trip() {
 #[test]
 fn what_breaks_a_bound_is_refused() {
     assert!(push_view(&mut Vec::new(), &SettingsView { volume: 101, ..view() }).is_err());
-    assert!(push_view(&mut Vec::new(), &SettingsView { local: vec!["10.0.0.1".into(); MAX_LOCAL + 1], ..view() }).is_err());
     assert!(push_view(&mut Vec::new(), &SettingsView { home: "a\u{202e}b".into(), ..view() }).is_err(), "hidden characters");
     assert!(push_view(&mut Vec::new(), &SettingsView { loopback_exemption: Some("a".repeat(MAX_LOOPBACK_EXEMPTION + 1)), ..view() }).is_err());
     assert!(push_change(&mut Vec::new(), &SettingChange::Volume(101)).is_err());
     assert!(read_change(&mut Fields::new(&[CHANGE_VOLUME, 101])).is_err());
     assert!(read_change(&mut Fields::new(&[9])).is_err());
+    // The codes that added and removed a local address are refused
+    // (DEC-7466): no setting holds one.
+    assert!(read_change(&mut Fields::new(&[6, 0, 8, 49, 48, 46, 48, 46, 48, 46, 49])).is_err());
+    assert!(read_change(&mut Fields::new(&[7, 0])).is_err());
     assert!(read_change(&mut Fields::new(&[CHANGE_SOUND, 2])).is_err());
     assert!(read_change(&mut Fields::new(&[CHANGE_PROXY, 3])).is_err());
     assert!(read_change(&mut Fields::new(&[CHANGE_CHECK_UPDATES, 2])).is_err());

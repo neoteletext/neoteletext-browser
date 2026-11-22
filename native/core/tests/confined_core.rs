@@ -1,7 +1,7 @@
 //! The trusted core started by the broker, confined as the browser starts
 //! it (decision 56), on the platform this runs on: it gets past its
 //! confinement and its broker's channel to its own code. Given
-//! `--allow-local` with no address, that code refuses at once, so the core
+//! `--allow-local-ips=` with no list, that code refuses at once, so the core
 //! ends there with its own failure, and nothing is opened.
 
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ fn the_trusted_core_starts_confined_and_reaches_its_own_code() {
     let programs = program.parent().unwrap();
     let settings = Path::new(env!("CARGO_TARGET_TMPDIR")).join("confined-core-settings");
     std::fs::create_dir_all(&settings).unwrap();
-    let arguments = [OsString::from("--core"), OsString::from("--allow-local")];
+    let arguments = [OsString::from("--core"), OsString::from("--allow-local-ips=")];
     let core = start_core(program, &arguments, &settings, &confine::environment(Role::Core)).unwrap();
     eprintln!("started: {}", core.report);
     let refuse_read = |_: &Path| Err(String::from("this test reads nothing"));

@@ -16,6 +16,7 @@ use neoteletext::outbox::Outbox;
 use neoteletext::settings::{self as stored, Settings};
 use protocol::decoder::{BookmarkEntry, FromDecoder, MAX_BOOKMARK_ENTRIES, MAX_CHUNK, ToDecoder, read_from_decoder, write_to_decoder};
 use protocol::fetcher::{FETCHER_END_WAIT, FromFetcher, MAX_FETCHER_TABS, ToFetcher, read_from_fetcher_for, write_to_fetcher};
+use protocol::local_access::LocalAccess;
 use protocol::script::relay::DecoderOutput;
 #[cfg(not(feature = "timed-test"))]
 use protocol::script::relay::read_decoder_output;
@@ -76,10 +77,7 @@ impl FetcherKey {
     /// whose fetcher may connect where `reach` says.
     pub(super) fn of(address: &str, private: bool, reach: &Reach) -> Self {
         let mut arguments = vec![address.to_owned()];
-        for ip in &reach.allow_local {
-            arguments.push(String::from("--allow-local"));
-            arguments.push(ip.clone());
-        }
+        arguments.extend(reach.allow_local.as_ref().map(LocalAccess::argument));
         if let Some(proxy) = &reach.proxy {
             arguments.push(String::from("--proxy"));
             arguments.push(proxy.clone());
@@ -349,31 +347,33 @@ impl Fetcher {
     }
 }
 
-/// Where a new fetcher may connect: the local addresses allowed, from the
-/// command line and the settings, and the proxy of the settings.
+/// Where a new fetcher may connect: the local access of the command line
+/// alone (the browser's DEC-7466: no setting reaches this computer or the
+/// local network), and the proxy of the settings.
 pub(super) struct Reach {
-    allow_local: Vec<String>,
+    allow_local: Option<LocalAccess>,
     proxy: Option<String>,
     /// A channel's tabs may share one connection (REQ-6982).
     share_connections: bool,
 }
 
 impl Reach {
-    pub(super) fn of(command_line: &[String], settings: &Settings) -> Self {
-        let mut allow_local = command_line.to_vec();
-        allow_local.extend(settings.local.iter().map(ToString::to_string));
-        Self { allow_local, proxy: settings.proxy.as_ref().map(stored::Proxy::url), share_connections: settings.share_connections }
+    pub(super) fn of(command_line: Option<&LocalAccess>, settings: &Settings) -> Self {
+        Self { allow_local: command_line.cloned(), proxy: settings.proxy.as_ref().map(stored::Proxy::url), share_connections: settings.share_connections }
+    }
+
+    /// Whether a process started with this reach may reach this computer
+    /// and the local network at all, so its sandbox lets it.
+    pub(super) const fn local_network(&self) -> bool {
+        self.allow_local.is_some()
     }
 
     /// What a partition's web client is started with after its channel
-    /// and its token (DEC-7333 item 1): each local address allowed, and
-    /// the proxy.
+    /// and its token (DEC-7333 item 1): the local access, as the trusted
+    /// core read it, and the proxy.
     pub(super) fn web_client_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();
-        for ip in &self.allow_local {
-            arguments.push(String::from("--allow-local"));
-            arguments.push(ip.clone());
-        }
+        arguments.extend(self.allow_local.as_ref().map(LocalAccess::argument));
         if let Some(proxy) = &self.proxy {
             arguments.push(String::from("--proxy"));
             arguments.push(proxy.clone());
@@ -622,7 +622,7 @@ fn convert_picture_with(
 /// does a change of whether a channel's tabs share a connection
 /// (REQ-6982).
 pub(super) fn start_fetcher(broker: &Arc<Broker>, key: FetcherKey, channel: u32, generation: u64, events: Sender<Event>) -> Result<Fetcher, String> {
-    let local_network = key.arguments.iter().any(|argument| argument == "--allow-local");
+    let local_network = key.arguments.iter().any(|argument| argument.starts_with(protocol::local_access::FLAG));
     // Its sandbox allows UDP to its channel's port alone, and only when
     // its tabs may share a connection (REQ-6981).
     let mut child = broker.spawn_fetcher(&key.arguments, local_network, key.udp_port).map_err(|error| format!("cannot start the fetcher: {error}"))?;
@@ -703,15 +703,12 @@ pub(super) fn start_snapshot_fetch(
     events: Sender<Event>,
 ) -> Result<(), String> {
     let mut arguments = vec![address.to_owned(), String::from("--snapshot"), format!("{page:03X}"), format!("{sub:04X}")];
-    for ip in &reach.allow_local {
-        arguments.push(String::from("--allow-local"));
-        arguments.push(ip.clone());
-    }
+    arguments.extend(reach.allow_local.as_ref().map(LocalAccess::argument));
     if let Some(proxy) = &reach.proxy {
         arguments.push(String::from("--proxy"));
         arguments.push(proxy.clone());
     }
-    let child = spawn(broker, Program::Fetcher, &arguments, !reach.allow_local.is_empty())?;
+    let child = spawn(broker, Program::Fetcher, &arguments, reach.local_network())?;
     fetch_snapshot_with(child, job, events, neoteletext::snapshots::SNAPSHOT_FETCH_LIMIT);
     Ok(())
 }
@@ -979,16 +976,23 @@ mod tests {
         assert!(held_at <= most, "the helper wrote {held_at} bytes while the core handled nothing; at most {most}");
     }
 
-    /// Requirement 19.12: a fetcher is started with the proxy and local
-    /// addresses of the settings.
+    /// Requirement 19.12 and DEC-7466 item 2: a fetcher is started with
+    /// the proxy of the settings and the local access of the command line
+    /// alone, as one argument that reads back as the list the core read;
+    /// without the flag it is given none, and its sandbox no local network.
     #[test]
-    fn a_fetcher_is_given_the_proxy_and_the_local_addresses() {
-        let settings =
-            Settings { proxy: stored::Proxy::from_parts("http", "p.example", 3128), local: vec!["10.0.0.2".parse().unwrap()], ..Settings::default() };
-        let reach = Reach::of(&["192.168.0.9".to_owned()], &settings);
-        assert_eq!(reach.allow_local, ["192.168.0.9", "10.0.0.2"]);
+    fn a_fetcher_is_given_the_proxy_and_the_command_lines_local_access() {
+        let settings = Settings { proxy: stored::Proxy::from_parts("http", "p.example", 3128), ..Settings::default() };
+        let local = LocalAccess::parse(["192.168.0.9,10.0.0.0/8"]).unwrap();
+        let reach = Reach::of(Some(&local), &settings);
+        assert_eq!(reach.allow_local.as_ref(), Some(&local));
+        assert!(reach.local_network());
         assert_eq!(reach.proxy.as_deref(), Some("http://p.example:3128"));
-        assert_eq!(Reach::of(&[], &Settings::default()).proxy, None);
+        let key = FetcherKey::of("https://a.example/", false, &reach);
+        assert_eq!(key.arguments, ["https://a.example/", "--allow-local-ips=192.168.0.9,10.0.0.0/8", "--proxy", "http://p.example:3128", "--no-http3"]);
+        let without = Reach::of(None, &Settings::default());
+        assert!(!without.local_network() && without.proxy.is_none());
+        assert_eq!(FetcherKey::of("https://a.example/", false, &without).arguments, ["https://a.example/"]);
     }
 
     /// What a test reads of what was written to a fetcher process's pipe.
@@ -1030,7 +1034,7 @@ mod tests {
         use super::super::test_support::{ended_soon, sleeping_helper};
         let (child, output) = sleeping_helper(confine::Role::Network);
         let kept = Kept(Arc::default());
-        let reach = Reach { allow_local: Vec::new(), proxy: None, share_connections: true };
+        let reach = Reach { allow_local: None, proxy: None, share_connections: true };
         let key = FetcherKey::of("https://a.invalid/teletext/", false, &reach);
         let mut first = Fetcher::first(child, Some(key.clone()), 5, 1, Some(Outbox::new(kept.clone())), Routes::default());
         assert!(first.serves(&key));
@@ -1102,7 +1106,7 @@ mod tests {
     /// channel served over TLS.
     #[test]
     fn a_fetcher_may_share_exactly_when_the_setting_is_on_and_no_proxy_is_set() {
-        let reach = |share_connections: bool, proxy: Option<&str>| Reach { allow_local: Vec::new(), proxy: proxy.map(str::to_owned), share_connections };
+        let reach = |share_connections: bool, proxy: Option<&str>| Reach { allow_local: None, proxy: proxy.map(str::to_owned), share_connections };
         let key = |address: &str, reach: &Reach| FetcherKey::of(address, false, reach);
         let shared = key("https://a.example/teletext/", &reach(true, None));
         assert_eq!((shared.arguments.as_slice(), shared.udp_port), (["https://a.example/teletext/".to_owned()].as_slice(), Some(443)));

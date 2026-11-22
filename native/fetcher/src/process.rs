@@ -36,7 +36,8 @@ use crate::agent::descriptor_links;
 use crate::agent::{Random, product};
 use crate::live::{LiveIndex, Noted, SubPageLists};
 use crate::state::State;
-use crate::transport::{PushRequest, Shared, Tcp};
+use crate::transport::{LocalReach, PushRequest, Shared, Tcp};
+use protocol::local_access::LocalAccess;
 
 const _: () = assert!(protocol::fetcher::MAX_DENIED_PLACE == neoteletext_web::records::denied::MAX_PLACE, "the engine's longest place");
 const _: () = assert!(protocol::fetcher::MIN_REFRESH_SECONDS == neoteletext_web::descriptor::MIN_REFRESH_SECONDS, "the engine's shortest refresh");
@@ -178,6 +179,14 @@ enum Action {
     /// A message for the trusted core as it is: a notice, or an exchange
     /// for the developer console (the engine's REQ-WEB-033).
     Tell(FromFetcher),
+    /// The engine's own check refused a connection of the channel to the
+    /// host `host` as local (its REQ-SEC-006): recorded for the trusted
+    /// core's log of local access (the browser's DEC-7466 item 4), and
+    /// said as the notice `notice`.
+    Blocked {
+        host: String,
+        notice: String,
+    },
     /// The push connection opened or was lost.
     Push(bool),
     /// The push connection carried a `STATE_CHALLENGE` (VS-204), answered
@@ -448,6 +457,7 @@ fn collect_other(output: Output<'_>, actions: &mut Vec<Action>) {
             Action::Tell(FromFetcher::PageRedirect { page: page.mpp(), sub: subcode.value(), query: parameters.map(str::to_owned) })
         }
         Output::Event(Event::Redirect(RedirectRecord::Address(address))) => Action::Tell(FromFetcher::ProgramRedirect(address.to_owned())),
+        Output::Event(event @ Event::Blocked { host, .. }) => Action::Blocked { host: host.to_owned(), notice: format!("{event:?}") },
         Output::Event(event) => list_action(&event).unwrap_or_else(|| Action::Tell(FromFetcher::Notice(format!("{event:?}")))),
         _ => return,
     });
@@ -632,12 +642,18 @@ fn send_part(output: &CorePipe, page: PageAddress, part: PartNumber, bytes: Opti
     }
 }
 
-/// The agent's settings for a channel that may reach the local addresses
-/// `allowed`, through a proxy when `proxied`.
-pub(crate) fn agent_config(allowed: &[IpAddr], proxied: bool) -> Config {
+/// The agent's settings for a channel whose browser was started with the
+/// local access `local`, through a proxy when `proxied`. The engine's own
+/// check is given the exact addresses its list can hold, at most
+/// [`ALLOWED_LOCAL`] (`LocalAccess::engine_addresses`): what `all` and a
+/// range allow beyond them reaches scripts but no page load until the
+/// engine is changed (DEC-7466 version 4, point 3).
+pub(crate) fn agent_config(local: Option<&LocalAccess>, proxied: bool) -> Config {
+    const _: () = assert!(ALLOWED_LOCAL == protocol::local_access::ENGINE_ADDRESSES, "the engine's list holds as many as the browser says it does");
     // Proxied, local names are refused before the proxy is asked (REQ-WEB-032).
     let mut config = Config { tls_available: true, redirects_within_channel: true, product: product(), proxied, page_limit: PAGE_LIMIT, ..Config::default() };
-    for (slot, &ip) in config.allowed_local.iter_mut().zip(allowed.iter().take(ALLOWED_LOCAL)) {
+    let allowed = local.map(LocalAccess::engine_addresses).unwrap_or_default();
+    for (slot, &ip) in config.allowed_local.iter_mut().zip(allowed.iter()) {
         *slot = Some(web_address(ip));
     }
     config
@@ -658,18 +674,18 @@ pub(crate) fn agent_config(allowed: &[IpAddr], proxied: bool) -> Config {
 /// # Errors
 /// When writing to the trusted core fails, or it breaks the pipe's
 /// protocol.
-pub fn run(channel: &str, allowed: &[IpAddr], proxy: Option<Proxy>, http3: bool) -> Result<(), String> {
-    let config = agent_config(allowed, proxy.is_some());
-    // The transport refuses the same local addresses before connecting
-    // (finding F-62).
-    let allowed_local = config.allowed_local;
+pub fn run(channel: &str, local: Option<&LocalAccess>, proxy: Option<Proxy>, http3: bool) -> Result<(), String> {
+    let config = agent_config(local, proxy.is_some());
+    // The transport refuses local addresses by the browser's rule before
+    // connecting (finding F-62, DEC-7466), each tab recording its own.
+    let reach = LocalReach::new(local);
     // The channel's shared HTTP/3 connection (REQ-6989), which every tab's
     // transport is given: none with `--no-http3` or a proxy, when each
     // tab's push connection is its own over HTTP/1.1 (REQ-6982,
     // requirement 19.10).
-    let shared = if http3 && proxy.is_none() { Shared::new(neoteletext_transport::mozilla_roots(), allowed_local) } else { None };
+    let shared = if http3 && proxy.is_none() { Shared::new(neoteletext_transport::mozilla_roots()) } else { None };
     let theirs = shared.clone();
-    let transport: crate::tabs::MakeTransport = Arc::new(move |wake| Tcp::new(wake, proxy.clone(), allowed_local).sharing(theirs.clone()));
+    let transport: crate::tabs::MakeTransport = Arc::new(move |wake| Tcp::new(wake, proxy.clone(), reach.for_another_tab()).sharing(theirs.clone()));
     let served = crate::tabs::serve(channel, config, &transport, &mut io::BufReader::new(io::stdin()), Box::new(io::stdout()));
     // What the tabs' streams were last given leaves before the process
     // ends (REQ-6989 item 8).
@@ -835,6 +851,7 @@ fn run_tab(
                     last_status = if let FromFetcher::Exchange { status, .. } = message { Some(status) } else { last_status };
                     send(&output, &message)?;
                 }
+                Action::Blocked { host, notice } => record_blocked(pump.transport.local_reach(), &host, || send(&output, &FromFetcher::Notice(notice)))?,
             }
         }
         tell_failures(&mut pump.transport, &output)?;
@@ -1069,7 +1086,43 @@ fn tell_failures(transport: &mut Tcp, output: &CorePipe) -> Result<(), String> {
     if transport.take_local_refusal() {
         send(FromFetcher::Notice(LOCAL_REFUSED.to_owned()))?;
     }
+    for record in transport.local_reach().take_records() {
+        send(FromFetcher::LocalAccess(record))?;
+    }
     Ok(())
+}
+
+/// Records the engine's own refusal of a connection to `host` as local,
+/// then says `notice`.
+/// The engine's check holds at most [`ALLOWED_LOCAL`] exact addresses, so
+/// an address the browser's list allows by `all`, a range or past that
+/// many is refused by the engine all the same until the engine is changed
+/// (DEC-7466 version 4, point 3): that is told as not among the addresses
+/// allowed.
+fn record_blocked(reach: &LocalReach, host: &str, notice: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use crate::web::local::{Access, local_access};
+    use protocol::local_access::LocalOutcome;
+    let outcome = match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        Ok(ip) => match local_access(reach.access(), None, ip) {
+            Access::Off => LocalOutcome::NoFlag,
+            _ => LocalOutcome::NotListed,
+        },
+        // A local name through a proxy, refused by its name.
+        Err(_) => {
+            if reach.access().is_some() {
+                LocalOutcome::Refused
+            } else {
+                LocalOutcome::NoFlag
+            }
+        }
+    };
+    let host = if host.len() > protocol::local_access::MAX_TARGET_BYTES {
+        String::from("(a name too long to log)")
+    } else {
+        protocol::clean(host, protocol::local_access::MAX_TARGET_BYTES)
+    };
+    reach.record(host, 0, outcome);
+    notice()
 }
 
 /// What the trusted core asked of the channel, given to the agent: the
@@ -1253,7 +1306,7 @@ mod tests {
     /// failed and ended the channel's fetcher.
     #[test]
     fn the_largest_page_the_agent_accepts_reaches_the_core() {
-        let config = agent_config(&[], false);
+        let config = agent_config(None, false);
         assert_eq!(config.page_limit, crate::pictured::MAX_PICTURED_PAGE_FILE, "the largest page file with a picture (DEC-6810)");
         let page = FromFetcher::Page { origin: Origin::FetchedPage, bytes: vec![b'x'; crate::pictured::PAGE_MESSAGE] };
         let mut written = Vec::new();
@@ -1528,7 +1581,7 @@ mod tests {
     /// The agent the fetcher builds, over `storage`.
     #[cfg(feature = "interaction")]
     fn agent(storage: &mut Storage) -> Agent<'_> {
-        UserAgent::new(agent_config(&[], false), storage.buffers(), Random::new())
+        UserAgent::new(agent_config(None, false), storage.buffers(), Random::new())
     }
 
     /// The wakes `read_commands` hands the loop for `messages` on the pipe.
@@ -1733,10 +1786,15 @@ mod tests {
         std::thread::spawn(move || {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(certificate).unwrap();
-            let local = [IpAddr::from(Ipv4Addr::LOCALHOST)];
-            let config = agent_config(&local, false);
-            let allowed_local = config.allowed_local;
-            run_with(&channel, config, |wake| Tcp::with_roots(roots, wake, None, allowed_local), Box::new(fetcher_reads), Box::new(fetcher_writes))
+            let local = LocalAccess::parse(["127.0.0.1"]).unwrap();
+            let config = agent_config(Some(&local), false);
+            run_with(
+                &channel,
+                config,
+                |wake| Tcp::with_roots(roots, wake, None, LocalReach::new(Some(&local))),
+                Box::new(fetcher_reads),
+                Box::new(fetcher_writes),
+            )
         });
         let mut from_fetcher = BufReader::new(core_reads);
         let mut until = |core_writes: &mut io::PipeWriter, wanted: &dyn Fn(&FromFetcher) -> bool| loop {

@@ -84,7 +84,6 @@ pub(super) fn settings() -> SettingsView {
         sound: true,
         volume: 0,
         proxy: ProxyView::None,
-        local: alloc::vec::Vec::new(),
         restore_session: true,
         channels_may_know: true,
         aspect: false,

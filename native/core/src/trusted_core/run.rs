@@ -11,6 +11,7 @@ use neoteletext::address::{is_outside_link, outside_link};
 use neoteletext::launch;
 use neoteletext::outbox::Outbox;
 use protocol::console::Level;
+use protocol::local_access::{FLAG as LOCAL_FLAG, LocalAccess};
 use protocol::sound::{FromSound, ToSound, write_to_sound};
 use protocol::{ToInterface, write_to_interface};
 
@@ -128,7 +129,7 @@ pub(crate) fn run(broker: &Arc<Broker>, given: impl Iterator<Item = String>, con
         broker.when_ended(move || drop(broker_ended.send(Event::BrokerEnded))).map_err(|error| format!("cannot watch the broker: {error}"))?;
     }
 
-    let (settings, settings_folder, settings_read) = load_settings(&mut log);
+    let (settings, settings_folder, settings_read, retired_local) = load_settings(&mut log);
     let bookmarks = load_bookmarks(settings_folder.as_deref(), &mut log);
     let saved = load_session(settings_folder.as_deref(), &mut log).filter(|_| settings.restore);
     // The window's place first: the interface opens its window with the
@@ -177,6 +178,13 @@ pub(crate) fn run(broker: &Arc<Broker>, given: impl Iterator<Item = String>, con
         core.send_window_whole()?;
     }
     core.switch_window(first);
+    core.local_access_at_start()?;
+    // A settings file that held the local addresses setting: said once,
+    // and written back without it (REQ-7474 item 2).
+    if retired_local {
+        core.save_settings();
+        core.say(String::from(neoteletext::settings::RETIRED_LOCAL_NOTICE))?;
+    }
     core.flush()?;
     core.hear_openings(broker);
 
@@ -215,8 +223,9 @@ pub(crate) const INPUT_TRACE: &str = "--input-trace";
 struct CommandLine {
     /// The addresses to open.
     addresses: Vec<String>,
-    /// Each local address `--allow-local` lets a fetcher reach.
-    allow_local: Vec<String>,
+    /// The local access `--allow-local-ips=LIST` allows, its uses added
+    /// up; none without the flag (the browser's DEC-7466 item 2).
+    allow_local: Option<LocalAccess>,
     /// The secret store is left alone: [`NO_KEYCHAIN`] was given, or
     /// [`KEYCHAIN_BY_DEFAULT`] is off and [`KEYCHAIN`] was not.
     no_keychain: bool,
@@ -231,11 +240,18 @@ pub(crate) fn given_addresses(given: impl Iterator<Item = String>) -> Vec<String
 }
 
 fn arguments(given: impl Iterator<Item = String>) -> Result<CommandLine, String> {
-    let mut command_line = CommandLine { addresses: Vec::new(), allow_local: Vec::new(), no_keychain: !KEYCHAIN_BY_DEFAULT, input_trace: false };
+    let mut command_line = CommandLine { addresses: Vec::new(), allow_local: None, no_keychain: !KEYCHAIN_BY_DEFAULT, input_trace: false };
+    let mut lists = Vec::new();
     let mut arguments = given;
     while let Some(argument) = arguments.next() {
-        if argument == "--allow-local" {
-            command_line.allow_local.push(arguments.next().ok_or("--allow-local needs an address")?);
+        if let Some(list) = argument.strip_prefix(LOCAL_FLAG).and_then(|rest| rest.strip_prefix('=')) {
+            lists.push(list.to_owned());
+        } else if argument.starts_with("--allow-local") {
+            // The flag without its list, or the switch it replaced, which is
+            // no address and is never taken as one (DEC-7466 item 2).
+            return Err(format!(
+                "{argument}: local access is given as {LOCAL_FLAG}=LIST, the items `all`, `localhost`, IP addresses and ranges, separated by commas"
+            ));
         } else if argument == NO_KEYCHAIN {
             command_line.no_keychain = true;
         } else if argument == KEYCHAIN {
@@ -253,6 +269,11 @@ fn arguments(given: impl Iterator<Item = String>) -> Result<CommandLine, String>
         } else {
             command_line.addresses.push(argument);
         }
+    }
+    // Parsed once, here: what the fetchers and web clients are given is
+    // what this read (DEC-7466 item 2).
+    if !lists.is_empty() {
+        command_line.allow_local = Some(LocalAccess::parse(lists.iter().map(String::as_str))?);
     }
     Ok(command_line)
 }

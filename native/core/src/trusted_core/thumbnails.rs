@@ -176,7 +176,7 @@ impl Core {
                 continue;
             }
             let job = self.thumbnails.job();
-            let reach = Reach::of(&self.allow_local, &self.settings);
+            let reach = Reach::of(self.allow_local.as_ref(), &self.settings);
             let Some(broker) = self.broker.clone() else { continue };
             match start_snapshot_fetch(&broker, &place.channel, place.page_asked(), place.sub, &reach, job, self.events.clone()) {
                 Ok(()) => self.thumbnails.fetching.push((job, place, host)),

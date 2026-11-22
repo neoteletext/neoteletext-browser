@@ -68,6 +68,9 @@ pub(super) const KIND_FETCH_CONTENTS: u8 = 151;
 // A connection whose opening ran out of its deadline (TODO-1277), in the
 // next number.
 pub(super) const KIND_TIMED_OUT: u8 = 145;
+// A local access request for the trusted core's log (the browser's
+// DEC-7466 item 4), in a number no pipe used on 23 November 2026.
+pub(super) const KIND_LOCAL_ACCESS: u8 = 164;
 // Viewer state (neoteletext-common's `docs/viewer-state.md` VS-119), in
 // numbers clear of those other work in flight on 18 November 2026 may take
 // next: the fetcher's, then the trusted core's.

@@ -141,6 +141,7 @@ impl Browser {
         self.regions.star = Rect::new(field.x1 - TOOL_SIZE, field.y0, field.x1, field.y1);
         star(canvas, Point::new(f64::midpoint(self.regions.star.x0, self.regions.star.x1), middle), if self.strip.bookmarked { STAR_ON } else { FIELD_INK });
         let text = Rect::new(text_left, field.y0, self.regions.star.x0, field.y1);
+        let text = self.draw_local_access(canvas, text);
         #[cfg(feature = "phone-keyboard")]
         let text = self.draw_phone_badge(canvas, text);
         #[cfg(feature = "interaction")]

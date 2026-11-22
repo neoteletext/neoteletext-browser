@@ -35,7 +35,7 @@ use protocol::console::Level;
 use protocol::script::FailReason;
 use protocol::script::relay::Relayed;
 use protocol::web::{
-    FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, FromClientFrame, FromWebClient, MAX_WEB_CLIENTS, PARTITION_TOKEN_BYTES, PartitionToken, ToWebClient,
+    AddressSpace, FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, FromClientFrame, FromWebClient, MAX_WEB_CLIENTS, PARTITION_TOKEN_BYTES, PartitionToken, ToWebClient,
     relay_from_client, write_to_client,
 };
 use ring::rand::SecureRandom as _;
@@ -125,11 +125,10 @@ fn start_client(broker: &Arc<Broker>, partition: Partition, generation: u64, eve
     let token = PartitionToken::new(bytes);
     let mut arguments = vec![partition.channel.clone(), String::from("--web-client"), token_argument(&token)];
     arguments.extend(partition.reach.iter().cloned());
-    // Only an address the viewer named is reached on this computer or the
-    // local network: a page opened from disk is public for that rule
-    // (FILE_PAGE_SPACE, DEC-7315 version 3 item 4), so its sandbox is a
-    // public channel's.
-    let local_network = arguments.iter().any(|argument| argument == "--allow-local");
+    // Nothing on this computer or the local network is reached without
+    // `--allow-local-ips` (DEC-7466), so without it no web client's sandbox
+    // reaches them, a page opened from disk's no more than any other's.
+    let local_network = arguments.iter().any(|argument| argument.starts_with(protocol::local_access::FLAG));
     // No UDP: a web client shares no HTTP/3 connection (REQ-6981 is a
     // channel fetcher's).
     let mut child = broker.spawn_fetcher(&arguments, local_network, None).map_err(|error| format!("cannot start the web client: {error}"))?;
@@ -140,18 +139,47 @@ fn start_client(broker: &Arc<Broker>, partition: Partition, generation: u64, eve
     Ok(WebClient { partition, child, input, token, generation, tabs: Tabs::default(), heard: false })
 }
 
+/// The address space a web channel at `address` was loaded from, as far
+/// as its address says it (TODO-7316 item 6, built the cheap way by
+/// DEC-7466 version 4, point 2): a host written as an IP address is that
+/// address's space by DEC-7315 item 5's list, `localhost` and a name under
+/// it are this computer's, and any other name is public, which is
+/// stricter for a channel at a local name, whose scripts' requests to
+/// this computer or the local network then need the viewer's permission
+/// even with the flag. The trusted core's word, never a page's.
+pub(super) fn channel_space(address: &str) -> AddressSpace {
+    /// The name of this computer (RFC 6761 section 6.3).
+    const LOCALHOST: &str = "localhost";
+    let Ok(url) = neoteletext_web::url::Url::parse(address) else { return AddressSpace::Public };
+    if let Some(ip) = url.ip() {
+        let ip = match ip {
+            neoteletext_web::url::IpAddress::V4(octets) => std::net::IpAddr::from(octets),
+            neoteletext_web::url::IpAddress::V6(segments) => std::net::IpAddr::from(segments),
+        };
+        return protocol::local_access::listed_space(ip);
+    }
+    let host = url.host_text().trim_end_matches('.');
+    if host.eq_ignore_ascii_case(LOCALHOST) || host.rsplit('.').next().is_some_and(|last| last.eq_ignore_ascii_case(LOCALHOST)) {
+        AddressSpace::Loopback
+    } else {
+        AddressSpace::Public
+    }
+}
+
 impl Core {
-    /// The partition of `channel`: its web address and its tab's jar. A
-    /// page opened from disk has a partition of its own, with no address
-    /// but the origin `null` (DEC-7315 item 3), and the public address
-    /// space (DEC-7315 version 3 item 4, [`FILE_PAGE_SPACE`]).
+    /// The partition of `channel`: its web address, its tab's jar and the
+    /// address space it was loaded from ([`channel_space`]). A page opened
+    /// from disk has a partition of its own, with no address but the
+    /// origin `null` (DEC-7315 item 3), and the public address space
+    /// (DEC-7315 version 3 item 4, [`FILE_PAGE_SPACE`]).
     pub(super) fn partition_of(&self, channel: u32) -> Option<Partition> {
         let tab = self.session.all_tabs().find(|tab| tab.channel.id == channel)?;
-        let mut reach = Reach::of(&self.allow_local, &self.settings).web_client_arguments();
+        let mut reach = Reach::of(self.allow_local.as_ref(), &self.settings).web_client_arguments();
         let Some(address) = tab.channel.web.clone() else {
             reach.extend([String::from("--page-space"), String::from(FILE_PAGE_SPACE.name())]);
             return Some(Partition { channel: String::from(FILE_PAGE_IDENTITY), private: tab.private, reach, file: Some(channel) });
         };
+        reach.extend([String::from("--page-space"), String::from(channel_space(&address).name())]);
         Some(Partition { channel: address, private: tab.private, reach, file: None })
     }
 
@@ -220,6 +248,11 @@ impl Core {
             // Until that is built it is taken and dropped, and never
             // relayed.
             FromClientFrame::Core(_) => {}
+            FromClientFrame::LocalAccess { tab, record } => {
+                // A record of a tab the client was never given is dropped.
+                let Some(channel) = client.tabs.channel(tab) else { return };
+                self.local_access_told(channel, &record);
+            }
             FromClientFrame::Answer { tab, frame } => {
                 // An answer for a tab that has closed has no one to hear it.
                 let Some(channel) = client.tabs.channel(tab) else { return };

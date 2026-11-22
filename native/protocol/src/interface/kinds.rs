@@ -154,6 +154,9 @@ pub(crate) const KIND_PICTURE_FOLLOW: u8 = 209;
 // tab's picture.
 pub(crate) const KIND_THUMBNAILS: u8 = 218;
 pub(crate) const KIND_THUMBNAIL: u8 = 219;
+// The strip's indication of local access (the browser's DEC-7466 item 3),
+// in a number no pipe used on 23 November 2026.
+pub(crate) const KIND_LOCAL_ACCESS_VIEW: u8 = 165;
 
 // The strip's flags.
 pub(crate) const ENCRYPTED: u8 = 1;

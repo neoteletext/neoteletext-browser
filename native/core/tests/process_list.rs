@@ -174,7 +174,7 @@ fn the_browser_started_whole_runs_exactly_the_processes_it_names() {
     // is awake; the web channel's tab behind it is awake because its channel
     // holds a push connection. A file tab behind others, never shown, would
     // sleep with no decoder (decision 47, `sleep.rs`), as it should.
-    command.args(["--allow-local", "127.0.0.1"]).arg(&page).arg(&web).stderr(Stdio::piped()).stdout(Stdio::null());
+    command.args(["--allow-local-ips=127.0.0.1"]).arg(&page).arg(&web).stderr(Stdio::piped()).stdout(Stdio::null());
     // A settings folder of the test's own: the user's are never touched.
     command.env("HOME", &folder).env("XDG_CONFIG_HOME", folder.join("config")).env("APPDATA", folder.join("appdata"));
     let mut browser = command.spawn().unwrap();

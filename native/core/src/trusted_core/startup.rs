@@ -13,16 +13,26 @@ use protocol::console::Level;
 use crate::session::Session;
 
 /// The settings kept between runs, and where (requirement 19.1); lines
-/// dropped by their rules are logged (requirement 19.2).
-pub(super) fn load_settings(log: &mut Vec<(Level, String)>) -> (Settings, Option<PathBuf>, bool) {
+/// dropped by their rules are logged (requirement 19.2), but for the lines
+/// of the local addresses setting that no longer exists, which are told
+/// apart (`retired`) so that the strip and the log say it once and the
+/// file is written back without them (REQ-7474 item 2).
+pub(super) fn load_settings(log: &mut Vec<(Level, String)>) -> (Settings, Option<PathBuf>, bool, bool) {
     let folder = stored::folder();
     // Whether they were read or found absent: a part of the version's
     // health (`installation-and-updates.md` section 3.2).
     let mut read = true;
+    let mut retired = false;
     let settings = match &folder {
         Some(folder) => match Settings::load(folder) {
             Ok((settings, dropped)) => {
-                log.extend(dropped.into_iter().map(|line| (Level::Warning, line)));
+                for line in dropped.lines() {
+                    if line == stored::RETIRED_LOCAL_NOTICE {
+                        retired = true;
+                    } else {
+                        log.push((Level::Warning, line));
+                    }
+                }
                 settings
             }
             Err(error) => {
@@ -33,7 +43,7 @@ pub(super) fn load_settings(log: &mut Vec<(Level, String)>) -> (Settings, Option
         },
         None => Settings::default(),
     };
-    (settings, folder, read)
+    (settings, folder, read, retired)
 }
 
 /// The bookmarks kept between runs (requirement 20.19); lines dropped by

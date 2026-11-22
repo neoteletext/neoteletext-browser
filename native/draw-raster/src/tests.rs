@@ -340,7 +340,6 @@ fn the_aspect_correction_stretches_the_drawn_page_and_keeps_its_screen() {
             sound: true,
             volume: 0,
             proxy: ProxyView::None,
-            local: Vec::new(),
             restore_session: true,
             channels_may_know: true,
             aspect,

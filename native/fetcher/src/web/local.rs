@@ -1,81 +1,39 @@
-//! Requests to this computer and the local network, allowed as the owner
-//! decided (neoteletext-common's DEC-7315, which names the browser whose
-//! behaviour is followed, and the browser's TODO-7316, which lists that
-//! behaviour as it was verified on 22 November 2026): each address is of
-//! one of three address spaces, and a page loaded from the internet needs
-//! the viewer's permission to ask this computer or the local network.
-//! Until the browser can ask for it, needing it is being refused.
+//! Requests to this computer and the local network: the one rule, used
+//! by both of the fetcher's paths, a channel fetcher's own fetch of a
+//! channel's files and the web client's requests for scripts (the
+//! browser's DEC-7466, on neoteletext-common's DEC-7315).
+//!
+//! Each address is of one of three address spaces. Without the flag
+//! `--allow-local-ips` nothing reaches this computer or the local
+//! network, whoever asks. With it, an address its list does not name is
+//! refused as well; one it names is then judged by DEC-7315's rules: a
+//! page loaded from the internet needs the viewer's permission to ask
+//! this computer or the local network, which until the browser can ask
+//! for it is being refused, and the browser's own fetch of a channel's
+//! files is not judged by them, as a top-level navigation is not
+//! (TODO-7316 item 12).
 //!
 //! The decision is made on the address a name resolved to, and again on
 //! the address a connection reached, so a name that is given a public
 //! address and then a local one gains nothing.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use neoteletext_transport::web_address;
+use protocol::local_access::{LocalAccess, listed_space};
 use protocol::web::{AddressSpace, Reason};
 
-/// "This network", 0.0.0.0/8 (RFC 1122 section 3.2.1.3): its first
-/// address is this computer, the rest local.
-const THIS_NETWORK_FIRST_OCTET: u8 = 0;
-/// Carrier-grade NAT's shared addresses, 100.64.0.0/10 (RFC 6598), which
-/// are a network's own as private addresses are.
-const SHARED_FIRST_OCTET: u8 = 100;
-const SHARED_SECOND_OCTET_MASK: u8 = 0b1100_0000;
-const SHARED_SECOND_OCTET: u8 = 0b0100_0000;
-/// IPv6's local ranges, each a prefix of an address's first 16 bits with
-/// the mask of its length: unique local `fc00::/7` (RFC 4193), link-local
-/// `fe80::/10` (RFC 4291 section 2.5.6) and the old site-local `fec0::/10`
-/// (RFC 3879).
-const V6_LOCAL_PREFIXES: [(u16, u16); 3] = [(0xFE00, 0xFC00), (0xFFC0, 0xFE80), (0xFFC0, 0xFEC0)];
-/// IPv6's documentation ranges, as an address's first two groups:
-/// `2001:db8::/32` (RFC 3849), and `3fff::/20` (RFC 9637), whose twenty
-/// bits are the first group and the top four of the second.
-const V6_DOCUMENTATION: [u16; 2] = [0x2001, 0x0DB8];
-const V6_DOCUMENTATION_WIDE: u16 = 0x3FFF;
-const V6_DOCUMENTATION_WIDE_SECOND_MASK: u16 = 0xF000;
-
-fn v4_space(address: Ipv4Addr) -> AddressSpace {
-    let [first, second, ..] = address.octets();
-    if address.is_loopback() || address.is_unspecified() {
-        AddressSpace::Loopback
-    } else if first == THIS_NETWORK_FIRST_OCTET
-        || address.is_private()
-        || address.is_link_local()
-        || (first == SHARED_FIRST_OCTET && second & SHARED_SECOND_OCTET_MASK == SHARED_SECOND_OCTET)
-    {
-        AddressSpace::Local
-    } else {
-        AddressSpace::Public
-    }
-}
-
-fn v6_space(address: Ipv6Addr) -> AddressSpace {
-    let [first, second, ..] = address.segments();
-    if address.is_loopback() || address.is_unspecified() {
-        AddressSpace::Loopback
-    } else if V6_LOCAL_PREFIXES.iter().any(|&(mask, prefix)| first & mask == prefix)
-        || [first, second] == V6_DOCUMENTATION
-        || (first == V6_DOCUMENTATION_WIDE && second & V6_DOCUMENTATION_WIDE_SECOND_MASK == 0)
-    {
-        AddressSpace::Local
-    } else {
-        AddressSpace::Public
-    }
-}
-
-/// The address space of `ip`. An IPv4 address written as IPv6 is the IPv4
-/// address. Whatever else the engine's own rule keeps a channel from (its
-/// REQ-SEC-006 and decision E.115: multicast, broadcast, the benchmarking
-/// and protocol-assignment ranges, and addresses that embed a private
-/// one) is local too: stricter than the behaviour followed, which leaves
-/// those public, because each is a way to a network's own machines.
+/// The address space of `ip`: DEC-7315 item 5's list
+/// (`protocol::local_access::listed_space`), in which an IPv4 address
+/// written as IPv6 is the IPv4 address. Whatever else the engine's own
+/// rule keeps a channel from (its REQ-SEC-006 and decision E.115:
+/// multicast, broadcast, the benchmarking and protocol-assignment
+/// ranges, and addresses that embed a private one) is local too: stricter
+/// than the behaviour followed, which leaves those public, because each
+/// is a way to a network's own machines.
 pub(crate) fn space_of(ip: IpAddr) -> AddressSpace {
     let ip = ip.to_canonical();
-    let space = match ip {
-        IpAddr::V4(address) => v4_space(address),
-        IpAddr::V6(address) => v6_space(address),
-    };
+    let space = listed_space(ip);
     if space == AddressSpace::Public && web_address(ip).is_blocked() { AddressSpace::Local } else { space }
 }
 
@@ -94,6 +52,11 @@ pub(crate) struct Asker {
 pub(crate) enum Access {
     /// It may be made.
     Allowed,
+    /// The browser was not started with `--allow-local-ips`: nothing
+    /// local is reached (DEC-7466 item 1).
+    Off,
+    /// The flag's list does not name the address (DEC-7466 item 2).
+    NotListed,
     /// It needs the viewer's permission to reach devices on the local
     /// network, which the browser cannot yet ask for: refused, and told
     /// apart so that the trusted core can ask.
@@ -112,6 +75,8 @@ impl Access {
     pub(crate) const fn failure(self) -> Option<Reason> {
         match self {
             Self::Allowed => None,
+            Self::Off => Some(Reason::LocalOff),
+            Self::NotListed => Some(Reason::LocalNotListed),
             Self::NeedsLocalNetwork => Some(Reason::LocalPermission),
             Self::NeedsThisDevice => Some(Reason::DevicePermission),
             Self::Refused => Some(Reason::LocalRefused),
@@ -119,27 +84,37 @@ impl Access {
     }
 }
 
-/// The one decision: whether the page `asker` may ask the address
-/// `target`. A page loaded from this computer or the local network asks
-/// any address; a page from the internet asks a public address freely,
-/// and for a local one or this computer needs the viewer's permission if
-/// it is a secure context and is refused if it is not. An address in
-/// `overrides` is taken as public whatever it is: those the viewer named
-/// when the browser was started (`--allow-local`).
+/// The one decision: whether `target` may be reached, by the page
+/// `asker` or, with none, by the browser's own fetch of a channel's
+/// files, when the browser was started with the local access `flag`. A
+/// public address is always reached. Any other is refused without the
+/// flag, and when the flag's list does not name it. One it names is
+/// reached by the browser's own fetch, and by a page by DEC-7315's rules:
+/// a page loaded from this computer or the local network asks any
+/// address; a page from the internet needs the viewer's permission if it
+/// is a secure context and is refused if it is not.
 ///
 /// A request to the page's own origin is judged as any other, where the
 /// behaviour followed exempts it: stricter, so that a name pointed at the
 /// local network after its page was loaded is not that page's to ask.
-pub(crate) fn local_access(asker: Asker, target: IpAddr, overrides: &[IpAddr]) -> Access {
+pub(crate) fn local_access(flag: Option<&LocalAccess>, asker: Option<Asker>, target: IpAddr) -> Access {
     let target = target.to_canonical();
-    if asker.space != AddressSpace::Public || overrides.iter().any(|named| named.to_canonical() == target) {
+    let space = space_of(target);
+    if space == AddressSpace::Public {
         return Access::Allowed;
     }
-    match (space_of(target), asker.secure) {
-        (AddressSpace::Public, _) => Access::Allowed,
+    let Some(flag) = flag else { return Access::Off };
+    if !flag.allows(target) {
+        return Access::NotListed;
+    }
+    let Some(asker) = asker else { return Access::Allowed };
+    if asker.space != AddressSpace::Public {
+        return Access::Allowed;
+    }
+    match (space, asker.secure) {
         (_, false) => Access::Refused,
-        (AddressSpace::Local, true) => Access::NeedsLocalNetwork,
         (AddressSpace::Loopback, true) => Access::NeedsThisDevice,
+        (AddressSpace::Local | AddressSpace::Public, true) => Access::NeedsLocalNetwork,
     }
 }
 
@@ -275,15 +250,20 @@ mod tests {
         }
     }
 
-    /// TODO-7316 item 7: a page from this computer or the local network
-    /// asks anything; a page from the internet asks this computer or the
-    /// local network only with the viewer's permission, one permission
-    /// for each, and not at all unless it is a secure context.
+    /// DEC-7466 with TODO-7316 item 7: without the flag nothing local is
+    /// reached, whoever asks; with it, what its list does not name is
+    /// refused too; what it names, a page from this computer or the local
+    /// network asks freely, a page from the internet only with the
+    /// viewer's permission, one for each, and not at all unless it is a
+    /// secure context; and the browser's own fetch of a channel's files
+    /// is not judged by the page rules. A public address is always
+    /// reached.
     #[test]
-    fn only_a_public_page_needs_permission_and_only_a_secure_one_may_ask() {
-        use Access::{Allowed, NeedsLocalNetwork, NeedsThisDevice, Refused};
+    fn nothing_local_is_reached_without_the_flag_and_what_it_names_follows_the_page_rules() {
+        use Access::{Allowed, NeedsLocalNetwork, NeedsThisDevice, NotListed, Off, Refused};
         use AddressSpace::{Local, Loopback, Public};
         let (loopback, local, public) = (ip("127.0.0.1"), ip("192.168.1.10"), ip("8.8.8.8"));
+        let all = LocalAccess::parse(["all"]).unwrap();
         for (space, secure, target, access) in [
             (Public, true, public, Allowed),
             (Public, true, local, NeedsLocalNetwork),
@@ -298,18 +278,39 @@ mod tests {
             (Loopback, true, local, Allowed),
             (Loopback, true, loopback, Allowed),
         ] {
-            assert_eq!(local_access(Asker { space, secure }, target, &[]), access, "{space:?}, secure {secure}, to {target}");
+            let asker = Some(Asker { space, secure });
+            assert_eq!(local_access(Some(&all), asker, target), access, "{space:?}, secure {secure}, to {target}");
+            let without = if target == public { Allowed } else { Off };
+            assert_eq!(local_access(None, asker, target), without, "no flag: {space:?}, secure {secure}, to {target}");
         }
-        // An address the viewer named is taken as public, in any
-        // spelling, and nothing else is.
-        let page = Asker { space: Public, secure: false };
-        assert_eq!(local_access(page, ip("::ffff:192.168.1.10"), &[local]), Allowed);
-        assert_eq!(local_access(page, local, &[ip("::ffff:192.168.1.10")]), Allowed);
-        assert_eq!(local_access(page, ip("192.168.1.11"), &[local]), Refused);
-        assert_eq!(local_access(page, loopback, &[local]), Refused);
+        // The browser's own fetch: by the flag alone.
+        assert_eq!((local_access(None, None, loopback), local_access(None, None, local), local_access(None, None, public)), (Off, Off, Allowed));
+        assert_eq!((local_access(Some(&all), None, loopback), local_access(Some(&all), None, local)), (Allowed, Allowed));
+        // A list: what it names, in any spelling, and nothing else.
+        let named = LocalAccess::parse(["192.168.1.10"]).unwrap();
+        let home = Some(Asker { space: Loopback, secure: true });
+        assert_eq!(local_access(Some(&named), home, ip("::ffff:192.168.1.10")), Allowed);
+        assert_eq!(local_access(Some(&named), home, ip("192.168.1.11")), NotListed);
+        assert_eq!(local_access(Some(&named), home, loopback), NotListed);
+        assert_eq!(local_access(Some(&named), None, local), Allowed);
+        assert_eq!(local_access(Some(&named), None, loopback), NotListed);
+        // Named, it is not taken as public: a public page still needs
+        // the viewer's permission (DEC-7466 version 4, point 1).
+        assert_eq!(local_access(Some(&named), Some(Asker { space: Public, secure: true }), local), NeedsLocalNetwork);
+        assert_eq!(local_access(Some(&named), Some(Asker { space: Public, secure: false }), local), Refused);
+        // The engine's wider ranges are local here, and so refused
+        // without the flag.
+        assert_eq!(local_access(None, None, ip("224.0.0.1")), Off);
         assert_eq!(
-            (Allowed.failure(), NeedsLocalNetwork.failure(), NeedsThisDevice.failure(), Refused.failure()),
-            (None, Some(Reason::LocalPermission), Some(Reason::DevicePermission), Some(Reason::LocalRefused))
+            (Allowed.failure(), Off.failure(), NotListed.failure(), NeedsLocalNetwork.failure(), NeedsThisDevice.failure(), Refused.failure()),
+            (
+                None,
+                Some(Reason::LocalOff),
+                Some(Reason::LocalNotListed),
+                Some(Reason::LocalPermission),
+                Some(Reason::DevicePermission),
+                Some(Reason::LocalRefused)
+            )
         );
     }
 }

@@ -27,7 +27,7 @@ mod fetch;
 pub mod fuzzing;
 mod integrity;
 mod limits;
-mod local;
+pub(crate) mod local;
 mod policy;
 mod pool;
 mod referrer;

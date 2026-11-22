@@ -78,12 +78,19 @@ fn a_public_channel_asks_this_computer_and_the_local_network_only_by_permission(
     }
     assert!(secure.asked().is_empty(), "nothing was connected to");
     secure_public.finish().unwrap();
-    // An address the viewer named when the browser started is taken as
-    // public: open to a public channel, and nothing else is.
-    let mut named = Client::with(&channel, |setup| (setup.space, setup.settings.allowed) = (AddressSpace::Public, vec![HERE]));
-    assert_eq!(named.get(&server.url("/a/x")).text(), "local");
-    assert_eq!(named.get("http://192.168.1.1/").reason(), Reason::LocalRefused, "and nothing else");
+    // An address the browser's list names is not taken as public: a
+    // public channel is still refused it, and a channel loaded from this
+    // computer reaches it and nothing the list does not name (DEC-7466
+    // item 2, version 4 point 1).
+    let list = || Some(protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap());
+    let mut named = Client::with(&channel, move |setup| (setup.space, setup.settings.local) = (AddressSpace::Public, list()));
+    assert_eq!(named.get(&server.at("http", "127.0.0.1", "/a/x")).reason(), Reason::LocalRefused);
     named.finish().unwrap();
+    let mut home = Client::with(&channel, move |setup| setup.settings.local = list());
+    assert_eq!(home.get(&server.at("http", "127.0.0.1", "/a/x")).reason(), Reason::Cors, "reached, and another origin");
+    assert_eq!(home.get(&server.at("http", "[::1]", "/a/x")).reason(), Reason::LocalNotListed, "not named");
+    assert_eq!(home.get("http://192.168.1.1/").reason(), Reason::LocalNotListed, "nor this");
+    home.finish().unwrap();
 }
 
 /// The engine's REQ-SEC-007: no redirect leads from `https` to `http`;
@@ -117,8 +124,8 @@ fn a_certificate_that_fails_is_a_hard_stop() {
     assert_eq!(wrong_name.get(&secure.at("https", "site.test", "/a/x")).reason(), Reason::Certificate, "the certificate is localhost's");
     wrong_name.finish().unwrap();
     let mut untrusting = Client::with(&secure.at("https", "localhost", "/a/"), |setup| {
-        let (allowed, names) = (setup.settings.allowed.clone(), setup.settings.names.take());
-        setup.settings = crate::web::connect::Settings::new(&allowed, None, neoteletext_transport::mozilla_roots());
+        let (local, names) = (setup.settings.local.clone(), setup.settings.names.take());
+        setup.settings = crate::web::connect::Settings::new(local, None, neoteletext_transport::mozilla_roots());
         setup.settings.names = names;
     });
     assert_eq!(untrusting.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::Certificate);
@@ -233,11 +240,21 @@ fn every_connection_goes_through_the_proxy() {
     });
     assert_eq!(client.get(&plain.url("/a/x")).text(), "through the tunnel");
     assert_eq!(asked.recv().unwrap(), format!("CONNECT site.test:{} HTTP/1.1", plain.port));
+    // Without the flag, or with a list that names addresses, a local name
+    // is not asked of the proxy, which would resolve it out of sight
+    // (DEC-7466 item 5).
     let mut secure_client = Client::with(&secure.at("https", "localhost", "/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
+        setup.settings.local = None;
     });
-    assert_eq!(secure_client.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalRefused, "a local name is not asked of the proxy");
+    assert_eq!(secure_client.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalOff, "a local name is not asked of the proxy");
     secure_client.finish().unwrap();
+    let mut listed = Client::with(&secure.at("https", "localhost", "/a/"), move |setup| {
+        setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
+        setup.settings.local = Some(protocol::local_access::LocalAccess::parse(["localhost"]).unwrap());
+    });
+    assert_eq!(listed.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalNotListed, "its address cannot be seen to be named");
+    listed.finish().unwrap();
     let mut strict = Client::with(&plain.url("/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
         setup.space = AddressSpace::Public;

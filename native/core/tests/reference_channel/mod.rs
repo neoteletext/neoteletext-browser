@@ -107,7 +107,7 @@ impl Tab {
     /// Starts a fetcher for `channel`, an address on this computer, as the
     /// trusted core starts one: with the address, query and all.
     pub fn open_at(program: &Path, channel: &str) -> Self {
-        let mut fetcher = Command::new(program).args([channel, "--allow-local", "127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut fetcher = Command::new(program).args([channel, "--allow-local-ips=127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let input: Input = Arc::new(Mutex::new(Some(BufWriter::new(fetcher.stdin.take().unwrap()))));
         let output = fetcher.stdout.take().unwrap();
         let (sender, received) = mpsc::channel();

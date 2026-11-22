@@ -5,6 +5,7 @@
 //! (finding F-63). The same protections as the channel fetcher's
 //! `transport::opening`, on tokio's sockets.
 
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -18,14 +19,15 @@ use neoteletext_web::proxy::{
     Proxy, ProxyKind, SOCKS_GREETING, SOCKS_MAX_REPLY, hidden_local, read_connect_reply, read_socks_choice, read_socks_reply, socks_reply_length,
     write_connect, write_socks_connect,
 };
-use protocol::web::Reason;
+use protocol::local_access::{LocalAccess, LocalAccessRecord, LocalKind, LocalOutcome, MAX_TARGET_BYTES};
+use protocol::web::{AddressSpace, FromWebClient, Reason};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::client::TlsStream;
 
 use super::limits::{HEAD_TIMEOUT, OPEN_DEADLINE};
-use super::local::{Asker, local_access};
+use super::local::{Access, Asker, local_access, space_of};
 use crate::transport::MAX_RESOLVING;
 
 /// The protocols offered in the TLS handshake (RFC 7301), HTTP/2 first.
@@ -39,15 +41,72 @@ const CONNECT_READ: usize = 1024;
 /// `CONNECT` with it twice and its fixed words (as the engine's tunnel).
 const MAX_PROXY_REQUEST: usize = 4 + 1 + 255 + 2 + 32 + 255 + 64;
 
+tokio::task_local! {
+    /// The tab and the kind of the request a task serves, for the log of
+    /// local access (DEC-7466 item 4): set by the client when it starts
+    /// the request's task, never from what a script host sent but its
+    /// kind.
+    pub(crate) static ASKING: (u32, LocalKind);
+}
+
+/// Where the record of each local access request goes: the trusted core,
+/// by the process's queue of events. A full queue holds no record: it is
+/// counted, and the count goes with the next one sent, so that a page
+/// cannot hold the process back or grow it with requests that fail.
+#[derive(Default)]
+pub(crate) struct LocalLog {
+    to_core: RefCell<Option<mpsc::Sender<(u32, FromWebClient)>>>,
+    unwritten: Cell<u32>,
+}
+
+impl LocalLog {
+    /// Sends the records to `to_core` from now on.
+    pub(crate) fn send_to(&self, to_core: mpsc::Sender<(u32, FromWebClient)>) {
+        *self.to_core.borrow_mut() = Some(to_core);
+    }
+
+    /// Records a request of the task's tab and kind for `target` and
+    /// `port`, given `outcome`. A request with no task's tab (none of a
+    /// script's) is not one to log.
+    fn record(&self, target: &str, port: u16, outcome: LocalOutcome) {
+        let Ok((tab, kind)) = ASKING.try_with(|asking| *asking) else { return };
+        let Some(to_core) = self.to_core.borrow().clone() else { return };
+        let target = if target.len() > MAX_TARGET_BYTES { String::from("(a name too long to log)") } else { protocol::clean(target, MAX_TARGET_BYTES) };
+        let record = LocalAccessRecord { target, port, kind, outcome, unwritten: self.unwritten.get() };
+        match to_core.try_send((tab, FromWebClient::LocalAccess(record))) {
+            Ok(()) => self.unwritten.set(0),
+            Err(_) => self.unwritten.set(self.unwritten.get().saturating_add(1)),
+        }
+    }
+}
+
+/// The outcome the log says for `access`.
+const fn outcome_of(access: Access) -> LocalOutcome {
+    match access {
+        Access::Allowed => LocalOutcome::Allowed,
+        Access::Off => LocalOutcome::NoFlag,
+        Access::NotListed => LocalOutcome::NotListed,
+        Access::NeedsLocalNetwork | Access::NeedsThisDevice => LocalOutcome::NeedsPermission,
+        Access::Refused => LocalOutcome::Refused,
+    }
+}
+
 /// A resolver a test puts in the operating system's place.
 pub(crate) type Names = Rc<dyn Fn(&str, u16) -> Vec<SocketAddr>>;
 
 /// What every connection is opened with.
 pub(crate) struct Settings {
-    /// The addresses on this computer or the local network taken as
-    /// public, which any page may ask: those the browser was started
-    /// with (`--allow-local`, an address-space override).
-    pub(crate) allowed: Vec<IpAddr>,
+    /// The local access the browser was started with
+    /// (`--allow-local-ips`, DEC-7466): none, and nothing on this computer
+    /// or the local network is reached.
+    pub(crate) local: Option<LocalAccess>,
+    /// Where each local access request is told.
+    pub(crate) log: LocalLog,
+    /// In a test, the addresses taken as on the internet: every test
+    /// server is on this computer, and this is how one stands for a
+    /// server out there. No build but a test's has it.
+    #[cfg(test)]
+    pub(crate) taken_as_public: Vec<IpAddr>,
     /// The proxy every connection goes through, if one.
     pub(crate) proxy: Option<Proxy>,
     /// TLS as every connection has it, offering HTTP/2 and HTTP/1.1.
@@ -67,14 +126,17 @@ pub(crate) struct Settings {
 
 impl Settings {
     /// The settings of a web client that trusts `roots`.
-    pub(crate) fn new(allowed: &[IpAddr], proxy: Option<Proxy>, roots: rustls::RootCertStore) -> Self {
+    pub(crate) fn new(local: Option<LocalAccess>, proxy: Option<Proxy>, roots: rustls::RootCertStore) -> Self {
         // The engine's configuration: resumption, no early data, ring.
         let mut tls = neoteletext_transport::client_config(roots);
         tls.alpn_protocols = vec![ALPN_HTTP2.to_vec(), ALPN_HTTP1.to_vec()];
         let mut tls_http1 = tls.clone();
         tls_http1.alpn_protocols = vec![ALPN_HTTP1.to_vec()];
         Self {
-            allowed: allowed.to_vec(),
+            local,
+            log: LocalLog::default(),
+            #[cfg(test)]
+            taken_as_public: Vec::new(),
             proxy,
             tls: Arc::new(tls),
             tls_http1: Arc::new(tls_http1),
@@ -84,10 +146,51 @@ impl Settings {
         }
     }
 
-    /// Why the page `page` may not ask `ip`, if it may not
-    /// (`local::local_access`, DEC-7315).
-    pub(crate) fn refusal(&self, ip: IpAddr, page: Asker) -> Option<Reason> {
-        local_access(page, ip, &self.allowed).failure()
+    /// Why the page `page` may not ask `ip` at `port`, if it may not, by
+    /// the one rule (`local::local_access`, DEC-7466 on DEC-7315); a
+    /// request for an address on this computer or the local network is
+    /// logged either way.
+    pub(crate) fn refusal(&self, ip: IpAddr, port: u16, page: Asker) -> Option<Reason> {
+        #[cfg(test)]
+        if self.taken_as_public.contains(&ip.to_canonical()) {
+            return None;
+        }
+        let access = self.access(ip, page);
+        if space_of(ip) != AddressSpace::Public {
+            self.log.record(&ip.to_canonical().to_string(), port, outcome_of(access));
+        }
+        access.failure()
+    }
+
+    /// What the one rule gives the page `page` asking `ip`, unlogged.
+    fn access(&self, ip: IpAddr, page: Asker) -> Access {
+        #[cfg(test)]
+        if self.taken_as_public.contains(&ip.to_canonical()) {
+            return Access::Allowed;
+        }
+        local_access(self.local.as_ref(), Some(page), ip)
+    }
+
+    /// Why a name that is plainly local may not be asked through the
+    /// proxy, which resolves it out of sight, by the page `page`: without
+    /// the flag, or with a list that is not `all`, it is refused whatever
+    /// page asks, since no address of it can be seen to be named
+    /// (DEC-7466 item 5); with `all` it is judged as an address of the
+    /// local network is. Logged either way.
+    fn hidden_refusal(&self, host: &str, port: u16, page: Asker) -> Option<Reason> {
+        if !hidden_local(host) {
+            return None;
+        }
+        let access = match &self.local {
+            None => Access::Off,
+            Some(local) if local.items() != [protocol::local_access::Item::All] => Access::NotListed,
+            Some(_) if page.space != AddressSpace::Public => Access::Allowed,
+            Some(_) if page.secure => Access::NeedsLocalNetwork,
+            Some(_) => Access::Refused,
+        };
+        let (outcome, reason) = (outcome_of(access), access.failure());
+        self.log.record(host, port, outcome);
+        reason
     }
 }
 
@@ -257,7 +360,7 @@ async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port
         // is refused whatever page asks, and an address is judged as any
         // is (the engine's REQ-WEB-032). The proxy's own address may be
         // local: the viewer chose it.
-        let refusal = host.parse::<IpAddr>().map_or_else(|_| hidden_local(host).then_some(Reason::LocalRefused), |ip| settings.refusal(ip, page));
+        let refusal = host.parse::<IpAddr>().map_or_else(|_| settings.hidden_refusal(host, port, page), |ip| settings.refusal(ip, port, page));
         if let Some(reason) = refusal {
             return Err(reason);
         }
@@ -270,14 +373,16 @@ async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port
     }
     let mut refused = None;
     for target in resolve(settings, resolving, host, port).await? {
-        if let Some(reason) = settings.refusal(target.ip(), page) {
+        if let Some(reason) = settings.refusal(target.ip(), target.port(), page) {
             refused.get_or_insert(reason);
             continue;
         }
         let Ok(socket) = TcpStream::connect(target).await else { continue };
         // The address reached is checked as the address asked was.
         let peer = socket.peer_addr().map_err(|_| Reason::Connection)?.ip();
-        if let Some(reason) = settings.refusal(peer, page) {
+        // Logged once, when it differs from the address asked.
+        let refusal = if peer == target.ip() { settings.access(peer, page).failure() } else { settings.refusal(peer, port, page) };
+        if let Some(reason) = refusal {
             return Err(reason);
         }
         return Ok((Prefixed { early: Vec::new(), taken: 0, inner: socket }, Some(peer)));

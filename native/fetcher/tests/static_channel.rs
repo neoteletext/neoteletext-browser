@@ -115,7 +115,7 @@ impl Fetcher {
         #[cfg(windows)]
         assert!(fetcher_is_exempt(), "the fetcher's container is not exempted from Windows' loopback isolation (decision 78)");
         let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-fetcher"));
-        let arguments = [OsString::from(format!("http://127.0.0.1:{port}/")), OsString::from("--allow-local"), OsString::from("127.0.0.1")];
+        let arguments = [OsString::from(format!("http://127.0.0.1:{port}/")), OsString::from("--allow-local-ips=127.0.0.1")];
         let environment = confine::environment(Role::Network);
         let mut process = confine::spawn(&Spawn {
             program,

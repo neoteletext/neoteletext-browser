@@ -30,11 +30,11 @@ impl Transport for Tcp {
         if connection == ConnectionId::Push
             && let Some(request) = self.stream_request.take()
         {
-            let (shared, wake) = (self.shared.clone(), Arc::clone(&self.wake));
+            let (shared, wake, reach) = (self.shared.clone(), Arc::clone(&self.wake), self.allowed_local.clone());
             let until = now.checked_add(CONNECT_DEADLINE).unwrap_or(now);
             std::thread::spawn(move || {
                 let opened = match &shared {
-                    Some(shared) => shared.open(&request, until, &wake),
+                    Some(shared) => shared.open(&request, until, &wake, &reach),
                     None => Err(String::from("this fetcher has no shared connection")),
                 };
                 // Closed while opening: the stream goes with its handle.
@@ -47,7 +47,7 @@ impl Transport for Tcp {
         let opener = Opener {
             tls: Arc::clone(&self.tls),
             proxy: self.proxy.clone(),
-            allowed: self.allowed_local,
+            allowed: self.allowed_local.clone(),
             wake: Arc::clone(&self.wake),
             cancel: Cancel::default(),
             // A clock that cannot be read that far ahead leaves no time.

@@ -6,12 +6,13 @@
 //! interface never reaches a decoder.
 //!
 //! Usage: `neoteletext --version`, which prints the version and ends, or
-//! `neoteletext [--allow-local <ip>]... [address]...`, each address
+//! `neoteletext [--allow-local-ips=LIST]... [address]...`, each address
 //! a web channel's folder (`http://host/folder/`), a `file://` address, or
 //! an absolute path to a recording, a page file or a folder of page files.
-//! A channel on this computer or the local network is fetched only from
-//! the addresses given with `--allow-local` or allowed in the settings
-//! (the engine's REQ-SEC-006). With no address, the tab opens the home
+//! Nothing on this computer or the local network is reached unless
+//! `--allow-local-ips` allows it, its LIST of `all`, `localhost`, IP
+//! addresses and ranges separated by commas (the browser's DEC-7466; the
+//! engine's REQ-SEC-006); no setting does. With no address, the tab opens the home
 //! address of the settings, which the trusted core keeps between runs
 //! (`settings-home-console-proxy.md`). The decoder and the interface are
 //! found beside this program.

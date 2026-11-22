@@ -36,21 +36,14 @@ const BUTTON_WIDTH: f64 = 80.0;
 const WIDE_BUTTON: f64 = 130.0;
 const SMALL_BUTTON: f64 = 32.0;
 const PORT_WIDTH: f64 = 90.0;
-const FIELD_PADDING: f64 = 8.0;
-/// The local addresses as chips, this many to a row.
-const CHIPS_PER_ROW: usize = 3;
-const CHIP_HEIGHT: f64 = 26.0;
-const CHIP_GAP: f64 = 4.0;
 /// A step of the volume's buttons.
 const VOLUME_STEP: u8 = 10;
 const MAX_VOLUME: u8 = 100;
 /// The fields' limits: the address field's; a proxy's host, which SOCKS5
-/// carries in at most 255 bytes; a port's five digits; an IPv6 address
-/// written in full.
+/// carries in at most 255 bytes; a port's five digits.
 const HOME_LIMIT: usize = crate::browser::MAX_ADDRESS;
 const HOST_LIMIT: usize = 255;
 const PORT_LIMIT: usize = 5;
-const LOCAL_LIMIT: usize = 45;
 
 /// A text field of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,11 +51,10 @@ enum Field {
     Home,
     ProxyHost,
     ProxyPort,
-    Local,
 }
 
 impl Field {
-    const ALL: [Self; 4] = [Self::Home, Self::ProxyHost, Self::ProxyPort, Self::Local];
+    const ALL: [Self; 3] = [Self::Home, Self::ProxyHost, Self::ProxyPort];
 }
 
 /// A proxy's kind, as the panel's buttons choose it.
@@ -86,8 +78,6 @@ struct Controls {
     louder: Rect,
     kinds: Vec<(Kind, Rect)>,
     apply: Rect,
-    add: Rect,
-    removes: Vec<(usize, Rect)>,
     restore_on: Rect,
     restore_off: Rect,
     wheel_normal: Rect,
@@ -123,7 +113,6 @@ pub(super) struct SettingsUi {
     home: Editor,
     host: Editor,
     port: Editor,
-    local: Editor,
     /// The proxy kind chosen, applied with the host and port.
     kind: Kind,
     controls: Controls,
@@ -139,7 +128,6 @@ impl Default for SettingsUi {
             home: Editor::new(HOME_LIMIT),
             host: Editor::new(HOST_LIMIT),
             port: Editor::new(PORT_LIMIT),
-            local: Editor::new(LOCAL_LIMIT),
             kind: Kind::None,
             controls: Controls::default(),
         }
@@ -152,7 +140,6 @@ impl SettingsUi {
             Field::Home => &mut self.home,
             Field::ProxyHost => &mut self.host,
             Field::ProxyPort => &mut self.port,
-            Field::Local => &mut self.local,
         }
     }
 
@@ -296,11 +283,6 @@ impl Browser {
         let change = match field {
             Field::Home => SettingChange::Home(String::from(self.settings.home.text().trim())),
             Field::ProxyHost | Field::ProxyPort => SettingChange::Proxy(self.settings.proxy()),
-            Field::Local => {
-                let typed = String::from(self.settings.local.text().trim());
-                self.settings.local.set("");
-                SettingChange::AddLocal(typed)
-            }
         };
         self.unfocus_settings();
         self.change(change);

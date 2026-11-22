@@ -22,11 +22,14 @@
 //! offer it.
 //!
 //! A server on this computer or the local network is reached only when
-//! the channel's arguments name its address (the engine's REQ-SEC-006):
-//! each address a name resolves to is checked by the engine's rule before
-//! any connection to it is made, so such a server never sees the
-//! handshake, or a TLS hello naming a host of the channel's choosing.
-//! The engine checks the peer again once the connection is open.
+//! the list of `--allow-local-ips` allows its address (the browser's
+//! DEC-7466, by the one rule of `crate::web::local::local_access`, which
+//! the web client uses too): each address a name resolves to is checked
+//! before any connection to it is made, so such a server never sees the
+//! handshake, or a TLS hello naming a host of the channel's choosing, and
+//! each is logged for the trusted core. The engine checks the peer again
+//! once the connection is open, by its own list of at most four exact
+//! addresses (`agent_config`).
 //!
 //! With a proxy (requirement 19.10), every connection is a tunnel the
 //! proxy opens, asked for by the engine's encoding before TLS starts, so
@@ -38,17 +41,20 @@
 //! The opening's one deadline, its address checks and its cancelling, and
 //! the writer thread, are this process's alone (the engine's DEC-1906).
 
-use std::sync::Arc;
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use neoteletext_transport::{CONNECT_TIMEOUT, client_config, mozilla_roots};
-use neoteletext_web::consts::ALLOWED_LOCAL;
 use neoteletext_web::port::ConnectionId;
 use neoteletext_web::proxy::Proxy;
 use neoteletext_web::url::IpAddress;
 use protocol::fetcher::CertificateProblem;
+use protocol::local_access::{LocalAccess, LocalAccessRecord, LocalKind, LocalOutcome};
+
+use crate::web::local::{Access, local_access, space_of};
 
 mod cancel;
 mod connection;
@@ -80,10 +86,82 @@ pub(crate) const MAX_RESOLVING: usize = 3;
 /// Wakes the fetcher's loop.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// The addresses on this computer or the local network the channel may
-/// reach: the agent's own list (`Config::allowed_local`), so both refuse
-/// the same.
-pub type AllowedLocal = [Option<IpAddress>; ALLOWED_LOCAL];
+/// The most local access records a tab's transport holds for the trusted
+/// core between two times the loop sends them: a page that makes its
+/// channel's connections fail over and over cannot grow them; past it,
+/// they are counted and the count goes with the next record sent
+/// (DEC-7466 item 4).
+const MAX_PENDING_LOCAL_RECORDS: usize = 32;
+
+/// The local access a tab's connections are opened under (the browser's
+/// DEC-7466), as the trusted core gave it, and the record of each
+/// connection asked for to an address on this computer or the local
+/// network, for the trusted core's log. A clone shares the record.
+#[derive(Clone, Default)]
+pub struct LocalReach {
+    access: Option<Arc<LocalAccess>>,
+    log: Arc<Mutex<LocalLog>>,
+}
+
+#[derive(Default)]
+struct LocalLog {
+    records: Vec<LocalAccessRecord>,
+    unwritten: u32,
+}
+
+impl LocalReach {
+    /// The reach of a tab whose browser was started with `access`, none
+    /// when it was started without the flag.
+    #[must_use]
+    pub fn new(access: Option<&LocalAccess>) -> Self {
+        Self { access: access.cloned().map(Arc::new), log: Arc::default() }
+    }
+
+    /// The same local access, with a record of its own: another tab's.
+    #[must_use]
+    pub fn for_another_tab(&self) -> Self {
+        Self { access: self.access.clone(), log: Arc::default() }
+    }
+
+    /// Whether `target` may not be connected to, by the one rule for the
+    /// browser's own fetch of a channel's files; an address on this
+    /// computer or the local network is recorded either way.
+    pub(crate) fn refuses(&self, target: SocketAddr) -> bool {
+        let access = local_access(self.access.as_deref(), None, target.ip());
+        if space_of(target.ip()) != protocol::web::AddressSpace::Public {
+            let outcome = match access {
+                Access::Allowed => LocalOutcome::Allowed,
+                Access::Off => LocalOutcome::NoFlag,
+                Access::NotListed => LocalOutcome::NotListed,
+                Access::NeedsLocalNetwork | Access::NeedsThisDevice => LocalOutcome::NeedsPermission,
+                Access::Refused => LocalOutcome::Refused,
+            };
+            self.record(target.ip().to_string(), target.port(), outcome);
+        }
+        access != Access::Allowed
+    }
+
+    /// Records a page load's local access request.
+    pub(crate) fn record(&self, target: String, port: u16, outcome: LocalOutcome) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        if log.records.len() >= MAX_PENDING_LOCAL_RECORDS {
+            log.unwritten = log.unwritten.saturating_add(1);
+            return;
+        }
+        let unwritten = std::mem::take(&mut log.unwritten);
+        log.records.push(LocalAccessRecord { target, port, kind: LocalKind::PageLoad, outcome, unwritten });
+    }
+
+    /// The records since this was last asked.
+    pub fn take_records(&self) -> Vec<LocalAccessRecord> {
+        std::mem::take(&mut self.log.lock().unwrap_or_else(PoisonError::into_inner).records)
+    }
+
+    /// The local access itself.
+    pub(crate) fn access(&self) -> Option<&LocalAccess> {
+        self.access.as_deref()
+    }
+}
 
 /// One open connection.
 struct Connection {
@@ -165,8 +243,8 @@ pub struct Tcp {
     proxy_failed: bool,
     /// A certificate was refused since this was last asked, and why.
     refused: Option<CertificateProblem>,
-    /// The local addresses that may be reached directly.
-    allowed_local: AllowedLocal,
+    /// The local access connections are opened under, and their record.
+    allowed_local: LocalReach,
     /// An address was refused as local since this was last asked.
     local_refused: bool,
     /// An opening ran out of its deadline since this was last asked.
@@ -185,12 +263,12 @@ pub struct Tcp {
 }
 
 impl Tcp {
-    pub fn new(wake: Wake, proxy: Option<Proxy>, allowed_local: AllowedLocal) -> Self {
+    pub fn new(wake: Wake, proxy: Option<Proxy>, allowed_local: LocalReach) -> Self {
         Self::with_roots(mozilla_roots(), wake, proxy, allowed_local)
     }
 
     /// The transport trusting `roots`: Mozilla's, or a test's own.
-    pub(crate) fn with_roots(roots: rustls::RootCertStore, wake: Wake, proxy: Option<Proxy>, allowed_local: AllowedLocal) -> Self {
+    pub(crate) fn with_roots(roots: rustls::RootCertStore, wake: Wake, proxy: Option<Proxy>, allowed_local: LocalReach) -> Self {
         Self {
             fetch: None,
             push: None,
@@ -260,6 +338,12 @@ impl Tcp {
         std::mem::take(&mut self.local_refused)
     }
 
+    /// The tab's local access, and the record of what its connections
+    /// asked.
+    pub fn local_reach(&self) -> &LocalReach {
+        &self.allowed_local
+    }
+
     /// Whether the proxy failed a connection since this was last asked.
     pub fn take_proxy_failure(&mut self) -> bool {
         std::mem::take(&mut self.proxy_failed)
@@ -322,7 +406,7 @@ impl Tcp {
 struct Opener {
     tls: Arc<rustls::ClientConfig>,
     proxy: Option<Proxy>,
-    allowed: AllowedLocal,
+    allowed: LocalReach,
     wake: Wake,
     cancel: Cancel,
     /// When the whole opening must be done by: `CONNECT_DEADLINE` from

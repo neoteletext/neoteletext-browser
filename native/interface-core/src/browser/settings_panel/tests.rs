@@ -1,6 +1,7 @@
 use super::*;
 use alloc::vec::Vec;
 
+use crate::browser::local_access::LOCAL_NETWORK_SETTING;
 use crate::browser::{Browser, Frame, Key, Modifiers, Output};
 use crate::geometry::{Point, Rect};
 use crate::settings::{ProxyView, SettingChange, SettingsView, UpdateView};
@@ -12,7 +13,6 @@ fn view() -> SettingsView {
         sound: true,
         volume: 80,
         proxy: ProxyView::None,
-        local: alloc::vec!["192.168.1.20".into()],
         restore_session: true,
         channels_may_know: true,
         aspect: false,
@@ -76,8 +76,7 @@ fn the_panel_offers_an_update_only_when_the_trusted_core_does() {
 fn each_control_asks_for_its_change() {
     let mut browser = open();
     let controls = &browser.settings.controls;
-    let (this_page, off, quieter, louder, add) = (controls.this_page, controls.sound_off, controls.quieter, controls.louder, controls.add);
-    let remove = controls.removes[0].1;
+    let (this_page, off, quieter, louder) = (controls.this_page, controls.sound_off, controls.quieter, controls.louder);
     let socks = controls.kinds[2].1;
     let none = controls.kinds[0].1;
     let home = controls.fields[0].1;
@@ -85,7 +84,6 @@ fn each_control_asks_for_its_change() {
     assert_eq!(press(&mut browser, off), [Output::Setting(SettingChange::Sound(false))]);
     assert_eq!(press(&mut browser, quieter), [Output::Setting(SettingChange::Volume(70))]);
     assert_eq!(press(&mut browser, louder), [Output::Setting(SettingChange::Volume(90))]);
-    assert_eq!(press(&mut browser, remove), [Output::Setting(SettingChange::RemoveLocal(0))]);
     // A proxy's kind waits for its host and port.
     assert_eq!(press(&mut browser, socks), []);
     let (host, port, apply) = (browser.settings.controls.fields[1].1, browser.settings.controls.fields[2].1, browser.settings.controls.apply);
@@ -147,11 +145,6 @@ fn each_control_asks_for_its_change() {
     typed(&mut browser, "news.example");
     browser.key(Key::Enter, Modifiers::default(), 0);
     assert_eq!(browser.take_outputs(), [Output::TextInput(false), Output::Setting(SettingChange::Home("news.example".into()))]);
-    let local = browser.settings.controls.fields.iter().find(|(field, _)| *field == Field::Local).map(|(_, rect)| *rect).unwrap();
-    press(&mut browser, local);
-    typed(&mut browser, "10.0.0.7");
-    browser.take_outputs();
-    assert_eq!(press(&mut browser, add), [Output::TextInput(false), Output::Setting(SettingChange::AddLocal("10.0.0.7".into()))]);
 }
 
 /// Requirement 19.3: a refusal is the trusted core's, shown as sent;
@@ -167,7 +160,9 @@ fn the_panel_shows_the_settings_and_the_refusal() {
     let mut canvas = Recorder::new();
     browser.draw(&mut canvas, 1440.0, 900.0, 0);
     let texts: Vec<&str> = canvas.texts.iter().map(|(_, text)| text.as_str()).collect();
-    for expected in ["Settings", "neoteletext:home", "80", "192.168.1.20", "proxy.example", "3128", "Not an address on this computer or the local network"] {
+    for expected in
+        ["Settings", "neoteletext:home", "80", LOCAL_NETWORK_SETTING, "proxy.example", "3128", "Not an address on this computer or the local network"]
+    {
         assert!(texts.contains(&expected), "{expected} in {texts:?}");
     }
     assert!(browser.settings_key(Key::Escape, Modifiers::default()) == Some(true) && !browser.settings_open(), "Escape closes it");
@@ -233,7 +228,6 @@ fn the_panel_gives_the_loopback_exemption_when_there_is_one() {
     // on 4 November 2026, when it was placed from the panel's foot).
     let copy = browser.settings.controls.copy_exemption;
     let controls = &browser.settings.controls;
-    assert!(copy.y0 >= controls.add.y1, "{copy:?} below {:?}", controls.add);
     for (_, field) in &controls.fields {
         assert!(copy.y0 >= field.y1, "{copy:?} below {field:?}");
     }

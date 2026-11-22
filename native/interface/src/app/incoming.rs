@@ -45,6 +45,7 @@ impl App {
                 dock_menu::set_about(&view.version, interface_core::COPYRIGHT);
                 self.view.browser.set_update(view);
             }
+            Incoming::LocalAccess(view) => self.view.browser.set_local_access(view),
             Incoming::Console(update) => self.view.browser.console_update(update),
             Incoming::Recording(view) => self.view.browser.set_recording(view),
             #[cfg(feature = "interaction")]

@@ -81,7 +81,7 @@ impl Test {
     fn with(broker: Arc<Broker>, stand_in: StandIn) -> Self {
         let (events, incoming) = mpsc::channel();
         let mut core =
-            Core::new(Session::new(Bookmarks::default()), Vec::new(), (Settings::default(), None), events, Outbox::new(Sink(mpsc::channel().0)), Some(broker));
+            Core::new(Session::new(Bookmarks::default()), None, (Settings::default(), None), events, Outbox::new(Sink(mpsc::channel().0)), Some(broker));
         core.session.open(CHANNEL).unwrap();
         let channel = core.active_channel().unwrap();
         let to_decoder = decoder_watched(&mut core, channel);
@@ -569,8 +569,10 @@ fn a_request_reaches_the_partitions_web_client_with_its_tab_and_token_and_its_an
     assert_eq!(test.core.script_state(test.channel), ScriptState::Running);
     let clients = test.started(Program::Fetcher);
     assert_eq!(clients.len(), 1, "one web client for the partition");
-    let [channel, flag, token] = clients[0].arguments.as_slice() else { panic!("{:?}", clients[0].arguments) };
+    let [channel, flag, token, space_flag, space] = clients[0].arguments.as_slice() else { panic!("{:?}", clients[0].arguments) };
     assert_eq!((channel.as_str(), flag.as_str()), (CHANNEL, "--web-client"));
+    // The space its address says (DEC-7466 version 4, point 2).
+    assert_eq!((space_flag.as_str(), space.as_str()), ("--page-space", web::channel_space(CHANNEL).name()));
     assert!(token.len() == 2 * PARTITION_TOKEN_BYTES && token.bytes().all(|byte| byte.is_ascii_hexdigit()), "{token}");
     let mut bytes = [0_u8; PARTITION_TOKEN_BYTES];
     for (byte, pair) in bytes.iter_mut().zip(token.as_bytes().chunks(2)) {
@@ -640,4 +642,29 @@ fn a_script_host_goes_with_its_decoder_and_starts_again_with_the_next() {
     test.core.script_asked(test.channel, DECODER + 1, &asked);
     assert_eq!(test.started(Program::ScriptHost).len(), 2);
     assert_eq!(test.core.script_state(test.channel), ScriptState::Running);
+}
+
+/// TODO-7316 item 6 the cheap way (DEC-7466 version 4, point 2): a web
+/// channel's address space is its host's when the host is an IP address,
+/// this computer's for `localhost` and a name under it, and public for
+/// any other name, a local one too.
+#[test]
+fn a_web_channels_space_is_what_its_address_says() {
+    use protocol::web::AddressSpace::{Local, Loopback, Public};
+    for (address, space) in [
+        ("http://127.0.0.1:8080/chan/", Loopback),
+        ("http://[::1]/chan/", Loopback),
+        ("http://localhost:8080/chan/", Loopback),
+        ("http://dev.localhost/chan/", Loopback),
+        ("http://192.168.1.10/chan/", Local),
+        ("http://[fd00::5]/chan/", Local),
+        ("http://10.0.0.1:9000/chan/", Local),
+        ("https://news.example/chan/", Public),
+        ("http://nas.lan/chan/", Public),
+        ("http://printer.local/chan/", Public),
+        ("http://8.8.8.8/chan/", Public),
+        ("not an address", Public),
+    ] {
+        assert_eq!(web::channel_space(address), space, "{address}");
+    }
 }

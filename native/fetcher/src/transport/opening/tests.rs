@@ -19,8 +19,7 @@ const AT_ONCE: Duration = Duration::from_millis(150);
 /// An opener of the test's own, its deadline `deadline` from now, which may
 /// reach this computer.
 fn opener(deadline: Duration, resolving: &Arc<AtomicUsize>) -> Opener {
-    let mut allowed = [None; neoteletext_web::consts::ALLOWED_LOCAL];
-    allowed[0] = Some(neoteletext_web::url::IpAddress::V4([127, 0, 0, 1]));
+    let allowed = super::super::LocalReach::new(Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap()));
     Opener {
         tls: Arc::new(neoteletext_transport::client_config(neoteletext_transport::mozilla_roots())),
         proxy: None,

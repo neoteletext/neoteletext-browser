@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(read(&arguments(&[&good])), Ok(Launch::Link(good.clone())), "Linux's %u");
         let file_name = if cfg!(windows) { r"C:\pages\100.tti" } else { "/pages/100.tti" };
         assert_eq!(read(&arguments(&[OPEN_FILE, file_name])), Ok(Launch::File(file_name.into())));
-        assert_eq!(read(&arguments(&["--allow-local", "127.0.0.1", "/a.t42"])), Ok(Launch::Plain), "no marker: as ever");
+        assert_eq!(read(&arguments(&["--allow-local-ips=127.0.0.1", "/a.t42"])), Ok(Launch::Plain), "no marker: as ever");
     }
 
     /// What a crafted `%1` becomes on the command line: Rust's reading of a
@@ -162,7 +162,7 @@ mod tests {
         for list in [
             &[OPEN_LINK][..],
             &[OPEN_LINK, good, "--uninstall"],
-            &[OPEN_LINK, good, "--allow-local", "127.0.0.1"],
+            &[OPEN_LINK, good, "--allow-local-ips=127.0.0.1"],
             &["--no-keychain", OPEN_LINK, good],
             &[OPEN_LINK, good, good],
             &[OPEN_FILE, "/a.tti", "/b.tti"],

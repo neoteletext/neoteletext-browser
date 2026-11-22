@@ -9,13 +9,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::net::IpAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use hyper::body::Bytes;
 use neoteletext_web::proxy::Proxy;
 use protocol::fetcher::PROCESS_TAB;
+use protocol::local_access::{LocalAccess, LocalKind};
 use protocol::script::ContextId;
 use protocol::web::{
     AddressSpace, BodySource, CacheMode, ErrorKind, FETCH_WINDOW_BYTES, FromWebClient, Head, JarPiece, MAX_CHUNK_BYTES, MAX_JAR_BYTES,
@@ -424,7 +424,15 @@ fn spawn(shared: &Rc<Shared>, key: Key, start: Box<Start>, body: Option<Vec<u8>>
         entry.socket = Some((commands, Rc::clone(&queued)));
         (taken, queued)
     });
-    entry.task = Some(tokio::task::spawn_local(serve(Rc::clone(shared), tab, key, start, body.map(Bytes::from), Rc::clone(&entry.room), socket)));
+    // The request's tab and kind go with its task, for the log of local
+    // access (DEC-7466 item 4).
+    let kind = match start.kind {
+        RequestKind::Fetch => LocalKind::Fetch,
+        RequestKind::EventSource => LocalKind::EventStream,
+        RequestKind::WebSocket => LocalKind::WebSocket,
+    };
+    let served = serve(Rc::clone(shared), tab, key, start, body.map(Bytes::from), Rc::clone(&entry.room), socket);
+    entry.task = Some(tokio::task::spawn_local(super::connect::ASKING.scope((key.0, kind), served)));
 }
 
 /// Fails a request that never became a task, or was stopped as one.
@@ -588,16 +596,16 @@ pub struct Partition<'a> {
     pub space: AddressSpace,
 }
 
-/// Runs the web client for `partition` on the process's pipes, with the
-/// addresses on this computer or the local network in `allowed` open to
-/// any page (an address-space override, DEC-7315), and `proxy`.
+/// Runs the web client for `partition` on the process's pipes, under the
+/// local access `local` the browser was started with (DEC-7466), and
+/// `proxy`.
 ///
 /// # Errors
 /// When the channel is no channel identity, the trusted core sends what
 /// is no message or a start with another partition's token, or the
 /// runtime cannot start.
-pub fn run(allowed: &[IpAddr], proxy: Option<Proxy>, partition: &Partition<'_>) -> Result<(), String> {
-    let settings = Settings::new(allowed, proxy, neoteletext_transport::mozilla_roots());
+pub fn run(local: Option<LocalAccess>, proxy: Option<Proxy>, partition: &Partition<'_>) -> Result<(), String> {
+    let settings = Settings::new(local, proxy, neoteletext_transport::mozilla_roots());
     run_with(settings, partition, bundled_suffixes()?, Box::new(std::io::stdin()), Box::new(std::io::stdout()))
 }
 
@@ -646,6 +654,7 @@ pub(crate) fn run_with(
     // A page opened from disk has a jar of its own that is never kept
     // (DEC-7315 version 2, DEC-7401).
     let jar = if policy.is_file_page() { Jar::unkept(suffixes) } else { Jar::new(suffixes) };
+    settings.log.send_to(events.clone());
     let shared = Rc::new(Shared {
         engine: Engine {
             policy,

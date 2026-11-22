@@ -241,7 +241,7 @@ fn numbered(answer: &FromWebClient, id: u32) -> FromWebClient {
         | FromWebClient::Sent { id: held, .. }
         | FromWebClient::End(held)
         | FromWebClient::Retrying(held) => *held = id,
-        FromWebClient::Confined | FromWebClient::Jar(_) => {}
+        FromWebClient::Confined | FromWebClient::Jar(_) | FromWebClient::LocalAccess(_) => {}
     }
     answer
 }
@@ -259,7 +259,7 @@ fn id_of(answer: &FromWebClient) -> Option<u32> {
         | FromWebClient::Sent { id, .. }
         | FromWebClient::End(id)
         | FromWebClient::Retrying(id) => Some(*id),
-        FromWebClient::Confined | FromWebClient::Jar(_) => None,
+        FromWebClient::Confined | FromWebClient::Jar(_) | FromWebClient::LocalAccess(_) => None,
     }
 }
 
@@ -491,7 +491,7 @@ pub fn write(entries: &[Entry]) -> Vec<u8> {
                 }
                 // Flow control and the cookie jar are the web client's own
                 // business with its relay, and no part of a file.
-                FromWebClient::Sent { .. } | FromWebClient::Confined | FromWebClient::Jar(_) => Ok(()),
+                FromWebClient::Sent { .. } | FromWebClient::Confined | FromWebClient::Jar(_) | FromWebClient::LocalAccess(_) => Ok(()),
             };
         }
         out.push('\n');

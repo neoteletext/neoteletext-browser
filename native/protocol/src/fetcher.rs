@@ -253,6 +253,10 @@ pub enum FromFetcher {
     /// its deadline (TODO-1277). It carries nothing: the trusted core says
     /// it in its own words, and it is not a certificate refused.
     TimedOut,
+    /// A connection of the channel to an address on this computer or the
+    /// local network, allowed or refused, for the trusted core's log (the
+    /// browser's DEC-7466 item 4); its kind is always a page load.
+    LocalAccess(crate::local_access::LocalAccessRecord),
     /// A connection of the channel was refused because of its certificate,
     /// and why (`certificate-errors.md`, decision 83). It names no host:
     /// the trusted core knows the fetcher's channel.
@@ -974,6 +978,7 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromFetcher) -> Result<(), P
         FromFetcher::Confined => KIND_CONFINED,
         FromFetcher::ProxyFailed => KIND_PROXY_FAILED,
         FromFetcher::TimedOut => KIND_TIMED_OUT,
+        FromFetcher::LocalAccess(record) => record.write(&mut payload).map(|()| kinds::KIND_LOCAL_ACCESS)?,
         FromFetcher::CertificateRefused(problem) => {
             payload.push(crate::problem_code(*problem));
             KIND_CERTIFICATE_REFUSED
@@ -1079,6 +1084,7 @@ pub fn read_from_fetcher(input: &mut dyn Read) -> Result<Option<FromFetcher>, Pr
         KIND_CONFINED => FromFetcher::Confined,
         KIND_PROXY_FAILED => FromFetcher::ProxyFailed,
         KIND_TIMED_OUT => FromFetcher::TimedOut,
+        kinds::KIND_LOCAL_ACCESS => FromFetcher::LocalAccess(crate::local_access::LocalAccessRecord::read(&mut fields)?),
         KIND_CERTIFICATE_REFUSED => FromFetcher::CertificateRefused(crate::problem_of(fields.u8()?).ok_or(ProtocolError::BadValue("certificate problem"))?),
         KIND_STATE_CHALLENGED | KIND_STATE_END_RECEIVED | KIND_STATE_KEEP_OFFERED => state::read_from_fetcher(kind, &mut fields)?,
         KIND_SUBPAGES => {

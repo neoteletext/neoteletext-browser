@@ -531,7 +531,7 @@ fn the_core_stands_against_a_hostile_interface() {
         }
         None => Session::new(Bookmarks::default()),
     };
-    let mut core = Core::new(session, Vec::new(), (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), broker);
+    let mut core = Core::new(session, None, (Settings::default(), Some(folder.clone())), events, Outbox::new(Sink(sender)), broker);
     // Bookmarks, and the start page that lists them, with its bookmark
     // pages, the addresses a page intent may open (REQ-1670).
     core.session.bookmarks.add(neoteletext::bookmarks::BAR, "Weather", BOOKMARK).unwrap();

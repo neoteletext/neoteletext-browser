@@ -18,11 +18,11 @@ fn unnamed_file_page() -> Client {
     Client::with(FILE_PAGE_IDENTITY, |setup| setup.space = FILE_PAGE_SPACE)
 }
 
-/// A page opened from disk whose test servers, all on this computer, are
-/// named as `--allow-local` names an address, and so taken as public:
-/// what the tests of its origin and cookies need is a server it may ask.
+/// A page opened from disk whose test servers, all on this computer,
+/// stand for servers on the internet: what the tests of its origin and
+/// cookies need is a server it may ask.
 fn file_page() -> Client {
-    Client::with(FILE_PAGE_IDENTITY, |setup| (setup.space, setup.settings.allowed) = (FILE_PAGE_SPACE, vec![HERE]))
+    Client::with(FILE_PAGE_IDENTITY, |setup| (setup.space, setup.settings.taken_as_public) = (FILE_PAGE_SPACE, vec![HERE]))
 }
 
 fn include(start: &mut protocol::web::Start) {
@@ -178,11 +178,11 @@ fn a_file_page_needs_permission_for_this_computer_and_the_local_network_as_a_pub
 }
 
 /// DEC-7315 version 3 item 4: a page opened from disk asks a public
-/// address as it always did. End to end, a server taken as public (named
-/// as `--allow-local` names one, every test server being on this
-/// computer) answers it; and the one rule, given the page as its web
-/// client is given it (its space and its secure context), allows every
-/// public address.
+/// address as it always did. End to end, a server standing for one on
+/// the internet (every test server being on this computer) answers it;
+/// and the one rule, given the page as its web client is given it (its
+/// space and its secure context), allows every public address, with the
+/// flag or without it.
 #[test]
 fn a_file_pages_request_to_a_public_address_is_made() {
     let server = serve(|_| Reply::ok("public").header("access-control-allow-origin", "null"));
@@ -191,7 +191,9 @@ fn a_file_pages_request_to_a_public_address_is_made() {
     assert_eq!(server.the("/x").header("origin").as_deref(), Some("null"));
     page.finish().unwrap();
     let asker = Asker { space: FILE_PAGE_SPACE, secure: ChannelPolicy::new(FILE_PAGE_IDENTITY).unwrap().is_secure_context() };
+    let all = protocol::local_access::LocalAccess::parse(["all"]).unwrap();
     for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
-        assert_eq!(local_access(asker, address.parse::<IpAddr>().unwrap(), &[]), Access::Allowed, "{address}");
+        let address = address.parse::<IpAddr>().unwrap();
+        assert_eq!((local_access(Some(&all), Some(asker), address), local_access(None, Some(asker), address)), (Access::Allowed, Access::Allowed), "{address}");
     }
 }

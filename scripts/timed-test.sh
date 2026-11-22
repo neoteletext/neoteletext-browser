@@ -85,7 +85,7 @@ until grep -q . "$run/log/server.log" 2>/dev/null && (echo >/dev/tcp/127.0.0.1/$
 # none for every change on), labelled `$2`.
 measure() {
     local settings=$1 label=$2 check=$3 log="$run/log/browser-$2.log"
-    "${clean_env[@]}" DISPLAY="$display" NEOTELETEXT_TIMED_TEST="$settings" "$browser" --no-keychain --allow-local 127.0.0.1 "http://127.0.0.1:$port/musicplayer/101" >"$log" 2>&1 &
+    "${clean_env[@]}" DISPLAY="$display" NEOTELETEXT_TIMED_TEST="$settings" "$browser" --no-keychain --allow-local-ips=127.0.0.1 "http://127.0.0.1:$port/musicplayer/101" >"$log" 2>&1 &
     local pid=$!
     # The window opens, is given the focus (Xvfb has no window manager),
     # and the page and its table arrive.

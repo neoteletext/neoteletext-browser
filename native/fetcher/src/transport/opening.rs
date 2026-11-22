@@ -15,7 +15,7 @@ use neoteletext_web::port::Security;
 
 use super::cancel::hold;
 use super::writer::Outgoing;
-use super::{AllowedLocal, Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
+use super::{Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
 
 /// A socket whose every read and write must finish by one moment: each
 /// is given only the time left, so no number of slow ones together takes
@@ -70,7 +70,7 @@ impl Opener {
             Resolution::TimedOut => return Err(Failure { timed_out: true, ..failure }),
         };
         for target in targets {
-            if proxy.is_none() && refused_local(target.ip(), &self.allowed) {
+            if proxy.is_none() && self.allowed.refuses(target) {
                 failure.local = true;
                 continue;
             }
@@ -141,13 +141,6 @@ impl Opener {
         let stream = neoteletext_transport::Connection::start(socket, tls, first, SOCKET_READ, move || wake()).map_err(own)?;
         Ok(Connection { stream, outgoing, peer: web_address(ip) })
     }
-}
-
-/// Whether `ip` may not be connected to: the engine's rule (REQ-SEC-006),
-/// as its agent applies it to a peer.
-pub(super) fn refused_local(ip: IpAddr, allowed: &AllowedLocal) -> bool {
-    let ip = web_address(ip);
-    ip.is_blocked() && !allowed.contains(&Some(ip))
 }
 
 /// How a name's resolution went.

@@ -10,7 +10,6 @@
 
 use std::cell::RefCell;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant as Clock};
@@ -23,7 +22,8 @@ use neoteletext_web::proxy::Proxy;
 use protocol::snapshot::{FromSnapshot, MAX_SNAPSHOT_BYTES, SnapshotEnd, SnapshotFailure, read_to_fetcher, write_to_core};
 
 use crate::agent::Random;
-use crate::transport::Tcp;
+use crate::transport::{LocalReach, Tcp};
+use protocol::local_access::LocalAccess;
 
 // The store keeps what the fetcher keeps: the largest sub-page file with a
 // picture (docs/tab-thumbnails.md section 11).
@@ -53,18 +53,18 @@ enum Action {
 }
 
 /// Fetches the snapshot of `page`'s `sub` (3F7F for the page as a whole)
-/// of the channel at `channel`, under the address rules of `allowed` and
+/// of the channel at `channel`, under the local access `local` and
 /// `proxy`, and tells the trusted core the answer's bytes and how it
 /// ended, on the process's pipes.
 ///
 /// # Errors
 /// When writing to the trusted core fails, or the place is no display page
 /// and sub-code.
-pub fn run(channel: &str, page: u16, sub: u16, allowed: &[IpAddr], proxy: Option<Proxy>) -> Result<(), String> {
+pub fn run(channel: &str, page: u16, sub: u16, local: Option<&LocalAccess>, proxy: Option<Proxy>) -> Result<(), String> {
     let target = SnapshotTarget { page: PageAddress::from_mpp(page).ok_or("snapshot page")?, sub: SubCode::new(sub) };
-    let config = snapshot_config(allowed, proxy.is_some(), target);
-    let allowed_local = config.allowed_local;
-    run_with(channel, config, |wake| Tcp::new(wake, proxy, allowed_local), Box::new(io::stdin()), Box::new(io::stdout()))
+    let config = snapshot_config(local, proxy.is_some(), target);
+    let reach = LocalReach::new(local);
+    run_with(channel, config, |wake| Tcp::new(wake, proxy, reach), Box::new(io::stdin()), Box::new(io::stdout()))
 }
 
 /// The agent's settings for one snapshot: a tab's transport rules, the
@@ -72,8 +72,8 @@ pub fn run(channel: &str, page: u16, sub: u16, allowed: &[IpAddr], proxy: Option
 /// [`MAX_SNAPSHOT_BYTES`], so that a page file past the bound is refused
 /// by the agent as it arrives and told as `TooLarge` (REQ-6884 item 4),
 /// rather than taken whole up to a page file's larger bound.
-pub(crate) fn snapshot_config(allowed: &[IpAddr], proxied: bool, target: SnapshotTarget) -> neoteletext_web::agent::Config {
-    let mut config = crate::process::agent_config(allowed, proxied);
+pub(crate) fn snapshot_config(local: Option<&LocalAccess>, proxied: bool, target: SnapshotTarget) -> neoteletext_web::agent::Config {
+    let mut config = crate::process::agent_config(local, proxied);
     config.snapshot = Some(target);
     config.page_limit = MAX_SNAPSHOT_BYTES;
     config

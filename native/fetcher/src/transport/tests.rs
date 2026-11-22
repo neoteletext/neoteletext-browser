@@ -69,18 +69,20 @@ fn proxy(proxying: Proxying) -> (Proxy, std::thread::JoinHandle<Vec<u8>>) {
     (Proxy::parse(&format!("{kind}://127.0.0.1:{port}")).unwrap(), handle)
 }
 
-/// No local address may be reached directly.
-const NO_LOCAL: AllowedLocal = [None; ALLOWED_LOCAL];
+/// No local address may be reached directly: the browser started
+/// without `--allow-local-ips`.
+fn no_local() -> LocalReach {
+    LocalReach::new(None)
+}
 
-/// The test servers' address, allowed as a channel's arguments allow one.
-fn this_computer() -> AllowedLocal {
-    let mut allowed = NO_LOCAL;
-    allowed[0] = Some(IpAddress::V4([127, 0, 0, 1]));
-    allowed
+/// The test servers' address, allowed as `--allow-local-ips=127.0.0.1`
+/// allows it.
+fn this_computer() -> LocalReach {
+    LocalReach::new(Some(&LocalAccess::parse(["127.0.0.1"]).unwrap()))
 }
 
 fn tcp(proxy: Proxy) -> Tcp {
-    Tcp::new(Arc::new(|| {}), Some(proxy), NO_LOCAL)
+    Tcp::new(Arc::new(|| {}), Some(proxy), no_local())
 }
 
 /// The connection's state once it is no longer opening, within the
@@ -239,7 +241,7 @@ fn a_silent_proxy_fails_in_time_and_holds_nothing_up() {
 #[test]
 #[ignore = "needs the internet"]
 fn a_tls_connection_opens_on_its_thread_and_answers() {
-    let mut tcp = Tcp::new(Arc::new(|| {}), None, NO_LOCAL);
+    let mut tcp = Tcp::new(Arc::new(|| {}), None, no_local());
     tcp.connect(ConnectionId::Fetch, "example.com", 443, Security::Tls).unwrap();
     assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Connecting | LinkState::Open(_)));
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Open(_)));
@@ -279,7 +281,7 @@ fn a_name_resolving_to_this_computer_opens_no_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut tcp = Tcp::new(Arc::new(|| {}), None, NO_LOCAL);
+    let mut tcp = Tcp::new(Arc::new(|| {}), None, no_local());
     tcp.connect(ConnectionId::Fetch, "localhost", port, Security::Tls).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed));
     assert!(matches!(listener.accept(), Err(error) if error.kind() == IoErrorKind::WouldBlock), "no connection reached the server");
@@ -292,6 +294,57 @@ fn a_name_resolving_to_this_computer_opens_no_connection() {
     tcp.connect(ConnectionId::Fetch, "localhost", port, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Open(IpAddress::V4([127, 0, 0, 1]))));
     assert!(!tcp.take_local_refusal());
+}
+
+/// The browser's DEC-7466 for a channel's own files: without the flag a
+/// channel on this computer is not connected to; with it, what the list
+/// names is, `all` and a range among them, and nothing else; and each
+/// address of this computer or the local network asked is recorded for
+/// the trusted core's log, as a page load, allowed or refused.
+#[test]
+fn a_page_load_reaches_this_computer_only_by_the_flags_list_and_each_is_recorded() {
+    use protocol::local_access::{LocalAccess, LocalAccessRecord, LocalKind, LocalOutcome};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let record = |outcome| LocalAccessRecord { target: "127.0.0.1".into(), port, kind: LocalKind::PageLoad, outcome, unwritten: 0 };
+    for (list, opens, outcome) in [
+        (None, false, LocalOutcome::NoFlag),
+        (Some("10.0.0.1,192.168.0.0/16"), false, LocalOutcome::NotListed),
+        (Some("all"), true, LocalOutcome::Allowed),
+        (Some("127.0.0.0/8"), true, LocalOutcome::Allowed),
+        (Some("localhost"), true, LocalOutcome::Allowed),
+    ] {
+        let local = list.map(|list| LocalAccess::parse([list]).unwrap());
+        let mut tcp = Tcp::new(Arc::new(|| {}), None, LocalReach::new(local.as_ref()));
+        tcp.connect(ConnectionId::Fetch, "127.0.0.1", port, Security::Plain).unwrap();
+        let state = settled(&mut tcp, ConnectionId::Fetch);
+        assert_eq!(matches!(state, LinkState::Open(_)), opens, "{list:?}: {state:?}");
+        assert_eq!(tcp.take_local_refusal(), !opens, "{list:?}");
+        assert_eq!(tcp.local_reach().take_records(), [record(outcome)], "{list:?}");
+        assert!(tcp.local_reach().take_records().is_empty(), "each once");
+    }
+    // A public address is not the flag's, and not recorded.
+    let reach = LocalReach::new(None);
+    assert!(!reach.refuses("8.8.8.8:53".parse().unwrap()));
+    assert_eq!(reach.take_records(), []);
+}
+
+/// DEC-7466 item 4: a tab's records are bounded between two times the loop
+/// sends them; past the bound they are counted, and the count goes with
+/// the next record.
+#[test]
+fn the_records_a_tab_holds_are_bounded_and_counted() {
+    let reach = LocalReach::new(None);
+    let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
+    for _ in 0..MAX_PENDING_LOCAL_RECORDS + 5 {
+        assert!(reach.refuses(target));
+    }
+    let held = reach.take_records();
+    assert_eq!(held.len(), MAX_PENDING_LOCAL_RECORDS);
+    assert!(held.iter().all(|record| record.unwritten == 0));
+    assert!(reach.refuses(target));
+    assert_eq!(reach.take_records()[0].unwritten, 5, "the five not held are counted");
 }
 
 /// How often the dripping proxy sends its next byte: well inside the
@@ -356,7 +409,7 @@ fn a_proxy_answering_a_byte_at_a_time_fails_within_the_deadline() {
 fn closing_a_connection_while_it_opens_ends_its_thread() {
     let (proxy, server) = dripping_proxy();
     let wake: Wake = Arc::new(|| {});
-    let mut tcp = Tcp::new(Arc::clone(&wake), Some(proxy), NO_LOCAL);
+    let mut tcp = Tcp::new(Arc::clone(&wake), Some(proxy), no_local());
     tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
     // Long enough for the request for a tunnel to be sent and answered in part.
     std::thread::sleep(DRIP * 2);
@@ -532,7 +585,7 @@ fn a_reconnection_resumes_the_tls_session_and_sends_no_early_data() {
 /// available.
 #[test]
 fn the_shared_connection_reaches_no_address_the_channel_may_not() {
-    let shared = Shared::new(mozilla_roots(), NO_LOCAL).unwrap();
+    let shared = Shared::new(mozilla_roots()).unwrap();
     let request = PushRequest {
         host: String::from("localhost"),
         port: 443,
@@ -542,7 +595,7 @@ fn the_shared_connection_reaches_no_address_the_channel_may_not() {
         user_agent: b"test".to_vec(),
     };
     let wake: Wake = Arc::new(|| {});
-    let Err(why) = shared.open(&request, Instant::now() + Duration::from_secs(5), &wake) else { panic!("a stream to this computer") };
+    let Err(why) = shared.open(&request, Instant::now() + Duration::from_secs(5), &wake, &no_local()) else { panic!("a stream to this computer") };
     assert!(why.contains("addresses this channel may not reach"), "{why}");
     assert_eq!(shared.connections_made(), 0, "no connection was started");
     assert!(shared.usable(), "an address refused is no failure of UDP to remember");
@@ -552,7 +605,7 @@ fn the_shared_connection_reaches_no_address_the_channel_may_not() {
 /// shared connection, whatever it is given, so nothing goes direct.
 #[test]
 fn a_transport_with_a_proxy_shares_no_connection() {
-    let shared = Shared::new(mozilla_roots(), this_computer());
+    let shared = Shared::new(mozilla_roots());
     assert!(Tcp::new(Arc::new(|| {}), None, this_computer()).sharing(shared.clone()).streams_usable());
     let (proxy, _server) = proxy(Proxying::HttpAllows);
     assert!(!Tcp::new(Arc::new(|| {}), Some(proxy), this_computer()).sharing(shared).streams_usable());
@@ -561,8 +614,8 @@ fn a_transport_with_a_proxy_shares_no_connection() {
 
 /// A clock a test moves by hand, for the shared connection's remembered
 /// failure.
-fn hand_clock() -> (Arc<std::sync::Mutex<Instant>>, shared::Clock) {
-    let now = Arc::new(std::sync::Mutex::new(Instant::now()));
+fn hand_clock() -> (Arc<Mutex<Instant>>, shared::Clock) {
+    let now = Arc::new(Mutex::new(Instant::now()));
     let read = Arc::clone(&now);
     (now, Arc::new(move || *read.lock().unwrap()))
 }
@@ -592,22 +645,22 @@ const REFUSED_WITHIN: Duration = Duration::from_secs(5);
 fn a_remembered_failure_ends_five_minutes_after_it() {
     assert_eq!(shared::HTTP3_RETRY_AFTER, Duration::from_mins(5), "REQ-6989 item 5's figure");
     let (now, clock) = hand_clock();
-    let shared = Shared::timed_by(mozilla_roots(), this_computer(), clock).unwrap();
+    let shared = Shared::timed_by(mozilla_roots(), clock).unwrap();
     let request = request_to_nothing();
     let wake: Wake = Arc::new(|| {});
     let failed_at = *now.lock().unwrap();
-    let Err(why) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake) else { panic!("a stream from nothing") };
+    let Err(why) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake, &this_computer()) else { panic!("a stream from nothing") };
     assert!(why.contains("no QUIC connection was made in time"), "{why}");
     assert_eq!(shared.connections_made(), 1);
     assert!(!shared.usable(), "remembered at once");
     *now.lock().unwrap() = (failed_at + shared::HTTP3_RETRY_AFTER).checked_sub(Duration::from_secs(1)).unwrap();
     assert!(!shared.usable(), "still remembered a second before the end");
-    let Err(why) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake) else { panic!("a stream from nothing") };
+    let Err(why) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake, &this_computer()) else { panic!("a stream from nothing") };
     assert!(why.contains("not yet tried again"), "{why}");
     assert_eq!(shared.connections_made(), 1, "no connection tried while it is remembered");
     *now.lock().unwrap() = failed_at + shared::HTTP3_RETRY_AFTER;
     assert!(shared.usable(), "forgotten at the end");
-    let Err(_) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake) else { panic!("a stream from nothing") };
+    let Err(_) = shared.open(&request, Instant::now() + REFUSED_WITHIN, &wake, &this_computer()) else { panic!("a stream from nothing") };
     assert_eq!(shared.connections_made(), 2, "tried again once forgotten");
 }
 
@@ -618,7 +671,7 @@ fn a_remembered_failure_ends_five_minutes_after_it() {
 #[test]
 fn a_failure_is_forgotten_when_the_tabs_tcp_connection_fails_too() {
     let (_now, clock) = hand_clock();
-    let shared = Shared::timed_by(mozilla_roots(), this_computer(), clock);
+    let shared = Shared::timed_by(mozilla_roots(), clock);
     let mut tcp = Tcp::new(Arc::new(|| {}), None, this_computer()).sharing(shared);
     let request = request_to_nothing();
     let port = request.port;
