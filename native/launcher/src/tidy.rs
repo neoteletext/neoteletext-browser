@@ -1,5 +1,7 @@
 //! Step 7 (section 3.1): what no state names is removed.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the launcher's tidying of old versions (DEC-7471 item 1)")]
+
 use update::files;
 use update::layout::{UPDATER_METADATA, UPDATER_METADATA_FILES};
 use update::platform::Family;

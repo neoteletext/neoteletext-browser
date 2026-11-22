@@ -6,6 +6,7 @@
 //! byte, and Start, the taskbar and the uninstaller keep pointing here. It
 //! is kept this small so it never needs to change.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the Windows stub's one-byte launcher choice (DEC-7471 item 1)")]
 // A desktop program: no console window opens with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

@@ -3,7 +3,11 @@
 //! refuse, made here because the standard library offers none of them and
 //! unsafe code is confined to this platform module (requirement 10.12).
 //! Nothing the browser ships calls them.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the sandbox tests' probes, never called by the browser (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "the system calls the sandbox tests probe, which the standard library does not offer (requirement 10.12)")]
 
 use std::io;

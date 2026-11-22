@@ -3,6 +3,11 @@
 //! formats the browser opens (DEC-1762). The trusted core never parses these
 //! bytes; it hands them to the channel's decoder at once, in pieces within
 //! the protocol's bound, as a fetcher hands over what it received.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker's reader of files for the trusted core, which opens each without a link and judges what opened (DEC-7471 item 1)"
+)]
 
 use std::fs;
 use std::io::Read;

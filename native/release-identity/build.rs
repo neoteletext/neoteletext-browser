@@ -12,6 +12,8 @@
 //! (rdm to-dos for the owner), the production identity names only the
 //! host, so a production build stages and accepts nothing.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a build script (DEC-7471 item 1)")]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

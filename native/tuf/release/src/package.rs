@@ -3,6 +3,8 @@
 //! detached signatures by the release key, the check the launcher will
 //! make, and the compressed targets The Update Framework signs.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the release tool (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use os_install::LINK_SCHEME_NAME;

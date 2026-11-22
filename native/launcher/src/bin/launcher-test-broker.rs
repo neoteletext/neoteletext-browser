@@ -17,6 +17,8 @@
 //! ends successfully, `mute` hangs. Each run appends its version and
 //! behaviour to the file its first argument names.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test tool, never shipped (DEC-7471 item 1)")]
+
 use std::io::Write as _;
 use std::time::Duration;
 

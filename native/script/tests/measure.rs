@@ -4,6 +4,8 @@
 //! a step of a trivial page costs. Run by hand, in a release build, on a
 //! machine with processors to spare:
 //!   cargo test --release -p neoteletext-script --test measure -- --ignored --nocapture
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod common;
 
 use std::time::Instant;

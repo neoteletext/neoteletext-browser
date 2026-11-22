@@ -1,5 +1,10 @@
 //! Landlock: the paths a role reads and writes, and its TCP, enforced
 //! whole or not at all (decision 58).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the confinement's own rules: which allowed paths are folders (DEC-7471 item 1)"
+)]
 
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,

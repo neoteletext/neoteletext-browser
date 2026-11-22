@@ -4,6 +4,11 @@
 //! then a nonce drawn afresh for every write, then the text enciphered and
 //! authenticated with ChaCha20-Poly1305 (RFC 8439). A copy of the file
 //! alone is useless; a byte changed anywhere makes it unreadable.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the trusted core's sealed kept files, in its settings folder (DEC-7471 item 1)"
+)]
 
 use crate::private_file::write_whole;
 

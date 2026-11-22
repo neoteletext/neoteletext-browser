@@ -99,8 +99,10 @@ pub fn file_links(file: &File) -> io::Result<u64> {
     }
 }
 
-#[cfg(test)]
+// Its one test is Linux's: ext4 reuses a freed inode at once.
+#[cfg(all(test, target_os = "linux"))]
 #[allow(clippy::unwrap_used, reason = "a test")]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod tests {
     use super::*;
 

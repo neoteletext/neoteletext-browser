@@ -129,11 +129,11 @@ The sound helper (decision 55) runs as its own role: on macOS a profile with the
 
 Until 31 October 2026 the broker read any path that passed decision 88's checks, so a compromised core could ask for any file that looked like teletext (finding F-03). Now it reads a file for the core only when the core's word is not the only word:
 
-- **Granted.** The user chose it in the chooser, or it was read before on one of the two grounds below, and its identity (device and inode, or volume and file index) is still the one recorded, taken from the opened descriptor. The grants are in `grants.txt`, in `<settings>-broker`, a folder beside the settings folder and so out of the one place the core writes, and refused as a place to read a channel from. A file granted from a private window is granted for the run and in no file.
+- **Granted.** The user chose it in the chooser, or it was read before on one of the two grounds below, and its identity (device and inode, or volume and file index) is still the one recorded, taken from the opened descriptor. The grants are in `grants.txt`, in `<settings>-broker`, a folder beside the settings folder and so out of the one place the core writes, and refused as a place to read a channel from. A file granted from a private window is granted for the run and in no file. A grant unused for 90 days expires, and at most 4,096 are kept (section 11.2).
 - **Named to the broker itself:** on its own command line, or handed over by a second start.
 - **Declared.** The interface named it, on a channel of its own to the broker, in the last `DECLARED_FOR` (10 seconds): a drop, a file macOS asked the application to open, or a typed `file://` address or path. A home address that is a file works once that file has been opened some other way: nothing declares it when the setting changes.
 
-Every refusal is decision 88's one sentence. Decision 88's checks all still apply after this.
+Every refusal is decision 88's one sentence to the core, and a line of the broker's log with its reason (section 11.3). Decision 88's checks all still apply after this, judged on the file that opened, and a hard-linked file is never read (section 11.1).
 
 **The interface's channel.** The broker gives the interface, and no other process, one more channel: a socket pair on macOS and Linux, its end kept across the start and its number in `NEOTELETEXT_BROKER_CHANNEL`; two pipes on Windows, the handle values in the same variable. The core never sees it. The broker hears it on a thread of its own. Each declaration is taken, then acknowledged, and the interface sends the core its intent only after the acknowledgement, so no read can overtake what allows it, and no timing is involved. A malformed message closes the channel. A message is at most `MAX_FILES_AT_ONCE` (16) paths of at most `MAX_TEXT` bytes, and is fuzzed (`broker_declarations`).
 
@@ -284,4 +284,102 @@ A channel's tabs share one HTTP/3 connection to its server (DEC-6979), held by t
 **Residual.** On Linux and Windows a compromised fetcher could already send UDP to any public address, and still can; on macOS it now can to one port, and to no other. The local network beyond this computer stays the residual of section 9.3 on every platform.
 
 **Tests.** `a_fetcher_reaches_udp_only_at_the_port_it_is_given` (`confine/src/macos.rs`, macOS): the profile with a port differs from the one without by that rule alone, the rule precedes the refusal of `localhost`, and no other role's profile changes with a port; on the code before, `profile` took no port. `a_request_out_of_bounds_is_refused` and `every_request_and_reply_round_trips` (`confine/src/broker/wire.rs`): a port round trips for a fetcher and is refused for every other program, in the reader and the writer. `a_fetcher_may_share_exactly_when_the_setting_is_on_and_no_proxy_is_set` (`trusted_core/processes.rs`): the port is the channel's own, and none for a plain channel, with sharing off or with a proxy. The hostile-interface watch (`hostile_tests/watch.rs`) holds every helper the core starts to the same rule. Run on 20 November 2026: the macOS test on the Mac from a copy of the crate, with the crate's other unit tests (32 passed); the others on Linux. Not yet run: a confined fetcher's QUIC connection through the new rule on macOS, and anything on Windows.
+
+## 11. File access only where allowed (DEC-7471)
+
+The owner, 23 November 2026, asked what could prevent file system access except where it is allowed, and agreed five measures (DEC-7471 items 1 to 5); item 6 waits for the owner. What each process may read is in sections 3, 7.3 and 9; this section is what holds the rest to it.
+
+### 11.1 The broker opens first and judges what opened (item 2, REQ-3286, REQ-7503)
+
+The broker, the one process not confined, opens every file it reads for the trusted core with no link followed at any step (Linux: `openat2` with `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS`, falling back on a kernel before 5.6 to `O_NOFOLLOW` and the check below; macOS: `O_NOFOLLOW_ANY`; Windows: the reparse-point flag and the check below), in `confine::open_without_links`. It then takes the opened file's own path from the descriptor (`/proc/self/fd`, `fcntl(F_GETPATH)`, `GetFinalPathNameByHandle`), refuses unless it is the canonical path asked for, and judges the grant or declaration, decision 88's refused places and the file's identity on that path and that descriptor (`source::Opened`). A file with a second name (a hard link) is refused on every read, and a file's type and size come from the descriptor, never a look at its path. A folder channel is listed through its own descriptor on Linux, and each file in it is opened and judged by itself.
+
+The race item 2 named (a link swapped into the path between the look and the open) was tested on the code before: a thread swapped a folder of a granted file's path for a link to a dot-folder while the broker read the file 10,000 times, and none of the reads read the refused file (9,977 refused, 23 November 2026), because the old open already compared the descriptor's path with the judged one. The test stays as the guard (`a_link_swapped_into_the_path_while_reading_reads_nothing_nobody_chose`). Two real gaps were closed: a hard link in a chosen folder could bring the broker a file from a dot-folder, and the save of a converted page guarded only the last step of its path. The save now keeps the chosen folder's canonical path and identity when the choice is made, opens that folder again without links at the write, checks it is the same folder in no refused place, and makes the file inside the open folder (`openat2` with `RESOLVE_BENEATH` on Linux, `openat` with `O_NOFOLLOW_ANY` on macOS), refusing a link or a hard link at the name.
+
+### 11.2 Grants are bounded in number and in time (item 5, REQ-7507)
+
+`grants.txt` holds at most `MAX_GRANTS` (4,096) grants, and each records when it was last used to read its file; a grant unused for `GRANT_UNUSED_EXPIRY` (90 days) is dropped when the file is loaded and before every admission, so a file opened once does not stay readable by a compromised core for ever. A file whose grant expired opens again as soon as the viewer gives it again. The file's version is 2; a version 1 file is read with every grant dated at the read, and a file with more grants than the bound is read keeping the newest.
+
+### 11.3 The broker's log of files (item 4, REQ-7506)
+
+Every file or folder the broker reads or writes for the trusted core, and every such request it refuses, is one line of the browser's own log (the broker's standard error): `file access <time> UTC: the trusted core: <use> <path>, <what allowed it, or refused: why>`. The path is the opened file's, or as asked when refused before an open, cut at `MAX_FILE_LOG_PATH_BYTES` (1,024 bytes); nothing of a file's contents is written. At most `MAX_FILE_LOG_RECORDS_PER_WINDOW` (50) lines are written in each `FILE_LOG_WINDOW` (10 seconds); the first line of the next window says how many were not logged.
+
+### 11.4 One gateway, kept by the compiler (item 1, REQ-7504)
+
+`native/clippy.toml` lists, under `disallowed-methods` and `disallowed-types`, every direct way to open, create, read, write, list, rename, link, copy, look at or delete a file or folder: the `std::fs` functions, `File::open`, `create`, `create_new` and `options`, `OpenOptions`, `DirBuilder`, the `Path` methods that touch the file system, the Unix and Windows link functions, `tokio::fs`, and `libc`'s `open`, `openat`, `creat`, `unlink`, `unlinkat`, `rename`, `renameat`, `symlink`, `link`, `opendir`, `mkdir` and `syscall` (through which `openat2` is called). Both lints are denied in every workspace. A `File` already open, such as a pipe, is no file access and is not refused. A site is allowed only by an attribute on its module whose reason begins "file access:", and the commit gate (`check_file_allowances`, `FILE_ALLOWANCES` in `scripts/check.sh`) fails when the files carrying one differ from its list, when a workspace does not deny the two lints, or when any manifest but the fuzz workspaces' turns them off. The fuzz targets are tests, and libFuzzer's own macro writes a file, so the fuzz workspaces allow the two lints in their manifests.
+
+The allowed sites, the audit of every file access in the browser:
+
+| Module (under `native/`) | Why it touches files |
+|---|---|
+| `confine/src/bin/confine-probe.rs` | The sandbox tests' probe, never shipped |
+| `confine/src/instance.rs` | The single-instance channel's socket, replaced where a dead browser left it |
+| `confine/src/linux/landlock.rs` | The confinement's own rules: which allowed paths are folders |
+| `confine/src/linux/namespace.rs` | The confinement's own setup: the new namespace's identity maps |
+| `confine/src/linux/paths.rs` | The confinement's own rules: which allowed paths exist |
+| `confine/src/linux/probe.rs` | The sandbox tests' probes, never called by the browser |
+| `confine/src/linux/runtime.rs` | The confinement's own setup: a helper's private /run and /tmp |
+| `confine/src/linux/scheduling.rs` | The confinement's own reading of this process's scheduling in /proc |
+| `confine/src/process.rs` | A helper's processor time, from /proc |
+| `confine/src/unix/opening.rs` | The broker's opener of files without links, the one way it opens a file for the core |
+| `confine/src/windows/instance.rs` | The single-instance channel's named pipe |
+| `core/build.rs` | A build script |
+| `core/src/bookmarks/file.rs` | The trusted core's bookmarks file, in its settings folder |
+| `core/src/broker.rs` | The broker: its own folders, the saved page it writes where the viewer chose, and its tests |
+| `core/src/broker/access.rs` | The broker's table of given files, which resolves what was given |
+| `core/src/grants.rs` | The broker's grants file, in its own folder |
+| `core/src/history.rs` | The trusted core's history file, in its settings folder |
+| `core/src/private_file.rs` | The trusted core's writer of its kept files, in its settings folder |
+| `core/src/recording.rs` | The trusted core's recordings, in its settings folder |
+| `core/src/sealed_file.rs` | The trusted core's sealed kept files, in its settings folder |
+| `core/src/snapshots.rs` | The trusted core's snapshots, in its settings folder |
+| `core/src/source.rs` | The broker's reader of files for the trusted core, which opens each without a link and judges what opened |
+| `core/src/trusted_core/viewer_state.rs` | The trusted core's viewer state file, in its settings folder |
+| `draw-embedded/examples/write_screen.rs` | An example, not shipped |
+| `draw-raster/examples/write_window.rs` | An example, not shipped |
+| `icon/src/macos.rs` | The icon tool, used by build scripts and the release tool only |
+| `icon/src/windows.rs` | The icon tool, used by build scripts and the release tool only |
+| `installer/build.rs` | A build script |
+| `installer/src/main.rs` | The Windows installer's copy of the release |
+| `interface/build.rs` | A build script |
+| `launcher/src/bin/launcher-test-broker.rs` | A test tool, never shipped |
+| `launcher/src/launcher.rs` | The launcher's installation and its state |
+| `launcher/src/launcher_release.rs` | The launcher's installation and its state |
+| `launcher/src/macos.rs` | The launcher's installation on macOS |
+| `launcher/src/macos/translocation.rs` | The launcher's check of where macOS runs it from |
+| `launcher/src/state.rs` | The launcher's installation and its state |
+| `launcher/src/tidy.rs` | The launcher's tidying of old versions |
+| `launcher/src/trial.rs` | The launcher's trial of a staged version |
+| `launcher/src/unix.rs` | The launcher's installation on macOS and Linux |
+| `launcher/src/unix/linux.rs` | The launcher's installation on Linux |
+| `launcher/src/windows.rs` | The launcher's installation on Windows |
+| `protocol/src/timed_test.rs` | The timed test's reading of its scheduling in /proc |
+| `release-identity/build.rs` | A build script |
+| `script-run/src/files.rs` | The standalone runner, a developer's tool that reads a channel folder |
+| `script-run/src/live.rs` | The standalone runner, a developer's tool that reads a channel folder |
+| `script-run/src/main.rs` | The standalone runner, a developer's tool that reads a channel folder |
+| `site/src/build.rs` | A development tool, not shipped |
+| `site/src/podcast/wave.rs` | A development tool, not shipped |
+| `site/src/serve.rs` | A development tool, not shipped |
+| `stub/src/main.rs` | The Windows stub's one-byte launcher choice |
+| `tuf/release/src/bin/test_host.rs` | A test tool, never shipped |
+| `tuf/release/src/command.rs` | The release tool |
+| `tuf/release/src/keys.rs` | The release tool |
+| `tuf/release/src/package.rs` | The release tool |
+| `tuf/release/src/repo.rs` | The release tool |
+| `tuf/release/src/test_identity.rs` | The release tool's test identity |
+| `tuf/updater/src/bin/updater-drive.rs` | A test tool, never shipped |
+| `tuf/updater/src/client.rs` | The updater's staging folder |
+| `tuf/updater/src/staging.rs` | The updater's staging folder |
+| `update/src/accept.rs` | The installation's switch to a staged version |
+| `update/src/files.rs` | The installation's safe file operations of a switch |
+| `update/src/profile.rs` | The installation's shell profile entry |
+| `fuzz/Cargo.toml`, `tuf/fuzz/Cargo.toml` | The fuzz workspaces: tests, never shipped |
+
+And 53 test modules and test files, each allowed as a test: `confine/src/identity.rs`, `confine/src/spawn/tests.rs`, `confine/tests/instance.rs`, `confine/tests/probe.rs`, `core/src/bookmarks/tests.rs`, `core/src/history/tests.rs`, `core/src/session_file/tests.rs`, `core/src/settings/tests.rs`, `core/src/snapshots/tests.rs`, `core/src/trusted_core/hostile_tests.rs`, `core/src/trusted_core/hostile_tests/real_helpers.rs`, `core/src/trusted_core/library/tests.rs`, `core/src/trusted_core/recording.rs`, `core/src/trusted_core/scripts/loading_tests.rs`, `core/src/trusted_core/scripts/scriptdemo_tests.rs`, `core/src/trusted_core/startup.rs`, `core/src/trusted_core/test_support.rs`, `core/src/trusted_core/thumbnails.rs`, `core/src/viewer_keys/tests.rs`, `core/tests/confined_core.rs`, `core/tests/process_list.rs`, `core/tests/window_on_screen.rs`, `dbus/tests/session_bus.rs`, `fetcher/src/tabs/shared_tests.rs`, `fetcher/src/web/tests/hostile.rs`, `icon/src/macos/tests.rs`, `icon/src/windows/tests.rs`, `launcher/tests/launcher.rs`, `script-host/tests/deadline.rs`, `script-host/tests/process.rs`, `script-run/tests/components.rs`, `script-run/tests/live.rs`, `script-run/tests/naplps_components.rs`, `script-run/tests/program.rs`, `script-run/tests/readers.rs`, `script-run/tests/regis.rs`, `script-run/tests/scriptdemo.rs`, `script-wpt/tests/wpt.rs`, `script-wpt/tests/wpt/expect.rs`, `script-wpt/tests/wpt/page.rs`, `script-wpt/tests/wpt/server.rs`, `script-wpt/tests/wpt/tree.rs`, `script/tests/bitmap.rs`, `script/tests/common/mod.rs`, `script/tests/measure.rs`, `script/tests/naplps_drawn/mod.rs`, `script/tests/regis_page/receiver.rs`, `script/tests/teletext.rs`, `script/tests/teletext_sprites.rs`, `script/tests/ui.rs`, `site/src/podcast/tests.rs`, `tuf/release/tests/updates.rs`.
+
+Every module the browser ships that is not in this table, among them the interface, the decoder, the fetcher, the script host, the sound helper and the rest of the trusted core, makes no direct file access, and the compiler refuses one added there.
+
+### 11.6 What the interface and the sound helper can read of other processes (item 6, for the owner)
+
+Measured on chunko (Ubuntu, kernel 7.0), 23 November 2026, with `whether_the_interface_and_the_sound_helper_read_another_processs_environment` (ignored; run by hand): under their real confinement both the interface and the sound helper are refused another same-user process's `/proc/<pid>/environ`, and both read its `/proc/<pid>/cmdline`. Narrowing their reads of `/proc`, `/sys`, `/etc`, `/var/lib` and `/usr` waits for the owner's confirmation of DEC-7471 item 6.
 

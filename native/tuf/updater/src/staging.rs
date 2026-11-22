@@ -2,6 +2,8 @@
 //! manifest, written and flushed in `staging/<version>.partial`, which is
 //! then renamed whole.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the updater's staging folder (DEC-7471 item 1)")]
+
 use std::path::Path;
 
 use update::fault;

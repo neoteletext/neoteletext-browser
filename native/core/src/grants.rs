@@ -15,6 +15,8 @@
 //! [`GRANT_UNUSED_EXPIRY`] is dropped, so that a file opened once does not
 //! stay readable by a compromised core for ever.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the broker's grants file, in its own folder (DEC-7471 item 1)")]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

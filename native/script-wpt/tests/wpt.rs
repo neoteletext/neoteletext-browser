@@ -11,6 +11,8 @@
 //! explains is written as `UNLISTED`, and fails the comparison until it
 //! has a departure or a to-do.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 mod wpt {
     pub mod expect;
     pub mod page;

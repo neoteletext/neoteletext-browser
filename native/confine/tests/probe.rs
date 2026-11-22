@@ -1,6 +1,7 @@
 //! Each role confined on Linux, as a helper confines itself, and what it can
 //! still do: run through the single-threaded probe program.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![cfg(target_os = "linux")]
 
 use std::process::Command;

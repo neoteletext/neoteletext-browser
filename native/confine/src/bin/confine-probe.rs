@@ -4,6 +4,8 @@
 //! test harness cannot be its own probe: its threads make the kernel refuse
 //! a new user namespace. Linux only; elsewhere the parent confines a process.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the sandbox tests' probe, never shipped (DEC-7471 item 1)")]
+
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main();

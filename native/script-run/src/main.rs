@@ -8,7 +8,11 @@
 //! scripts, the decoder's engine, the mixer and the PNG writer: everything
 //! that reads untrusted bytes. With the live network the run cannot be
 //! confined so, and says that it is not.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the standalone runner, a developer's tool that reads a channel folder (DEC-7471 item 1)"
+)]
 // No panicking constructs: this crate reads input from outside the
 // process. The same list is in each such crate; scripts/check.sh checks
 // that they agree.

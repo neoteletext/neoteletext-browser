@@ -12,6 +12,7 @@
 //! for. That a running script's batch draws in the decoder is the
 //! script-host program's test (`native/script-host/tests/decoder.rs`).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::indexing_slicing, clippy::panic, reason = "a test")]
 
 use std::io::{BufRead, BufReader, Write};

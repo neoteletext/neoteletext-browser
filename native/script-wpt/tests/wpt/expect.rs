@@ -4,6 +4,8 @@
 //! owes the fix (`TODO-7372/14b`); `expectations/reasons.txt` gives each
 //! reason to the cases it explains, by rules read in order.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::fmt::Write as _;
 use std::path::Path;
 

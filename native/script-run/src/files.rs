@@ -21,6 +21,11 @@
 //! process passes the worker every file of the folder whose name is a
 //! script name (`ScriptName::parse`), unread, and the worker takes the
 //! ones the readers name.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the standalone runner, a developer's tool that reads a channel folder (DEC-7471 item 1)"
+)]
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -5,6 +5,8 @@
 //! 9.3). The repository is a folder, `metadata/` and `targets/`, that the
 //! update host serves as it is.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the release tool (DEC-7471 item 1)")]
+
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};

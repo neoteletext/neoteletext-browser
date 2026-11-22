@@ -1,5 +1,7 @@
 //! Helpers the trusted core's tests share (`00-conventions.md` section 5).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::io::Write;
 use std::sync::mpsc;
 use std::time::Duration;

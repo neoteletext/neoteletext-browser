@@ -3,6 +3,8 @@
 //! results (section 16, "Compares with kept results"), and the files
 //! passed between the runner's two processes.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use protocol::script::ContextId;
 use protocol::web::{
     BodySource, CacheMode, Credentials, ErrorKind, FromWebClient, Mode, RedirectMode, Referrer, ReferrerPolicy, RequestKind, Start, ToWebClient,

@@ -2,6 +2,8 @@
 //! portable pixmap file for inspection:
 //! `cargo run --example write_screen -- <file.ppm>`.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: an example, not shipped (DEC-7471 item 1)")]
+
 use std::convert::Infallible;
 use std::io::Write;
 

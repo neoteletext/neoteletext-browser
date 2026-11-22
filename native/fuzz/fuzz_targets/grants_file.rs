@@ -5,10 +5,11 @@
 
 use libfuzzer_sys::fuzz_target;
 
+/// A moment the grants are read at: a time a file could hold.
+const NOW: u64 = 1_800_000_000;
+
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = core::str::from_utf8(data) else { return };
-    /// A moment the grants are read at: a time a file could hold.
-    const NOW: u64 = 1_800_000_000;
     let (grants, _) = neoteletext::grants::Grants::parse(text, NOW);
     assert!(grants.len() <= neoteletext::grants::MAX_GRANTS);
     assert_eq!(neoteletext::grants::Grants::parse(&grants.to_text(), NOW).0, grants);

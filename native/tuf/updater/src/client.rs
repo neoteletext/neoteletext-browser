@@ -1,6 +1,8 @@
 //! The Update Framework's client: the repository loaded and verified with
 //! `tough`, and the newest version it names for this platform.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the updater's staging folder (DEC-7471 item 1)")]
+
 use std::path::PathBuf;
 
 use tough::{IntoVec as _, Limits, Repository, RepositoryLoader, TargetName};

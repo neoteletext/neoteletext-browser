@@ -3,6 +3,11 @@
 //! kept 90 days in `history.txt`, appended at each visit and written whole
 //! when compacted or after a removal; read strictly, since another program
 //! can write the file.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the trusted core's history file, in its settings folder (DEC-7471 item 1)"
+)]
 
 use crate::dropped::Dropped;
 use std::collections::BTreeMap;

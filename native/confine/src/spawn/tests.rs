@@ -1,6 +1,8 @@
 //! The sandbox from the parent's side: what a helper is given, and that
 //! it is not started when it cannot be confined (decision 58).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use super::*;
 use crate::environment;
 use std::io::{BufRead as _, BufReader};

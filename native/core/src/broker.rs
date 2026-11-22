@@ -6,6 +6,11 @@
 //! launcher it started (decision 93) and that the version is healthy, reads the launcher's state for the
 //! core, and gives the updater its staging folder and its one port
 //! (`installation-and-updates.md` sections 3 and 5).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker: its own folders, the saved page it writes where the viewer chose, and its tests (DEC-7471 item 1)"
+)]
 
 use std::ffi::OsString;
 use std::fs::File;

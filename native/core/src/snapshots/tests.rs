@@ -1,5 +1,7 @@
 //! The store's tests (REQ-6886) and the misses' (REQ-6883).
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use super::*;
 
 /// A folder of its own for each test, in the test's temporary folder.

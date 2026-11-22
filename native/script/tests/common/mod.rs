@@ -1,6 +1,7 @@
 //! What the script library's tests share: one compiled engine, contexts
 //! opened with plain settings, and steps.
 #![allow(dead_code, reason = "each test file uses its own part of this")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::sync::OnceLock;
 

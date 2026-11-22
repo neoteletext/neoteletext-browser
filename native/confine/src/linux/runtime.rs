@@ -8,7 +8,11 @@
 //! only the sockets the role needs are mounted back into them. The
 //! interface also has an empty `/dev/shm` of its own, for the image it
 //! shares with the X server.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the confinement's own setup: a helper's private /run and /tmp (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "mount, open_tree and move_mount, which the standard library does not offer (requirement 10.12, decision 86)")]
 
 use std::ffi::CString;

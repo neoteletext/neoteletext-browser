@@ -8,7 +8,11 @@
 //! file's path from `/proc/self/fd` (`proc_pid_fd(5)`). macOS: `open(2)`
 //! with `O_NOFOLLOW_ANY`, the same refusal, and the path from
 //! `fcntl(F_GETPATH)`.
-
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker's opener of files without links, the one way it opens a file for the core (DEC-7471 item 1)"
+)]
 #![expect(unsafe_code, reason = "openat2 on Linux and fcntl(F_GETPATH) on macOS, which the standard library does not offer")]
 
 use std::fs::File;

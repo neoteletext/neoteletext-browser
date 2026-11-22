@@ -10,6 +10,8 @@
 //! which a build of the whole workspace does) in a build folder the
 //! system lets make a user namespace, and fail saying so without it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

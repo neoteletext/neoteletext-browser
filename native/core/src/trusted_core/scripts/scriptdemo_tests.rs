@@ -21,6 +21,7 @@
 //! name, with the media type of its extension, and 404 for anything else,
 //! which is what the event stream and the WebSocket pages are answered.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::indexing_slicing, clippy::panic, reason = "a test")]
 
 use std::io::{BufRead, BufReader, Write};

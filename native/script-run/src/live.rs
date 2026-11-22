@@ -13,6 +13,11 @@
 //! hands them over as they arrive. The web client applies every rule of
 //! the network itself. A live run is not the same every time, and its
 //! ticks are paced on the wall clock, since the network's time is real.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the standalone runner, a developer's tool that reads a channel folder (DEC-7471 item 1)"
+)]
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};

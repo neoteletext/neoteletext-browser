@@ -4,6 +4,11 @@
 //! a compromised core reading a file nobody gave it, and it needs two
 //! parties: the core's word alone is never enough, and the interface's only
 //! for [`DECLARED_FOR`].
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "file access: the broker's table of given files, which resolves what was given (DEC-7471 item 1)"
+)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

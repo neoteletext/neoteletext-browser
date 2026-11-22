@@ -4,6 +4,8 @@
 //! `--allow-local` with no address, that code refuses at once, so the core
 //! ends there with its own failure, and nothing is opened.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
+
 use std::ffi::OsString;
 use std::path::Path;
 

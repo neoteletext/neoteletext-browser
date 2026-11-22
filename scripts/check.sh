@@ -64,6 +64,158 @@ check_no_panic_lists() {
     done
 }
 
+# DEC-7471 item 1 (REQ-7504): every file a module may open, read, write,
+# list, link or delete directly is at a reviewed site. Clippy refuses each
+# such call (native/clippy.toml's disallowed-methods and disallowed-types,
+# denied in every workspace); a site is allowed only by an attribute whose
+# reason begins "file access:", and these are its files, the audit of
+# every file access in the browser, kept with its reasons in
+# docs/sandboxing.md. A file added to or dropped from it changes this list
+# in the same commit. The fuzz workspaces alone allow the two lints in
+# their manifests: their targets are tests, and libFuzzer's macro writes
+# a file.
+readonly FILE_ALLOWANCES=(
+    native/confine/src/bin/confine-probe.rs
+    native/confine/src/identity.rs
+    native/confine/src/instance.rs
+    native/confine/src/linux/landlock.rs
+    native/confine/src/linux/namespace.rs
+    native/confine/src/linux/paths.rs
+    native/confine/src/linux/probe.rs
+    native/confine/src/linux/runtime.rs
+    native/confine/src/linux/scheduling.rs
+    native/confine/src/process.rs
+    native/confine/src/spawn/tests.rs
+    native/confine/src/unix/opening.rs
+    native/confine/src/windows/instance.rs
+    native/confine/tests/instance.rs
+    native/confine/tests/probe.rs
+    native/core/build.rs
+    native/core/src/bookmarks/file.rs
+    native/core/src/bookmarks/tests.rs
+    native/core/src/broker.rs
+    native/core/src/broker/access.rs
+    native/core/src/grants.rs
+    native/core/src/history.rs
+    native/core/src/history/tests.rs
+    native/core/src/private_file.rs
+    native/core/src/recording.rs
+    native/core/src/sealed_file.rs
+    native/core/src/session_file/tests.rs
+    native/core/src/settings/tests.rs
+    native/core/src/snapshots.rs
+    native/core/src/snapshots/tests.rs
+    native/core/src/source.rs
+    native/core/src/trusted_core/hostile_tests.rs
+    native/core/src/trusted_core/hostile_tests/real_helpers.rs
+    native/core/src/trusted_core/library/tests.rs
+    native/core/src/trusted_core/recording.rs
+    native/core/src/trusted_core/scripts/loading_tests.rs
+    native/core/src/trusted_core/scripts/scriptdemo_tests.rs
+    native/core/src/trusted_core/startup.rs
+    native/core/src/trusted_core/test_support.rs
+    native/core/src/trusted_core/thumbnails.rs
+    native/core/src/trusted_core/viewer_state.rs
+    native/core/src/viewer_keys/tests.rs
+    native/core/tests/confined_core.rs
+    native/core/tests/process_list.rs
+    native/core/tests/window_on_screen.rs
+    native/dbus/tests/session_bus.rs
+    native/draw-embedded/examples/write_screen.rs
+    native/draw-raster/examples/write_window.rs
+    native/fetcher/src/tabs/shared_tests.rs
+    native/fetcher/src/web/tests/hostile.rs
+    native/icon/src/macos.rs
+    native/icon/src/macos/tests.rs
+    native/icon/src/windows.rs
+    native/icon/src/windows/tests.rs
+    native/installer/build.rs
+    native/installer/src/main.rs
+    native/interface/build.rs
+    native/launcher/src/bin/launcher-test-broker.rs
+    native/launcher/src/launcher.rs
+    native/launcher/src/launcher_release.rs
+    native/launcher/src/macos.rs
+    native/launcher/src/macos/translocation.rs
+    native/launcher/src/state.rs
+    native/launcher/src/tidy.rs
+    native/launcher/src/trial.rs
+    native/launcher/src/unix.rs
+    native/launcher/src/unix/linux.rs
+    native/launcher/src/windows.rs
+    native/launcher/tests/launcher.rs
+    native/protocol/src/timed_test.rs
+    native/release-identity/build.rs
+    native/script-host/tests/deadline.rs
+    native/script-host/tests/process.rs
+    native/script-run/src/files.rs
+    native/script-run/src/live.rs
+    native/script-run/src/main.rs
+    native/script-run/tests/components.rs
+    native/script-run/tests/live.rs
+    native/script-run/tests/naplps_components.rs
+    native/script-run/tests/program.rs
+    native/script-run/tests/readers.rs
+    native/script-run/tests/regis.rs
+    native/script-run/tests/scriptdemo.rs
+    native/script-wpt/tests/wpt.rs
+    native/script-wpt/tests/wpt/expect.rs
+    native/script-wpt/tests/wpt/page.rs
+    native/script-wpt/tests/wpt/server.rs
+    native/script-wpt/tests/wpt/tree.rs
+    native/script/tests/bitmap.rs
+    native/script/tests/common/mod.rs
+    native/script/tests/measure.rs
+    native/script/tests/naplps_drawn/mod.rs
+    native/script/tests/regis_page/receiver.rs
+    native/script/tests/teletext.rs
+    native/script/tests/teletext_sprites.rs
+    native/script/tests/ui.rs
+    native/site/src/build.rs
+    native/site/src/podcast/tests.rs
+    native/site/src/podcast/wave.rs
+    native/site/src/serve.rs
+    native/stub/src/main.rs
+    native/tuf/release/src/bin/test_host.rs
+    native/tuf/release/src/command.rs
+    native/tuf/release/src/keys.rs
+    native/tuf/release/src/package.rs
+    native/tuf/release/src/repo.rs
+    native/tuf/release/src/test_identity.rs
+    native/tuf/release/tests/updates.rs
+    native/tuf/updater/src/bin/updater-drive.rs
+    native/tuf/updater/src/client.rs
+    native/tuf/updater/src/staging.rs
+    native/update/src/accept.rs
+    native/update/src/files.rs
+    native/update/src/profile.rs
+)
+readonly FILE_BAN_MANIFESTS=(native/Cargo.toml native/tuf/Cargo.toml)
+readonly FILE_BAN_EXEMPT_MANIFESTS=(native/fuzz/Cargo.toml native/tuf/fuzz/Cargo.toml)
+
+check_file_allowances() {
+    step "every direct file access is at a reviewed site (DEC-7471 item 1, FILE_ALLOWANCES)"
+    local found expected manifest
+    found="$(grep -rl --include='*.rs' 'reason = "file access:' native | grep -v '/target/' | sort)"
+    expected="$(printf '%s\n' "${FILE_ALLOWANCES[@]}" | sort)"
+    if [[ "$found" != "$expected" ]]; then
+        diff <(printf '%s\n' "$expected") <(printf '%s\n' "$found") >&2 || true
+        fail "the files allowing a direct file access differ from FILE_ALLOWANCES (< listed, > found): review each, then change the list"
+    fi
+    for manifest in "${FILE_BAN_MANIFESTS[@]}"; do
+        grep -qx 'disallowed_methods = "deny"' "$manifest" && grep -qx 'disallowed_types = "deny"' "$manifest" \
+            || fail "$manifest does not deny disallowed_methods and disallowed_types"
+    done
+    # No manifest but the fuzz workspaces' turns the ban off, and no
+    # command line of a gate does.
+    found="$(grep -rlE '^disallowed_(methods|types) = "(allow|warn)"' --include=Cargo.toml native | grep -v '/target/' | sort)"
+    expected="$(printf '%s\n' "${FILE_BAN_EXEMPT_MANIFESTS[@]}" | sort)"
+    [[ "$found" == "$expected" ]] || fail "a manifest other than the fuzz workspaces' allows a direct file access: $found"
+    if grep -nE '(-A|--allow|-W|--warn) *clippy::disallowed_(methods|types)' scripts/*.sh; then
+        fail "a gate turns the file ban off"
+    fi
+}
+
 # Requirement 2.5 (REQ-666), DEVELOPMENT.md section 11 and appendix B
 # browser item 4: every workspace depends on the engine by one commit of
 # one repository, through every neoteletext-* dependency, never through a
@@ -377,6 +529,7 @@ check_compiles() {
     step "native: formatting"
     (cd native && cargo fmt --check)
     check_no_panic_lists
+    check_file_allowances
     check_script_engine_committed
     check_public_suffix_list
     step "native: Clippy, warnings as errors"

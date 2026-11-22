@@ -9,6 +9,7 @@
 //! and a root replaced by keys the old root never signed. A root rotated
 //! by both old and new keys is accepted.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "a test")]
 
 use std::io::{BufRead as _, BufReader};
