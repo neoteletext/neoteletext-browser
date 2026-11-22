@@ -5,12 +5,13 @@
 
 use std::fmt;
 use std::io;
+use std::net::SocketAddr;
 
 use super::{
-    ChooseKind, HEADER_BYTES, KIND_CHOOSE, KIND_DONE, KIND_EXITED, KIND_FAILED, KIND_HEALTHY, KIND_KEY, KIND_KILL, KIND_LOCAL_TIME, KIND_OPEN_WEB,
-    KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_READ, KIND_READ_FONT, KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE, KIND_SOURCE, KIND_SPAWN,
-    KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE, KIND_VIEWER_KEYS_KEY, KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE, MAX_TEXT, Program,
-    SEALING_KEY_BYTES,
+    ChooseKind, HEADER_BYTES, KIND_CHOOSE, KIND_DONE, KIND_EXITED, KIND_FAILED, KIND_HEALTHY, KIND_KEY, KIND_KILL, KIND_LOCAL_TIME, KIND_LOOK_UP_PROXY,
+    KIND_OPEN_WEB, KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_PROXY_AT, KIND_READ, KIND_READ_FONT, KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE,
+    KIND_SOURCE, KIND_SPAWN, KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE, KIND_VIEWER_KEYS_KEY, KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE,
+    MAX_TEXT, Program, SEALING_KEY_BYTES,
 };
 use crate::LocalTime;
 
@@ -118,6 +119,16 @@ pub enum Request {
         /// The page, at most [`MAX_SAVE`] bytes.
         bytes: Vec<u8>,
     },
+    /// Resolve the proxy the viewer configured, by its host and port, as
+    /// the broker resolves it for every proxy connection it makes (DEC-637
+    /// version 4 item 3): the core, which has no network (DEC-7469), shows
+    /// that address beside the proxy and starts its helpers with it.
+    LookUpProxy {
+        /// The proxy's host: a name, or an address written out.
+        host: String,
+        /// Its port, never 0.
+        port: u16,
+    },
 }
 
 /// The broker's answer.
@@ -147,6 +158,9 @@ pub enum Reply {
     Key(Vec<u8>),
     /// The pipe of [`Request::Openings`], which travels with the reply.
     Pipe,
+    /// The address the proxy of [`Request::LookUpProxy`] resolved to: the
+    /// first the broker connects as that proxy.
+    ProxyAt(SocketAddr),
 }
 
 pub(super) fn push_text(payload: &mut Vec<u8>, text: &str) -> io::Result<()> {
@@ -304,6 +318,14 @@ pub fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(bytes);
             KIND_SAVE
         }
+        Request::LookUpProxy { host, port } => {
+            if !super::connect::is_host(host) || *port == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a host and port a proxy may have"));
+            }
+            payload.extend_from_slice(&port.to_be_bytes());
+            push_text(&mut payload, host)?;
+            KIND_LOOK_UP_PROXY
+        }
     };
     frame(kind, &payload)
 }
@@ -356,6 +378,16 @@ pub fn decode_request(kind: u8, payload: &[u8]) -> io::Result<Request> {
             }
             let bytes = core::mem::take(&mut fields.0).to_vec();
             Request::Save { kind, bytes }
+        }
+        KIND_LOOK_UP_PROXY => {
+            let port = fields.u16()?;
+            let host = fields.text()?;
+            // The same bound a network helper's request is held to: nothing
+            // a resolver or a log could read as more than one name.
+            if !super::connect::is_host(&host) || port == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "not a host and port a proxy may have"));
+            }
+            Request::LookUpProxy { host, port }
         }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "no such request")),
     };
@@ -412,6 +444,10 @@ pub fn encode_reply(reply: &Reply) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(&microseconds.to_be_bytes());
             KIND_SPENT
         }
+        Reply::ProxyAt(address) => {
+            super::connect::push_address(&mut payload, *address);
+            KIND_PROXY_AT
+        }
     };
     frame(kind, &payload)
 }
@@ -445,6 +481,7 @@ pub fn decode_reply(kind: u8, payload: Vec<u8>) -> io::Result<Reply> {
         KIND_KEY => Reply::Key(fields.take(SEALING_KEY_BYTES)?.to_vec()),
         KIND_PIPE => Reply::Pipe,
         KIND_SPENT => Reply::Spent(u64::from_be_bytes(fields.take(8)?.try_into().map_err(|_| io::ErrorKind::InvalidData)?)),
+        KIND_PROXY_AT => Reply::ProxyAt(super::connect::take_address(&mut fields)?),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "no such reply")),
     };
     fields.end()?;
@@ -506,6 +543,8 @@ mod tests {
             Request::Choose { kind: ChooseKind::SaveNaplps, parent: String::new(), keep: false },
             Request::Save { kind: ChooseKind::SaveNaplps, bytes: vec![0x20; MAX_SAVE] },
             Request::Openings,
+            Request::LookUpProxy { host: "proxy.example".into(), port: 3128 },
+            Request::LookUpProxy { host: "2001:db8::1".into(), port: 1080 },
         ] {
             assert_eq!(round_trip(&request), request);
         }
@@ -519,6 +558,8 @@ mod tests {
             Reply::Key(vec![9; SEALING_KEY_BYTES]),
             Reply::Pipe,
             Reply::Spent(u64::MAX),
+            Reply::ProxyAt("203.0.113.9:3128".parse().unwrap()),
+            Reply::ProxyAt("[2001:db8::1]:1080".parse().unwrap()),
         ] {
             let bytes = encode_reply(&reply).unwrap();
             let (kind, _) = header(bytes[..HEADER_BYTES].try_into().unwrap(), MAX_REPLY).unwrap();
@@ -577,6 +618,13 @@ mod tests {
         assert!(decode_reply(KIND_TIME, beyond).is_err(), "an offset no zone has");
         assert!(encode_reply(&Reply::Time(LocalTime { utc: 0, offset: -MAX_OFFSET - 1 })).is_err());
         assert!(header([KIND_SPAWN, 0xFF, 0xFF, 0xFF, 0xFF], MAX_REQUEST).is_err(), "too long");
+        // A proxy's lookup names one host, by the network helpers' bound.
+        for (host, port) in [("a.example b.example", 3128), ("", 3128), ("proxy.example", 0)] {
+            assert!(encode_request(&Request::LookUpProxy { host: host.into(), port }).is_err(), "{host:?} {port}");
+            let mut payload = port.to_be_bytes().to_vec();
+            push_text(&mut payload, host).unwrap();
+            assert!(decode_request(KIND_LOOK_UP_PROXY, &payload).is_err(), "{host:?} {port}");
+        }
         // The role comes from the program, never from the core.
         assert_eq!(Program::Keyboard.role(), Role::Network);
         assert_eq!(Program::Fetcher.role(), Role::Network);

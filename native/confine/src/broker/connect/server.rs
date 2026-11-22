@@ -289,6 +289,33 @@ fn resolve(host: &str, port: u16, until: Instant) -> Result<Vec<SocketAddr>, Ref
     }
 }
 
+/// The addresses of the configured proxy at `host` and `port`, in the
+/// order the broker tries them as that proxy: its one way of resolving the
+/// proxy, for its proxy connections and for the address the core shows
+/// and starts its helpers with (DEC-637 version 4 item 3), so the two
+/// cannot differ. The proxy's name is not judged by the rule: its own
+/// address is allowed, for proxy connections alone, wherever it is.
+fn proxy_addresses(host: &str, port: u16, until: Instant) -> Result<Vec<SocketAddr>, Refusal> {
+    resolve(host, port, until)
+}
+
+/// The first address the configured proxy at `host` and `port` resolves
+/// to, which the broker's proxy connections try first, for the trusted
+/// core, which has no network of its own (DEC-7469): or why not, in words
+/// for the settings panel.
+///
+/// # Errors
+/// When the name has no address, or is not resolved by
+/// [`CONNECT_DEADLINE`].
+pub(crate) fn proxy_address(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let until = Instant::now().checked_add(CONNECT_DEADLINE).ok_or("no deadline")?;
+    match proxy_addresses(host, port, until) {
+        Ok(addresses) => addresses.first().copied().ok_or_else(|| format!("{host} has no address")),
+        Err(Refusal::TimedOut) => Err(format!("{host} was not resolved in time")),
+        Err(_) => Err(format!("{host} has no address")),
+    }
+}
+
 /// Logs one attempt that touched this computer or the local network.
 fn log_attempt(served: &Served, request: &Request, address: Option<SocketAddr>, outcome: Result<(), Refusal>) {
     let transport = match request.transport {
@@ -378,7 +405,7 @@ fn carry_out(served: &Served, request: &Request) -> Result<(Handed, SocketAddr, 
         // Item 3: the configured proxy's own address and port, for proxy
         // connections alone, wherever it is.
         let (proxy_host, proxy_port) = grant.proxy.as_ref().ok_or(Refusal::NotThisHelpers)?;
-        for proxy in resolve(proxy_host, *proxy_port, until).map_err(|_| Refusal::Unreachable)? {
+        for proxy in proxy_addresses(proxy_host, *proxy_port, until).map_err(|_| Refusal::Unreachable)? {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "network: the broker connects the configured proxy's own address, for proxy connections alone (DEC-637 version 4 item 3)"
@@ -658,6 +685,15 @@ pub(crate) mod tests {
         assert!(permitted(&updater, &request(Tcp, Direct, "UPDATE.example", 443)));
         assert!(!permitted(&updater, &request(Tcp, Direct, "other.example", 443)));
         assert!(!permitted(&updater, &request(Tcp, Direct, "update.example", 80)));
+    }
+
+    /// An address written out is the proxy's own answer, with no lookup,
+    /// for the core as for the broker's proxy connections (DEC-637
+    /// version 4 item 3).
+    #[test]
+    fn a_proxy_written_out_is_its_own_address() {
+        assert_eq!(proxy_address("127.0.0.1", 8080), Ok("127.0.0.1:8080".parse().unwrap()));
+        assert_eq!(proxy_address("2001:db8::1", 1080), Ok("[2001:db8::1]:1080".parse().unwrap()));
     }
 
     /// REQ-7482: at most the bound of new names in a window; a name looked

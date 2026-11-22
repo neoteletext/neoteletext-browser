@@ -108,6 +108,12 @@ const KIND_VIEWER_KEYS_KEY: u8 = 22;
 /// and its reply.
 const KIND_PROCESSOR_TIME: u8 = 23;
 const KIND_SPENT: u8 = 24;
+/// The address of the proxy the viewer configured, resolved by the broker
+/// as its proxy connections resolve it (DEC-637 version 4 item 3), since
+/// the confined core has no network to resolve it with (DEC-7469), and
+/// its reply; in the next numbers free.
+const KIND_LOOK_UP_PROXY: u8 = 27;
+const KIND_PROXY_AT: u8 = 28;
 /// The most bytes the broker saves for the core: a converted page, at
 /// most `protocol::picture::MAX_PICTURE_PAGE`, which the core asserts fits.
 pub const MAX_SAVE: usize = 256 * 1024;

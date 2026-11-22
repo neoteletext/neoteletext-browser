@@ -519,7 +519,8 @@ fn helpers_started(requests: &[Request], addresses: &[String; 2]) -> Vec<(Progra
             | Request::LocalTime
             | Request::ViewerKeysKey
             | Request::Healthy
-            | Request::UpdateState => {}
+            | Request::UpdateState
+            | Request::LookUpProxy { .. } => {}
         }
     }
     started

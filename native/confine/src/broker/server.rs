@@ -234,6 +234,7 @@ fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Ha
             }
             None => Reply::Failed(String::from("the pipe was given already")),
         },
+        Request::LookUpProxy { host, port } => super::connect::proxy_address(&host, port).map_or_else(Reply::Failed, Reply::ProxyAt),
     };
     core.channel.write(&encode_reply(&reply)?)
 }

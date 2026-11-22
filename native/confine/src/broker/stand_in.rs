@@ -86,6 +86,9 @@ struct Record {
     started: Vec<Started>,
     /// How many of them are two pipes, whose input is kept.
     piped: usize,
+    /// What a proxy's lookup answers, by host and port, as the test set
+    /// it: any other has no address.
+    proxies: BTreeMap<(String, u16), std::net::SocketAddr>,
 }
 
 /// A stand-in broker serving one core.
@@ -170,6 +173,13 @@ impl StandIn {
             let _ = served_sender.send(());
         });
         Ok((Broker::over(Channel::new(core)), Self { record, written, served }))
+    }
+
+    /// Has a lookup of the proxy at `host` and `port` answer `address`, as
+    /// the broker would once it resolved it; a proxy not set this way has
+    /// no address.
+    pub fn resolves(&self, host: &str, port: u16, address: std::net::SocketAddr) {
+        self.lock().proxies.insert((host.to_owned(), port), address);
     }
 
     /// Every request made since the last call, in order. A request the
@@ -317,6 +327,10 @@ impl Server {
                 Err(error) => Reply::Failed(error.to_string()),
             },
             Request::ViewerKeysKey => Reply::Failed(String::from("a test has no secret store")),
+            Request::LookUpProxy { host, port } => match self.lock().proxies.get(&(host.clone(), *port)) {
+                Some(address) => Reply::ProxyAt(*address),
+                None => Reply::Failed(format!("{host} has no address")),
+            },
             Request::UpdateState => Reply::Failed(String::from("no launcher started this broker")),
             Request::Openings => Reply::Failed(String::from("a test opens nothing from outside")),
             Request::ReadPicture(_) | Request::Save { .. } => Reply::Failed(String::from("a test has no pictures")),

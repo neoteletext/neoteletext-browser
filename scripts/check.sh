@@ -202,11 +202,10 @@ readonly FILE_ALLOWANCES=(
 readonly NETWORK_ALLOWANCES=(
     # The gateway's one call to the system resolver.
     native/fetcher/src/gateway.rs
-    # The trusted core resolves the proxy the viewer configured, to show
-    # and pin its address (DEC-637 version 4 item 3).
-    native/core/src/trusted_core/proxy_address.rs
-    # The broker's one resolver call and its connections for the network
-    # helpers, which it hands over (DEC-7469, DEC-7502), and its tests.
+    # The broker's one resolver call, for the network helpers and for the
+    # proxy's address the trusted core shows, and its connections for the
+    # network helpers, which it hands over (DEC-7469, DEC-7502, DEC-637),
+    # and its tests.
     native/confine/src/broker/connect/server.rs
     # The updater's lookup and connection in its unit tests, which have no
     # broker; outside them the broker makes both (DEC-7502).

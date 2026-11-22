@@ -21,6 +21,7 @@ mod client;
 mod server;
 
 pub use client::{Connector, Failed, connector};
+pub(super) use server::proxy_address;
 pub use server::{
     BROKER_LOG_WINDOW, CONNECT_DEADLINE, Grant, Judge, LOOKUP_WINDOW, MAX_BROKER_CONNECTS_UNDER_WAY, MAX_BROKER_LOG_LINES, MAX_CONNECTS_UNDER_WAY,
     MAX_NEW_NAMES_PER_WINDOW, Verdict, serve_connector,
@@ -288,7 +289,7 @@ pub fn decode_request(kind: u8, payload: &[u8]) -> io::Result<Request> {
     Ok(Request { id, transport, purpose, host: host.to_owned(), port })
 }
 
-fn push_address(payload: &mut Vec<u8>, address: SocketAddr) {
+pub(super) fn push_address(payload: &mut Vec<u8>, address: SocketAddr) {
     match address.ip().to_canonical() {
         IpAddr::V4(ip) => {
             payload.push(FAMILY_V4);
@@ -302,7 +303,7 @@ fn push_address(payload: &mut Vec<u8>, address: SocketAddr) {
     payload.extend_from_slice(&address.port().to_be_bytes());
 }
 
-fn take_address(fields: &mut Fields<'_>) -> io::Result<SocketAddr> {
+pub(super) fn take_address(fields: &mut Fields<'_>) -> io::Result<SocketAddr> {
     let ip = match fields.u8()? {
         FAMILY_V4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(fields.take(4)?).map_err(|_| invalid("an address"))?)),
         FAMILY_V6 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(fields.take(16)?).map_err(|_| invalid("an address"))?)),

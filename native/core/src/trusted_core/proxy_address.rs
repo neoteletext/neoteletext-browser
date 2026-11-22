@@ -2,12 +2,18 @@
 //! the browser starts (DEC-637 version 4 item 3): the panel shows it
 //! beside the proxy, and every process started after it is resolved is
 //! given that address and port, which alone each reaches as the proxy, so
-//! that what the viewer sees is what is reached. The name is resolved on
-//! a thread of its own, since the system resolver blocks and cannot be
-//! interrupted; the answer comes back as an event, and one for a proxy no
-//! longer set is let go.
+//! that what the viewer sees is what is reached. The core is confined
+//! with no network (DEC-7469), so the broker resolves the name, by the one
+//! resolution its own proxy connections use, and the address shown is the
+//! first the broker connects as the proxy. It is asked on a thread of its
+//! own, since the broker answers only once the system resolver has; the
+//! answer comes back as an event, and one for a proxy no longer set is
+//! let go.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use confine::broker::Broker;
 
 use neoteletext::settings::Proxy as StoredProxy;
 
@@ -26,15 +32,10 @@ pub(super) enum ProxyAddress {
     Failed(String, String),
 }
 
-/// The first address `host` and `port` resolve to: the core's one call to
-/// the system resolver. An address written out is not looked up.
-fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "network: the trusted core resolves the proxy the viewer configured, to show and pin its address (DEC-637 version 4 item 3)"
-    )]
-    let answer = (host, port).to_socket_addrs();
-    answer.map_err(|error| error.to_string())?.next().ok_or_else(|| format!("{host} has no address"))
+/// The address the broker resolved the proxy at `host` and `port` to. A
+/// core with no broker, a test's, has no way to resolve it.
+fn resolve(broker: Option<&Arc<Broker>>, host: &str, port: u16) -> Result<SocketAddr, String> {
+    broker.ok_or("no broker to resolve it")?.look_up_proxy(host, port)
 }
 
 /// The proxy's host and port.
@@ -55,9 +56,10 @@ impl Core {
         let url = proxy.url();
         self.proxy_address = ProxyAddress::Resolving(url.clone());
         let events = self.events.clone();
+        let broker = self.broker.clone();
         std::thread::spawn(move || {
             let (host, port) = host_and_port(&proxy);
-            let _ = events.send(Event::ProxyResolved(url, resolve(host, port)));
+            let _ = events.send(Event::ProxyResolved(url, resolve(broker.as_ref(), host, port)));
         });
     }
 
@@ -135,9 +137,40 @@ mod tests {
         assert_eq!((core.proxy_address_view(), core.proxy_url()), (None, None));
     }
 
-    /// An address written out resolves to itself, with no lookup.
+    /// TODO-7529 item 4: the confined core has no network (DEC-7469), so
+    /// it asks the broker, and the panel shows the address the broker
+    /// resolved, which the broker's proxy connections reach first; a name
+    /// the broker cannot resolve is said not to resolve. Before, the core
+    /// called the system resolver itself, which its sandbox refuses, and
+    /// a proxy given by name was shown as not resolving while connections
+    /// through it worked.
     #[test]
-    fn an_address_written_out_is_its_own_answer() {
-        assert_eq!(resolve("127.0.0.1", 8080), Ok("127.0.0.1:8080".parse().unwrap()));
+    fn the_proxy_is_resolved_by_the_broker_and_shown() {
+        /// Far longer than the stand-in takes to answer.
+        const ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+        let (mut core, stand_in) = super::super::test_support::core_on("a.invalid");
+        let (events, incoming) = std::sync::mpsc::channel();
+        core.events = events;
+        let answered = |core: &mut Core| match incoming.recv_timeout(ANSWERED_WITHIN).unwrap() {
+            Event::ProxyResolved(url, answer) => core.proxy_resolved(url, answer).unwrap(),
+            _ => panic!("another event than the proxy's answer"),
+        };
+        let _ = stand_in.take_requests();
+        stand_in.resolves("proxy.example", 3128, "203.0.113.9:3128".parse().unwrap());
+        core.settings.proxy = StoredProxy::from_parts("http", "proxy.example", 3128);
+        core.resolve_proxy();
+        answered(&mut core);
+        assert_eq!(core.proxy_address_view().as_deref(), Some("203.0.113.9:3128"));
+        assert_eq!(core.proxy_url().as_deref(), Some("http://203.0.113.9:3128"));
+        assert_eq!(
+            stand_in.take_requests(),
+            [confine::broker::Request::LookUpProxy { host: String::from("proxy.example"), port: 3128 }],
+            "the broker was asked"
+        );
+        core.settings.proxy = StoredProxy::from_parts("socks5", "nowhere.example", 1080);
+        core.resolve_proxy();
+        answered(&mut core);
+        assert_eq!(core.proxy_address_view().as_deref(), Some("does not resolve: nowhere.example has no address"));
+        assert_eq!(core.proxy_url().as_deref(), Some("socks5://nowhere.example:1080"), "the name, which the broker resolves itself");
     }
 }

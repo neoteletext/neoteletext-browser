@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -346,6 +347,22 @@ impl Broker {
             }
             (Reply::Failed(reason), _) => Err(io::Error::other(reason)),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unexpected reply")),
+        }
+    }
+
+    /// The address the configured proxy at `host` and `port` resolves to,
+    /// as the broker resolves it for every proxy connection it makes
+    /// (DEC-637 version 4 item 3): the core has no network to resolve it
+    /// with (DEC-7469). The broker answers nothing else until it has
+    /// resolved it, at most its connections' deadline.
+    ///
+    /// # Errors
+    /// Why it did not resolve, in words for the settings panel.
+    pub fn look_up_proxy(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
+        match self.ask(&Request::LookUpProxy { host: host.to_owned(), port }).map_err(|error| error.to_string())? {
+            (Reply::ProxyAt(address), _) => Ok(address),
+            (Reply::Failed(reason), _) => Err(reason),
+            _ => Err(String::from("an unexpected reply")),
         }
     }
 
