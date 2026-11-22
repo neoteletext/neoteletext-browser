@@ -255,7 +255,7 @@ impl Browser {
 
     /// The open filmstrip's pictures, each its tab's tip, and the buttons
     /// of the one the pointer rests on.
-    fn filmstrip_tips(&self, tips: &mut Vec<(Rect, String)>) {
+    pub(in crate::browser) fn filmstrip_tips(&self, tips: &mut Vec<(Rect, String)>) {
         for picture in &self.filmstrip.pictures {
             let Some(tab) = self.tabs.get(picture.index) else { continue };
             // The buttons after the picture, so that they are found first.
@@ -263,7 +263,7 @@ impl Browser {
             if self.filmstrip.hovered == Some(picture.index) {
                 let keys = self.keys_named("Cmd+W", "Ctrl+W");
                 tips.push((picture.close, format!("Close this tab ({keys})")));
-                tips.push((picture.speaker, String::from(if tab.muted { "Unmute this tab" } else { "Mute this tab" })));
+                tips.push((picture.speaker, String::from(self.tab_sound(tab).speaker_tip())));
             }
         }
     }
@@ -281,7 +281,7 @@ impl Browser {
                     ));
                 }
                 if let Some(speaker) = region.speaker {
-                    tips.push((speaker, String::from(if tab.muted { "Unmute this tab" } else { "Mute this tab" })));
+                    tips.push((speaker, String::from(self.tab_sound(tab).speaker_tip())));
                 }
             }
             let keys = self.keys_named("Cmd+W", "Ctrl+W");

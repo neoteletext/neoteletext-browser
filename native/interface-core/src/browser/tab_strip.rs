@@ -30,6 +30,66 @@ fn sound_icon_hold_milliseconds() -> u64 {
     u64::try_from(SOUND_ICON_HOLD.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What a tab shows of its sound, from [`Browser::tab_sound`]: every place
+/// that marks a tab's sound reads it here, so none can say one thing while
+/// another says something else (DEC-7516).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabSound {
+    /// Unmuted, and its channel has not sounded within the hold: no mark.
+    Silent,
+    /// Unmuted, and its channel sounds or sounded within [`SOUND_ICON_HOLD`]:
+    /// the speaker with waves.
+    Sounding,
+    /// Muted by the viewer, whether or not it sounds: the crossed speaker.
+    Muted,
+}
+
+impl TabSound {
+    /// Every value, for the tests that hold the places that show it
+    /// together.
+    pub const ALL: [Self; 3] = [Self::Silent, Self::Sounding, Self::Muted];
+
+    /// Whether the tab shows its speaker without the pointer on it.
+    #[must_use]
+    pub fn speaker_shown(self) -> bool {
+        self != Self::Silent
+    }
+
+    /// Whether its speaker is drawn crossed out, and a click on it unmutes.
+    #[must_use]
+    pub fn muted(self) -> bool {
+        self == Self::Muted
+    }
+
+    /// The tip of its speaker: what a click on it does.
+    #[must_use]
+    pub fn speaker_tip(self) -> &'static str {
+        if self.muted() { "Unmute this tab" } else { "Mute this tab" }
+    }
+
+    /// The words the window title adds after the tab's title, as a web
+    /// browser marks it; none for a silent tab.
+    #[must_use]
+    pub fn title_words(self) -> Option<&'static str> {
+        match self {
+            Self::Silent => None,
+            Self::Sounding => Some("Audio playing"),
+            Self::Muted => Some("Muted"),
+        }
+    }
+
+    /// The mark a menu puts before the tab's title, the speaker as the
+    /// strip draws it: empty for a silent tab.
+    #[must_use]
+    pub fn menu_mark(self) -> &'static str {
+        match self {
+            Self::Silent => "",
+            Self::Sounding => "\u{1F50A} ",
+            Self::Muted => "\u{1F507} ",
+        }
+    }
+}
+
 pub(in crate::browser) const STRIP_HEIGHT: f64 = 44.0;
 const TAB_TOP: f64 = 6.0;
 const TAB_TOP_INACTIVE: f64 = 9.0;
@@ -215,11 +275,21 @@ impl Browser {
         self.sounding.iter().chain(self.sound_heard.keys()).copied().collect()
     }
 
-    /// Whether the tab shows the speaker for sound, muted or not: its
-    /// channel sounds, or sounded less than [`SOUND_ICON_HOLD`] ago.
+    /// What the tab shows of its sound, the one answer the tab strip, the
+    /// filmstrip, their tips, the window title and the Dock menu all
+    /// follow (REQ-7515, DEC-7516; the owner, 23 November 2026: "all of
+    /// that should have the SAME shared logic not be 3 implementations").
+    /// A muted tab is muted whether or not it sounds; an unmuted one
+    /// sounds while its channel sounds and for [`SOUND_ICON_HOLD`] after.
     #[must_use]
-    pub fn tab_sounding(&self, tab: &TabInfo) -> bool {
-        self.sounding.contains(&tab.channel) || self.sound_heard.contains_key(&tab.channel)
+    pub fn tab_sound(&self, tab: &TabInfo) -> TabSound {
+        if tab.muted {
+            TabSound::Muted
+        } else if self.sounding.contains(&tab.channel) || self.sound_heard.contains_key(&tab.channel) {
+            TabSound::Sounding
+        } else {
+            TabSound::Silent
+        }
     }
 
     /// Whether every tab is muted: the mute-all button then unmutes them.

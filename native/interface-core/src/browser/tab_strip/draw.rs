@@ -145,7 +145,8 @@ impl Browser {
             border(canvas, Rect::new(rect.x0, rect.y0, rect.x1, rect.y1 + BANK_BORDER), BANK_BORDER - 1.0, WHITE);
         }
         let close = Rect::new(rect.x1 - TAB_CLOSE - TAB_GAP * 2.0, rect.y0, rect.x1 - TAB_GAP, rect.y1);
-        let speaker = (tab.muted || self.tab_sounding(tab)).then(|| Rect::new(close.x0 - TAB_SPEAKER, rect.y0, close.x0, rect.y1));
+        let sound = self.tab_sound(tab);
+        let speaker = sound.speaker_shown().then(|| Rect::new(close.x0 - TAB_SPEAKER, rect.y0, close.x0, rect.y1));
         // The mark of a page costing the machine (REQ-6626), drawn here by
         // the interface, outside the page's picture, so no page can draw,
         // hide or imitate it.
@@ -171,7 +172,7 @@ impl Browser {
             border(canvas, cost, 1.0, ink);
         }
         if let Some(speaker) = speaker {
-            speaker_glyph(canvas, speaker, tab.muted, ink);
+            speaker_glyph(canvas, speaker, sound.muted(), ink);
         }
         centred(canvas, close, "\u{00D7}", GLYPH, ink);
         TabRegion { index, tab: rect, close, speaker, cost }

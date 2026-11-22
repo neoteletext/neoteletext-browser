@@ -29,6 +29,8 @@ const DOCK_MENU_TYPES: &CStr = c"@@:@";
 /// only, so it lives there.
 struct State {
     tabs: Vec<DockTab>,
+    /// Every tab is muted, as the interface core says: mute-all unmutes.
+    all_muted: bool,
     choose: Box<dyn Fn(Choice)>,
     target: Retained<Target>,
     /// One menu for the process's life: `AppKit` asks for it once and keeps
@@ -106,7 +108,7 @@ fn chosen(tag: NSInteger) {
         let Ok(state) = state.try_borrow() else { return };
         let Some(state) = state.as_ref() else { return };
         let choice = if tag == MUTE_ALL_TAG {
-            mute_all_item(&state.tabs).1
+            mute_all_item(state.all_muted).1
         } else {
             match usize::try_from(tag) {
                 Ok(index) if index < state.tabs.len() => Choice::Tab(index),
@@ -370,7 +372,7 @@ fn build(mtm: MainThreadMarker, state: &State) {
     if !state.tabs.is_empty() {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
-    menu.addItem(&item(mute_all_item(&state.tabs).0, MUTE_ALL_TAG, false));
+    menu.addItem(&item(mute_all_item(state.all_muted).0, MUTE_ALL_TAG, false));
 }
 
 /// `applicationDockMenu:`, added to winit's application delegate.
@@ -411,7 +413,7 @@ pub fn install(choose: impl Fn(Choice) + 'static) {
     // sees the new method. winit holds the delegate meanwhile.
     app.setDelegate(None);
     app.setDelegate(Some(&delegate));
-    let state = State { tabs: Vec::new(), choose: Box::new(choose), target: new_target(mtm), menu: NSMenu::new(mtm) };
+    let state = State { tabs: Vec::new(), all_muted: false, choose: Box::new(choose), target: new_target(mtm), menu: NSMenu::new(mtm) };
     build(mtm, &state);
     STATE.with(|cell| *cell.borrow_mut() = Some(state));
 }
@@ -509,15 +511,16 @@ pub fn yield_activation(bundle: &str) {
     let () = unsafe { msg_send![&application, yieldActivationToApplicationWithBundleIdentifier: &*bundle] };
 }
 
-/// What the Dock menu lists from now on.
-pub fn set(tabs: Vec<DockTab>) {
+/// What the Dock menu lists from now on, and whether every tab is muted.
+pub fn set(tabs: Vec<DockTab>, all_muted: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     STATE.with(|state| {
         if let Ok(mut state) = state.try_borrow_mut()
             && let Some(state) = state.as_mut()
-            && state.tabs != tabs
+            && (state.tabs != tabs || state.all_muted != all_muted)
         {
             state.tabs = tabs;
+            state.all_muted = all_muted;
             build(mtm, state);
         }
     });

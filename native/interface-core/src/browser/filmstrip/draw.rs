@@ -199,7 +199,7 @@ impl Browser {
         if hovered || self.filmstrip_speaker_shown(index) {
             canvas.fill(speaker, BUTTON_SIZE / 2.0, BUTTON);
             outline(canvas, speaker, RULE);
-            speaker_glyph(canvas, speaker, tab.muted, WHITE);
+            speaker_glyph(canvas, speaker, self.tab_sound(tab).muted(), WHITE);
         }
         region
     }

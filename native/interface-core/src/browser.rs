@@ -94,7 +94,7 @@ pub use phone::{PhoneStatus, PhoneUiView};
 pub use phone_keys::{PhonePageKey, phone_page_key};
 pub use pointer::Cursor;
 pub use shown::{CertificateProblem, Denied, Failed, Frame, StripState, TabInfo};
-pub use tab_strip::DropTarget;
+pub use tab_strip::{DropTarget, TabSound};
 #[cfg(feature = "interaction")]
 pub use typing::{AskedKey, AskedKeys, CursorView, KeyNamed, TypingView, notched};
 

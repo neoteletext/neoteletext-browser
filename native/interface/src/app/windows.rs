@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use dock_menu::DockTab;
-use interface_core::browser::{TabInfo, WindowAction};
+use interface_core::browser::{TabInfo, TabSound, WindowAction};
 use interface_core::library::WindowGeometry;
 use presenter::Surface;
 use protocol::ToCore;
@@ -19,26 +19,19 @@ use super::{App, Graphics, Heard, View, WindowFull};
 
 impl App {
     /// The window's title and the Dock menu follow the tabs: the title is
-    /// the selected tab's, marked when it plays sound as a web browser
-    /// marks it, so the Dock's window list names the selected tab.
+    /// the selected tab's, marked for its sound as a web browser marks it,
+    /// so the Dock's window list names the selected tab. Both read the
+    /// tab's sound from the interface core's one answer, as the tab strip
+    /// does (DEC-7516).
     pub(super) fn show_tabs(&self) {
-        let tab = |(index, tab): (usize, &TabInfo)| DockTab {
-            title: tab.title.clone(),
-            selected: index == self.view.active,
-            playing: self.view.browser.tab_sounding(tab),
-            muted: tab.muted,
-        };
-        let tabs: Vec<DockTab> = self.view.tabs.iter().enumerate().map(tab).collect();
+        let browser = &self.view.browser;
+        let tabs: Vec<DockTab> =
+            self.view.tabs.iter().enumerate().map(|(index, tab)| dock_tab(index == self.view.active, tab, browser.tab_sound(tab))).collect();
         if let Some(graphics) = &self.view.graphics {
-            let title = match tabs.get(self.view.active) {
-                Some(tab) if tab.muted && tab.playing => format!("{} \u{2013} Muted \u{2013} {WINDOW_TITLE}", tab.title),
-                Some(tab) if tab.playing => format!("{} \u{2013} Audio playing \u{2013} {WINDOW_TITLE}", tab.title),
-                Some(tab) => format!("{} \u{2013} {WINDOW_TITLE}", tab.title),
-                None => WINDOW_TITLE.to_owned(),
-            };
-            graphics.window.set_title(&title);
+            let selected = self.view.tabs.get(self.view.active).map(|tab| (tab.title.as_str(), browser.tab_sound(tab)));
+            graphics.window.set_title(&window_title(selected));
         }
-        dock_menu::set(tabs);
+        dock_menu::set(tabs, browser.all_muted());
     }
 
     /// Makes window `id` the one at hand; false when there is none.
@@ -319,4 +312,79 @@ fn wheel_pointers(
         }
     }
     pointers
+}
+
+/// The Dock menu's entry for a tab.
+fn dock_tab(selected: bool, tab: &TabInfo, sound: TabSound) -> DockTab {
+    DockTab { title: tab.title.clone(), selected, mark: sound.menu_mark() }
+}
+
+/// The window's title for its selected tab's title and sound, if it has one.
+fn window_title(selected: Option<(&str, TabSound)>) -> String {
+    match selected {
+        Some((title, sound)) => match sound.title_words() {
+            Some(words) => format!("{title} \u{2013} {words} \u{2013} {WINDOW_TITLE}"),
+            None => format!("{title} \u{2013} {WINDOW_TITLE}"),
+        },
+        None => WINDOW_TITLE.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use interface_core::browser::{Browser, TabInfo, TabSound};
+
+    use super::{WINDOW_TITLE, dock_tab, window_title};
+
+    /// DEC-7516 (the owner, 23 November 2026: "all of that should have
+    /// the SAME shared logic not be 3 implementations"): for each state of
+    /// a tab's sound the window title and the Dock menu mark it from the
+    /// interface core's one answer, the one the tab strip and the
+    /// filmstrip draw (held to it by the core's test): a silent tab is not
+    /// marked, a sounding one, or one held after it sounded, is marked as
+    /// playing, and a muted one as muted whether it sounds or not. Before,
+    /// the title left a muted silent tab unmarked while the strip showed
+    /// its crossed speaker.
+    #[test]
+    fn the_title_and_the_dock_menu_mark_each_tab_s_sound_as_the_strip_does() {
+        let mut browser = Browser::new(crate::window::FRAME);
+        let tab = |index: u32, muted: bool| TabInfo {
+            title: format!("tab {index}"),
+            colour: 0,
+            channel: index,
+            muted,
+            private: false,
+            costly: false,
+            address: String::new(),
+            page: None,
+            subpage: None,
+            page_title: String::new(),
+        };
+        let tabs = vec![tab(0, false), tab(1, false), tab(2, false), tab(3, true), tab(4, true)];
+        browser.set_tabs(tabs.clone(), 0);
+        browser.set_sounding(BTreeSet::from([2]), 0);
+        browser.set_sounding(BTreeSet::from([1, 4]), 0);
+        let expected = [
+            (TabSound::Silent, None, ""),
+            (TabSound::Sounding, Some("Audio playing"), "\u{1F50A} "),
+            (TabSound::Sounding, Some("Audio playing"), "\u{1F50A} "),
+            (TabSound::Muted, Some("Muted"), "\u{1F507} "),
+            (TabSound::Muted, Some("Muted"), "\u{1F507} "),
+        ];
+        for (tab, (sound, words, mark)) in tabs.iter().zip(expected) {
+            let shown = browser.tab_sound(tab);
+            assert_eq!(shown, sound, "{}", tab.title);
+            let title = match words {
+                Some(words) => format!("{} \u{2013} {words} \u{2013} {WINDOW_TITLE}", tab.title),
+                None => format!("{} \u{2013} {WINDOW_TITLE}", tab.title),
+            };
+            assert_eq!(window_title(Some((&tab.title, shown))), title);
+            let dock = dock_tab(false, tab, shown);
+            assert_eq!(dock_menu::tab_title(&dock), format!("{mark}{}", tab.title));
+        }
+        assert_eq!(window_title(None), WINDOW_TITLE);
+        assert_eq!(TabSound::ALL.len(), 3, "every state is tried above");
+    }
 }

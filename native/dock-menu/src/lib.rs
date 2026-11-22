@@ -36,10 +36,10 @@ pub struct DockTab {
     pub title: String,
     /// The tab is the selected one.
     pub selected: bool,
-    /// The tab plays sound, muted or not.
-    pub playing: bool,
-    /// The user muted the tab.
-    pub muted: bool,
+    /// The mark before its title for its sound, as the tab strip shows it:
+    /// the interface core's `TabSound::menu_mark`, so the menu decides
+    /// nothing of a tab's sound itself (DEC-7516).
+    pub mark: &'static str,
 }
 
 /// What the user chose in the Dock menu.
@@ -51,23 +51,17 @@ pub enum Choice {
     MuteAll(bool),
 }
 
-/// The menu item's title for a tab: marked as the tab strip shows it.
+/// The menu item's title for a tab: its mark, then its title.
 #[must_use]
 pub fn tab_title(tab: &DockTab) -> String {
-    let mark = if tab.muted {
-        "\u{1F507} "
-    } else if tab.playing {
-        "\u{1F50A} "
-    } else {
-        ""
-    };
-    format!("{mark}{}", tab.title)
+    format!("{}{}", tab.mark, tab.title)
 }
 
-/// The last item's title, and the choice it makes.
+/// The last item's title, and the choice it makes: unmute when every tab
+/// is muted, as the interface core's mute-all button says.
 #[must_use]
-pub fn mute_all_item(tabs: &[DockTab]) -> (&'static str, Choice) {
-    if !tabs.is_empty() && tabs.iter().all(|tab| tab.muted) { ("Unmute All Tabs", Choice::MuteAll(false)) } else { ("Mute All Tabs", Choice::MuteAll(true)) }
+pub fn mute_all_item(all_muted: bool) -> (&'static str, Choice) {
+    if all_muted { ("Unmute All Tabs", Choice::MuteAll(false)) } else { ("Mute All Tabs", Choice::MuteAll(true)) }
 }
 
 /// A menu bar item's key: the browser's modifier (Command), this key, and
@@ -354,7 +348,7 @@ pub fn install_opener(_open: impl Fn(Vec<String>) + 'static) {}
 
 /// Elsewhere there is no Dock.
 #[cfg(not(target_os = "macos"))]
-pub fn set(_tabs: Vec<DockTab>) {}
+pub fn set(_tabs: Vec<DockTab>, _all_muted: bool) {}
 
 /// Elsewhere the About panel is not the system's: the settings show both.
 #[cfg(not(target_os = "macos"))]
@@ -385,16 +379,10 @@ pub fn set_icon(_png: &[u8]) {}
 mod tests {
     use super::*;
 
-    fn tab(title: &str, playing: bool, muted: bool) -> DockTab {
-        DockTab { title: title.into(), selected: false, playing, muted }
-    }
-
     #[test]
-    fn a_tab_is_marked_as_its_sound_is() {
-        assert_eq!(tab_title(&tab("news", false, false)), "news");
-        assert_eq!(tab_title(&tab("news", true, false)), "\u{1F50A} news");
-        assert_eq!(tab_title(&tab("news", true, true)), "\u{1F507} news");
-        assert_eq!(tab_title(&tab("news", false, true)), "\u{1F507} news");
+    fn a_tab_s_title_follows_its_mark() {
+        assert_eq!(tab_title(&DockTab { title: "news".into(), selected: false, mark: "" }), "news");
+        assert_eq!(tab_title(&DockTab { title: "news".into(), selected: false, mark: "\u{1F50A} " }), "\u{1F50A} news");
     }
 
     /// Every item with the browser's action has a key for the interface
@@ -450,9 +438,8 @@ mod tests {
 
     #[test]
     fn mute_all_unmutes_once_every_tab_is_muted() {
-        assert_eq!(mute_all_item(&[]), ("Mute All Tabs", Choice::MuteAll(true)));
-        assert_eq!(mute_all_item(&[tab("a", true, true), tab("b", false, false)]), ("Mute All Tabs", Choice::MuteAll(true)));
-        assert_eq!(mute_all_item(&[tab("a", true, true), tab("b", false, true)]), ("Unmute All Tabs", Choice::MuteAll(false)));
+        assert_eq!(mute_all_item(false), ("Mute All Tabs", Choice::MuteAll(true)));
+        assert_eq!(mute_all_item(true), ("Unmute All Tabs", Choice::MuteAll(false)));
     }
 
     /// REQ-754: on macOS the preference read is the one System Settings

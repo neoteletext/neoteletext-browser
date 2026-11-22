@@ -525,6 +525,49 @@ fn a_picture_shows_its_speaker_for_thirty_seconds_after_its_tab_sounded() {
     assert!(!browser.filmstrip_speaker_shown(1), "gone at 30 seconds");
 }
 
+/// DEC-7516 (the owner, 23 November 2026: "all of that should have the
+/// SAME shared logic not be 3 implementations"): for each state of a
+/// tab's sound (silent, sounding, held after sounding, muted silent and
+/// muted sounding) the tab strip's speaker and its tip, and the
+/// filmstrip's picture's speaker and its tip, all say what
+/// [`Browser::tab_sound`] says. The window title and the Dock menu are
+/// held to the same answer by the interface's test of them.
+#[test]
+fn the_strip_and_the_filmstrip_show_each_tab_s_sound_as_the_one_answer_says() {
+    use crate::browser::TabSound;
+    let expected = [TabSound::Silent, TabSound::Sounding, TabSound::Sounding, TabSound::Muted, TabSound::Muted];
+    let (mut browser, mut canvas) = browser_of(expected.len());
+    let mut muted = tabs(expected.len());
+    muted[3].muted = true;
+    muted[4].muted = true;
+    browser.set_tabs(muted, 0);
+    let channel = |index: u32| FIRST + index;
+    // The third sounded and stopped: held. The second and fifth sound.
+    browser.set_sounding(BTreeSet::from([channel(2)]), 0);
+    browser.set_sounding(BTreeSet::from([channel(1), channel(4)]), 0);
+    let now = open(&mut browser, &mut canvas, 0);
+    browser.filmstrip.hovered = None;
+    browser.draw(&mut canvas, WIDTH, HEIGHT, now);
+    let sounds: Vec<TabSound> = browser.tabs.iter().map(|tab| browser.tab_sound(tab)).collect();
+    assert_eq!(sounds, expected);
+    let mut strip_tips = Vec::new();
+    browser.strip_tips(&mut strip_tips);
+    for (index, sound) in expected.into_iter().enumerate() {
+        let region = browser.regions.tabs.iter().find(|region| region.index == index).expect("every tab is on the strip");
+        assert_eq!(region.speaker.is_some(), sound.speaker_shown(), "tab {index}: the strip's speaker");
+        if let Some(speaker) = region.speaker {
+            assert!(strip_tips.iter().any(|(rect, text)| *rect == speaker && text == sound.speaker_tip()), "tab {index}: the strip's tip");
+        }
+        assert_eq!(browser.filmstrip_speaker_shown(index), sound.speaker_shown(), "tab {index}: the filmstrip's speaker");
+        browser.filmstrip.hovered = Some(index);
+        let picture = *browser.filmstrip.pictures.iter().find(|picture| picture.index == index).expect("every tab has a picture");
+        let mut tips = Vec::new();
+        browser.filmstrip_tips(&mut tips);
+        assert!(tips.iter().any(|(rect, text)| *rect == picture.speaker && text == sound.speaker_tip()), "tab {index}: the filmstrip's tip");
+        browser.filmstrip.hovered = None;
+    }
+}
+
 /// REQ-6640 item 9: the filmstrip closes 300 milliseconds after the
 /// pointer has left both the strip and it, not if the pointer comes back
 /// first, and on Escape.

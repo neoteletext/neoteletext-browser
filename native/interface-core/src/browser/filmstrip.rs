@@ -549,9 +549,9 @@ impl Browser {
     }
 
     /// Whether a picture shows its mute button without the pointer on
-    /// it: a tab muted or playing sound, as the strip's tab shows it.
+    /// it: as the strip's tab shows its speaker.
     fn filmstrip_speaker_shown(&self, index: usize) -> bool {
-        self.tabs.get(index).is_some_and(|tab| tab.muted || self.tab_sounding(tab))
+        self.tabs.get(index).is_some_and(|tab| self.tab_sound(tab).speaker_shown())
     }
 
     /// Escape closes the open filmstrip (REQ-6640 item 9); whether it did.
