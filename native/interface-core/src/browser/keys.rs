@@ -103,6 +103,12 @@ impl Browser {
         if key == Key::Escape && self.picture_escape() {
             return true;
         }
+        // While a tab goes to another channel the body is cleared, and no
+        // key reaches its links, page controls, lists or pages (REQ-7164
+        // item 1).
+        if self.strip.navigating {
+            return false;
+        }
         #[cfg(feature = "links")]
         if let Some(changed) = self.link_key(key, modifiers, now) {
             return changed;
@@ -165,8 +171,10 @@ impl Browser {
         }
         // The lists at the left, stepped whoever has the keys (REQ-6390):
         // the page before or after, the page list by a list-height, and
-        // the sub-page before or after.
+        // the sub-page before or after; none while the body is cleared for
+        // a tab going to another channel (REQ-7164 item 1).
         match key {
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Left | Key::Right if self.strip.navigating => return false,
             Key::Up | Key::Down => self.step_page(key == Key::Down, now),
             Key::PageUp | Key::PageDown => self.page_through_list(key == Key::PageDown),
             Key::Left | Key::Right => self.step_subpages(key == Key::Right, now),

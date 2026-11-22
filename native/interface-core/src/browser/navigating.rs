@@ -1,5 +1,6 @@
 //! A tab going to another channel (REQ-7164): while the strip says so, the
-//! page area is cleared and says it in its middle, in the browser's own
+//! window's body below the strip, above the console when it is open, is
+//! cleared and says it in its middle, in the browser's own
 //! words, which no channel writes or draws over. The trusted core measures
 //! the time the words stay; the interface only draws them. They ask nothing
 //! and have no buttons.
@@ -38,7 +39,7 @@ impl Browser {
         clears || ends_notice
     }
 
-    /// Clears `area`, the page area, and says in its middle that the tab is
+    /// Clears `area`, the body, and says in its middle that the tab is
     /// going to another channel.
     pub(super) fn draw_navigating<C: Canvas + ?Sized>(&mut self, canvas: &mut C, area: Rect) {
         self.navigating_area = area;
