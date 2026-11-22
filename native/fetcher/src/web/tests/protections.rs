@@ -214,7 +214,9 @@ fn tunnelling_proxy() -> (u16, std::sync::mpsc::Receiver<String>) {
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_owned();
             let target_port: u16 = line.split(' ').nth(1).and_then(|target| target.rsplit(':').next()).and_then(|port| port.parse().ok()).unwrap_or(0);
             let _ = asked.send(line);
-            let Ok(mut upstream) = TcpStream::connect((HERE, target_port)) else { continue };
+            #[expect(clippy::disallowed_methods, reason = "network: a test's proxy on this computer connects to the test server it was asked for")]
+            let upstream = TcpStream::connect((HERE, target_port));
+            let Ok(mut upstream) = upstream else { continue };
             socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap();
             let (mut from_client, mut to_upstream) = (socket.try_clone().unwrap(), upstream.try_clone().unwrap());
             std::thread::spawn(move || std::io::copy(&mut from_client, &mut to_upstream));

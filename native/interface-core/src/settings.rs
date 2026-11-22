@@ -73,6 +73,10 @@ pub struct SettingsView {
     /// on this computer can be reached (decision 78, TODO-1251); none
     /// elsewhere.
     pub loopback_exemption: Option<String>,
+    /// With a proxy set, the address and port its name resolved to, which
+    /// alone is reached as the proxy, or why it did not resolve (DEC-637
+    /// version 4 item 3); none without a proxy.
+    pub proxy_address: Option<String>,
 }
 
 /// One change the panel asks for.

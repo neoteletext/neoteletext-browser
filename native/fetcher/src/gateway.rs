@@ -127,7 +127,11 @@ pub(crate) fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<Socket
     return crate::sockets::lookup(host, port);
     // This crate's unit tests have no broker.
     #[cfg(test)]
-    std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect)
+    {
+        #[expect(clippy::disallowed_methods, reason = "network: the system resolver in this crate's unit tests, which have no broker")]
+        let answer = std::net::ToSocketAddrs::to_socket_addrs(&(host, port));
+        answer.map(Iterator::collect)
+    }
 }
 
 /// The proxy every connection goes through, as configured: its kind, its

@@ -16,7 +16,6 @@ use update::state::State;
 use update::version::Version;
 use update::wire::{FromUpdater, ToUpdater, read_from_updater, write_to_updater};
 
-use neoteletext::settings as stored;
 use protocol::{ToCore, ToInterface, clean};
 
 use super::processes::{end, end_aside, relay};
@@ -368,7 +367,7 @@ impl Core {
     /// Starts the updater when the settings let it check (section 3.4).
     pub(super) fn start_updater(&mut self) {
         let Ok(broker) = self.broker().cloned() else { return };
-        let proxy = self.settings.proxy.as_ref().map(stored::Proxy::url);
+        let proxy = self.proxy_url();
         self.updates.start(&broker, self.settings.check_updates, proxy.as_deref(), &self.events);
     }
 }

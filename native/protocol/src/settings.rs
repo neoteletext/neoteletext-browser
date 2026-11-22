@@ -20,6 +20,11 @@ pub const MAX_REFUSAL: usize = 160;
 /// the longest SID as text, 186 (`SECURITY_MAX_SID_STRING_CHARACTERS` of
 /// `winnt.h` less its NUL).
 pub const MAX_LOOPBACK_EXEMPTION: usize = 256;
+/// The longest word on the proxy's resolved address the panel is given:
+/// an IPv6 address in brackets with its port is at most 47 bytes
+/// (`[` + 39 + `]:` + 5), and a failure's words, the resolver's reason
+/// among them, are cut to the rest.
+pub const MAX_PROXY_ADDRESS: usize = 128;
 /// The longest status line of updates the panel says.
 pub const MAX_UPDATE_STATUS: usize = 200;
 /// The longest file name of a chosen font the panel shows (renderer parity
@@ -123,6 +128,13 @@ pub(crate) fn push_view(payload: &mut Vec<u8>, view: &SettingsView) -> Result<()
         }
         None => push_flag(payload, false),
     }
+    match &view.proxy_address {
+        Some(address) => {
+            push_flag(payload, true);
+            push_text(payload, address, MAX_PROXY_ADDRESS)?;
+        }
+        None => push_flag(payload, false),
+    }
     Ok(())
 }
 
@@ -143,6 +155,7 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<SettingsView, Protoco
     let naplps_font = fields.text(MAX_FONT_NAME)?;
     let refusal = if fields.flag("flag")? { Some(fields.text(MAX_REFUSAL)?) } else { None };
     let loopback_exemption = if fields.flag("flag")? { Some(fields.text(MAX_LOOPBACK_EXEMPTION)?) } else { None };
+    let proxy_address = if fields.flag("flag")? { Some(fields.text(MAX_PROXY_ADDRESS)?) } else { None };
     Ok(SettingsView {
         home,
         sound,
@@ -160,6 +173,7 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<SettingsView, Protoco
         naplps_font,
         refusal,
         loopback_exemption,
+        proxy_address,
     })
 }
 

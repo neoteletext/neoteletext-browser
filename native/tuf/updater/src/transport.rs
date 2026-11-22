@@ -9,7 +9,9 @@
 //! compressed or not.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -46,6 +48,51 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_mins(10);
 /// The port of TLS, which the `Host` header leaves unsaid (RFC 9110
 /// section 4.2.2).
 const HTTPS_PORT: u16 = 443;
+
+/// The addresses `host` and `port` resolve to: the updater has no
+/// resolver of its own, so the broker asks the system's for it, judging the
+/// name first (DEC-7502).
+#[cfg(not(test))]
+fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let connector = confine::broker::connect::connector().map_err(|error| error.to_string())?;
+    connector.lookup(host, port, deadline()).map_err(|error| format!("cannot resolve {host}: {error}"))
+}
+
+/// As above, in this crate's unit tests, which have no broker: the system
+/// resolver, for a judged name.
+#[cfg(test)]
+fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    #[expect(clippy::disallowed_methods, reason = "network: the updater's lookup in its unit tests, which have no broker")]
+    let answer = (host, port).to_socket_addrs();
+    answer.map(Iterator::collect).map_err(|error| format!("cannot resolve {host}: {error}"))
+}
+
+/// When an answer from the broker is given up on.
+#[cfg(not(test))]
+fn deadline() -> Instant {
+    let now = Instant::now();
+    now.checked_add(TIMEOUT).unwrap_or(now)
+}
+
+/// A socket to `address`, or through the proxy for the checked
+/// destination `address`: from the broker, which judges it again and
+/// connects (DEC-7502); the updater has no network of its own.
+#[cfg(not(test))]
+fn reach(address: SocketAddr, through_proxy: bool) -> std::io::Result<TcpStream> {
+    let connector = confine::broker::connect::connector().map_err(|error| std::io::Error::other(error.to_string()))?;
+    let host = address.ip().to_string();
+    let reached = if through_proxy { connector.through_proxy(&host, address.port(), deadline()) } else { connector.tcp(&host, address.port(), deadline()) };
+    reached.map(|(stream, _)| stream).map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+/// As above, in this crate's unit tests: directly, to `address`, which is
+/// the proxy's own when one is set.
+#[cfg(test)]
+fn reach(address: SocketAddr, _through_proxy: bool) -> std::io::Result<TcpStream> {
+    #[expect(clippy::disallowed_methods, reason = "network: the updater's connection in its unit tests, which have no broker")]
+    let connected = TcpStream::connect_timeout(&address, TIMEOUT);
+    connected
+}
 
 /// HTTPS to one host.
 #[derive(Clone)]
@@ -117,9 +164,7 @@ impl Https {
         let addresses: Vec<SocketAddr> = match judge_host(&self.host, self.local.as_ref()) {
             HostCheck::Refused(why) => return Err(format!("{}: refused before any lookup ({why:?})", self.host)),
             HostCheck::Address(address) => vec![SocketAddr::new(address, self.port)],
-            HostCheck::Resolve => {
-                (self.host.as_str(), self.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", self.host))?.collect()
-            }
+            HostCheck::Resolve => lookup(&self.host, self.port)?,
         };
         if let Some(local) = addresses.iter().find(|address| !self.reachable(address.ip())) {
             return Err(format!("{} resolves to {}, on this computer or the local network", self.host, local.ip()));
@@ -132,13 +177,18 @@ impl Https {
     /// version 4); the proxy's own address is reached as the proxy alone.
     fn connect(&self) -> Result<Tunnel, String> {
         let destinations = self.destinations()?;
+        // Through a proxy the broker is given the checked destination and
+        // connects the proxy's own address itself; in a unit test, with no
+        // broker, the proxy's address is connected here.
         let targets = match &self.proxy {
-            Some(proxy) => (proxy.host.as_str(), proxy.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", proxy.host))?.collect(),
+            Some(_) if !cfg!(test) => destinations.iter().copied().take(1).collect(),
+            Some(proxy) => lookup(&proxy.host, proxy.port)?,
             None => destinations.clone(),
         };
         let mut last = String::from("no address to connect to");
         for address in targets {
-            match TcpStream::connect_timeout(&address, TIMEOUT) {
+            let connected = reach(address, self.proxy.is_some());
+            match connected {
                 Ok(mut stream) => {
                     stream.set_read_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
                     stream.set_write_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;

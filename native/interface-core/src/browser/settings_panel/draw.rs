@@ -105,6 +105,11 @@ impl Browser {
             controls.kinds.push((kind, rect));
             x = rect.x1 + GAP;
         }
+        // Beside the kinds, the address the proxy's name resolved to,
+        // which alone is reached as the proxy (DEC-637 version 4 item 3).
+        if let Some(address) = self.settings.view.as_ref().and_then(|view| view.proxy_address.as_deref()) {
+            left_centred(canvas, Rect::new(x, y, right, y + ROW), 0.0, &format!("at {address}"), ROW_STATUS, MUTED);
+        }
         y += ROW + GAP;
         if self.settings.kind == Kind::None {
             left_centred(canvas, Rect::new(field_left, y, right, y + ROW), 0.0, "Channels connect directly", ROW_STATUS, MUTED);

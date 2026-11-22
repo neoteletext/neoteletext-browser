@@ -191,6 +191,61 @@ readonly FILE_ALLOWANCES=(
     native/update/src/files.rs
     native/update/src/profile.rs
 )
+# DEC-7470 item 3 (REQ-7485, TODO-7498): nothing resolves a name or opens
+# an outgoing socket but the fetcher's gateway (native/fetcher/src/
+# gateway.rs). Clippy refuses every direct way (native/clippy.toml, between
+# "# --- network (DEC-7470) ---" and "# --- end of network ---"); each site
+# allowed is an `#[expect]` whose reason starts "network:", or a direct call
+# in a file the file session's whole-file allowance already covers, and
+# both are found here. The list is the audit of every such site: review a
+# site, then change the list.
+readonly NETWORK_ALLOWANCES=(
+    # The gateway's one call to the system resolver.
+    native/fetcher/src/gateway.rs
+    # The trusted core resolves the proxy the viewer configured, to show
+    # and pin its address (DEC-637 version 4 item 3).
+    native/core/src/trusted_core/proxy_address.rs
+    # The broker's one resolver call and its connections for the network
+    # helpers, which it hands over (DEC-7469, DEC-7502), and its tests.
+    native/confine/src/broker/connect/server.rs
+    # The updater's lookup and connection in its unit tests, which have no
+    # broker; outside them the broker makes both (DEC-7502).
+    native/tuf/updater/src/transport.rs
+    # The sandbox probes, which connect and resolve to prove they cannot.
+    native/confine/src/bin/confine-probe.rs
+    native/confine/src/linux/probe.rs
+    # Tests and test tools: clients of servers on this computer, a test's
+    # proxy, a free port taken, the release tool's test host.
+    native/confine/src/spawn/tests.rs
+    native/fetcher/src/tabs/shared_tests.rs
+    native/fetcher/src/transport/tests.rs
+    native/fetcher/src/web/tests/protections.rs
+    native/site/src/terminal/server/tests.rs
+    native/tuf/release/src/bin/test_host.rs
+    native/tuf/release/tests/updates.rs
+)
+# The direct ways to resolve or connect native/clippy.toml refuses, as they
+# are written in source: found in a file a whole-file allowance covers.
+readonly NETWORK_CALLS='TcpStream::connect|TcpSocket::|UdpSocket::bind|to_socket_addrs|lookup_host|libc::(socket|connect|getaddrinfo|gethostbyname)\b'
+# REQ-7486 and REQ-7483: names are resolved by the system resolver alone,
+# through the gateway; no program's tree holds a DNS client of its own.
+readonly DNS_CLIENT_CRATES='async-std-resolver|c-ares|c-ares-resolver|c-ares-sys|dns-lookup|dnsclient|domain|hickory-client|hickory-proto|hickory-resolver|libmdns|mdns|mdns-sd|resolv-conf|rsdns|rustdns|trust-dns-client|trust-dns-proto|trust-dns-resolver'
+
+check_network_allowances() {
+    step "every direct lookup and outgoing connection is at a reviewed site, and no DNS client is linked (DEC-7470 item 3, NETWORK_ALLOWANCES)"
+    local found expected
+    found="$( (grep -rl --include='*.rs' 'reason = "network:' native; grep -rlE --include='*.rs' "$NETWORK_CALLS" native) | grep -v -e '/target/' -e '^native/fuzz/' -e '^native/tuf/fuzz/' | sort -u)"
+    expected="$(printf '%s\n' "${NETWORK_ALLOWANCES[@]}" | sort)"
+    if [[ "$found" != "$expected" ]]; then
+        diff <(printf '%s\n' "$expected") <(printf '%s\n' "$found") >&2 || true
+        fail "the files resolving or connecting directly differ from NETWORK_ALLOWANCES (< listed, > found): review each, then change the list"
+    fi
+    grep -q '^    # --- network (DEC-7470) ---$' native/clippy.toml && grep -q '^    # --- end of network ---$' native/clippy.toml \
+        || fail "native/clippy.toml has lost its network block"
+    found="$( (tree_names --workspace; cd native/tuf && cargo tree --quiet --locked --workspace -e normal,build --target all --prefix none -f '{p}' | sed 's/ .*//') | sort -u | grep -xE "$DNS_CLIENT_CRATES" || true)"
+    [[ -z "$found" ]] || fail "a program's tree holds a DNS client of its own, past the gateway and the system resolver: $found"
+}
+
 readonly FILE_BAN_MANIFESTS=(native/Cargo.toml native/tuf/Cargo.toml)
 readonly FILE_BAN_EXEMPT_MANIFESTS=(native/fuzz/Cargo.toml native/tuf/fuzz/Cargo.toml)
 
@@ -531,6 +586,7 @@ check_compiles() {
     (cd native && cargo fmt --check)
     check_no_panic_lists
     check_file_allowances
+    check_network_allowances
     check_script_engine_committed
     check_public_suffix_list
     step "native: Clippy, warnings as errors"

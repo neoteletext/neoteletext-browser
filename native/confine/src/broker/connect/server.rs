@@ -278,7 +278,9 @@ fn resolve(host: &str, port: u16, until: Instant) -> Result<Vec<SocketAddr>, Ref
     let (resolved, outcome) = mpsc::sync_channel(1);
     let name = host.to_owned();
     std::thread::spawn(move || {
-        let _ = resolved.send((name.as_str(), port).to_socket_addrs().map(Iterator::collect::<Vec<_>>));
+        #[expect(clippy::disallowed_methods, reason = "network: the broker's one call to the system resolver, for a name the rule judged (DEC-7502 item 4 c)")]
+        let answer = (name.as_str(), port).to_socket_addrs();
+        let _ = resolved.send(answer.map(Iterator::collect::<Vec<_>>));
     });
     match outcome.recv_timeout(left(until)?) {
         Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
@@ -377,7 +379,12 @@ fn carry_out(served: &Served, request: &Request) -> Result<(Handed, SocketAddr, 
         // connections alone, wherever it is.
         let (proxy_host, proxy_port) = grant.proxy.as_ref().ok_or(Refusal::NotThisHelpers)?;
         for proxy in resolve(proxy_host, *proxy_port, until).map_err(|_| Refusal::Unreachable)? {
-            if let Ok(socket) = TcpStream::connect_timeout(&proxy, left(until)?) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "network: the broker connects the configured proxy's own address, for proxy connections alone (DEC-637 version 4 item 3)"
+            )]
+            let connected = TcpStream::connect_timeout(&proxy, left(until)?);
+            if let Ok(socket) = connected {
                 return Ok((Handed::Tcp(socket), proxy, Some(destination)));
             }
         }
@@ -411,15 +418,18 @@ fn carry_out(served: &Served, request: &Request) -> Result<(Handed, SocketAddr, 
 fn connect(transport: Transport, address: SocketAddr, wait: Duration) -> io::Result<(Handed, SocketAddr)> {
     match transport {
         Transport::Tcp => {
+            #[expect(clippy::disallowed_methods, reason = "network: the broker connects an address the rule allowed, for a network helper (DEC-7502 item 4 e)")]
             let socket = TcpStream::connect_timeout(&address, wait)?;
             let peer = socket.peer_addr()?;
             Ok((Handed::Tcp(socket), peer))
         }
         Transport::Udp => {
             let local: SocketAddr = if address.is_ipv4() { (std::net::Ipv4Addr::UNSPECIFIED, 0).into() } else { (std::net::Ipv6Addr::UNSPECIFIED, 0).into() };
+            #[expect(clippy::disallowed_methods, reason = "network: the broker binds the UDP socket it connects for a network helper (DEC-7502 item 4 e)")]
             let socket = UdpSocket::bind(local)?;
             // The kernel then takes datagrams from this peer alone, and
             // the helper cannot point it elsewhere (DEC-7502 item 8).
+            #[expect(clippy::disallowed_methods, reason = "network: the broker connects that UDP socket to an address the rule allowed (DEC-7502 item 4 e)")]
             socket.connect(address)?;
             let peer = socket.peer_addr()?;
             Ok((Handed::Udp(socket), peer))
@@ -429,6 +439,7 @@ fn connect(transport: Transport, address: SocketAddr, wait: Duration) -> io::Res
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "a test")]
+#[allow(clippy::disallowed_methods, reason = "network: the broker's tests' listeners, servers and direct connections on this computer")]
 pub(crate) mod tests {
     use super::*;
     /// Every line the broker's log wrote in this test process.

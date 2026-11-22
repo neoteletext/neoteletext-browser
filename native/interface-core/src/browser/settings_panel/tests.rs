@@ -25,6 +25,7 @@ fn view() -> SettingsView {
         naplps_font: String::new(),
         refusal: None,
         loopback_exemption: None,
+        proxy_address: None,
     }
 }
 
@@ -258,4 +259,24 @@ fn each_picture_language_has_a_font_to_choose() {
     let mut canvas = Recorder::new();
     browser.draw(&mut canvas, 1440.0, 900.0, 0);
     assert!(canvas.texts.iter().any(|(_, text)| text == "mine.strokes"), "the font in force is named");
+}
+
+/// DEC-637 version 4 item 3: the address the proxy's name resolved to is
+/// shown beside the proxy, on its row, clear of the kinds; none is shown
+/// without one.
+#[test]
+fn the_panel_shows_the_proxys_resolved_address() {
+    let mut browser = open();
+    browser.set_settings(SettingsView { proxy_address: Some("203.0.113.9:3128".into()), ..view() });
+    let mut canvas = Recorder::new();
+    browser.draw(&mut canvas, 900.0, 650.0, 0);
+    let shown = canvas.texts.iter().find(|(_, text)| text == "at 203.0.113.9:3128").map(|(at, _)| *at);
+    let Some(at) = shown else { panic!("no address in {:?}", canvas.texts) };
+    let kinds = &browser.settings.controls.kinds;
+    assert!(kinds.iter().all(|(_, rect)| at.x0 >= rect.x1), "{at:?} right of {kinds:?}");
+    let mut browser = open();
+    browser.set_settings(SettingsView { proxy_address: None, ..view() });
+    let mut canvas = Recorder::new();
+    browser.draw(&mut canvas, 900.0, 650.0, 0);
+    assert!(!canvas.texts.iter().any(|(_, text)| text.starts_with("at ")), "{:?}", canvas.texts);
 }

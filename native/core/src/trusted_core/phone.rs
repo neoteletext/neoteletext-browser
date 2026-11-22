@@ -93,9 +93,9 @@ impl Core {
             arguments.push(String::from("--pin"));
         }
         // The proxy, given only at its start (requirement 19.12).
-        if let Some(proxy) = &self.settings.proxy {
+        if let Some(proxy) = self.proxy_url() {
             arguments.push(String::from("--proxy"));
-            arguments.push(proxy.url());
+            arguments.push(proxy);
         }
         // The local network only for a test's own relay (decision 100),
         // and then only what the browser's --allow-local-ips names

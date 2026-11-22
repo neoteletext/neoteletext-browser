@@ -362,6 +362,14 @@ impl Reach {
         Self { allow_local: command_line.cloned(), proxy: settings.proxy.as_ref().map(stored::Proxy::url), share_connections: settings.share_connections }
     }
 
+    /// The same reach, through the proxy written `url`: the configured
+    /// proxy with its name replaced by the address it resolved to, once
+    /// that is known (DEC-637 version 4 item 3).
+    pub(super) fn proxied_by(mut self, url: Option<String>) -> Self {
+        self.proxy = url;
+        self
+    }
+
     /// Whether a process started with this reach may reach this computer
     /// and the local network at all, so its sandbox lets it.
     pub(super) const fn local_network(&self) -> bool {
