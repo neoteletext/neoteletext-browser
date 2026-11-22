@@ -9,7 +9,7 @@ use std::net::IpAddr;
 
 use protocol::web::{AddressSpace, Credentials, FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, Mode, Reason, Referrer, ResponseType};
 
-use super::super::local::{Access, Asker, local_access};
+use super::super::local::{Access, local_access};
 use super::super::policy::ChannelPolicy;
 use super::support::{Client, HERE, Reply, serve, serve_tls};
 
@@ -190,10 +190,10 @@ fn a_file_pages_request_to_a_public_address_is_made() {
     assert_eq!(page.get(&server.url("/x")).text(), "public");
     assert_eq!(server.the("/x").header("origin").as_deref(), Some("null"));
     page.finish().unwrap();
-    let asker = Asker { space: FILE_PAGE_SPACE, secure: ChannelPolicy::new(FILE_PAGE_IDENTITY).unwrap().is_secure_context() };
+    let asker = super::super::local::asker(FILE_PAGE_SPACE, ChannelPolicy::new(FILE_PAGE_IDENTITY).unwrap().is_secure_context());
     let all = protocol::local_access::LocalAccess::parse(["all"]).unwrap();
     for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
         let address = address.parse::<IpAddr>().unwrap();
-        assert_eq!((local_access(Some(&all), Some(asker), address), local_access(None, Some(asker), address)), (Access::Allowed, Access::Allowed), "{address}");
+        assert_eq!((local_access(Some(&all), Some(asker), address), local_access(None, Some(asker), address)), (Access::Public, Access::Public), "{address}");
     }
 }

@@ -29,6 +29,9 @@ neoteletext-core.workspace = true
 neoteletext-formats.workspace = true
 embedded-io.workspace = true
 protocol.workspace = true
+# The one local access rule (DEC-7470, the engine's REQ-7487): the decision
+# both of this program's paths ask.
+neoteletext-local-access.workspace = true
 # The contacts and the longest move the protocol lets the trusted core tag,
 # asserted to fit the web agent's slots (REQ-RCH-035); and viewer state's
 # answers, written as the input protocol's events (VS-204).

@@ -185,17 +185,27 @@ impl Shared {
             // (REQ-6989 item 4).
             state.connection = None;
         }
-        let targets = match resolve(&request.host, request.port, until, &self.resolving) {
-            Resolution::Addresses(targets) => targets,
-            Resolution::Failed => return Err(format!("{} does not resolve", request.host)),
-            Resolution::TimedOut => return Err(format!("{} did not resolve in time", request.host)),
+        let written = match reach.judge(&request.host, request.port) {
+            super::Judged::Address(ip) => Some(SocketAddr::new(ip, request.port)),
+            super::Judged::Refused => return Err(format!("{} is a name this channel may not look up", request.host)),
+            super::Judged::Busy => return Err(String::from("too many new names were looked up")),
+            super::Judged::Resolve => None,
+        };
+        let targets = match written {
+            Some(target) => vec![target],
+            None => match resolve(&request.host, request.port, until, &self.resolving) {
+                Resolution::Addresses(targets) => targets,
+                Resolution::Failed => return Err(format!("{} does not resolve", request.host)),
+                Resolution::TimedOut => return Err(format!("{} did not resolve in time", request.host)),
+            },
         };
         // Each address is checked before a datagram is sent to it, as
-        // before a TCP connection (finding F-62).
-        let target: SocketAddr = targets
-            .into_iter()
-            .find(|&target| !reach.refuses(target))
-            .ok_or_else(|| format!("{} leads only to addresses this channel may not reach", request.host))?;
+        // before a TCP connection (finding F-62), and an answer holding any
+        // refused address is refused whole (REQ-7480).
+        if targets.iter().filter(|&&target| reach.refuses(target)).count() > 0 {
+            return Err(format!("{} leads to addresses this channel may not reach", request.host));
+        }
+        let target: SocketAddr = targets.into_iter().next().ok_or_else(|| format!("{} does not resolve", request.host))?;
         let connection = Http3Connection::connect(&self.tls, target, &request.host, Arc::new(|| {}))
             .map_err(|error| format!("no QUIC connection could be started: {error}"))?;
         state.connection = Some(connection.clone());

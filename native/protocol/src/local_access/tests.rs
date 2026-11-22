@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use super::{ENGINE_ADDRESSES, FLAG, Item, LocalAccess, Summary, listed_space};
+use super::{FLAG, Item, LocalAccess, Summary, space_of};
 use crate::web::AddressSpace;
 
 fn ip(text: &str) -> IpAddr {
@@ -93,14 +93,17 @@ fn a_range_is_refused_unless_it_is_a_network_of_local_addresses() {
         ("fc00::/6", "includes public addresses"),
         ("126.0.0.0/7", "includes public addresses"),
         ("127.0.0.0/7", "write 126.0.0.0/7"),
-        ("::/126", "includes public addresses"),
+        ("::1:0:0/112", "includes public addresses"),
         ("::ffff:10.0.0.0/104", "write it as IPv4"),
     ] {
         refused(value, why);
     }
     // Blocks that meet make one range: `::` and `::1`, and the two IPv6
     // blocks after fe80::.
-    for value in ["::/127", "fe80::/9", "0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "fc00::/7", "3fff::/20", "2001:db8::/32", "192.168.7.7/32"] {
+    // All of ::/96 is local by REQ-7479 item 3 (the IPv4-compatible
+    // addresses), so a range in it is local whatever it holds.
+    for value in ["::/127", "::/126", "::/96", "fe80::/9", "0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "fc00::/7", "3fff::/20", "2001:db8::/32", "192.168.7.7/32"]
+    {
         assert!(read(&[value]).is_ok(), "{value}: {:?}", read(&[value]));
     }
 }
@@ -148,26 +151,14 @@ fn the_argument_reads_back_as_the_list() {
     }
 }
 
-/// What the strip counts, and the exact addresses the engine's check of
-/// a page load can hold.
+/// What the strip counts.
 #[test]
-fn the_summary_counts_and_the_engine_gets_exact_addresses() {
+fn the_summary_counts_each_kind() {
     let list = read(&["10.0.0.1,10.0.0.2,192.168.1.0/24"]).unwrap();
-    assert_eq!(list.summary(), Summary { all: false, localhost: false, addresses: 2, ranges: 1, page_loads_narrower: true });
-    assert_eq!(list.engine_addresses(), [ip("10.0.0.1"), ip("10.0.0.2")]);
-    let list = read(&["10.0.0.1"]).unwrap();
-    assert_eq!(list.summary(), Summary { addresses: 1, ..Summary::default() });
-    let list = read(&["localhost"]).unwrap();
-    assert_eq!(list.engine_addresses(), [ip("127.0.0.1"), ip("::1")]);
-    assert!(list.summary().localhost && list.summary().page_loads_narrower, "a script may reach all of 127/8, a page load two addresses");
-    let list = read(&["all"]).unwrap();
-    assert_eq!(list.engine_addresses(), [ip("127.0.0.1"), ip("::1")]);
-    assert!(list.summary().all && list.summary().page_loads_narrower);
-    let five = read(&["10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5"]).unwrap();
-    assert_eq!(five.engine_addresses().len(), ENGINE_ADDRESSES);
-    assert!(five.summary().page_loads_narrower);
-    let four = read(&["10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4"]).unwrap();
-    assert!(!four.summary().page_loads_narrower);
+    assert_eq!(list.summary(), Summary { all: false, localhost: false, addresses: 2, ranges: 1 });
+    assert_eq!(read(&["10.0.0.1"]).unwrap().summary(), Summary { addresses: 1, ..Summary::default() });
+    assert!(read(&["localhost"]).unwrap().summary().localhost);
+    assert!(read(&["all"]).unwrap().summary().all);
 }
 
 /// DEC-7315 item 5's spaces, at the edges of each block.
@@ -193,14 +184,15 @@ fn the_listed_spaces_are_dec_7315s() {
         ("192.168.255.255", AddressSpace::Local),
         ("::", AddressSpace::Loopback),
         ("::1", AddressSpace::Loopback),
-        ("::2", AddressSpace::Public),
+        ("::2", AddressSpace::Local),
+        ("::1:0:0", AddressSpace::Public),
         ("fbff::1", AddressSpace::Public),
         ("fc00::", AddressSpace::Local),
         ("fdff:ffff::1", AddressSpace::Local),
         ("fe7f::1", AddressSpace::Public),
         ("fe80::", AddressSpace::Local),
         ("feff::1", AddressSpace::Local),
-        ("ff00::1", AddressSpace::Public),
+        ("ff00::1", AddressSpace::Local),
         ("2001:db8::1", AddressSpace::Local),
         ("2001:db9::1", AddressSpace::Public),
         ("3fff:fff::1", AddressSpace::Local),
@@ -208,6 +200,6 @@ fn the_listed_spaces_are_dec_7315s() {
         ("::ffff:10.0.0.1", AddressSpace::Local),
         ("::ffff:8.8.8.8", AddressSpace::Public),
     ] {
-        assert_eq!(listed_space(ip(address)), space, "{address}");
+        assert_eq!(space_of(ip(address)), space, "{address}");
     }
 }

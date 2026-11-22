@@ -5,7 +5,7 @@
 //! for its log, allowed or refused.
 
 use protocol::local_access::{LocalAccess, LocalAccessRecord, LocalKind, LocalOutcome};
-use protocol::web::{AddressSpace, FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, RequestKind, Start};
+use protocol::web::{AddressSpace, ErrorKind, FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, FromWebClient, RequestKind, Start, ToWebClient};
 
 use super::support::{Client, Reply, TAB, serve};
 
@@ -40,7 +40,12 @@ fn without_the_flag_no_kind_of_request_reaches_this_computer_or_the_local_networ
     ];
     for target in &targets {
         assert_eq!(client.get(target).reason(), protocol::web::Reason::LocalOff, "fetch {target}");
-        assert_eq!(client.fetch(target, source).reason(), protocol::web::Reason::LocalOff, "event stream {target}");
+        // An event stream is tried again, as one whose server is not
+        // there is, so that a script cannot tell them apart (REQ-7481).
+        let id = client.start(target, source);
+        assert_eq!(client.next_event(), FromWebClient::Retrying(id), "event stream {target}");
+        client.send(&ToWebClient::Abort(id));
+        assert_eq!(client.next_event(), FromWebClient::Failed { id, error: ErrorKind::Abort, reason: protocol::web::Reason::Aborted });
         let ws = target.replacen("http:", "ws:", 1);
         assert_eq!(client.fetch(&ws, socket).reason(), protocol::web::Reason::LocalOff, "WebSocket {ws}");
     }
@@ -95,7 +100,10 @@ fn each_local_access_request_is_told_for_the_log() {
     let port = server.port;
     let mut client = Client::with(&server.url("/a/"), |setup| setup.settings.local = Some(LocalAccess::parse(["127.0.0.1"]).unwrap()));
     assert_eq!(client.get(&server.at("http", "127.0.0.1", "/a/x")).text(), "here");
-    assert_eq!(client.fetch(&server.at("http", "[::1]", "/a/x"), source).reason(), protocol::web::Reason::LocalNotListed);
+    let id = client.start(&server.at("http", "[::1]", "/a/x"), source);
+    assert_eq!(client.next_event(), FromWebClient::Retrying(id), "tried again, as any stream whose server is not there");
+    client.send(&ToWebClient::Abort(id));
+    assert_eq!(client.next_event(), FromWebClient::Failed { id, error: ErrorKind::Abort, reason: protocol::web::Reason::Aborted });
     assert_eq!(client.fetch(&format!("ws://192.168.1.10:{port}/"), socket).reason(), protocol::web::Reason::LocalNotListed);
     let record = |target: &str, kind, outcome| (TAB, LocalAccessRecord { target: target.into(), port, kind, outcome, unwritten: 0 });
     assert_eq!(
@@ -124,4 +132,38 @@ fn each_local_access_request_is_told_for_the_log() {
         )]
     );
     public.finish().unwrap();
+}
+
+/// REQ-7478 in the web client: without the flag a local name is refused
+/// before any lookup, the resolver asked nothing (a numeric host such as
+/// `127.1` the URL parser has already made an address, judged as one); with the flag a local name is
+/// resolved and its answers judged. Each refusal is the one network error
+/// and a record of a local name.
+#[test]
+fn a_local_name_is_refused_before_any_lookup() {
+    use std::sync::{Arc, Mutex};
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let start = |local: Option<LocalAccess>, asked: &Arc<Mutex<Vec<String>>>| {
+        let asked = Arc::clone(asked);
+        Client::with("http://site.test:8080/a/", move |setup| {
+            setup.settings.local = local;
+            setup.settings.names = Some(std::rc::Rc::new(move |name: &str, port: u16| {
+                asked.lock().unwrap().push(name.to_owned());
+                vec![std::net::SocketAddr::new(super::support::HERE, port)]
+            }));
+        })
+    };
+    let mut client = start(None, &asked);
+    for address in ["http://printer.local/", "http://router/", "http://nas.lan/", "http://db.internal/", "http://x.home.arpa/", "http://a.localhost/"] {
+        assert_eq!(client.get(address).reason(), protocol::web::Reason::LocalName, "{address}");
+    }
+    assert!(asked.lock().unwrap().is_empty(), "no lookup: {:?}", asked.lock().unwrap());
+    assert!(client.local.iter().all(|(_, record)| record.outcome == LocalOutcome::LocalName && record.kind == LocalKind::Fetch));
+    assert_eq!(client.local.len(), 6);
+    client.finish().unwrap();
+    let mut flagged = start(Some(LocalAccess::parse(["localhost"]).unwrap()), &asked);
+    // A port a browser may ask, so that the request comes to its lookup.
+    let _ = flagged.get("http://printer.local:8080/");
+    assert_eq!(*asked.lock().unwrap(), ["printer.local"], "resolved with the flag, its answer then judged");
+    flagged.finish().unwrap();
 }

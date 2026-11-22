@@ -6,7 +6,6 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use neoteletext_web::proxy::Proxy;
@@ -225,9 +224,10 @@ fn tunnelling_proxy() -> (u16, std::sync::mpsc::Receiver<String>) {
     (port, told)
 }
 
-/// Requirement 19.10 and the engine's REQ-WEB-032: with a proxy every
-/// connection is a tunnel through it, TLS end to end inside, and a name
-/// that is plainly local is refused before the proxy is asked.
+/// Requirement 19.10 and DEC-637 version 4: with a proxy every connection
+/// is a tunnel through it, TLS end to end inside; the name is judged and
+/// resolved here, every address checked as a direct connection's, and the
+/// proxy asked for the checked address, never the name.
 #[test]
 fn every_connection_goes_through_the_proxy() {
     let plain = serve(|_| Reply::ok("through the tunnel"));
@@ -235,25 +235,23 @@ fn every_connection_goes_through_the_proxy() {
     let (proxy, asked) = tunnelling_proxy();
     let mut client = Client::with(&plain.url("/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
-        // The proxy resolves names: nothing resolves here.
-        setup.settings.names = Some(Rc::new(|name: &str, _: u16| panic!("{name} was resolved beside the proxy")));
     });
     assert_eq!(client.get(&plain.url("/a/x")).text(), "through the tunnel");
-    assert_eq!(asked.recv().unwrap(), format!("CONNECT site.test:{} HTTP/1.1", plain.port));
-    // Without the flag, or with a list that names addresses, a local name
-    // is not asked of the proxy, which would resolve it out of sight
-    // (DEC-7466 item 5).
+    assert_eq!(asked.recv().unwrap(), format!("CONNECT 127.0.0.1:{} HTTP/1.1", plain.port), "the checked address, not the name");
+    // Without the flag a local name is refused before any lookup, here or
+    // at the proxy (REQ-7478); with it, it is resolved here and checked.
     let mut secure_client = Client::with(&secure.at("https", "localhost", "/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
         setup.settings.local = None;
     });
-    assert_eq!(secure_client.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalOff, "a local name is not asked of the proxy");
+    assert_eq!(secure_client.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalName, "a local name is not asked of the proxy");
     secure_client.finish().unwrap();
     let mut listed = Client::with(&secure.at("https", "localhost", "/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());
         setup.settings.local = Some(protocol::local_access::LocalAccess::parse(["localhost"]).unwrap());
     });
-    assert_eq!(listed.get(&secure.at("https", "localhost", "/a/x")).reason(), Reason::LocalNotListed, "its address cannot be seen to be named");
+    assert_eq!(listed.get(&secure.at("https", "localhost", "/a/x")).text(), "secure", "resolved here, allowed, and tunnelled to");
+    assert_eq!(asked.recv().unwrap(), format!("CONNECT 127.0.0.1:{} HTTP/1.1", secure.port));
     listed.finish().unwrap();
     let mut strict = Client::with(&plain.url("/a/"), move |setup| {
         setup.settings.proxy = Some(Proxy::parse(&format!("http://127.0.0.1:{proxy}")).unwrap());

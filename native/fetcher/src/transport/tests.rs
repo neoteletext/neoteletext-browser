@@ -49,7 +49,11 @@ fn proxy(proxying: Proxying) -> (Proxy, std::thread::JoinHandle<Vec<u8>>) {
                 socket.write_all(&[5, 0]).unwrap();
                 let mut head = [0_u8; 5];
                 socket.read_exact(&mut head).unwrap();
-                let mut rest = vec![0_u8; usize::from(head[4]) + 2];
+                // An IPv4 address (type 1, RFC 1928 section 5) has three
+                // bytes after the head's last; a name, its length's worth;
+                // then the port.
+                let after = if head[3] == SOCKS_IPV4 { 3 } else { usize::from(head[4]) };
+                let mut rest = vec![0_u8; after + 2];
                 socket.read_exact(&mut rest).unwrap();
                 asked.extend(head);
                 asked.extend(&rest);
@@ -69,16 +73,25 @@ fn proxy(proxying: Proxying) -> (Proxy, std::thread::JoinHandle<Vec<u8>>) {
     (Proxy::parse(&format!("{kind}://127.0.0.1:{port}")).unwrap(), handle)
 }
 
+/// SOCKS5's address type of an IPv4 address (RFC 1928 section 5).
+const SOCKS_IPV4: u8 = 1;
+
+/// The destination the proxy tests ask for: a public address written out
+/// (TEST-NET-3, RFC 5737), since the name is resolved here and no test
+/// may ask the system resolver (DEC-637 version 4).
+const DESTINATION: &str = "203.0.113.7";
+
 /// No local address may be reached directly: the browser started
 /// without `--allow-local-ips`.
 fn no_local() -> LocalReach {
     LocalReach::new(None)
 }
 
-/// The test servers' address, allowed as `--allow-local-ips=127.0.0.1`
-/// allows it.
+/// The test servers' addresses, allowed as `--allow-local-ips=localhost`
+/// allows them: `localhost` resolves to `::1` beside 127.0.0.1, and an
+/// answer holding an address refused is refused whole (REQ-7480).
 fn this_computer() -> LocalReach {
-    LocalReach::new(Some(&LocalAccess::parse(["127.0.0.1"]).unwrap()))
+    LocalReach::new(Some(&LocalAccess::parse(["localhost"]).unwrap()))
 }
 
 fn tcp(proxy: Proxy) -> Tcp {
@@ -116,14 +129,17 @@ fn echoed(tcp: &mut Tcp) -> Vec<u8> {
 fn a_connection_goes_through_an_http_proxy() {
     let (proxy, server) = proxy(Proxying::HttpAllows);
     let mut tcp = tcp(proxy);
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Open(_)));
     assert!(!tcp.take_proxy_failure());
     tcp.send(ConnectionId::Fetch, b"through").unwrap();
     assert_eq!(echoed(&mut tcp), b"through");
     let asked = String::from_utf8(server.join().unwrap()).unwrap();
-    assert!(asked.starts_with("CONNECT news.example:80 HTTP/1.1\r\n"), "{asked}");
-    assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Open(IpAddress::V4([127, 0, 0, 1]))), "the peer is the proxy");
+    assert!(asked.starts_with(&format!("CONNECT {DESTINATION}:80 HTTP/1.1\r\n")), "{asked}");
+    // The peer the agent is told is the destination's checked address,
+    // which the proxy was asked for (the engine's REQ-3695 item 2).
+    let checked = DESTINATION.parse::<std::net::Ipv4Addr>().unwrap().octets();
+    assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Open(IpAddress::V4(peer)) if peer == checked), "the peer is the destination");
 }
 
 /// `certificate-errors.md` section 3: each of the TLS library's
@@ -168,7 +184,7 @@ fn a_failed_handshake_is_reported_once() {
 fn the_hosts_first_bytes_after_the_proxys_answer_are_kept() {
     let (proxy, server) = proxy(Proxying::HttpAllowsWithBytes);
     let mut tcp = tcp(proxy);
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Open(_)));
     assert_eq!(echoed(&mut tcp), b"first");
     tcp.send(ConnectionId::Fetch, b"then").unwrap();
@@ -176,19 +192,19 @@ fn the_hosts_first_bytes_after_the_proxys_answer_are_kept() {
     server.join().unwrap();
 }
 
-/// Requirement 19.10: a SOCKS5 proxy, no authentication, given the
-/// host's name to resolve.
+/// Requirement 19.10 and DEC-637 version 4: a SOCKS5 proxy, no
+/// authentication, given the destination's checked address.
 #[test]
 fn a_connection_goes_through_a_socks5_proxy() {
     let (proxy, server) = proxy(Proxying::SocksAllows);
     let mut tcp = tcp(proxy);
-    tcp.connect(ConnectionId::Fetch, "news.example", 443, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 443, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Open(_)));
     tcp.send(ConnectionId::Fetch, b"socks").unwrap();
     assert_eq!(echoed(&mut tcp), b"socks");
     let asked = server.join().unwrap();
-    let mut expected = vec![5, 1, 0, 5, 1, 0, 3, 12];
-    expected.extend(b"news.example");
+    let mut expected = vec![5, 1, 0, 5, 1, 0, 1];
+    expected.extend(DESTINATION.parse::<std::net::Ipv4Addr>().unwrap().octets());
     expected.extend(443_u16.to_be_bytes());
     assert_eq!(asked, expected);
 }
@@ -200,7 +216,7 @@ fn a_refusal_fails_the_connection() {
     for proxying in [Proxying::HttpRefuses, Proxying::SocksRefuses] {
         let (proxy, server) = proxy(proxying);
         let mut tcp = tcp(proxy);
-        tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+        tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
         assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed));
         assert!(tcp.take_proxy_failure());
         assert!(!tcp.take_proxy_failure(), "said once");
@@ -209,7 +225,7 @@ fn a_refusal_fails_the_connection() {
     // No proxy listening at all is the proxy's failure too.
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut tcp = tcp(Proxy::parse(&format!("http://127.0.0.1:{port}")).unwrap());
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed));
     assert!(tcp.take_proxy_failure());
 }
@@ -224,7 +240,7 @@ fn a_silent_proxy_fails_in_time_and_holds_nothing_up() {
     let (proxy, server) = proxy(Proxying::Silent);
     let mut tcp = tcp(proxy);
     let started = Instant::now();
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     assert!(started.elapsed() < Duration::from_millis(100), "connecting returned at once: {:?}", started.elapsed());
     assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Connecting));
     assert_eq!(tcp.receive(ConnectionId::Fetch, &mut [0; 8]), Ok(Received::Nothing), "nothing yet, and no waiting");
@@ -265,7 +281,7 @@ fn a_tls_connection_opens_on_its_thread_and_answers() {
 fn a_connection_closed_while_opening_is_let_go() {
     let (proxy, _server) = proxy(Proxying::Silent);
     let mut tcp = tcp(proxy);
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     tcp.close(ConnectionId::Fetch);
     assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Closed));
     assert!(!tcp.take_proxy_failure(), "a closed connection's failure is nobody's");
@@ -394,7 +410,7 @@ fn a_proxy_answering_a_byte_at_a_time_fails_within_the_deadline() {
     let (proxy, server) = dripping_proxy();
     let mut tcp = tcp(proxy);
     let started = Instant::now();
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed), "still opening after {:?}", started.elapsed());
     assert!(started.elapsed() < CONNECT_DEADLINE + Duration::from_secs(1), "{:?}", started.elapsed());
     assert!(tcp.take_proxy_failure());
@@ -410,7 +426,7 @@ fn closing_a_connection_while_it_opens_ends_its_thread() {
     let (proxy, server) = dripping_proxy();
     let wake: Wake = Arc::new(|| {});
     let mut tcp = Tcp::new(Arc::clone(&wake), Some(proxy), no_local());
-    tcp.connect(ConnectionId::Fetch, "news.example", 80, Security::Plain).unwrap();
+    tcp.connect(ConnectionId::Fetch, DESTINATION, 80, Security::Plain).unwrap();
     // Long enough for the request for a tunnel to be sent and answered in part.
     std::thread::sleep(DRIP * 2);
     assert!(matches!(tcp.state(ConnectionId::Fetch), LinkState::Connecting));
@@ -596,7 +612,7 @@ fn the_shared_connection_reaches_no_address_the_channel_may_not() {
     };
     let wake: Wake = Arc::new(|| {});
     let Err(why) = shared.open(&request, Instant::now() + Duration::from_secs(5), &wake, &no_local()) else { panic!("a stream to this computer") };
-    assert!(why.contains("addresses this channel may not reach"), "{why}");
+    assert!(why.contains("a name this channel may not look up"), "{why}");
     assert_eq!(shared.connections_made(), 0, "no connection was started");
     assert!(shared.usable(), "an address refused is no failure of UDP to remember");
 }

@@ -41,10 +41,6 @@ pub(super) const LOCAL_ACCESS_THIS_COMPUTER: &str = "this computer";
 /// The nouns of the counts, one and more than one.
 const ADDRESS: (&str, &str) = ("address", "addresses");
 const RANGE: (&str, &str) = ("range", "ranges");
-/// While page loads are given fewer addresses than scripts may reach,
-/// until the engine's limit of four is lifted (REQ-7487): these words,
-/// then how many.
-pub(super) const LOCAL_ACCESS_PAGE_LOADS: &str = "; page loads: ";
 /// Seconds in a day, minute and hour, for the line's time.
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
@@ -126,11 +122,7 @@ pub(super) fn indication(local: &LocalAccess) -> String {
             parts.push(counted(summary.ranges, RANGE));
         }
     }
-    let mut said = format!("{LOCAL_ACCESS_ON}{}", parts.join(", "));
-    if summary.page_loads_narrower {
-        said = format!("{said}{LOCAL_ACCESS_PAGE_LOADS}{}", counted(local.engine_addresses().len(), ADDRESS));
-    }
-    said
+    format!("{LOCAL_ACCESS_ON}{}", parts.join(", "))
 }
 
 impl Core {
@@ -167,23 +159,10 @@ impl Core {
     }
 
     /// At the start: the strip is told that local access is on, for every
-    /// tab, and the log says what the flag allows, and that pages open
-    /// from fewer addresses than scripts reach while the engine's own
-    /// check holds only exact addresses (DEC-7466 version 4, point 3).
+    /// tab, and the log says what the flag allows.
     pub(super) fn local_access_at_start(&mut self) -> Result<(), String> {
         let Some(local) = self.allow_local.clone() else { return Ok(()) };
         self.log(Level::Warning, None, &format!("local access is on: {}", local.argument()));
-        if local.summary().page_loads_narrower {
-            let exact: Vec<String> = local.engine_addresses().iter().map(ToString::to_string).collect();
-            self.log(
-                Level::Warning,
-                None,
-                &format!(
-                    "local access: a page is opened from a local address only when it is one of {}, until the engine's own check is changed; scripts reach all the list allows",
-                    exact.join(", ")
-                ),
-            );
-        }
         self.send_untargeted(&ToInterface::LocalAccess(indication(&local)))
     }
 }

@@ -279,7 +279,24 @@ impl Shared {
 /// rule's, not the network's (the HTML standard, section 9.2.3: a network
 /// error is retried "unless the user agent knows that to be futile").
 fn is_futile(reason: Reason) -> bool {
-    !matches!(reason, Reason::Connection | Reason::Timeout | Reason::Protocol | Reason::Proxy | Reason::Coding)
+    // A refusal of this computer or the local network, and a name refused
+    // before lookup, go as a connection that failed does: the stream is
+    // tried again, so that a script cannot tell them from a name that does
+    // not exist (REQ-7481), and the cause is in the logs alone.
+    !matches!(
+        reason,
+        Reason::Connection
+            | Reason::Timeout
+            | Reason::Protocol
+            | Reason::Proxy
+            | Reason::Coding
+            | Reason::LocalOff
+            | Reason::LocalNotListed
+            | Reason::LocalName
+            | Reason::LocalPermission
+            | Reason::DevicePermission
+            | Reason::LocalRefused
+    )
 }
 
 /// A script's `fetch`: what was written of its body, the answer's head,

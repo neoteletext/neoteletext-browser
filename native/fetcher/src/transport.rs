@@ -101,6 +101,19 @@ const MAX_PENDING_LOCAL_RECORDS: usize = 32;
 pub struct LocalReach {
     access: Option<Arc<LocalAccess>>,
     log: Arc<Mutex<LocalLog>>,
+    lookups: Arc<crate::gateway::Lookups>,
+}
+
+/// What a host is to a page load, before any lookup.
+pub(crate) enum Judged {
+    /// An address written out, judged as any is when connected.
+    Address(std::net::IpAddr),
+    /// A name to resolve.
+    Resolve,
+    /// Refused before any lookup, and recorded (REQ-7478).
+    Refused,
+    /// Past the bound on new names (REQ-7482).
+    Busy,
 }
 
 #[derive(Default)]
@@ -114,13 +127,32 @@ impl LocalReach {
     /// when it was started without the flag.
     #[must_use]
     pub fn new(access: Option<&LocalAccess>) -> Self {
-        Self { access: access.cloned().map(Arc::new), log: Arc::default() }
+        Self { access: access.cloned().map(Arc::new), log: Arc::default(), lookups: Arc::default() }
     }
 
     /// The same local access, with a record of its own: another tab's.
     #[must_use]
     pub fn for_another_tab(&self) -> Self {
-        Self { access: self.access.clone(), log: Arc::default() }
+        Self { access: self.access.clone(), log: Arc::default(), lookups: Arc::clone(&self.lookups) }
+    }
+
+    /// What `host` is before any lookup, by the one rule; a name refused
+    /// is recorded with `port`.
+    pub(crate) fn judge(&self, host: &str, port: u16) -> Judged {
+        match crate::web::local::judge_host(host, self.access.as_deref()) {
+            crate::web::local::HostCheck::Address(ip) => Judged::Address(ip),
+            crate::web::local::HostCheck::Refused(_) => {
+                let shown = if host.len() > protocol::local_access::MAX_TARGET_BYTES {
+                    String::from("(a name too long to log)")
+                } else {
+                    protocol::clean(host, protocol::local_access::MAX_TARGET_BYTES)
+                };
+                self.record(shown, port, LocalOutcome::LocalName);
+                Judged::Refused
+            }
+            crate::web::local::HostCheck::Resolve if !self.lookups.admit(host, Instant::now()) => Judged::Busy,
+            crate::web::local::HostCheck::Resolve => Judged::Resolve,
+        }
     }
 
     /// Whether `target` may not be connected to, by the one rule for the
@@ -130,15 +162,15 @@ impl LocalReach {
         let access = local_access(self.access.as_deref(), None, target.ip());
         if space_of(target.ip()) != protocol::web::AddressSpace::Public {
             let outcome = match access {
-                Access::Allowed => LocalOutcome::Allowed,
-                Access::Off => LocalOutcome::NoFlag,
+                Access::Public | Access::Allowed => LocalOutcome::Allowed,
+                Access::NoFlag => LocalOutcome::NoFlag,
                 Access::NotListed => LocalOutcome::NotListed,
                 Access::NeedsLocalNetwork | Access::NeedsThisDevice => LocalOutcome::NeedsPermission,
                 Access::Refused => LocalOutcome::Refused,
             };
             self.record(target.ip().to_string(), target.port(), outcome);
         }
-        access != Access::Allowed
+        !access.is_reached()
     }
 
     /// Records a page load's local access request.

@@ -15,7 +15,7 @@ use neoteletext_web::port::Security;
 
 use super::cancel::hold;
 use super::writer::Outgoing;
-use super::{Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
+use super::{Connection, Failure, Judged, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
 
 /// A socket whose every read and write must finish by one moment: each
 /// is given only the time left, so no number of slow ones together takes
@@ -55,25 +55,45 @@ impl Opener {
     /// A socket to `host` and `port`: direct, or a tunnel the proxy
     /// opened, trying each address the name resolves to in turn, and the
     /// host's first bytes when the proxy's answer came with them (the
-    /// engine's E.102). Direct, an address on this computer or the local
-    /// network is skipped unless allowed (finding F-62). The proxy's own
-    /// address may be local: the user chose it; the names it resolves
-    /// are its own, and the agent refuses local ones before asking it
-    /// (the engine's REQ-WEB-032).
+    /// engine's E.102). Every address of the destination is checked before
+    /// any connection (finding F-62), through a proxy too.
     fn reach(&self, host: &str, port: u16) -> Result<(TcpStream, IpAddr, Vec<u8>), Failure> {
         let proxy = self.proxy.as_ref();
         let mut failure = Failure { proxy: proxy.is_some(), ..Failure::default() };
-        let (to_host, to_port) = proxy.map_or((host, port), |proxy| (proxy.host.as_str(), proxy.port));
-        let targets = match resolve(to_host, to_port, self.until, &self.resolving) {
-            Resolution::Addresses(targets) => targets,
-            Resolution::Failed => return Err(failure),
-            Resolution::TimedOut => return Err(Failure { timed_out: true, ..failure }),
+        // Direct or through a proxy alike (DEC-637 version 4), the host is
+        // judged before any lookup (REQ-7478), the names looked up are
+        // bounded (REQ-7482), and an answer holding any address refused is
+        // refused whole (REQ-7480), every address recorded.
+        let destinations = match self.allowed.judge(host, port) {
+            Judged::Address(ip) => vec![SocketAddr::new(ip, port)],
+            Judged::Refused => return Err(Failure { local: true, ..failure }),
+            Judged::Busy => return Err(failure),
+            Judged::Resolve => match resolve(host, port, self.until, &self.resolving) {
+                Resolution::Addresses(targets) => targets,
+                Resolution::Failed => return Err(failure),
+                Resolution::TimedOut => return Err(Failure { timed_out: true, ..failure }),
+            },
+        };
+        if destinations.iter().filter(|&&target| self.allowed.refuses(target)).count() > 0 {
+            return Err(Failure { local: true, ..failure });
+        }
+        // Through a proxy, the proxy's own address, the viewer's choice and
+        // used for its protocol alone, is connected to, and asked for the
+        // first address checked, never the name; that address is the peer
+        // the agent is told (the engine's REQ-3695 item 2).
+        let (targets, destination) = match proxy {
+            Some(proxy) => {
+                let Some(&destination) = destinations.first() else { return Err(Failure { proxy: false, ..failure }) };
+                let targets = match resolve(&proxy.host, proxy.port, self.until, &self.resolving) {
+                    Resolution::Addresses(targets) => targets,
+                    Resolution::Failed => return Err(failure),
+                    Resolution::TimedOut => return Err(Failure { timed_out: true, ..failure }),
+                };
+                (targets, Some(destination))
+            }
+            None => (destinations, None),
         };
         for target in targets {
-            if proxy.is_none() && self.allowed.refuses(target) {
-                failure.local = true;
-                continue;
-            }
             let left = self.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -84,13 +104,15 @@ impl Opener {
             if !hold(&self.cancel, &socket) {
                 return Err(failure);
             }
-            let early = match proxy {
-                Some(proxy) => proxy
-                    .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, host, port)
-                    .map_err(|_| Failure { proxy: true, ..Failure::default() })?,
-                None => Vec::new(),
+            return match (proxy, destination) {
+                (Some(proxy), Some(destination)) => {
+                    let early = proxy
+                        .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, &destination.ip().to_string(), port)
+                        .map_err(|_| Failure { proxy: true, ..Failure::default() })?;
+                    Ok((socket, destination.ip(), early))
+                }
+                _ => Ok((socket, target.ip(), Vec::new())),
             };
-            return Ok((socket, target.ip(), early));
         }
         failure.timed_out = self.out_of_time();
         Err(failure)

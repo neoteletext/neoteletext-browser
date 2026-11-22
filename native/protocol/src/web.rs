@@ -448,6 +448,10 @@ coded! {
         /// An address on this computer or the local network that the
         /// list of `--allow-local-ips` does not name (DEC-7466 item 2).
         LocalNotListed = 28,
+        /// A host name refused before any lookup (the browser's REQ-7478):
+        /// a local name without `--allow-local-ips`, or one that is no DNS
+        /// name or that the system would read as an address.
+        LocalName = 29,
     }
 }
 

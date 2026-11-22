@@ -44,14 +44,13 @@ fn the_bound_holds_and_says_how_many_were_not_written() {
 }
 
 /// REQ-7476: the indication's words for each kind of list, never an
-/// address of it, and the page loads' count while it is narrower.
+/// address of it.
 #[test]
 fn the_indication_says_what_the_list_allows() {
     let said = |list: &str| indication(&LocalAccess::parse([list]).unwrap());
-    assert_eq!(said("all"), "Local network access on: all; page loads: 2 addresses");
-    assert_eq!(said("localhost"), "Local network access on: this computer; page loads: 2 addresses");
+    assert_eq!(said("all"), "Local network access on: all");
+    assert_eq!(said("localhost"), "Local network access on: this computer");
     assert_eq!(said("10.0.0.1"), "Local network access on: 1 address");
-    assert_eq!(said("10.0.0.1,10.0.0.2,10.0.0.3,192.168.1.0/24,fd00::/64"), "Local network access on: 3 addresses, 2 ranges; page loads: 3 addresses");
-    assert_eq!(said("localhost,10.0.0.1,192.168.1.0/24"), "Local network access on: this computer, 1 address, 1 range; page loads: 3 addresses");
-    assert_eq!(said("10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5"), "Local network access on: 5 addresses; page loads: 4 addresses");
+    assert_eq!(said("10.0.0.1,10.0.0.2,10.0.0.3,192.168.1.0/24,fd00::/64"), "Local network access on: 3 addresses, 2 ranges");
+    assert_eq!(said("localhost,10.0.0.1,192.168.1.0/24"), "Local network access on: this computer, 1 address, 1 range");
 }

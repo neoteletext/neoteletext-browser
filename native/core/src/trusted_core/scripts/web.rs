@@ -156,7 +156,7 @@ pub(super) fn channel_space(address: &str) -> AddressSpace {
             neoteletext_web::url::IpAddress::V4(octets) => std::net::IpAddr::from(octets),
             neoteletext_web::url::IpAddress::V6(segments) => std::net::IpAddr::from(segments),
         };
-        return protocol::local_access::listed_space(ip);
+        return protocol::local_access::space_of(ip);
     }
     let host = url.host_text().trim_end_matches('.');
     if host.eq_ignore_ascii_case(LOCALHOST) || host.rsplit('.').next().is_some_and(|last| last.eq_ignore_ascii_case(LOCALHOST)) {

@@ -19,103 +19,54 @@
 
 use std::net::IpAddr;
 
-use neoteletext_transport::web_address;
-use protocol::local_access::{LocalAccess, listed_space};
+pub(crate) use neoteletext_local_access::{Access, Asker, HostCheck};
+use protocol::local_access::{LocalAccess, space_of as rule_space_of};
 use protocol::web::{AddressSpace, Reason};
 
-/// The address space of `ip`: DEC-7315 item 5's list
-/// (`protocol::local_access::listed_space`), in which an IPv4 address
-/// written as IPv6 is the IPv4 address. Whatever else the engine's own
-/// rule keeps a channel from (its REQ-SEC-006 and decision E.115:
-/// multicast, broadcast, the benchmarking and protocol-assignment
-/// ranges, and addresses that embed a private one) is local too: stricter
-/// than the behaviour followed, which leaves those public, because each
-/// is a way to a network's own machines.
+/// The address space of `ip` by the one rule (REQ-7479): embedded IPv4
+/// unwrapped, and the engine's wider ranges local.
 pub(crate) fn space_of(ip: IpAddr) -> AddressSpace {
-    let ip = ip.to_canonical();
-    let space = listed_space(ip);
-    if space == AddressSpace::Public && web_address(ip).is_blocked() { AddressSpace::Local } else { space }
+    rule_space_of(ip)
 }
 
-/// The page asking: where it was loaded from, and whether securely.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Asker {
-    /// The address space the page was loaded from.
-    pub(crate) space: AddressSpace,
-    /// Whether the page is a secure context: loaded over `https`, or from
-    /// this computer itself.
-    pub(crate) secure: bool,
+/// The one rule's word for a page of the space `space`, secure or not.
+pub(crate) const fn asker(space: AddressSpace, secure: bool) -> Asker {
+    let space = match space {
+        AddressSpace::Public => neoteletext_local_access::AddressSpace::Public,
+        AddressSpace::Local => neoteletext_local_access::AddressSpace::Local,
+        AddressSpace::Loopback => neoteletext_local_access::AddressSpace::Loopback,
+    };
+    Asker { space, secure }
 }
 
-/// What a request to an address is given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access {
-    /// It may be made.
-    Allowed,
-    /// The browser was not started with `--allow-local-ips`: nothing
-    /// local is reached (DEC-7466 item 1).
-    Off,
-    /// The flag's list does not name the address (DEC-7466 item 2).
-    NotListed,
-    /// It needs the viewer's permission to reach devices on the local
-    /// network, which the browser cannot yet ask for: refused, and told
-    /// apart so that the trusted core can ask.
-    NeedsLocalNetwork,
-    /// It needs the viewer's permission to reach this computer's own
-    /// services: a permission of its own, refused and told apart
-    /// likewise.
-    NeedsThisDevice,
-    /// Refused without asking: the page is from the internet and is not
-    /// a secure context, which is never asked about.
-    Refused,
-}
-
-impl Access {
-    /// The failure the request ends with, if it may not be made.
-    pub(crate) const fn failure(self) -> Option<Reason> {
-        match self {
-            Self::Allowed => None,
-            Self::Off => Some(Reason::LocalOff),
-            Self::NotListed => Some(Reason::LocalNotListed),
-            Self::NeedsLocalNetwork => Some(Reason::LocalPermission),
-            Self::NeedsThisDevice => Some(Reason::DevicePermission),
-            Self::Refused => Some(Reason::LocalRefused),
-        }
+/// The failure a request given `access` ends with, if it may not be made.
+pub(crate) const fn failure(access: Access) -> Option<Reason> {
+    match access {
+        Access::Public | Access::Allowed => None,
+        Access::NoFlag => Some(Reason::LocalOff),
+        Access::NotListed => Some(Reason::LocalNotListed),
+        Access::NeedsLocalNetwork => Some(Reason::LocalPermission),
+        Access::NeedsThisDevice => Some(Reason::DevicePermission),
+        Access::Refused => Some(Reason::LocalRefused),
     }
 }
 
-/// The one decision: whether `target` may be reached, by the page
-/// `asker` or, with none, by the browser's own fetch of a channel's
-/// files, when the browser was started with the local access `flag`. A
-/// public address is always reached. Any other is refused without the
-/// flag, and when the flag's list does not name it. One it names is
-/// reached by the browser's own fetch, and by a page by DEC-7315's rules:
-/// a page loaded from this computer or the local network asks any
-/// address; a page from the internet needs the viewer's permission if it
-/// is a secure context and is refused if it is not.
-///
-/// A request to the page's own origin is judged as any other, where the
-/// behaviour followed exempts it: stricter, so that a name pointed at the
-/// local network after its page was loaded is not that page's to ask.
+/// What `host` is before any lookup, by the one rule
+/// (`neoteletext_local_access::judge_host`, REQ-7478), under the local
+/// access `flag`: the one place both of the fetcher's paths ask it.
+pub(crate) fn judge_host(host: &str, flag: Option<&LocalAccess>) -> HostCheck {
+    neoteletext_local_access::judge_host(host, flag.map(LocalAccess::list))
+}
+
+/// The one decision (the engine's `neoteletext_local_access::decide`,
+/// REQ-7475): whether `target` may be reached, by the page `asker` or,
+/// with none, by the browser's own fetch of a channel's files, when the
+/// browser was started with the local access `flag`. A request to the
+/// page's own origin is judged as any other, stricter than the behaviour
+/// followed, so that a name pointed at the local network after its page
+/// was loaded is not that page's to ask.
 pub(crate) fn local_access(flag: Option<&LocalAccess>, asker: Option<Asker>, target: IpAddr) -> Access {
-    let target = target.to_canonical();
-    let space = space_of(target);
-    if space == AddressSpace::Public {
-        return Access::Allowed;
-    }
-    let Some(flag) = flag else { return Access::Off };
-    if !flag.allows(target) {
-        return Access::NotListed;
-    }
-    let Some(asker) = asker else { return Access::Allowed };
-    if asker.space != AddressSpace::Public {
-        return Access::Allowed;
-    }
-    match (space, asker.secure) {
-        (_, false) => Access::Refused,
-        (AddressSpace::Loopback, true) => Access::NeedsThisDevice,
-        (AddressSpace::Local | AddressSpace::Public, true) => Access::NeedsLocalNetwork,
-    }
+    neoteletext_local_access::decide(flag.map(LocalAccess::list), asker, target)
 }
 
 /// Whether an address is known to be of the local network before its
@@ -152,6 +103,7 @@ pub(crate) fn is_as_declared(peer: Option<IpAddr>, declared: Option<AddressSpace
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neoteletext_transport::web_address;
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
@@ -260,35 +212,35 @@ mod tests {
     /// reached.
     #[test]
     fn nothing_local_is_reached_without_the_flag_and_what_it_names_follows_the_page_rules() {
-        use Access::{Allowed, NeedsLocalNetwork, NeedsThisDevice, NotListed, Off, Refused};
+        use Access::{Allowed, NeedsLocalNetwork, NeedsThisDevice, NoFlag as Off, NotListed, Public as Open, Refused};
         use AddressSpace::{Local, Loopback, Public};
         let (loopback, local, public) = (ip("127.0.0.1"), ip("192.168.1.10"), ip("8.8.8.8"));
         let all = LocalAccess::parse(["all"]).unwrap();
         for (space, secure, target, access) in [
-            (Public, true, public, Allowed),
+            (Public, true, public, Open),
             (Public, true, local, NeedsLocalNetwork),
             (Public, true, loopback, NeedsThisDevice),
-            (Public, false, public, Allowed),
+            (Public, false, public, Open),
             (Public, false, local, Refused),
             (Public, false, loopback, Refused),
-            (Local, false, public, Allowed),
+            (Local, false, public, Open),
             (Local, false, local, Allowed),
             (Local, false, loopback, Allowed),
-            (Loopback, true, public, Allowed),
+            (Loopback, true, public, Open),
             (Loopback, true, local, Allowed),
             (Loopback, true, loopback, Allowed),
         ] {
-            let asker = Some(Asker { space, secure });
+            let asker = Some(asker(space, secure));
             assert_eq!(local_access(Some(&all), asker, target), access, "{space:?}, secure {secure}, to {target}");
-            let without = if target == public { Allowed } else { Off };
+            let without = if target == public { Open } else { Off };
             assert_eq!(local_access(None, asker, target), without, "no flag: {space:?}, secure {secure}, to {target}");
         }
         // The browser's own fetch: by the flag alone.
-        assert_eq!((local_access(None, None, loopback), local_access(None, None, local), local_access(None, None, public)), (Off, Off, Allowed));
+        assert_eq!((local_access(None, None, loopback), local_access(None, None, local), local_access(None, None, public)), (Off, Off, Open));
         assert_eq!((local_access(Some(&all), None, loopback), local_access(Some(&all), None, local)), (Allowed, Allowed));
         // A list: what it names, in any spelling, and nothing else.
         let named = LocalAccess::parse(["192.168.1.10"]).unwrap();
-        let home = Some(Asker { space: Loopback, secure: true });
+        let home = Some(asker(Loopback, true));
         assert_eq!(local_access(Some(&named), home, ip("::ffff:192.168.1.10")), Allowed);
         assert_eq!(local_access(Some(&named), home, ip("192.168.1.11")), NotListed);
         assert_eq!(local_access(Some(&named), home, loopback), NotListed);
@@ -296,13 +248,13 @@ mod tests {
         assert_eq!(local_access(Some(&named), None, loopback), NotListed);
         // Named, it is not taken as public: a public page still needs
         // the viewer's permission (DEC-7466 version 4, point 1).
-        assert_eq!(local_access(Some(&named), Some(Asker { space: Public, secure: true }), local), NeedsLocalNetwork);
-        assert_eq!(local_access(Some(&named), Some(Asker { space: Public, secure: false }), local), Refused);
+        assert_eq!(local_access(Some(&named), Some(asker(Public, true)), local), NeedsLocalNetwork);
+        assert_eq!(local_access(Some(&named), Some(asker(Public, false)), local), Refused);
         // The engine's wider ranges are local here, and so refused
         // without the flag.
         assert_eq!(local_access(None, None, ip("224.0.0.1")), Off);
         assert_eq!(
-            (Allowed.failure(), Off.failure(), NotListed.failure(), NeedsLocalNetwork.failure(), NeedsThisDevice.failure(), Refused.failure()),
+            (failure(Allowed), failure(Off), failure(NotListed), failure(NeedsLocalNetwork), failure(NeedsThisDevice), failure(Refused)),
             (
                 None,
                 Some(Reason::LocalOff),

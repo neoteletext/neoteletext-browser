@@ -25,7 +25,7 @@ use super::cors::{Allowed, PreflightCache, cors_check, exposed};
 use super::fetch::{Engine, Reader, redirected};
 use super::integrity;
 use super::limits::{DECODED_RATIO_FLOOR, MAX_COOKIES_PER_JAR, MAX_DECODED_BODY, MAX_DECOMPRESSED_RATIO, MAX_GZIP_HEADER, MAX_SUFFIX_LIST_BYTES, PIECE};
-use super::local::{Access, Asker, is_as_declared, known_local, local_access, space_of};
+use super::local::{Access, is_as_declared, known_local, local_access, space_of};
 use super::policy::{ChannelPolicy, Relation};
 use super::pool::Pool;
 use super::referrer::{policy_of, referer};
@@ -540,24 +540,30 @@ pub fn address_space(url: &str, declared: Option<u8>, peer: [u8; 16], page_space
         None => false,
     };
     assert_eq!(known, declared == Some(AddressSpace::Local) || written, "{url} declared {declared:?}");
-    let asker = Some(Asker { space: page_space, secure });
+    let asker = Some(super::local::asker(page_space, secure));
     let without = local_access(None, asker, peer);
-    assert_eq!(without == Access::Allowed, space == AddressSpace::Public, "{peer} without the flag");
+    assert_eq!(without.is_reached(), space == AddressSpace::Public, "{peer} without the flag");
     let all = protocol::local_access::LocalAccess::parse(["all"]).ok()?;
     let access = local_access(Some(&all), asker, peer);
     let expected = match (page_space, space, secure) {
-        (AddressSpace::Local | AddressSpace::Loopback, _, _) | (AddressSpace::Public, AddressSpace::Public, _) => Access::Allowed,
+        (AddressSpace::Local | AddressSpace::Loopback, _, _) | (AddressSpace::Public, AddressSpace::Public, _) => {
+            if space == AddressSpace::Public {
+                Access::Public
+            } else {
+                Access::Allowed
+            }
+        }
         (AddressSpace::Public, _, false) => Access::Refused,
         (AddressSpace::Public, AddressSpace::Local, true) => Access::NeedsLocalNetwork,
         (AddressSpace::Public, AddressSpace::Loopback, true) => Access::NeedsThisDevice,
     };
     assert_eq!(access, expected, "{page_space:?} (secure: {secure}) asking {peer}");
     let answer = match access {
-        Access::Allowed => 0,
+        Access::Public | Access::Allowed => 0,
         Access::NeedsLocalNetwork => 1,
         Access::NeedsThisDevice => 2,
         Access::Refused => 3,
-        Access::Off | Access::NotListed => return None,
+        Access::NoFlag | Access::NotListed => return None,
     };
     Some((space.code(), known, as_declared, answer))
 }

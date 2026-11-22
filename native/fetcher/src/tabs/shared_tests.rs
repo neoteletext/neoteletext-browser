@@ -233,7 +233,7 @@ impl Fetcher {
     fn start(channel: &str, sharing: bool) -> Self {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from(CERTIFICATE.to_vec())).unwrap();
-        Self::start_trusting(channel, sharing, roots, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap()))
+        Self::start_trusting(channel, sharing, roots, Some(&protocol::local_access::LocalAccess::parse(["localhost"]).unwrap()))
     }
 
     /// A fetcher for `channel` that trusts `roots` and may reach the

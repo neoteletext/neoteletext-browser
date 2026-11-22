@@ -81,6 +81,10 @@ pub(crate) fn snapshot_config(local: Option<&LocalAccess>, proxied: bool, target
 
 /// [`run`] with the agent's settings, the transport and the pipes, which a
 /// test replaces.
+#[allow(
+    clippy::large_types_passed_by_value,
+    reason = "the agent's settings, which hold the local access list in place (the engine's AllowList, copied without allocating), go whole to the thread or agent that owns them"
+)]
 pub(crate) fn run_with(
     channel: &str,
     config: neoteletext_web::agent::Config,

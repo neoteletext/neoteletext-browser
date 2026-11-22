@@ -158,7 +158,7 @@ fn fetch(channel: String) -> (Vec<FromSnapshot>, io::PipeWriter) {
     let (core_reads, fetcher_writes) = io::pipe().unwrap();
     let (fetcher_reads, core_writes) = io::pipe().unwrap();
     std::thread::spawn(move || {
-        let local = protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap();
+        let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
         let config = super::snapshot_config(Some(&local), false, page_100());
         run_with(
             &channel,
@@ -224,7 +224,7 @@ fn a_snapshot_fetcher_accepts_only_close() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let channel = format!("http://127.0.0.1:{}/tt/", listener.local_addr().unwrap().port());
         let done = std::thread::spawn(move || {
-            let local = protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap();
+            let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
             let config = super::snapshot_config(Some(&local), false, page_100());
             run_with(
                 &channel,

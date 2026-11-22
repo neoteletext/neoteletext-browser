@@ -278,7 +278,19 @@ fn a_web_client_that_floods_is_held_to_the_networks_bound() {
 /// among them).
 #[test]
 fn a_failures_reason_is_logged_and_not_given() {
-    for reason in [Reason::LocalRefused, Reason::LocalPermission, Reason::DevicePermission, Reason::Cors, Reason::Certificate] {
+    // REQ-7481: every local access refusal and a name refused before lookup
+    // give the script the same event as a connection that failed.
+    for reason in [
+        Reason::LocalRefused,
+        Reason::LocalPermission,
+        Reason::DevicePermission,
+        Reason::LocalOff,
+        Reason::LocalNotListed,
+        Reason::LocalName,
+        Reason::Connection,
+        Reason::Cors,
+        Reason::Certificate,
+    ] {
         let mut host = host();
         let id = fetch(&mut host);
         host.web().arrive(FromWebClient::Failed { id, error: ErrorKind::Network, reason });

@@ -96,7 +96,7 @@ fn served(port: u16) -> (PipeWriter, PipeReader, mpsc::Receiver<Result<(), Strin
     let (output, from_fetcher) = pipe();
     let (ended, end) = mpsc::channel();
     std::thread::spawn(move || {
-        let local = protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap();
+        let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
         let config = agent_config(Some(&local), false);
         let reach = crate::transport::LocalReach::new(Some(&local));
         let transport: MakeTransport = Arc::new(move |wake| Tcp::new(wake, None, reach.for_another_tab()));

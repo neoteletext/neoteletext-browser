@@ -21,6 +21,7 @@
 
 mod agent;
 mod arguments;
+mod gateway;
 mod live;
 mod pictured;
 mod process;

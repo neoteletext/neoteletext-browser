@@ -16,10 +16,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant as Clock};
 
 use neoteletext_core::types::{Instant, PageAddress, SubCode};
-use neoteletext_transport::web_address;
 use neoteletext_web::agent::{Config, Event, Failure, Input, InputMessage, Output, PushStream, Source, Subscription, UserAgent};
 use neoteletext_web::channel::{BUNDLE_FILE, SETTINGS_FILE};
-use neoteletext_web::consts::{ALLOWED_LOCAL, STATUS_GONE, STATUS_NOT_FOUND};
+use neoteletext_web::consts::{STATUS_GONE, STATUS_NOT_FOUND};
 use neoteletext_web::contents::{self, Entry as ContentsEntry};
 use neoteletext_web::http::MediaType;
 use neoteletext_web::port::{ConnectionId, NetInput, NetOutput, Pump, Security, Transport};
@@ -643,20 +642,18 @@ fn send_part(output: &CorePipe, page: PageAddress, part: PartNumber, bytes: Opti
 }
 
 /// The agent's settings for a channel whose browser was started with the
-/// local access `local`, through a proxy when `proxied`. The engine's own
-/// check is given the exact addresses its list can hold, at most
-/// [`ALLOWED_LOCAL`] (`LocalAccess::engine_addresses`): what `all` and a
-/// range allow beyond them reaches scripts but no page load until the
-/// engine is changed (DEC-7466 version 4, point 3).
+/// local access `local`, through a proxy when `proxied`: the agent's own
+/// check is the one rule with the same list (the engine's REQ-7487).
 pub(crate) fn agent_config(local: Option<&LocalAccess>, proxied: bool) -> Config {
-    const _: () = assert!(ALLOWED_LOCAL == protocol::local_access::ENGINE_ADDRESSES, "the engine's list holds as many as the browser says it does");
-    // Proxied, local names are refused before the proxy is asked (REQ-WEB-032).
-    let mut config = Config { tls_available: true, redirects_within_channel: true, product: product(), proxied, page_limit: PAGE_LIMIT, ..Config::default() };
-    let allowed = local.map(LocalAccess::engine_addresses).unwrap_or_default();
-    for (slot, &ip) in config.allowed_local.iter_mut().zip(allowed.iter()) {
-        *slot = Some(web_address(ip));
+    Config {
+        tls_available: true,
+        redirects_within_channel: true,
+        product: product(),
+        proxied,
+        page_limit: PAGE_LIMIT,
+        local_access: local.map(|local| *local.list()),
+        ..Config::default()
     }
-    config
 }
 
 /// Holds the connections of every tab of the channel `channel` that the
@@ -708,6 +705,10 @@ impl Tab {
     /// trusted core is written to `output`. A loop that fails ends the
     /// process, as a fetcher's one loop did: the trusted core hears the
     /// pipe close, for every tab (REQ-6980).
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "the agent's settings, which hold the local access list in place (the engine's AllowList, copied without allocating), go whole to the thread or agent that owns them"
+    )]
     pub(crate) fn start(channel: &str, config: Config, transport: crate::tabs::MakeTransport, output: impl Write + Send + 'static) -> Self {
         let (wakes, woken) = mpsc::channel::<Wake>();
         let (answers, answered) = mpsc::channel();
@@ -744,6 +745,10 @@ impl Tab {
 /// whose messages carry no tab number: the loop as a test drives it.
 // Only typing's tests drive the loop so (`interaction.md`).
 #[cfg(all(test, feature = "interaction"))]
+#[allow(
+    clippy::large_types_passed_by_value,
+    reason = "the agent's settings, which hold the local access list in place (the engine's AllowList, copied without allocating), go whole to the thread or agent that owns them"
+)]
 fn run_with(
     channel: &str,
     config: Config,
@@ -768,6 +773,10 @@ fn run_with(
 /// left or the pipe closed. `wakes` is the loop's own waker and what it
 /// wakes; `answered` brings the trusted core's answers to viewer state's
 /// challenges.
+#[allow(
+    clippy::large_types_passed_by_value,
+    reason = "the agent's settings, which hold the local access list in place (the engine's AllowList, copied without allocating), go whole to the thread or agent that owns them"
+)]
 fn run_tab(
     channel: &str,
     config: Config,
@@ -1093,28 +1102,18 @@ fn tell_failures(transport: &mut Tcp, output: &CorePipe) -> Result<(), String> {
 }
 
 /// Records the engine's own refusal of a connection to `host` as local,
-/// then says `notice`.
-/// The engine's check holds at most [`ALLOWED_LOCAL`] exact addresses, so
-/// an address the browser's list allows by `all`, a range or past that
-/// many is refused by the engine all the same until the engine is changed
-/// (DEC-7466 version 4, point 3): that is told as not among the addresses
-/// allowed.
+/// then says `notice`: by the same rule as the browser's, so its outcome
+/// is the rule's for that host.
 fn record_blocked(reach: &LocalReach, host: &str, notice: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use crate::web::local::{Access, local_access};
     use protocol::local_access::LocalOutcome;
     let outcome = match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
         Ok(ip) => match local_access(reach.access(), None, ip) {
-            Access::Off => LocalOutcome::NoFlag,
+            Access::NoFlag => LocalOutcome::NoFlag,
             _ => LocalOutcome::NotListed,
         },
-        // A local name through a proxy, refused by its name.
-        Err(_) => {
-            if reach.access().is_some() {
-                LocalOutcome::Refused
-            } else {
-                LocalOutcome::NoFlag
-            }
-        }
+        // A name refused before any lookup.
+        Err(_) => LocalOutcome::LocalName,
     };
     let host = if host.len() > protocol::local_access::MAX_TARGET_BYTES {
         String::from("(a name too long to log)")
@@ -1786,7 +1785,7 @@ mod tests {
         std::thread::spawn(move || {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(certificate).unwrap();
-            let local = LocalAccess::parse(["127.0.0.1"]).unwrap();
+            let local = LocalAccess::parse(["localhost"]).unwrap();
             let config = agent_config(Some(&local), false);
             run_with(
                 &channel,
