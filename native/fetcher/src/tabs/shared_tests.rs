@@ -244,7 +244,7 @@ impl Fetcher {
         let reach = crate::transport::LocalReach::new(allowed);
         let shared = if sharing { Shared::new(roots.clone()) } else { None };
         let theirs = shared.clone();
-        let transport: MakeTransport = Arc::new(move |wake| Tcp::with_roots(roots.clone(), wake, None, reach.for_another_tab()).sharing(theirs.clone()));
+        let transport: MakeTransport = Arc::new(move |wake| Tcp::with_roots(roots.clone(), wake, reach.for_another_tab()).sharing(theirs.clone()));
         let (written, chunks) = mpsc::channel();
         let (told, mut input) = (PipeWriter(written), Waiting { chunks, pending: Vec::new(), limit: None });
         let (written, chunks) = mpsc::channel();

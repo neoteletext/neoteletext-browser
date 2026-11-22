@@ -671,18 +671,20 @@ pub(crate) fn agent_config(local: Option<&LocalAccess>, proxied: bool) -> Config
 /// # Errors
 /// When writing to the trusted core fails, or it breaks the pipe's
 /// protocol.
-pub fn run(channel: &str, local: Option<&LocalAccess>, proxy: Option<Proxy>, http3: bool) -> Result<(), String> {
+pub fn run(channel: &str, local: Option<&LocalAccess>, proxy: Option<&Proxy>, http3: bool) -> Result<(), String> {
     let config = agent_config(local, proxy.is_some());
     // The transport refuses local addresses by the browser's rule before
     // connecting (finding F-62, DEC-7466), each tab recording its own.
-    let reach = LocalReach::new(local);
+    // The one gateway of the process's connections (DEC-7470), the
+    // proxy's name resolved now, once (DEC-637 version 4 item 3).
+    let reach = LocalReach::through(crate::gateway::Gateway::new(local, proxy));
     // The channel's shared HTTP/3 connection (REQ-6989), which every tab's
     // transport is given: none with `--no-http3` or a proxy, when each
     // tab's push connection is its own over HTTP/1.1 (REQ-6982,
     // requirement 19.10).
     let shared = if http3 && proxy.is_none() { Shared::new(neoteletext_transport::mozilla_roots()) } else { None };
     let theirs = shared.clone();
-    let transport: crate::tabs::MakeTransport = Arc::new(move |wake| Tcp::new(wake, proxy.clone(), reach.for_another_tab()).sharing(theirs.clone()));
+    let transport: crate::tabs::MakeTransport = Arc::new(move |wake| Tcp::new(wake, reach.for_another_tab()).sharing(theirs.clone()));
     let served = crate::tabs::serve(channel, config, &transport, &mut io::BufReader::new(io::stdin()), Box::new(io::stdout()));
     // What the tabs' streams were last given leaves before the process
     // ends (REQ-6989 item 8).
@@ -1787,13 +1789,7 @@ mod tests {
             roots.add(certificate).unwrap();
             let local = LocalAccess::parse(["localhost"]).unwrap();
             let config = agent_config(Some(&local), false);
-            run_with(
-                &channel,
-                config,
-                |wake| Tcp::with_roots(roots, wake, None, LocalReach::new(Some(&local))),
-                Box::new(fetcher_reads),
-                Box::new(fetcher_writes),
-            )
+            run_with(&channel, config, |wake| Tcp::with_roots(roots, wake, LocalReach::new(Some(&local))), Box::new(fetcher_reads), Box::new(fetcher_writes))
         });
         let mut from_fetcher = BufReader::new(core_reads);
         let mut until = |core_writes: &mut io::PipeWriter, wanted: &dyn Fn(&FromFetcher) -> bool| loop {

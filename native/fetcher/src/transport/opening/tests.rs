@@ -22,7 +22,6 @@ fn opener(deadline: Duration, resolving: &Arc<AtomicUsize>) -> Opener {
     let allowed = super::super::LocalReach::new(Some(&protocol::local_access::LocalAccess::parse(["localhost"]).unwrap()));
     Opener {
         tls: Arc::new(neoteletext_transport::client_config(neoteletext_transport::mozilla_roots())),
-        proxy: None,
         allowed,
         wake: Arc::new(|| {}),
         cancel: Cancel::default(),

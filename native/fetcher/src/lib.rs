@@ -21,7 +21,7 @@
 
 mod agent;
 mod arguments;
-mod gateway;
+pub mod gateway;
 mod live;
 mod pictured;
 mod process;

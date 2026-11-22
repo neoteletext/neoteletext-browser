@@ -160,13 +160,7 @@ fn fetch(channel: String) -> (Vec<FromSnapshot>, io::PipeWriter) {
     std::thread::spawn(move || {
         let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
         let config = super::snapshot_config(Some(&local), false, page_100());
-        run_with(
-            &channel,
-            config,
-            |wake| Tcp::new(wake, None, crate::transport::LocalReach::new(Some(&local))),
-            Box::new(fetcher_reads),
-            Box::new(fetcher_writes),
-        )
+        run_with(&channel, config, |wake| Tcp::new(wake, crate::transport::LocalReach::new(Some(&local))), Box::new(fetcher_reads), Box::new(fetcher_writes))
     });
     let mut from_fetcher = BufReader::new(core_reads);
     let mut said = Vec::new();
@@ -229,7 +223,7 @@ fn a_snapshot_fetcher_accepts_only_close() {
             run_with(
                 &channel,
                 config,
-                |wake| Tcp::new(wake, None, crate::transport::LocalReach::new(Some(&local))),
+                |wake| Tcp::new(wake, crate::transport::LocalReach::new(Some(&local))),
                 Box::new(fetcher_reads),
                 Box::new(fetcher_writes),
             )

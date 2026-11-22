@@ -67,12 +67,12 @@ fn main() -> ExitCode {
     // given as the address with the token and address space the trusted
     // core gave it, and speaks only protocol::web (the browser's DEC-7268).
     let ran = match (read.snapshot, read.web_client) {
-        (Some((page, sub)), _) => snapshot(&read.channel, page, sub, read.local.as_ref(), read.proxy),
+        (Some((page, sub)), _) => snapshot(&read.channel, page, sub, read.local.as_ref(), read.proxy.as_ref()),
         (None, Some(token)) => {
             let partition = WebPartition { channel: &read.channel, token: protocol::web::PartitionToken::new(token), space: read.page_space };
             web_client(read.local, read.proxy, &partition)
         }
-        (None, None) => run(&read.channel, read.local.as_ref(), read.proxy, read.http3),
+        (None, None) => run(&read.channel, read.local.as_ref(), read.proxy.as_ref(), read.http3),
     };
     match ran {
         Ok(()) => ExitCode::SUCCESS,

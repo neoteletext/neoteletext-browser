@@ -60,11 +60,11 @@ enum Action {
 /// # Errors
 /// When writing to the trusted core fails, or the place is no display page
 /// and sub-code.
-pub fn run(channel: &str, page: u16, sub: u16, local: Option<&LocalAccess>, proxy: Option<Proxy>) -> Result<(), String> {
+pub fn run(channel: &str, page: u16, sub: u16, local: Option<&LocalAccess>, proxy: Option<&Proxy>) -> Result<(), String> {
     let target = SnapshotTarget { page: PageAddress::from_mpp(page).ok_or("snapshot page")?, sub: SubCode::new(sub) };
     let config = snapshot_config(local, proxy.is_some(), target);
-    let reach = LocalReach::new(local);
-    run_with(channel, config, |wake| Tcp::new(wake, proxy, reach), Box::new(io::stdin()), Box::new(io::stdout()))
+    let reach = LocalReach::through(crate::gateway::Gateway::new(local, proxy));
+    run_with(channel, config, |wake| Tcp::new(wake, reach), Box::new(io::stdin()), Box::new(io::stdout()))
 }
 
 /// The agent's settings for one snapshot: a tab's transport rules, the

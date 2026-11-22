@@ -636,6 +636,9 @@ pub(crate) fn run_with(
     output: Box<dyn Write + Send>,
 ) -> Result<(), String> {
     let policy = ChannelPolicy::new(partition.channel).ok_or_else(|| format!("{}: not a channel identity", partition.channel))?;
+    // The gateway is made now: the proxy's name is resolved at the start
+    // (DEC-637 version 4 item 3).
+    drop(settings.gateway());
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|error| error.to_string())?;
     let (to_loop, from_core) = mpsc::channel(QUEUED_MESSAGES);
     let (events, mut to_core) = mpsc::channel::<(u32, FromWebClient)>(QUEUED_MESSAGES);

@@ -99,7 +99,7 @@ fn served(port: u16) -> (PipeWriter, PipeReader, mpsc::Receiver<Result<(), Strin
         let local = protocol::local_access::LocalAccess::parse(["localhost"]).unwrap();
         let config = agent_config(Some(&local), false);
         let reach = crate::transport::LocalReach::new(Some(&local));
-        let transport: MakeTransport = Arc::new(move |wake| Tcp::new(wake, None, reach.for_another_tab()));
+        let transport: MakeTransport = Arc::new(move |wake| Tcp::new(wake, reach.for_another_tab()));
         let _ = ended.send(serve(&format!("http://127.0.0.1:{port}/"), config, &transport, &mut input, Box::new(output)));
     });
     (to_fetcher, from_fetcher, end)

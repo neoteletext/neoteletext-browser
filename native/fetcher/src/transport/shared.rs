@@ -15,17 +15,15 @@
 //! proxy or with sharing turned off: the process is then started with no
 //! shared connection at all (requirement 19.10, REQ-6982).
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use neoteletext_transport::quic::{ConnectionState, Http3Connection, Lost, QuicTls, StreamRequest, StreamState, WebSocketStream, quic_tls};
-use neoteletext_transport::web_address;
+use neoteletext_transport::{Purpose, web_address};
 use neoteletext_web::consts::PUSH_UNSENT_BOUND;
 use neoteletext_web::url::IpAddress;
 
-use super::opening::{Resolution, resolve};
 use super::writer::MAX_UNSENT;
 use super::{LocalReach, Wake};
 
@@ -185,29 +183,12 @@ impl Shared {
             // (REQ-6989 item 4).
             state.connection = None;
         }
-        let written = match reach.judge(&request.host, request.port) {
-            super::Judged::Address(ip) => Some(SocketAddr::new(ip, request.port)),
-            super::Judged::Refused => return Err(format!("{} is a name this channel may not look up", request.host)),
-            super::Judged::Busy => return Err(String::from("too many new names were looked up")),
-            super::Judged::Resolve => None,
-        };
-        let targets = match written {
-            Some(target) => vec![target],
-            None => match resolve(&request.host, request.port, until, &self.resolving) {
-                Resolution::Addresses(targets) => targets,
-                Resolution::Failed => return Err(format!("{} does not resolve", request.host)),
-                Resolution::TimedOut => return Err(format!("{} did not resolve in time", request.host)),
-            },
-        };
-        // Each address is checked before a datagram is sent to it, as
-        // before a TCP connection (finding F-62), and an answer holding any
-        // refused address is refused whole (REQ-7480).
-        if targets.iter().filter(|&&target| reach.refuses(target)).count() > 0 {
-            return Err(format!("{} leads to addresses this channel may not reach", request.host));
-        }
-        let target: SocketAddr = targets.into_iter().next().ok_or_else(|| format!("{} does not resolve", request.host))?;
-        let connection = udp_to(target)
-            .and_then(|socket| Http3Connection::connect_on(&self.tls, socket, &request.host, Arc::new(|| {})))
+        // Through the gateway, as a TCP connection: the host judged before
+        // any lookup, each address checked before a datagram is sent to it
+        // (finding F-62), an answer holding any refused address refused
+        // whole (REQ-7480), and the socket the connect step gives.
+        let within = super::Within { reach, until, resolving: &self.resolving };
+        let connection = Http3Connection::connect(&self.tls, &within, &request.host, request.port, Purpose::Push, Arc::new(|| {}))
             .map_err(|error| format!("no QUIC connection could be started: {error}"))?;
         state.connection = Some(connection.clone());
         self.made.fetch_add(1, Ordering::Relaxed);
@@ -307,16 +288,4 @@ impl Shared {
 /// its handles share.
 fn same(held: &Http3Connection, other: &Http3Connection) -> bool {
     held.is(other)
-}
-
-/// A UDP socket on an ephemeral port of this computer, connected to the
-/// checked `target`, so that the kernel passes on its datagrams alone.
-fn udp_to(target: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
-    let local: SocketAddr = match target {
-        SocketAddr::V4(_) => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
-    let socket = std::net::UdpSocket::bind(local)?;
-    socket.connect(target)?;
-    Ok(socket)
 }

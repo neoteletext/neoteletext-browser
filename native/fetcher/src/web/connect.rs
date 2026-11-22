@@ -1,9 +1,11 @@
-//! A connection's opening: the name resolved, each address it resolves to
-//! checked against the local-network rule before it is connected to and
-//! the peer checked after (neoteletext-common's DEC-7315, finding F-62), the
-//! proxy's tunnel, and TLS with HTTP/2 offered, all under one deadline
-//! (finding F-63). The same protections as the channel fetcher's
-//! `transport::opening`, on tokio's sockets.
+//! A connection's opening through the gateway (`crate::gateway`,
+//! DEC-7470): the host judged before any lookup, the name resolved, each
+//! address it resolves to checked against the local-network rule before
+//! it is connected to and the peer checked after (neoteletext-common's
+//! DEC-7315, finding F-62), the gateway's connect step, which asks a
+//! proxy for the checked address, and TLS with HTTP/2 offered, all under
+//! one deadline (finding F-63). The same protections as the channel
+//! fetcher's `transport::opening`, on tokio's sockets.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use neoteletext_transport::{MAX_ATTEMPTS, Purpose, ReachError};
 use neoteletext_web::http::HeadCollector;
 use neoteletext_web::proxy::{
     Proxy, ProxyKind, SOCKS_GREETING, SOCKS_MAX_REPLY, read_connect_reply, read_socks_choice, read_socks_reply, socks_reply_length, write_connect,
@@ -27,12 +30,14 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::client::TlsStream;
 
 use super::limits::{HEAD_TIMEOUT, OPEN_DEADLINE};
-use super::local::{Access, Asker, HostCheck, failure, local_access, space_of};
+use super::local::{Access, Asker, failure, local_access, space_of};
+use crate::gateway::{Gateway, Judged};
 use crate::transport::MAX_RESOLVING;
 
 /// The protocols offered in the TLS handshake (RFC 7301), HTTP/2 first.
 const ALPN_HTTP2: &[u8] = b"h2";
 const ALPN_HTTP1: &[u8] = b"http/1.1";
+
 /// The longest answer to `CONNECT` read: the engine's default head limit.
 const MAX_CONNECT_REPLY: usize = neoteletext_web::consts::DEFAULT_HEADER_LIMIT;
 /// Bytes read from the proxy at a time while its answer is awaited.
@@ -102,8 +107,10 @@ pub(crate) struct Settings {
     pub(crate) local: Option<LocalAccess>,
     /// Where each local access request is told.
     pub(crate) log: LocalLog,
-    /// The names looked up lately, bounded (REQ-7482).
-    pub(crate) lookups: crate::gateway::Lookups,
+    /// The gateway every lookup and connection goes through (DEC-7470),
+    /// made from `local` and `proxy` once, when the client starts
+    /// ([`Self::gateway`]).
+    gateway: std::cell::OnceCell<Arc<Gateway>>,
     /// In a test, the addresses taken as on the internet: every test
     /// server is on this computer, and this is how one stands for a
     /// server out there. No build but a test's has it.
@@ -137,7 +144,7 @@ impl Settings {
         Self {
             local,
             log: LocalLog::default(),
-            lookups: crate::gateway::Lookups::default(),
+            gateway: std::cell::OnceCell::new(),
             #[cfg(test)]
             taken_as_public: Vec::new(),
             proxy,
@@ -147,6 +154,23 @@ impl Settings {
             open_deadline: OPEN_DEADLINE,
             head_timeout: HEAD_TIMEOUT,
         }
+    }
+
+    /// The gateway, made from the local access and the proxy the first
+    /// time it is asked for, which the client does as it starts: the
+    /// proxy's name is resolved then, once (DEC-637 version 4 item 3).
+    pub(crate) fn gateway(&self) -> Arc<Gateway> {
+        Arc::clone(self.gateway.get_or_init(|| {
+            #[cfg(test)]
+            if !self.taken_as_public.is_empty() {
+                // A test server on this computer standing for one on the
+                // internet: the connect step's own check is given every
+                // local address, as the front takes these for public.
+                let all = LocalAccess::parse([protocol::local_access::ALL]).ok();
+                return Arc::new(Gateway::new(all.as_ref(), self.proxy.as_ref()).judged_as(self.local.as_ref()));
+            }
+            Arc::new(Gateway::new(self.local.as_ref(), self.proxy.as_ref()))
+        }))
     }
 
     /// Why the page `page` may not ask `ip` at `port`, if it may not, by
@@ -275,24 +299,21 @@ async fn resolve(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, po
     // What the host is, before any lookup (REQ-7478): an address written
     // out is never given to the resolver, and a local name, one that is no
     // DNS name and one the resolver would read as a number are refused
-    // here, so that a page causes no lookup of them on the local network.
-    match super::local::judge_host(host, settings.local.as_ref()) {
-        HostCheck::Address(ip) => return Ok(vec![SocketAddr::new(ip, port)]),
-        HostCheck::Refused(_) => {
+    // here, so that a page causes no lookup of them on the local network;
+    // and at most so many new names in a window (REQ-7482).
+    match settings.gateway().judge(host) {
+        Judged::Address(ip) => Ok(vec![SocketAddr::new(ip, port)]),
+        Judged::Refused => {
             settings.log.record(host, port, LocalOutcome::LocalName);
-            return Err(Reason::LocalName);
+            Err(Reason::LocalName)
         }
-        HostCheck::Resolve => {}
+        Judged::Busy => Err(Reason::Busy),
+        Judged::Resolve => lookup(settings, resolving, host, port).await,
     }
-    // At most so many new names in a window (REQ-7482).
-    if !settings.lookups.admit(host, std::time::Instant::now()) {
-        return Err(Reason::Busy);
-    }
-    lookup(settings, resolving, host, port).await
 }
 
-/// The addresses the system resolver gives `host`, a name already judged,
-/// or the proxy's own; a test's resolver in its place.
+/// The addresses the gateway's resolver gives `host`, a name already
+/// judged; a test's resolver in its place.
 async fn lookup(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port: u16) -> Result<Vec<SocketAddr>, Reason> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
@@ -303,17 +324,21 @@ async fn lookup(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, por
     let slot = Arc::clone(resolving).try_acquire_owned().map_err(|_| Reason::Timeout)?;
     let host = host.to_owned();
     let lookup = tokio::task::spawn_blocking(move || {
-        let addresses = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect::<Vec<_>>);
+        let addresses = crate::gateway::system_lookup(&host, port);
         drop(slot);
         addresses
     });
     lookup.await.map_err(|_| Reason::Connection)?.map_err(|_| Reason::Connection)
 }
 
-/// Asks the proxy at the other end of `socket` for a tunnel to `host` and
-/// `port`, with the engine's own requests and readers (its REQ-WEB-032);
-/// the bytes returned are the host's first, read with the proxy's answer.
-async fn tunnel(socket: &mut TcpStream, kind: ProxyKind, host: &str, port: u16) -> Result<Vec<u8>, Reason> {
+/// Asks the proxy at the other end of `socket` for a tunnel to the checked
+/// `destination`, written as its address, never a name (DEC-637 version
+/// 4: `CONNECT 203.0.113.7:443`, SOCKS5 address types 1 and 4), with the
+/// engine's own requests and readers (its REQ-WEB-032, REQ-521); the bytes
+/// returned are the host's first, read with the proxy's answer.
+async fn tunnel(socket: &mut TcpStream, kind: ProxyKind, destination: SocketAddr) -> Result<Vec<u8>, Reason> {
+    let host = destination.ip().to_string();
+    let (host, port) = (host.as_str(), destination.port());
     let failed = |_: io::Error| Reason::Proxy;
     let mut request = [0_u8; MAX_PROXY_REQUEST];
     match kind {
@@ -373,21 +398,33 @@ async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port
     if let Some(reason) = refused {
         return Err(reason);
     }
-    if let Some(proxy) = &settings.proxy {
-        let destination = targets.first().ok_or(Reason::Connection)?.ip();
-        // The proxy's own address is the viewer's choice, used for the
-        // proxy's protocol alone, and not judged as a destination is.
-        for target in lookup(settings, resolving, &proxy.host, proxy.port).await.map_err(|_| Reason::Proxy)? {
-            let Ok(mut socket) = TcpStream::connect(target).await else { continue };
-            let early = tunnel(&mut socket, proxy.kind, &destination.to_string(), port).await?;
-            return Ok((Prefixed { early, taken: 0, inner: socket }, Some(destination)));
-        }
-        return Err(Reason::Proxy);
+    let gateway = settings.gateway();
+    // The gateway's connect step (DEC-7470), one call, on a thread of its
+    // own since it blocks; then, through a proxy, the tunnel to the first
+    // checked address within the opening's deadline.
+    if gateway.proxied() {
+        let destination = *targets.first().ok_or(Reason::Connection)?;
+        let step = Arc::clone(&gateway);
+        let (socket, kind) =
+            tokio::task::spawn_blocking(move || step.connect_proxy(Purpose::PageLoad)).await.map_err(|_| Reason::Proxy)?.map_err(|_| Reason::Proxy)?;
+        socket.set_nonblocking(true).map_err(|_| Reason::Proxy)?;
+        let mut socket = TcpStream::from_std(socket).map_err(|_| Reason::Proxy)?;
+        let early = tunnel(&mut socket, kind, destination).await?;
+        return Ok((Prefixed { early, taken: 0, inner: socket }, Some(destination.ip())));
     }
-    for target in targets {
-        let Ok(socket) = TcpStream::connect(target).await else { continue };
+    for target in targets.into_iter().take(MAX_ATTEMPTS) {
+        let step = Arc::clone(&gateway);
+        let made = tokio::task::spawn_blocking(move || step.connect_tcp_to(target, Purpose::PageLoad)).await.map_err(|_| Reason::Connection)?;
+        let reached = match made {
+            Ok(reached) => reached,
+            // The step's own check refused what the front allowed.
+            Err(ReachError::Refused { .. }) => return Err(Reason::LocalRefused),
+            Err(_) => continue,
+        };
+        reached.socket.set_nonblocking(true).map_err(|_| Reason::Connection)?;
+        let socket = TcpStream::from_std(reached.socket).map_err(|_| Reason::Connection)?;
         // The address reached is checked as the address asked was.
-        let peer = socket.peer_addr().map_err(|_| Reason::Connection)?.ip();
+        let peer = reached.peer.ip();
         // Logged once, when it differs from the address asked.
         let refusal = if peer == target.ip() { failure(settings.access(peer, page)) } else { settings.refusal(peer, port, page) };
         if let Some(reason) = refusal {

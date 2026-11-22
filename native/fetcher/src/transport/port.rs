@@ -46,7 +46,6 @@ impl Transport for Tcp {
         }
         let opener = Opener {
             tls: Arc::clone(&self.tls),
-            proxy: self.proxy.clone(),
             allowed: self.allowed_local.clone(),
             wake: Arc::clone(&self.wake),
             cancel: Cancel::default(),
