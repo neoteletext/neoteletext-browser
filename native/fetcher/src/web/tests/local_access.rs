@@ -167,3 +167,44 @@ fn a_local_name_is_refused_before_any_lookup() {
     assert_eq!(*asked.lock().unwrap(), ["printer.local"], "resolved with the flag, its answer then judged");
     flagged.finish().unwrap();
 }
+
+/// REQ-7481 (DEC-7467 item 3): a script is given one and the same network
+/// error whether its host does not exist, is a local name refused before
+/// any lookup, resolves to an address on the local network, or refuses the
+/// connection. For a fetch and a WebSocket the answer is the Fetch
+/// standard's network error, differing in the reason alone, which the
+/// script host gives only to the developer log (its test
+/// `a_failures_reason_is_logged_and_not_given`); an event stream is tried
+/// again for each, as one whose server is not there. On the code before
+/// this branch a local name was resolved like any other, and its answer
+/// reached.
+#[test]
+fn a_script_sees_one_network_error_for_every_cause() {
+    let closed = std::net::TcpListener::bind((super::support::HERE, 0)).unwrap().local_addr().unwrap().port();
+    let mut client = Client::with("http://site.test:8080/a/", move |setup| {
+        (setup.space, setup.settings.local) = (AddressSpace::Public, None);
+        setup.settings.taken_as_public = vec![super::support::HERE];
+        setup.settings.names = Some(std::rc::Rc::new(move |name: &str, port: u16| match name {
+            "inside.test" => vec![std::net::SocketAddr::from(([10, 0, 0, 5], port))],
+            "closed.test" => vec![std::net::SocketAddr::new(super::support::HERE, closed)],
+            "site.test" => vec![std::net::SocketAddr::new(super::support::HERE, port)],
+            _ => Vec::new(),
+        }));
+    });
+    let causes = [
+        ("nothing.test:8080", protocol::web::Reason::Connection),
+        ("printer.local:8080", protocol::web::Reason::LocalName),
+        ("inside.test:8080", protocol::web::Reason::LocalOff),
+        ("closed.test:8080", protocol::web::Reason::Connection),
+    ];
+    for (host, cause) in causes {
+        // `reason` holds the error to the network error itself.
+        assert_eq!(client.get(&format!("http://{host}/x")).reason(), cause, "fetch {host}");
+        assert_eq!(client.fetch(&format!("ws://{host}/x"), socket).reason(), cause, "WebSocket {host}");
+        let id = client.start(&format!("http://{host}/events"), source);
+        assert_eq!(client.next_event(), FromWebClient::Retrying(id), "{host}: tried again, as any stream whose server is not there");
+        client.send(&ToWebClient::Abort(id));
+        assert_eq!(client.next_event(), FromWebClient::Failed { id, error: ErrorKind::Abort, reason: protocol::web::Reason::Aborted });
+    }
+    client.finish().unwrap();
+}

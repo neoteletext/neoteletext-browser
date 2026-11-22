@@ -91,18 +91,20 @@ Everything shown is the channel's own data, shown as text, never interpreted.
 
 ### 4.1 What is supported
 
-- **HTTP proxies,** by `CONNECT` (RFC 9110 section 9.3.6): every connection, plain or TLS, is a tunnel through the proxy, so TLS stays end to end and the proxy sees only the host and port.
-- **SOCKS5 proxies** (RFC 1928), with no authentication, sending the host's name for the proxy to resolve (address type 3).
+- **HTTP proxies,** by `CONNECT` (RFC 9110 section 9.3.6): every connection, plain or TLS, is a tunnel through the proxy, so TLS stays end to end and the proxy sees only the address and port asked for (`CONNECT 203.0.113.7:443`).
+- **SOCKS5 proxies** (RFC 1928), with no authentication, asked for the checked address (address types 1 and 4), never a name (DEC-637 version 4).
 
 Proxies that need credentials are not supported: the browser would have to hold a password. Proxy settings of the operating system are not read; the proxy is the browser's own setting.
 
 ### 4.2 What goes through it
 
-Every connection the fetcher makes: descriptors, contents files, pages, push. The phone keyboard's relay connections, and `neottx`'s, go through the same encoding (`neottx --proxy`).
+Every connection the fetcher makes: descriptors, contents files, pages, push, and every request of a channel's scripts through the web client. The phone keyboard's relay connections, the updater's, and `neottx`'s, go through the same encoding (`neottx --proxy`), each asking the proxy for a checked address.
 
 ### 4.3 The local network
 
-With a proxy, the proxy resolves names, so the browser does not learn the addresses a name resolves to. The local-network rule (requirement 5.10, the engine's REQ-SEC-006, the browser's DEC-7466) is then kept on what the browser can see: an address written as a local IP address is judged as any address is, and `localhost` and names under `.local` and `.internal` are refused before anything is sent to the proxy unless `--allow-local-ips=all` was given, since no address of them can be seen to be named. A public name that resolves, at the proxy, to an address on the proxy's own network reaches it; that network is the proxy's to protect (residual risk 2 of the security analysis). The proxy's own address may be local: it is the user's choice.
+A proxy is no exception to the local-network rule (requirement 5.10, the engine's REQ-SEC-006, the browser's DEC-7466 and DEC-637 version 4). The browser judges the host before any lookup, as for a direct connection: a local name (`localhost`, a name of one label, names under `.local`, `.internal`, `.home.arpa` and the others of DEC-7467) is refused unless `--allow-local-ips` was given, and a name read as a number is refused always. It then resolves the name itself, through the system resolver, judges every address of the answer by the one rule, refuses the whole answer if any address is refused, and asks the proxy for the first checked address, never the name; the name is kept for TLS's server name, the certificate and `Host`. This tells the system resolver the names a page asks for, which a proxy set for privacy would otherwise have kept from it; DEC-637 version 4 chose the local network's safety over that.
+
+The proxy's own name is resolved by the trusted core when the proxy is set and when the browser starts; the panel shows the address beside the proxy's kinds ("at 203.0.113.9:3128", "resolving", or "does not resolve" with the resolver's reason), and every process started after it resolved is given the proxy by that address. That one address and port are reached as the proxy, whatever `--allow-local-ips` says, and for the proxy's connections alone: asked for as a destination, through the proxy, they are judged as any address is, so a proxy on this computer is no way to this computer without the flag. The gateway of each process (`native/fetcher/src/gateway.rs`) does all of this, in front of its connect step (DEC-7470).
 
 On Windows a fetcher runs in an AppContainer, which reaches this computer's own addresses (`localhost` and the loopback addresses) only after an administrator exempts that container once with `CheckNetIsolation.exe LoopbackExempt -a -p=<SID>` (decision 78); allowing the address with `--allow-local-ips` is not enough there. The trusted core derives the fetcher container's SID and sends the whole command to the panel, which shows it under the local network with a Copy button that puts it on the clipboard; when nothing answers a channel on this computer, the strip says that Windows blocks it until an administrator runs that command (TODO-1251). On macOS and Linux nothing of this is shown.
 
