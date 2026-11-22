@@ -675,6 +675,7 @@ dependencies = [
  "bytes",
  "confine",
  "futures",
+ "neoteletext-local-access",
  "neoteletext-web",
  "release-identity",
  "rustls",

@@ -9,13 +9,14 @@
 //! compressed or not.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use neoteletext_local_access::{AllowList, HostCheck, decide, judge_host};
 use neoteletext_web::bytes::Writer;
 use neoteletext_web::consts::{CONNECTION_CLOSE, DEFAULT_CONNECT_TIMEOUT_US, DEFAULT_HEADER_LIMIT, IDENTITY, STATUS_NOT_FOUND, STATUS_OK, header};
 use neoteletext_web::http::{BodyDecoder, HeadCollector, Method, parse_head, write_header, write_request_line};
@@ -53,6 +54,9 @@ pub struct Https {
     port: u16,
     tls: Arc<rustls::ClientConfig>,
     proxy: Option<Proxy>,
+    /// The local access, none but in a test of the release tool, whose
+    /// test host is on this computer ([`Https::allowing_this_computer`]).
+    local: Option<AllowList>,
     /// The bound on the next release file's body ([`Https::expect_target`]).
     target_limit: Arc<AtomicUsize>,
 }
@@ -80,7 +84,23 @@ impl Https {
             .map_err(|error| error.to_string())?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        Ok(Self { host: host.to_owned(), port, tls: Arc::new(tls), proxy, target_limit: Arc::new(AtomicUsize::new(MAX_BODY)) })
+        Ok(Self { host: host.to_owned(), port, tls: Arc::new(tls), proxy, local: None, target_limit: Arc::new(AtomicUsize::new(MAX_BODY)) })
+    }
+
+    /// The same transport, allowed to reach this computer, as
+    /// `--allow-local-ips=localhost` allows it: for the release tool's
+    /// tests alone, whose test host listens on `localhost`. No setting and
+    /// no environment variable reaches it (DEC-7466 item 1).
+    #[must_use]
+    pub fn allowing_this_computer(mut self) -> Self {
+        self.local = AllowList::parse([neoteletext_local_access::list::LOCALHOST]).ok();
+        self
+    }
+
+    /// Whether `address` may be reached, by the one rule: with no local
+    /// access, only a public address (DEC-7466).
+    fn reachable(&self, address: IpAddr) -> bool {
+        decide(self.local.as_ref(), None, address).is_reached()
     }
 
     /// The `Host` header's value.
@@ -88,26 +108,36 @@ impl Https {
         if self.port == HTTPS_PORT { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
     }
 
-    /// The update host's first address, which the proxy is asked for: the
-    /// engine's tunnel takes an address, never a name (its DEC-637
-    /// version 4).
-    fn destination(&self) -> Result<std::net::SocketAddr, String> {
-        (self.host.as_str(), self.port)
-            .to_socket_addrs()
-            .map_err(|error| format!("cannot resolve {}: {error}", self.host))?
-            .next()
-            .ok_or_else(|| format!("{} has no address", self.host))
+    /// The update host's addresses, by the one local access rule with no
+    /// local access but a test's (DEC-7466, DEC-7470): the host judged before any
+    /// lookup (DEC-7467 item 3), and an answer holding any address on this
+    /// computer or the local network refused whole (REQ-7480). A test's
+    /// host is an address written out, never resolved.
+    fn destinations(&self) -> Result<Vec<SocketAddr>, String> {
+        let addresses: Vec<SocketAddr> = match judge_host(&self.host, self.local.as_ref()) {
+            HostCheck::Refused(why) => return Err(format!("{}: refused before any lookup ({why:?})", self.host)),
+            HostCheck::Address(address) => vec![SocketAddr::new(address, self.port)],
+            HostCheck::Resolve => {
+                (self.host.as_str(), self.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", self.host))?.collect()
+            }
+        };
+        if let Some(local) = addresses.iter().find(|address| !self.reachable(address.ip())) {
+            return Err(format!("{} resolves to {}, on this computer or the local network", self.host, local.ip()));
+        }
+        if addresses.is_empty() { Err(format!("{} has no address", self.host)) } else { Ok(addresses) }
     }
 
-    /// A TCP connection to the host, or to the proxy and through it.
+    /// A TCP connection to the host, or to the proxy and through it, asked
+    /// for the host's first checked address, never its name (DEC-637
+    /// version 4); the proxy's own address is reached as the proxy alone.
     fn connect(&self) -> Result<Tunnel, String> {
-        let (host, port) = match &self.proxy {
-            Some(proxy) => (proxy.host.as_str(), proxy.port),
-            None => (self.host.as_str(), self.port),
+        let destinations = self.destinations()?;
+        let targets = match &self.proxy {
+            Some(proxy) => (proxy.host.as_str(), proxy.port).to_socket_addrs().map_err(|error| format!("cannot resolve {}: {error}", proxy.host))?.collect(),
+            None => destinations.clone(),
         };
-        let addresses = (host, port).to_socket_addrs().map_err(|error| format!("cannot resolve {host}: {error}"))?;
-        let mut last = format!("{host} has no address");
-        for address in addresses {
+        let mut last = String::from("no address to connect to");
+        for address in targets {
             match TcpStream::connect_timeout(&address, TIMEOUT) {
                 Ok(mut stream) => {
                     stream.set_read_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
@@ -115,9 +145,15 @@ impl Https {
                     // The host's first bytes may come in the same reads as
                     // the proxy's answer; the engine returns them, and they
                     // are read first (finding F-87).
-                    let early = match &self.proxy {
-                        Some(proxy) => proxy.open_tunnel(&mut stream, self.destination()?).map_err(|error| error.to_string())?,
-                        None => Vec::new(),
+                    let early = if let (Some(proxy), Some(&destination)) = (&self.proxy, destinations.first()) {
+                        proxy.open_tunnel(&mut stream, destination).map_err(|error| error.to_string())?
+                    } else {
+                        // The address reached is judged as the one asked.
+                        let peer = stream.peer_addr().map_err(|error| error.to_string())?;
+                        if peer != address || !self.reachable(peer.ip()) {
+                            return Err(format!("the connection reached {peer}, which is refused"));
+                        }
+                        Vec::new()
                     };
                     return Ok(Tunnel { early, at: 0, stream });
                 }
@@ -523,5 +559,27 @@ mod tests {
         let mut first = Vec::new();
         tunnel.read_to_end(&mut first).unwrap();
         assert_eq!(first, b"EARLY");
+    }
+
+    /// DEC-7466 and DEC-7470: the updater reaches nothing on this computer
+    /// or the local network: an address written out, a local name and a
+    /// proxy asked for a local destination are refused before any
+    /// connection; only a test of the release tool, allowed this computer,
+    /// reaches it. On the code before, each was connected to.
+    #[test]
+    fn the_update_host_is_judged_by_the_one_rule() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = Proxy::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        for https in [
+            Https::new("127.0.0.1", port, None, None).unwrap(),
+            Https::new("localhost", port, None, None).unwrap(),
+            Https::new("10.0.0.1", HTTPS_PORT, None, Some(proxy)).unwrap(),
+        ] {
+            assert!(https.connect().is_err(), "{https:?}");
+            assert!(listener.accept().is_err(), "nothing reached the server or the proxy: {https:?}");
+        }
+        assert!(Https::new("127.0.0.1", port, None, None).unwrap().allowing_this_computer().connect().is_ok());
     }
 }

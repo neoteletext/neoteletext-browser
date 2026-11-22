@@ -27,6 +27,7 @@ url.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
 neoteletext-web.workspace = true
+neoteletext-local-access.workspace = true
 
 [lints]
 workspace = true
