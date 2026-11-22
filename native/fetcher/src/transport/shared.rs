@@ -206,7 +206,8 @@ impl Shared {
             return Err(format!("{} leads to addresses this channel may not reach", request.host));
         }
         let target: SocketAddr = targets.into_iter().next().ok_or_else(|| format!("{} does not resolve", request.host))?;
-        let connection = Http3Connection::connect(&self.tls, target, &request.host, Arc::new(|| {}))
+        let connection = udp_to(target)
+            .and_then(|socket| Http3Connection::connect_on(&self.tls, socket, &request.host, Arc::new(|| {})))
             .map_err(|error| format!("no QUIC connection could be started: {error}"))?;
         state.connection = Some(connection.clone());
         self.made.fetch_add(1, Ordering::Relaxed);
@@ -306,4 +307,16 @@ impl Shared {
 /// its handles share.
 fn same(held: &Http3Connection, other: &Http3Connection) -> bool {
     held.is(other)
+}
+
+/// A UDP socket on an ephemeral port of this computer, connected to the
+/// checked `target`, so that the kernel passes on its datagrams alone.
+fn udp_to(target: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    let local: SocketAddr = match target {
+        SocketAddr::V4(_) => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let socket = std::net::UdpSocket::bind(local)?;
+    socket.connect(target)?;
+    Ok(socket)
 }

@@ -89,13 +89,22 @@ fn press(output: &mut BufWriter<io::StdoutLock<'_>>, key: &str, count: usize, li
     Ok(())
 }
 
-fn run(relay: &str, pin: bool, proxy: Option<Proxy>) -> Result<(), String> {
+fn run(relay: &str, pin: bool, proxy: Option<&Proxy>) -> Result<(), String> {
     let mut output = BufWriter::new(io::stdout().lock());
     send(&mut output, &FromKeyboard::State(PhoneState::Preparing))?;
     let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
     let finished = watch_input(Arc::clone(&waker));
     let config = ScreenConfig { name: NAME.into(), layout: Layout::Terminal, pin, rejoin_seconds: Some(REJOIN_SECONDS) };
-    let mut screen = match Screen::create(relay, config, proxy) {
+    // The relay is on the internet: no local access is given, and the
+    // proxy's name is resolved now, once (DEC-637 version 4 item 3).
+    let connector = match neoteletext_transport::SystemConnector::new(None, proxy) {
+        Ok(connector) => Arc::new(connector),
+        Err(error) => {
+            send(&mut output, &FromKeyboard::State(PhoneState::Finished))?;
+            return Err(format!("no phone keyboard: the proxy: {error}"));
+        }
+    };
+    let mut screen = match Screen::create(relay, config, connector) {
         Ok(screen) => screen,
         Err(error) => {
             send(&mut output, &FromKeyboard::State(PhoneState::Finished))?;
@@ -199,7 +208,7 @@ pub fn main() -> ExitCode {
     match confine::apply(confine::Role::Network, None)
         .map(drop)
         .and_then(|()| arguments(std::env::args().skip(1)))
-        .and_then(|read| run(&read.relay, read.pin, read.proxy))
+        .and_then(|read| run(&read.relay, read.pin, read.proxy.as_ref()))
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

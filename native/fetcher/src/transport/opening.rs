@@ -107,7 +107,7 @@ impl Opener {
             return match (proxy, destination) {
                 (Some(proxy), Some(destination)) => {
                     let early = proxy
-                        .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, &destination.ip().to_string(), port)
+                        .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, destination)
                         .map_err(|_| Failure { proxy: true, ..Failure::default() })?;
                     Ok((socket, destination.ip(), early))
                 }

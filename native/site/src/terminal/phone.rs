@@ -85,7 +85,16 @@ fn phone(relay: &str, events: &mpsc::Sender<PhoneEvent>) {
     use neoteletext_qrkeyboard::qr::{Correction, Matrix};
     use neoteletext_qrkeyboard::screen::{Event as ScreenEvent, Screen};
     let config = ScreenConfig { name: "NeoTeletext terminal channel".into(), layout: Layout::Terminal, pin: false, rejoin_seconds: Some(30) };
-    let mut screen = match Screen::create(relay, config, None) {
+    // The relay is on the internet: the engine's connector, with no local
+    // access and no proxy, which cannot fail to be made (DEC-7470).
+    let connector = match neoteletext_transport::SystemConnector::new(None, None) {
+        Ok(connector) => std::sync::Arc::new(connector),
+        Err(error) => {
+            let _ = events.send(PhoneEvent::State(format!("No relay: {error}")));
+            return;
+        }
+    };
+    let mut screen = match Screen::create(relay, config, connector) {
         Ok(screen) => screen,
         Err(error) => {
             let _ = events.send(PhoneEvent::State(format!("No relay: {error}")));

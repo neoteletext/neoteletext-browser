@@ -88,6 +88,17 @@ impl Https {
         if self.port == HTTPS_PORT { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
     }
 
+    /// The update host's first address, which the proxy is asked for: the
+    /// engine's tunnel takes an address, never a name (its DEC-637
+    /// version 4).
+    fn destination(&self) -> Result<std::net::SocketAddr, String> {
+        (self.host.as_str(), self.port)
+            .to_socket_addrs()
+            .map_err(|error| format!("cannot resolve {}: {error}", self.host))?
+            .next()
+            .ok_or_else(|| format!("{} has no address", self.host))
+    }
+
     /// A TCP connection to the host, or to the proxy and through it.
     fn connect(&self) -> Result<Tunnel, String> {
         let (host, port) = match &self.proxy {
@@ -105,7 +116,7 @@ impl Https {
                     // the proxy's answer; the engine returns them, and they
                     // are read first (finding F-87).
                     let early = match &self.proxy {
-                        Some(proxy) => proxy.open_tunnel(&mut stream, &self.host, self.port).map_err(|error| error.to_string())?,
+                        Some(proxy) => proxy.open_tunnel(&mut stream, self.destination()?).map_err(|error| error.to_string())?,
                         None => Vec::new(),
                     };
                     return Ok(Tunnel { early, at: 0, stream });
@@ -504,7 +515,9 @@ mod tests {
             }
             client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nEARLY").unwrap();
         });
-        let https = Https::new("update.example", HTTPS_PORT, None, Some(Proxy::parse(&format!("http://127.0.0.1:{port}")).unwrap())).unwrap();
+        // A public address written out, which the proxy is asked for: the
+        // tunnel takes an address, and a test resolves no name.
+        let https = Https::new("93.184.216.34", HTTPS_PORT, None, Some(Proxy::parse(&format!("http://127.0.0.1:{port}")).unwrap())).unwrap();
         let mut tunnel = https.connect().unwrap();
         proxy.join().unwrap();
         let mut first = Vec::new();
