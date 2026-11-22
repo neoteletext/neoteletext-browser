@@ -87,16 +87,7 @@ pub(super) fn stand_in(program: &str, arguments: &[&str], role: confine::Role) -
     let program = std::path::PathBuf::from(program);
     let arguments: Vec<std::ffi::OsString> = arguments.iter().map(std::ffi::OsString::from).collect();
     confine::broker::Helper::local(
-        confine::spawn(&confine::Spawn {
-            program: &program,
-            arguments: &arguments,
-            role,
-            environment: &[],
-            local_network: false,
-            udp_port: None,
-            writable: None,
-        })
-        .unwrap(),
+        confine::spawn(&confine::Spawn { program: &program, arguments: &arguments, role, environment: &[], local_network: false, writable: None }).unwrap(),
     )
 }
 
@@ -312,4 +303,12 @@ pub(super) fn selects_sent(core: &mut Core, channel: u32, written: &mpsc::Receiv
         }
     }
     selects
+}
+
+/// A real network helper's connections as the broker makes them (DEC-7502),
+/// for a stand-in broker started allowing this computer, as the tests'
+/// channels on 127.0.0.1 need; the updater's host is one no test reaches.
+pub(super) fn real_connections() -> confine::broker::stand_in::Connections {
+    const UPDATE_HOST: (&str, u16) = ("update.invalid", 443);
+    Box::new(|program, arguments, udp_port| fetcher::broker_rules::grant(program, arguments, udp_port, &[std::net::IpAddr::from([127, 0, 0, 1])], UPDATE_HOST))
 }

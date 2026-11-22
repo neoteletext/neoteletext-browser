@@ -206,10 +206,11 @@ impl Browser {
             }
         });
         let (events, incoming) = mpsc::channel();
-        let (broker, stand_in) = StandIn::start_real(
+        let (broker, stand_in) = StandIn::start_real_connected(
             Box::new(|path| Err(format!("this test reads no file, and {} was asked for", path.display()))),
             Box::new(|_: &Started| Some(Vec::new())),
             programs(),
+            super::super::test_support::real_connections(),
         )
         .unwrap();
         let settings = Settings { tab_pictures: false, ..Settings::default() };
@@ -346,9 +347,13 @@ fn a_file_opened_from_disk_runs_the_script_its_page_names() {
     std::fs::write(&page, "PN,10100\nSC,0000\nPS,8000\nJS,own.js\nOL,1,A PAGE FROM DISK\n").unwrap();
     std::fs::write(folder.join("own.js"), "/*! nt {\"api\":1,\"keys\":[\"o\"]} */ nt.teletext.page.put(5, 0, 'DRAWN FROM DISK');").unwrap();
     let (events, incoming) = mpsc::channel();
-    let (broker, stand_in) =
-        StandIn::start_real(Box::new(|path| std::fs::read(path).map_err(|error| error.to_string())), Box::new(|_: &Started| Some(Vec::new())), programs())
-            .unwrap();
+    let (broker, stand_in) = StandIn::start_real_connected(
+        Box::new(|path| std::fs::read(path).map_err(|error| error.to_string())),
+        Box::new(|_: &Started| Some(Vec::new())),
+        programs(),
+        super::super::test_support::real_connections(),
+    )
+    .unwrap();
     let reader = Arc::clone(&broker);
     let session =
         Session::with_reader(Bookmarks::default(), Box::new(move |path: &std::path::Path| reader.read_source(path).map(crate::source::Source::from_bytes)));

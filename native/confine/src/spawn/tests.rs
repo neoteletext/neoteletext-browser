@@ -32,16 +32,9 @@ fn a_helper_gets_only_the_environment_it_is_given() {
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::environment_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Decoder);
     environment.extend([(OsString::from(PROBE), OsString::from("1")), (OsString::from("NEOTELETEXT_GIVEN"), OsString::from("yes"))]);
-    let mut process = spawn(&Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: Role::Decoder,
-        environment: &environment,
-        local_network: false,
-        udp_port: None,
-        writable: None,
-    })
-    .unwrap();
+    let mut process =
+        spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Decoder, environment: &environment, local_network: false, writable: None })
+            .unwrap();
     let output = process.stdout.take().unwrap();
     let names: Vec<String> = BufReader::new(output)
         .lines()
@@ -69,8 +62,7 @@ fn a_helper_gets_only_the_environment_it_is_given() {
 fn a_helper_whose_container_cannot_be_made_is_not_started() {
     let program = std::env::current_exe().unwrap();
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::environment_probe")];
-    let started =
-        spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Decoder, environment: &[], local_network: false, udp_port: None, writable: None });
+    let started = spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Decoder, environment: &[], local_network: false, writable: None });
     let refused = match started {
         Ok(mut process) => {
             let _ = process.kill();
@@ -99,7 +91,7 @@ const INTERFACE_FILE: &str = "NEOTELETEXT_CONFINE_INTERFACE_FILE";
 #[cfg(windows)]
 const INTERNET: &str = "1.1.1.1:443";
 /// How long a connection may take to be refused or not answered.
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The interface probe: run by
@@ -136,16 +128,9 @@ fn the_interface_reaches_no_network_and_no_user_file() {
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::interface_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Interface);
     environment.extend([(OsString::from(INTERFACE_PORT), OsString::from(port.to_string())), (OsString::from(INTERFACE_FILE), file.clone().into_os_string())]);
-    let mut process = spawn(&Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: Role::Interface,
-        environment: &environment,
-        local_network: false,
-        udp_port: None,
-        writable: None,
-    })
-    .unwrap();
+    let mut process =
+        spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Interface, environment: &environment, local_network: false, writable: None })
+            .unwrap();
     let output = process.stdout.take().unwrap();
     let line = BufReader::new(output).lines().map_while(Result::ok).filter(|line| line.starts_with("REACH")).last().unwrap_or_default();
     let _ = process.wait();
@@ -155,56 +140,6 @@ fn the_interface_reaches_no_network_and_no_user_file() {
         assert!(line.contains(expected), "{expected}: {line} ({})", process.report);
     }
     assert!(process.report.layers.iter().any(|layer| layer == "AppContainer"), "{}", process.report);
-}
-
-/// What a spawned copy of this test binary connects to as a fetcher: a
-/// listener's port on this computer.
-#[cfg(target_os = "macos")]
-const LOOPBACK_PORT: &str = "NEOTELETEXT_CONFINE_LOOPBACK_PORT";
-
-/// The loopback probe: run by `a_fetcher_reaches_this_computer_only_when_allowed`,
-/// never on its own.
-#[cfg(target_os = "macos")]
-#[test]
-fn loopback_probe() {
-    let Some(port) = std::env::var_os(LOOPBACK_PORT) else { return };
-    let address = format!("127.0.0.1:{}", port.to_string_lossy());
-    let reached = std::net::TcpStream::connect(address).map_or("refused", |_| "connected");
-    println!("LOOPBACK {reached}");
-}
-
-/// Decision 89 (finding F-05): on macOS a fetcher's profile refuses this
-/// computer's addresses unless the user allowed the local network
-/// (requirement 5.10), so a compromised fetcher cannot reach the services
-/// on loopback. Before, it connected either way.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_fetcher_reaches_this_computer_only_when_allowed() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
-    let program = std::env::current_exe().unwrap();
-    let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::loopback_probe"), OsString::from("--nocapture")];
-    let mut environment = environment(Role::Network);
-    environment.push((OsString::from(LOOPBACK_PORT), OsString::from(&port)));
-    let reached = |local_network: bool| {
-        let mut process = spawn(&Spawn {
-            program: &program,
-            arguments: &arguments,
-            role: Role::Network,
-            environment: &environment,
-            local_network,
-            udp_port: None,
-            writable: None,
-        })
-        .unwrap();
-        // Read to the end, so the probe's last lines find a reader.
-        let line =
-            BufReader::new(process.stdout.take().unwrap()).lines().map_while(Result::ok).filter(|line| line.starts_with("LOOPBACK")).last().unwrap_or_default();
-        let _ = process.wait();
-        line
-    };
-    assert_eq!(reached(false), "LOOPBACK refused");
-    assert_eq!(reached(true), "LOOPBACK connected");
 }
 
 /// What a copy of this test binary does, run as the interface: declares a
@@ -235,10 +170,8 @@ fn the_interface_alone_has_a_channel_to_the_broker() {
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::declarer_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Interface);
     environment.push((OsString::from(DECLARER_PROBE), OsString::from("1")));
-    let start = |role| {
-        spawn(&Spawn { program: &program, arguments: &arguments, role, environment: &environment, local_network: false, udp_port: None, writable: None })
-            .unwrap()
-    };
+    let start =
+        |role| spawn(&Spawn { program: &program, arguments: &arguments, role, environment: &environment, local_network: false, writable: None }).unwrap();
 
     let mut decoder = start(Role::Decoder);
     assert!(decoder.broker_side.is_none(), "only the interface has one");
@@ -255,71 +188,91 @@ fn the_interface_alone_has_a_channel_to_the_broker() {
     assert_eq!(*heard.lock().unwrap(), [crate::broker::Declaration { paths: vec![String::from("/declared.tti")], keep: true }]);
 }
 
-/// What a spawned copy of this test binary connects to as a fetcher on
-/// Windows: a listener's port on this computer.
-#[cfg(windows)]
-const WINDOWS_LOOPBACK_PORT: &str = "NEOTELETEXT_CONFINE_WINDOWS_LOOPBACK_PORT";
+/// What a spawned copy of this test binary reaches as a fetcher: a TCP
+/// listener's and a UDP server's ports on this computer.
+#[cfg(any(target_os = "macos", windows))]
+const HANDED_PORTS: &str = "NEOTELETEXT_CONFINE_HANDED_PORTS";
 
-/// The Windows loopback probe: run by
-/// `a_fetcher_reaches_this_computer_only_with_the_exemption`, never on its
-/// own. It says whether it connected, how the connection failed and how
-/// long that took, and the fetcher container's SID as it derives it from
-/// inside the container.
-#[cfg(windows)]
+/// The probe: run by `a_fetcher_has_no_network_but_the_sockets_the_broker_hands_it`,
+/// never on its own. It tries the network itself, then asks the broker.
+#[cfg(any(target_os = "macos", windows))]
 #[test]
-fn windows_loopback_probe() {
-    let Some(port) = std::env::var_os(WINDOWS_LOOPBACK_PORT) else { return };
-    let address: std::net::SocketAddr = format!("127.0.0.1:{}", port.to_string_lossy()).parse().unwrap();
-    let started = std::time::Instant::now();
-    let reached = match std::net::TcpStream::connect_timeout(&address, CONNECT_WAIT) {
-        Ok(_) => String::from("connected"),
-        Err(error) => format!("refused ({:?}, os error {:?})", error.kind(), error.raw_os_error()),
-    };
-    println!("LOOPBACK {reached} after {} ms", started.elapsed().as_millis());
-    println!("SID {}", crate::fetcher_container().unwrap_or_default());
+fn handed_probe() {
+    use std::io::Write as _;
+    let Some(ports) = std::env::var_os(HANDED_PORTS) else { return };
+    let ports = ports.to_string_lossy().into_owned();
+    let (tcp_port, udp_port) = ports.split_once(',').unwrap();
+    let (tcp_port, udp_port): (u16, u16) = (tcp_port.parse().unwrap(), udp_port.parse().unwrap());
+    let refused = |result: io::Result<()>| result.map_or_else(|error| format!("refused ({:?})", error.kind()), |()| String::from("done"));
+    let own_tcp = refused(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], tcp_port).into(), CONNECT_WAIT).map(drop));
+    let own_udp = refused(std::net::UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.send_to(b"own", ("127.0.0.1", udp_port))).map(drop));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let connector = crate::broker::connect::connector().unwrap();
+    let handed_tcp = refused(
+        connector.tcp("127.0.0.1", tcp_port, until).map_err(|error| io::Error::other(error.to_string())).and_then(|(mut socket, _)| socket.write_all(b"ping")),
+    );
+    let (udp, _) = connector.udp("127.0.0.1", udp_port, until).unwrap();
+    let handed_udp = refused(udp.send(b"quic").map(drop));
+    let mut answer = [0_u8; 8];
+    let heard = refused(udp.recv(&mut answer).map(drop));
+    let redirected = refused(udp.send_to(b"elsewhere", ("127.0.0.1", tcp_port)).map(drop));
+    println!("HANDED own-tcp={own_tcp}; own-udp={own_udp}; handed-tcp={handed_tcp}; handed-udp={handed_udp}; heard={heard}; redirected={redirected}");
 }
 
-/// Whether an administrator has exempted the fetcher's container from
-/// Windows' loopback isolation: `CheckNetIsolation LoopbackExempt -s` lists
-/// each exempted container by its SID.
-#[cfg(windows)]
-fn fetcher_is_exempt(sid: &str) -> bool {
-    let listed = std::process::Command::new("CheckNetIsolation.exe").args(["LoopbackExempt", "-s"]).output().unwrap();
-    String::from_utf8_lossy(&listed.stdout).to_ascii_lowercase().contains(&sid.to_ascii_lowercase())
-}
-
-/// REQ-2402, decision 78, TODO-1251: on Windows a fetcher, even one allowed the local
-/// network, reaches this computer only once an administrator has exempted
-/// its container, and the SID the browser gives for that exemption is the
-/// one the container derives for itself, inside it. The probe prints how
-/// the connection failed, which the trusted core's message rests on.
-#[cfg(windows)]
+/// REQ-7490, REQ-7491, DEC-7502 item 8, on macOS and Windows (Linux's is
+/// `confine/tests/probe.rs`): a fetcher started under its sandbox cannot
+/// open a TCP connection or send UDP itself, but uses the TCP and UDP
+/// sockets the broker connects and hands it, and cannot point the UDP one
+/// anywhere else. On the code before it connected by itself (and macOS's
+/// `a_fetcher_reaches_this_computer_only_when_allowed` connected once the
+/// local network was allowed).
+#[cfg(any(target_os = "macos", windows))]
 #[test]
-fn a_fetcher_reaches_this_computer_only_with_the_exemption() {
+fn a_fetcher_has_no_network_but_the_sockets_the_broker_hands_it() {
+    use std::io::Read as _;
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    use crate::broker::connect::{Grant, Judge, Refusal, Verdict};
+
+    struct ThisComputer;
+    impl Judge for ThisComputer {
+        fn name(&self, _: &str) -> Option<Refusal> {
+            None
+        }
+        fn address(&self, ip: IpAddr) -> Verdict {
+            Verdict { refusal: (!ip.is_loopback()).then_some(Refusal::NotListed), local: true }
+        }
+    }
+
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (tcp_port, udp_port) = (listener.local_addr().unwrap().port(), server.local_addr().unwrap().port());
     let program = std::env::current_exe().unwrap();
-    let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::windows_loopback_probe"), OsString::from("--nocapture")];
+    let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::handed_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Network);
-    environment.push((OsString::from(WINDOWS_LOOPBACK_PORT), OsString::from(&port)));
-    let mut process = spawn(&Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: Role::Network,
-        environment: &environment,
-        local_network: true,
-        udp_port: None,
-        writable: None,
-    })
-    .unwrap();
-    let lines: Vec<String> = BufReader::new(process.stdout.take().unwrap()).lines().map_while(Result::ok).collect();
+    environment.push((OsString::from(HANDED_PORTS), OsString::from(format!("{tcp_port},{udp_port}"))));
+    let mut process =
+        spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, local_network: true, writable: None })
+            .unwrap();
+    let grant = Grant { judge: Arc::new(ThisComputer), proxy: None, udp_port: Some(udp_port), only: None };
+    crate::broker::connect::serve_connector(&mut process, "fetcher", grant).unwrap();
+    let echo = std::thread::spawn(move || {
+        let mut datagram = [0_u8; 16];
+        let (count, from) = server.recv_from(&mut datagram).unwrap();
+        server.send_to(&datagram[..count], from).unwrap();
+        datagram[..count].to_vec()
+    });
+    let (mut accepted, _) = listener.accept().unwrap();
+    let mut ping = [0_u8; 4];
+    accepted.read_exact(&mut ping).unwrap();
+    let line = BufReader::new(process.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("HANDED")).unwrap_or_default();
     let _ = process.wait();
-    drop(listener);
-    println!("{}", lines.join("\n"));
-    let reached = lines.iter().find(|line| line.starts_with("LOOPBACK")).cloned().unwrap_or_default();
-    let sid = lines.iter().find_map(|line| line.strip_prefix("SID ")).unwrap_or_default().to_owned();
-    assert_eq!(sid, crate::fetcher_container().unwrap(), "the container derives the SID the broker derives");
-    assert_eq!(reached.starts_with("LOOPBACK connected"), fetcher_is_exempt(&sid), "{reached}");
+    assert_eq!(&ping, b"ping", "the handed TCP socket reached the listener");
+    assert_eq!(echo.join().unwrap(), b"quic", "the handed UDP socket reached its peer");
+    for expected in ["own-tcp=refused", "own-udp=refused", "handed-tcp=done", "handed-udp=done", "heard=done", "redirected=refused"] {
+        assert!(line.contains(expected), "{expected}: {line} ({})", process.report);
+    }
 }
 
 /// What a copy of this test binary does, run as a decoder: lists the
@@ -347,16 +300,9 @@ fn descriptors_of_a_helper() -> String {
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::descriptors_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Decoder);
     environment.push((OsString::from(DESCRIPTORS_PROBE), OsString::from("1")));
-    let mut process = spawn(&Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: Role::Decoder,
-        environment: &environment,
-        local_network: false,
-        udp_port: None,
-        writable: None,
-    })
-    .unwrap();
+    let mut process =
+        spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Decoder, environment: &environment, local_network: false, writable: None })
+            .unwrap();
     let line = BufReader::new(process.stdout.take().unwrap())
         .lines()
         .map_while(Result::ok)

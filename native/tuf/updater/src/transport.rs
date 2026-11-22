@@ -9,7 +9,7 @@
 //! compressed or not.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -88,8 +88,40 @@ impl Https {
         if self.port == HTTPS_PORT { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
     }
 
-    /// A TCP connection to the host, or to the proxy and through it.
+    /// A TCP connection to the host, or to the proxy and through it: the
+    /// broker resolves, judges and connects (DEC-7502), and the updater has
+    /// no network of its own.
     fn connect(&self) -> Result<Tunnel, String> {
+        let until = Instant::now().checked_add(TIMEOUT).ok_or("the clock cannot count the timeout")?;
+        let mut stream = self.reach(until)?;
+        stream.set_read_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
+        stream.set_write_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
+        // The host's first bytes may come in the same reads as the proxy's
+        // answer; the engine returns them, and they are read first (finding
+        // F-87).
+        let early = match &self.proxy {
+            Some(proxy) => proxy.open_tunnel(&mut stream, &self.host, self.port).map_err(|error| error.to_string())?,
+            None => Vec::new(),
+        };
+        Ok(Tunnel { early, at: 0, stream })
+    }
+
+    /// The socket to the host, or to the proxy for it, from the broker.
+    #[cfg(not(test))]
+    fn reach(&self, until: Instant) -> Result<TcpStream, String> {
+        let connector = confine::broker::connect::connector().map_err(|error| error.to_string())?;
+        let reached = match &self.proxy {
+            Some(_) => connector.through_proxy(&self.host, self.port, until),
+            None => connector.tcp(&self.host, self.port, until),
+        };
+        reached.map(|(stream, _)| stream).map_err(|error| format!("cannot connect to {}: {error}", self.host))
+    }
+
+    /// The socket in this crate's unit tests, which have no broker: made
+    /// directly, to the host or the proxy.
+    #[cfg(test)]
+    fn reach(&self, _until: Instant) -> Result<TcpStream, String> {
+        use std::net::ToSocketAddrs as _;
         let (host, port) = match &self.proxy {
             Some(proxy) => (proxy.host.as_str(), proxy.port),
             None => (self.host.as_str(), self.port),
@@ -98,18 +130,7 @@ impl Https {
         let mut last = format!("{host} has no address");
         for address in addresses {
             match TcpStream::connect_timeout(&address, TIMEOUT) {
-                Ok(mut stream) => {
-                    stream.set_read_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
-                    stream.set_write_timeout(Some(TIMEOUT)).map_err(|error| error.to_string())?;
-                    // The host's first bytes may come in the same reads as
-                    // the proxy's answer; the engine returns them, and they
-                    // are read first (finding F-87).
-                    let early = match &self.proxy {
-                        Some(proxy) => proxy.open_tunnel(&mut stream, &self.host, self.port).map_err(|error| error.to_string())?,
-                        None => Vec::new(),
-                    };
-                    return Ok(Tunnel { early, at: 0, stream });
-                }
+                Ok(stream) => return Ok(stream),
                 Err(error) => last = format!("cannot connect to {address}: {error}"),
             }
         }

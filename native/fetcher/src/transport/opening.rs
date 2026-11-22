@@ -5,6 +5,8 @@
 
 use std::io::{ErrorKind as IoErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+
+use confine::broker::connect::{Failed, Refusal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -16,6 +18,7 @@ use neoteletext_web::port::Security;
 use super::cancel::hold;
 use super::writer::Outgoing;
 use super::{AllowedLocal, Connection, Failure, MAX_RESOLVING, Opener, WRITE_TIMEOUT, certificate_problem};
+use crate::sockets;
 
 /// A socket whose every read and write must finish by one moment: each
 /// is given only the time left, so no number of slow ones together takes
@@ -53,47 +56,40 @@ impl Write for Deadline<'_> {
 
 impl Opener {
     /// A socket to `host` and `port`: direct, or a tunnel the proxy
-    /// opened, trying each address the name resolves to in turn, and the
-    /// host's first bytes when the proxy's answer came with them (the
-    /// engine's E.102). Direct, an address on this computer or the local
-    /// network is skipped unless allowed (finding F-62). The proxy's own
-    /// address may be local: the user chose it; the names it resolves
-    /// are its own, and the agent refuses local ones before asking it
-    /// (the engine's REQ-WEB-032).
+    /// opened, and the host's first bytes when the proxy's answer came with
+    /// them (the engine's E.102). The broker resolves the name, judges every
+    /// address and connects (DEC-7502); the address it reached is judged
+    /// here again by the engine's rule, the first layer (DEC-7470 item 4).
+    /// Through a proxy the broker judged the destination and connected the
+    /// proxy's own address, which the user chose; the agent refuses local
+    /// names before asking it (the engine's REQ-WEB-032).
     fn reach(&self, host: &str, port: u16) -> Result<(TcpStream, IpAddr, Vec<u8>), Failure> {
         let proxy = self.proxy.as_ref();
-        let mut failure = Failure { proxy: proxy.is_some(), ..Failure::default() };
-        let (to_host, to_port) = proxy.map_or((host, port), |proxy| (proxy.host.as_str(), proxy.port));
-        let targets = match resolve(to_host, to_port, self.until, &self.resolving) {
-            Resolution::Addresses(targets) => targets,
-            Resolution::Failed => return Err(failure),
-            Resolution::TimedOut => return Err(Failure { timed_out: true, ..failure }),
+        let failure = Failure { proxy: proxy.is_some(), ..Failure::default() };
+        let reached = match proxy {
+            Some(proxy) => sockets::through_proxy((proxy.host.as_str(), proxy.port), host, port, self.until),
+            None => sockets::tcp(host, port, self.until),
         };
-        for target in targets {
-            if proxy.is_none() && refused_local(target.ip(), &self.allowed) {
-                failure.local = true;
-                continue;
-            }
-            let left = self.until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let Ok(socket) = TcpStream::connect_timeout(&target, left) else { continue };
-            // Closed while connecting, and no one hears how it went; or no
-            // handle for closing, and the opening could not be cut short.
-            if !hold(&self.cancel, &socket) {
-                return Err(failure);
-            }
-            let early = match proxy {
-                Some(proxy) => proxy
-                    .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, host, port)
-                    .map_err(|_| Failure { proxy: true, ..Failure::default() })?,
-                None => Vec::new(),
-            };
-            return Ok((socket, target.ip(), early));
+        let (socket, address) = reached.map_err(|failed| Failure {
+            local: sockets::refused_as_local(&failed),
+            timed_out: matches!(failed, Failed::TimedOut | Failed::Refused(Refusal::TimedOut)) || self.out_of_time(),
+            ..failure
+        })?;
+        if proxy.is_none() && refused_local(address.ip(), &self.allowed) {
+            return Err(Failure { local: true, ..Failure::default() });
         }
-        failure.timed_out = self.out_of_time();
-        Err(failure)
+        // Closed while connecting, and no one hears how it went; or no
+        // handle for closing, and the opening could not be cut short.
+        if !hold(&self.cancel, &socket) {
+            return Err(Failure { proxy: proxy.is_some(), ..Failure::default() });
+        }
+        let early = match proxy {
+            Some(proxy) => proxy
+                .open_tunnel(&mut Deadline { socket: &socket, until: self.until }, host, port)
+                .map_err(|_| Failure { proxy: true, ..Failure::default() })?,
+            None => Vec::new(),
+        };
+        Ok((socket, address.ip(), early))
     }
 
     /// Whether the opening's deadline has passed.

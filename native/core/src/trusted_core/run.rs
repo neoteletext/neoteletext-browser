@@ -230,6 +230,15 @@ pub(crate) fn given_addresses(given: impl Iterator<Item = String>) -> Vec<String
     arguments(given).map(|command_line| command_line.addresses).unwrap_or_default()
 }
 
+/// The local addresses a command line allows, for the broker, which judges
+/// every network helper's connections by them itself (DEC-7502 item 3):
+/// read by the core's own reader, each that is an address; anything else
+/// allows nothing. This is the one place to read the new
+/// `--allow-local-ips` (DEC-7466 item 2) once its reader exists.
+pub(crate) fn given_allowed_local(given: impl Iterator<Item = String>) -> Vec<std::net::IpAddr> {
+    arguments(given).map(|command_line| command_line.allow_local.iter().filter_map(|address| address.parse().ok()).collect()).unwrap_or_default()
+}
+
 fn arguments(given: impl Iterator<Item = String>) -> Result<CommandLine, String> {
     let mut command_line = CommandLine { addresses: Vec::new(), allow_local: Vec::new(), no_keychain: !KEYCHAIN_BY_DEFAULT, input_trace: false };
     let mut arguments = given;

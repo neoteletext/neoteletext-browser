@@ -20,8 +20,9 @@ fn proxy() -> Result<Option<Proxy>, String> {
     }
 }
 
-/// The updater process: confined to the update host's port (or the
-/// proxy's) and its staging folder before any thread, then the trusted
+/// The updater process: confined to its staging folder, with no network of
+/// its own (the broker connects it to the update host, or the proxy for
+/// it, DEC-7502), before any thread, then the trusted
 /// core's messages read on standard input and answered on standard output
 /// until the core closes it.
 ///
@@ -33,9 +34,8 @@ pub fn run() -> Result<(), String> {
     let program = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
     let layout = Layout::of_program(platform.family(), &program).ok_or("this program is not in an installation")?;
     let staging = layout.staging();
-    let port = proxy.as_ref().map_or(release_identity::PORT, |proxy| proxy.port);
     // First, before any thread: the sandbox (decision 58).
-    let report = confine::apply(confine::Role::Updater { port }, Some(&staging))?;
+    let report = confine::apply(confine::Role::Updater, Some(&staging))?;
     eprintln!("neoteletext-updater: confined: {report}");
     let https = Https::new(release_identity::HOST, release_identity::PORT, release_identity::TLS_ROOT, proxy)?;
     let config = release_identity::TUF_ROOT.map(|root| Config {

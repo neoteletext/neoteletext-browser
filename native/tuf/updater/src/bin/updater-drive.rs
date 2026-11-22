@@ -28,6 +28,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// The drive's rule: every address of the update host's name, as a
+/// developer driving the updater by hand asks for.
+struct AnyAddress;
+
+impl confine::broker::connect::Judge for AnyAddress {
+    fn name(&self, _host: &str) -> Option<confine::broker::connect::Refusal> {
+        None
+    }
+
+    fn address(&self, _ip: std::net::IpAddr) -> confine::broker::connect::Verdict {
+        confine::broker::connect::Verdict { refusal: None, local: false }
+    }
+}
+
 fn run() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let (program, rest) = arguments.split_first().ok_or("usage: updater-drive <updater> [check | stage <version>]")?;
@@ -36,7 +50,7 @@ fn run() -> Result<(), String> {
     let layout = Layout::of_program(platform.family(), &program).ok_or("the updater is not in an installation")?;
     let staging = layout.staging();
     std::fs::create_dir_all(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
-    let role = confine::Role::Updater { port: release_identity::PORT };
+    let role = confine::Role::Updater;
     let environment = confine::environment(role);
     let no_arguments: [OsString; 0] = [];
     let mut process = confine::spawn(&confine::Spawn {
@@ -45,10 +59,19 @@ fn run() -> Result<(), String> {
         role,
         environment: &environment,
         local_network: false,
-        udp_port: None,
         writable: Some(&staging),
     })
     .map_err(|error| format!("cannot start the updater confined: {error}"))?;
+    // Its connections to its one host, as the broker makes them: this
+    // drive is a developer's, so it judges nothing more than that host and
+    // port (DEC-7502).
+    let grant = confine::broker::connect::Grant {
+        judge: std::sync::Arc::new(AnyAddress),
+        proxy: None,
+        udp_port: None,
+        only: Some((release_identity::HOST.to_owned(), release_identity::PORT)),
+    };
+    confine::broker::connect::serve_connector(&mut process, "updater", grant).map_err(|error| error.to_string())?;
     eprintln!("updater-drive: the updater started confined: {}", process.report);
     let mut input = process.stdin.take().ok_or("no input")?;
     let mut output = BufReader::new(process.stdout.take().ok_or("no output")?);

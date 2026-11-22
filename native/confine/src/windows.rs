@@ -44,11 +44,13 @@ use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Threading::{ResumeThread, TerminateProcess};
 
 use crate::broker::CHANNEL_VARIABLE;
+use crate::broker::connect::CONNECTOR_VARIABLE;
 use crate::{Process, Report, Role, Spawn};
 
 mod acl;
 mod attributes;
 mod channel;
+mod connector;
 mod container;
 mod foreign_window;
 mod handles;
@@ -60,6 +62,7 @@ mod relay;
 mod time;
 
 pub(crate) use channel::Channel;
+pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
 pub use process::Inner;
 pub(crate) use time::{local_offset, processor_time};
 
@@ -134,17 +137,18 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     if let Some((_, theirs)) = &errors {
         inherited.push(theirs.raw());
     }
-    // The interface's own channel to the broker (DEC-1551 item 3): two more
+    // The interface's own channel to the broker (DEC-1551 item 3), or a
+    // network helper's connector channel (DEC-7502 item 1): two more
     // pipes, their handle values named in its environment.
     let mut environment = spawn.environment.to_vec();
-    let channel = if spawn.role == Role::Interface {
+    let variable = if spawn.role == Role::Interface { CHANNEL_VARIABLE } else { CONNECTOR_VARIABLE };
+    let channel = if spawn.role == Role::Interface || spawn.role.is_connected_by_the_broker() {
         let (their_reader, our_writer) = pipe()?;
         let (our_reader, their_writer) = pipe()?;
         keep_ours(our_reader.raw())?;
         keep_ours(our_writer.raw())?;
         inherited.extend([their_reader.raw(), their_writer.raw()]);
-        environment
-            .push((OsString::from(CHANNEL_VARIABLE), OsString::from(format!("{},{}", their_reader.raw().cast_unsigned(), their_writer.raw().cast_unsigned()))));
+        environment.push((OsString::from(variable), OsString::from(format!("{},{}", their_reader.raw().cast_unsigned(), their_writer.raw().cast_unsigned()))));
         Some((our_reader, our_writer, their_reader, their_writer))
     } else {
         None
@@ -153,15 +157,18 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let job = job(spawn.role)?;
     let mut report = Report { layers: vec![String::from("job object"), String::from("mitigation policies"), String::from("no child processes")] };
     let mut capabilities = Vec::new();
-    // A container cannot be told a port: the updater's host is pinned by
-    // TLS (`installation-and-updates.md` section 8.1).
-    if matches!(spawn.role, Role::Network | Role::Updater { .. }) {
+    // Only the phone keyboard has a network of its own; the fetcher
+    // program and the updater use the sockets the broker shares with
+    // them, and their containers have no network capability (DEC-7502
+    // item 8). Not yet run on Windows: if a shared socket needs the
+    // capability, DEC-7469 item 5 keeps it as an added layer.
+    if spawn.role == Role::Keyboard {
         capabilities.push(Sid::parse(INTERNET_CLIENT_SID)?);
         if spawn.local_network {
             capabilities.push(Sid::parse(PRIVATE_NETWORK_SID)?);
         }
     }
-    if matches!(spawn.role, Role::Core | Role::Updater { .. })
+    if matches!(spawn.role, Role::Core | Role::Updater)
         && let Some(folder) = spawn.writable
     {
         grant(folder, sid)?;
@@ -195,16 +202,18 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     drop(thread);
     drop(their_stdin);
     drop(their_stdout);
-    let broker_side = channel.map(|(our_reader, our_writer, their_reader, their_writer)| {
+    let ends = channel.map(|(our_reader, our_writer, their_reader, their_writer)| {
         drop(their_reader);
         drop(their_writer);
         // SAFETY: our ends of the channel's pipes, made by `pipe` and owned only by these,
         // forgotten below so each file becomes the one owner.
-        let side = unsafe { Channel::new(File::from_raw_handle(our_reader.raw() as _), File::from_raw_handle(our_writer.raw() as _)) };
+        let ends = unsafe { (File::from_raw_handle(our_reader.raw() as _), File::from_raw_handle(our_writer.raw() as _)) };
         std::mem::forget(our_reader);
         std::mem::forget(our_writer);
-        side
+        ends
     });
+    // SAFETY: the process this function started, its handle owned here.
+    let process_number = unsafe { windows_sys::Win32::System::Threading::GetProcessId(process.raw()) };
     if let Some((ours, theirs)) = errors {
         drop(theirs);
         // SAFETY: our end of the standard error pipe, made by `pipe` and owned only by
@@ -223,8 +232,15 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let inner = Inner::new(process.raw(), job.raw());
     std::mem::forget(process);
     std::mem::forget(job);
+    let role = spawn.role;
     let mut process = Process::new(Some(stdin), Some(stdout), inner, report);
-    process.broker_side = broker_side;
+    if let Some((reader, writer)) = ends {
+        if role == Role::Interface {
+            process.broker_side = Some(Channel::new(reader, writer));
+        } else {
+            process.connector_side = Some(ConnectorEnd::new(reader, writer, process_number));
+        }
+    }
     Ok(process)
 }
 

@@ -39,7 +39,6 @@
 //! the writer thread, are this process's alone (the engine's DEC-1906).
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -171,8 +170,6 @@ pub struct Tcp {
     local_refused: bool,
     /// An opening ran out of its deadline since this was last asked.
     timed_out: bool,
-    /// How many names are being resolved, of at most [`MAX_RESOLVING`].
-    resolving: Arc<AtomicUsize>,
     /// The channel's shared HTTP/3 connection, in a process that may have
     /// one (REQ-6989).
     shared: SharedConnection,
@@ -203,7 +200,6 @@ impl Tcp {
             allowed_local,
             local_refused: false,
             timed_out: false,
-            resolving: Arc::new(AtomicUsize::new(0)),
             shared: None,
             stream_request: None,
             no_stream: None,
@@ -328,8 +324,6 @@ struct Opener {
     /// When the whole opening must be done by: `CONNECT_DEADLINE` from
     /// its start.
     until: Instant,
-    /// The fetcher's count of names being resolved.
-    resolving: Arc<AtomicUsize>,
 }
 
 #[cfg(test)]

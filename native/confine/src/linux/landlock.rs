@@ -1,9 +1,7 @@
 //! Landlock: the paths a role reads and writes, and its TCP, enforced
 //! whole or not at all (decision 58).
 
-use landlock::{
-    ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
-};
+use landlock::{ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus};
 use std::path::Path;
 
 use super::paths::{SOUND_DEVICES, readable};
@@ -22,14 +20,15 @@ fn read_access(path: &Path, abi: ABI) -> landlock::BitFlags<AccessFs> {
 
 /// Landlock: the readable paths, the sound devices for the sound helper,
 /// the core's settings folder or the updater's staging folder written, the
-/// interface's own shared memory folder written, no
-/// TCP for a role without the network and one port for the updater, every
-/// one of them enforced or none (decision 58).
+/// interface's own shared memory folder written, and no TCP for every role
+/// but the phone keyboard (the updater's one port went with DEC-7502: the
+/// broker connects for it), every one of them enforced or none (decision
+/// 58).
 pub(super) fn landlock(role: Role, writable: Option<&Path>) -> Result<(), String> {
     let abi = LANDLOCK_ABI;
     let mut ruleset =
         Ruleset::default().set_compatibility(CompatLevel::HardRequirement).handle_access(AccessFs::from_all(abi)).map_err(|error| error.to_string())?;
-    if role != Role::Network {
+    if role != Role::Keyboard {
         ruleset = ruleset.handle_access(AccessNet::from_all(abi)).map_err(|error| error.to_string())?;
     }
     let mut created = ruleset.create().map_err(|error| error.to_string())?;
@@ -39,20 +38,15 @@ pub(super) fn landlock(role: Role, writable: Option<&Path>) -> Result<(), String
     }
     let written = match role {
         Role::Sound => Some(Path::new(SOUND_DEVICES)),
-        Role::Core | Role::Updater { .. } => writable,
+        Role::Core | Role::Updater => writable,
         // Its own empty `/dev/shm`, which nothing else sees (`runtime`).
         Role::Interface => Some(Path::new(super::runtime::SHARED_MEMORY)).filter(|folder| folder.is_dir()),
-        Role::Decoder | Role::Script | Role::Network => None,
+        Role::Decoder | Role::Script | Role::Network | Role::Keyboard => None,
     };
     if let Some(folder) = written
         && let Ok(fd) = PathFd::new(folder)
     {
         created = created.add_rule(PathBeneath::new(fd, AccessFs::from_all(abi))).map_err(|error| error.to_string())?;
-    }
-    // The updater connects to its one port, and binds none (section 8.1
-    // of the installation design).
-    if let Role::Updater { port } = role {
-        created = created.add_rule(NetPort::new(port, AccessNet::ConnectTcp)).map_err(|error| error.to_string())?;
     }
     let status = created.restrict_self().map_err(|error| error.to_string())?;
     enforced(&status.ruleset)

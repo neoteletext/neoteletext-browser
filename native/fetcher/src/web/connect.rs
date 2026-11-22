@@ -6,8 +6,11 @@
 //! `transport::opening`, on tokio's sockets.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::SocketAddr;
 use std::pin::Pin;
+#[cfg(test)]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -40,6 +43,7 @@ const CONNECT_READ: usize = 1024;
 const MAX_PROXY_REQUEST: usize = 4 + 1 + 255 + 2 + 32 + 255 + 64;
 
 /// A resolver a test puts in the operating system's place.
+#[cfg(test)]
 pub(crate) type Names = Rc<dyn Fn(&str, u16) -> Vec<SocketAddr>>;
 
 /// What every connection is opened with.
@@ -56,6 +60,7 @@ pub(crate) struct Settings {
     /// is HTTP/1.1's.
     pub(crate) tls_http1: Arc<rustls::ClientConfig>,
     /// A test's resolver.
+    #[cfg(test)]
     pub(crate) names: Option<Names>,
     /// The one deadline over a connection's opening: [`OPEN_DEADLINE`],
     /// which a test shortens.
@@ -78,6 +83,7 @@ impl Settings {
             proxy,
             tls: Arc::new(tls),
             tls_http1: Arc::new(tls_http1),
+            #[cfg(test)]
             names: None,
             open_deadline: OPEN_DEADLINE,
             head_timeout: HEAD_TIMEOUT,
@@ -183,10 +189,11 @@ pub(crate) fn resolving() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(MAX_RESOLVING))
 }
 
-/// The addresses `host` resolves to. The operating system's resolver
+/// The addresses `host` resolves to, in this crate's unit tests. The operating system's resolver
 /// cannot be interrupted, so it runs on a thread of its own that ends when
 /// the resolver gives up, holding its slot until then; a name that cannot
 /// start resolving fails as one that timed out.
+#[cfg(test)]
 async fn resolve(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port: u16) -> Result<Vec<SocketAddr>, Reason> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
@@ -247,8 +254,59 @@ async fn tunnel(socket: &mut TcpStream, kind: ProxyKind, host: &str, port: u16) 
     }
 }
 
-/// A socket to `host` and `port` for the page `page`:
-/// direct, to an address the page may ask, or a tunnel the proxy opened.
+/// A socket to `host` and `port` for the page `page`: direct, to an
+/// address the page may ask, or a tunnel the proxy opened. The broker
+/// resolves the name, judges every address and connects (DEC-7502); the
+/// address it reached is judged here again, the first layer (DEC-7470
+/// item 4), as the proxy's rule on names is.
+#[cfg(not(test))]
+async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port: u16, page: Asker) -> Result<(Prefixed<TcpStream>, Option<IpAddr>), Reason> {
+    use confine::broker::connect::{Failed, Refusal};
+    // The broker bounds what is under way for this process.
+    let _ = resolving;
+    let failed = |failed: Failed| match failed {
+        failed if crate::sockets::refused_as_local(&failed) => Reason::LocalRefused,
+        Failed::TimedOut | Failed::Refused(Refusal::TimedOut) => Reason::Timeout,
+        _ => Reason::Connection,
+    };
+    let until = std::time::Instant::now().checked_add(settings.open_deadline).ok_or(Reason::Timeout)?;
+    let (name, number) = (host.to_owned(), port);
+    if let Some(proxy) = &settings.proxy {
+        let refusal = host.parse::<IpAddr>().map_or_else(|_| hidden_local(host).then_some(Reason::LocalRefused), |ip| settings.refusal(ip, page));
+        if let Some(reason) = refusal {
+            return Err(reason);
+        }
+        let to = (proxy.host.clone(), proxy.port);
+        let socket = tokio::task::spawn_blocking(move || crate::sockets::through_proxy((to.0.as_str(), to.1), &name, number, until))
+            .await
+            .map_err(|_| Reason::Proxy)?
+            .map_err(|failure| if crate::sockets::refused_as_local(&failure) { Reason::LocalRefused } else { Reason::Proxy })?
+            .0;
+        let mut socket = tokio_socket(socket).map_err(|_| Reason::Proxy)?;
+        let early = tunnel(&mut socket, proxy.kind, host, port).await?;
+        return Ok((Prefixed { early, taken: 0, inner: socket }, None));
+    }
+    let (socket, peer) =
+        tokio::task::spawn_blocking(move || crate::sockets::tcp(&name, number, until)).await.map_err(|_| Reason::Connection)?.map_err(failed)?;
+    // The address reached is checked as the address asked was.
+    if let Some(reason) = settings.refusal(peer.ip(), page) {
+        return Err(reason);
+    }
+    let socket = tokio_socket(socket).map_err(|_| Reason::Connection)?;
+    Ok((Prefixed { early: Vec::new(), taken: 0, inner: socket }, Some(peer.ip())))
+}
+
+/// A socket the broker handed over, on tokio's reactor.
+#[cfg(not(test))]
+fn tokio_socket(socket: std::net::TcpStream) -> io::Result<TcpStream> {
+    socket.set_nonblocking(true)?;
+    TcpStream::from_std(socket)
+}
+
+/// [`reach`] in this crate's unit tests, which have no broker: the name
+/// resolved here, by the test's resolver or the system's, each address
+/// checked before it is connected to, as the broker checks it.
+#[cfg(test)]
 async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port: u16, page: Asker) -> Result<(Prefixed<TcpStream>, Option<IpAddr>), Reason> {
     if let Some(proxy) = &settings.proxy {
         // The proxy resolves the name, so the rule is kept on what can be

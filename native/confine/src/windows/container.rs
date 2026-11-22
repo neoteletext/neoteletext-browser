@@ -22,13 +22,17 @@ const CONTAINER_DECODER: &str = "NeoTeletext.Decoder";
 /// container is ever granted reaches a script.
 const CONTAINER_SCRIPT: &str = "NeoTeletext.Script";
 const CONTAINER_NETWORK: &str = "NeoTeletext.Fetcher";
+/// The phone keyboard's, which keeps the network capabilities the
+/// fetcher's container no longer has (DEC-7502 item 11).
+const CONTAINER_KEYBOARD: &str = "NeoTeletext.Keyboard";
 const CONTAINER_CORE: &str = "NeoTeletext.Core";
 const CONTAINER_SOUND: &str = "NeoTeletext.Sound";
 const CONTAINER_UPDATER: &str = "NeoTeletext.Updater";
 /// The interface's, with no capabilities (decision 90).
 const CONTAINER_INTERFACE: &str = "NeoTeletext.Interface";
 /// Every container's name, for the uninstaller to remove them.
-const CONTAINERS: [&str; 7] = [CONTAINER_DECODER, CONTAINER_SCRIPT, CONTAINER_NETWORK, CONTAINER_CORE, CONTAINER_SOUND, CONTAINER_UPDATER, CONTAINER_INTERFACE];
+const CONTAINERS: [&str; 8] =
+    [CONTAINER_DECODER, CONTAINER_SCRIPT, CONTAINER_NETWORK, CONTAINER_KEYBOARD, CONTAINER_CORE, CONTAINER_SOUND, CONTAINER_UPDATER, CONTAINER_INTERFACE];
 
 /// Removes the browser's `AppContainer` profiles, which the first start of
 /// each helper made for the user (requirement 13.20). A profile that is
@@ -65,8 +69,9 @@ pub(super) fn container(role: Role) -> io::Result<ContainerSid> {
         Role::Script => CONTAINER_SCRIPT,
         Role::Core => CONTAINER_CORE,
         Role::Sound => CONTAINER_SOUND,
-        Role::Updater { .. } => CONTAINER_UPDATER,
+        Role::Updater => CONTAINER_UPDATER,
         Role::Network => CONTAINER_NETWORK,
+        Role::Keyboard => CONTAINER_KEYBOARD,
         Role::Interface => CONTAINER_INTERFACE,
     })
 }

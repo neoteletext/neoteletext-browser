@@ -220,10 +220,9 @@ mod tests {
             confine::spawn(&confine::Spawn {
                 program: &program,
                 arguments: &arguments,
-                role: confine::Role::Network,
+                role: confine::Role::Keyboard,
                 environment: &[],
                 local_network: false,
-                udp_port: None,
                 writable: None,
             })
             .unwrap(),

@@ -83,7 +83,6 @@ fn in_worker(given: &[Blob]) -> Result<Vec<Blob>, Failure> {
         role: confine::Role::Script,
         environment: &[],
         local_network: false,
-        udp_port: None,
         writable: None,
     })
     .map_err(|error| fail(error.to_string()))?;

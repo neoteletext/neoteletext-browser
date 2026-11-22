@@ -21,10 +21,12 @@
 
 mod agent;
 mod arguments;
+pub mod broker_rules;
 mod live;
 mod pictured;
 mod process;
 mod snapshot;
+mod sockets;
 mod state;
 mod tabs;
 mod transport;

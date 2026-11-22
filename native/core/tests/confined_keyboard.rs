@@ -47,14 +47,13 @@ fn keyboard() -> std::path::PathBuf {
 fn the_keyboard_reaches_its_relay_confined() {
     let program = keyboard();
     let arguments: [OsString; 0] = [];
-    let environment = confine::environment(Role::Network);
+    let environment = confine::environment(Role::Keyboard);
     let mut process = confine::spawn(&Spawn {
         program: &program,
         arguments: &arguments,
-        role: Role::Network,
+        role: Role::Keyboard,
         environment: &environment,
         local_network: false,
-        udp_port: None,
         writable: None,
     })
     .unwrap();

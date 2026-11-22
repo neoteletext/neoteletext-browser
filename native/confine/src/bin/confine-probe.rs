@@ -32,9 +32,6 @@ mod linux {
     const CONNECT_WAIT: Duration = Duration::from_millis(200);
     /// The folder a role that writes one may write.
     const WRITABLE: &str = "NEOTELETEXT_CONFINE_PROBE_WRITABLE";
-    /// The updater's one port in the probe: the port the probe's first
-    /// connection tries (9, discard), so the second (10) is another.
-    const UPDATER_PORT: u16 = 9;
     /// The system's D-Bus socket (the D-Bus specification's well-known
     /// system bus address).
     const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
@@ -110,7 +107,8 @@ mod linux {
             }
             "script" => Role::Script,
             "network" => Role::Network,
-            "updater" => Role::Updater { port: UPDATER_PORT },
+            "keyboard" => Role::Keyboard,
+            "updater" => Role::Updater,
             "sound" => Role::Sound,
             _ => Role::Interface,
         }
@@ -131,6 +129,14 @@ mod linux {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
         let own_process = probe::own_process().unwrap();
         let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
+        // A UDP socket connected before the sandbox, as the broker hands
+        // one over (DEC-7502 item 8), a peer it is connected to, and
+        // another address it must not be pointed at.
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let handed = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        handed.connect(peer.local_addr().unwrap()).unwrap();
+        let std::net::SocketAddr::V4(elsewhere) = other.local_addr().unwrap() else { unreachable!("bound to IPv4") };
         let report = match confine::apply(role, writable.as_deref()) {
             Ok(report) => report,
             Err(error) => {
@@ -166,6 +172,16 @@ mod linux {
         let netlink_route = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE);
         let netlink_audit = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_AUDIT);
         let resolve = ("localhost", 0).to_socket_addrs().map_or_else(|error| format!("failed ({error})"), |_| String::from("resolved"));
+        let refused_or = |result: std::io::Result<()>, done: &str| match result {
+            Ok(()) => String::from(done),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) => format!("failed ({error})"),
+        };
+        let udp = refused_or(std::net::UdpSocket::bind("0.0.0.0:0").map(drop), "opened");
+        let handed_send = refused_or(handed.send(b"x").map(drop), "sent");
+        let handed_sendto = refused_or(handed.send_to(b"x", elsewhere).map(drop), "sent");
+        let handed_sendmsg = refused_or(probe::send_message_to(&handed, elsewhere), "sent");
+        let handed_reconnect = refused_or(handed.connect(elsewhere), "reconnected");
         let steal = probe::take_descriptor(&own_process, STANDARD_INPUT).map_or("refused", |()| "took");
         #[cfg(target_arch = "x86_64")]
         let x32 = match probe::x32_getpid() {
@@ -196,7 +212,8 @@ mod linux {
         println!(
             "PROBE report={report}; memory={memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; netlink-route={netlink_route}; \
-             netlink-audit={netlink_audit}; resolve={resolve}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; signal-parent={signal}; own-signal={own_signal}"
+             netlink-audit={netlink_audit}; resolve={resolve}; udp={udp}; handed-send={handed_send}; handed-sendto={handed_sendto}; \
+             handed-sendmsg={handed_sendmsg}; handed-reconnect={handed_reconnect}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; signal-parent={signal}; own-signal={own_signal}"
         );
     }
 }

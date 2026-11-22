@@ -38,12 +38,20 @@ pub struct Process {
     /// The broker's end of the interface's own channel (DEC-1551 item 3),
     /// which the core never sees: the interface alone has one.
     pub(crate) broker_side: Option<crate::broker::Channel>,
+    /// The broker's end of a network helper's connector channel (DEC-7502
+    /// item 1), which the core never sees: served by
+    /// [`crate::broker::connect::serve_connector`].
+    #[cfg(unix)]
+    pub(crate) connector_side: Option<crate::unix::ConnectorEnd>,
+    /// As on Unix.
+    #[cfg(windows)]
+    pub(crate) connector_side: Option<crate::windows::ConnectorEnd>,
 }
 
 impl Process {
     /// A started helper, from its pipes, its process and its report.
     pub(crate) fn new(stdin: Option<Input>, stdout: Option<Output>, inner: Inner, report: Report) -> Self {
-        Self { stdin, stdout, inner, report, broker_side: None }
+        Self { stdin, stdout, inner, report, broker_side: None, connector_side: None }
     }
 
     /// Ends the helper at once.

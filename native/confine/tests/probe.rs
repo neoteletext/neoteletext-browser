@@ -58,26 +58,57 @@ fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     assert!(decoder.contains("memory=reserved") && decoder.contains("thread=ran"), "{decoder}");
 }
 
-/// Requirement 3.3: a fetcher may connect but not write or start programs.
+/// REQ-7490, DEC-7502 item 8: the fetcher program has no network of its
+/// own. It is alone in an empty network namespace; it can open no TCP,
+/// UDP or netlink socket and resolve no name; and a UDP socket connected
+/// before it was confined, as the broker hands one over, still sends to
+/// its peer but cannot be pointed anywhere else, by `sendto`, `sendmsg` or
+/// a new `connect`. On the code before, the fetcher had the network: TCP
+/// and UDP opened, netlink opened, the name resolved and the handed socket
+/// was redirected.
 #[test]
-fn a_fetcher_has_the_network_and_nothing_else() {
+fn a_fetcher_has_no_network_of_its_own() {
     let line = probe("network", &[]);
+    assert!(line.starts_with("PROBE report=network namespace, Landlock, seccomp;"), "{line}");
+    for expected in [
+        "program=refused",
+        "write=refused",
+        "tcp=refused",
+        "udp=refused",
+        "netlink-route=refused",
+        "handed-send=sent",
+        "handed-sendto=refused",
+        "handed-sendmsg=refused",
+        "handed-reconnect=refused",
+        "file=refused",
+    ] {
+        assert!(line.contains(expected), "{expected}: {line}");
+    }
+    assert!(line.contains("resolve=failed"), "it resolves nothing: {line}");
+}
+
+/// The phone keyboard keeps a network of its own until the engine's
+/// qrkeyboard takes the broker's connector (DEC-7502 item 11): it may
+/// connect, but not write or start programs.
+#[test]
+fn the_keyboard_has_the_network_and_nothing_else() {
+    let line = probe("keyboard", &[]);
     assert!(line.starts_with("PROBE report=Landlock, seccomp;"), "{line}");
     assert!(line.contains("program=refused") && line.contains("write=refused"), "{line}");
     assert!(line.contains("tcp=no listener") || line.contains("tcp=connected"), "the network is open: {line}");
 }
 
-/// `installation-and-updates.md` section 8.1: the updater reaches its one
-/// port and no other, writes its staging folder and nothing else, and
-/// starts nothing.
+/// `installation-and-updates.md` section 8.1 and DEC-7502: the updater
+/// writes its staging folder and nothing else, starts nothing, and has no
+/// network of its own: the broker connects it to its pinned host. On the
+/// code before it could connect to its one port itself.
 #[test]
-fn the_updater_reaches_one_port_and_writes_only_its_staging_folder() {
+fn the_updater_has_no_network_and_writes_only_its_staging_folder() {
     let staging = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("probe-staging");
     std::fs::create_dir_all(&staging).unwrap();
     let line = probe("updater", &[("NEOTELETEXT_CONFINE_PROBE_WRITABLE", staging.to_str().unwrap())]);
-    assert!(line.starts_with("PROBE report=Landlock, seccomp;"), "{line}");
-    assert!(line.contains("tcp=no listener") || line.contains("tcp=connected"), "its port is open: {line}");
-    for expected in ["other-port=refused", "program=refused", "write=refused", "own-folder=wrote"] {
+    assert!(line.starts_with("PROBE report=network namespace, Landlock, seccomp;"), "{line}");
+    for expected in ["tcp=refused", "other-port=refused", "udp=refused", "handed-sendto=refused", "program=refused", "write=refused", "own-folder=wrote"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
 }
@@ -195,17 +226,26 @@ impl Drop for Runtime {
 /// Decision 86 (finding F-01): a fetcher, the phone keyboard and the
 /// updater may open no local socket, so none can reach the session bus,
 /// where systemd starts any program unconfined, the system bus, or an
-/// agent's socket; of netlink they keep routing alone, which the resolver
-/// asks; names still resolve. Before, `bus` connected, and so did an audit
-/// netlink socket.
+/// agent's socket. The phone keyboard keeps routing netlink alone, which
+/// the resolver asks, and names still resolve for it; the fetcher and the
+/// updater open no netlink socket and resolve nothing, since the broker
+/// resolves for them (DEC-7502). Before, `bus` connected, and so did an
+/// audit netlink socket.
 #[test]
 fn a_network_helper_reaches_no_local_socket() {
     let runtime = Runtime::new();
-    for role in ["network", "updater"] {
+    for role in ["network", "updater", "keyboard"] {
         let line = runtime.probe(role);
-        for expected in
-            ["bus=refused", "display=refused", "user-bus=refused", "system-bus=refused", "netlink-route=opened", "netlink-audit=refused", "resolve=resolved"]
-        {
+        let own_network = role == "keyboard";
+        for expected in [
+            "bus=refused",
+            "display=refused",
+            "user-bus=refused",
+            "system-bus=refused",
+            if own_network { "netlink-route=opened" } else { "netlink-route=refused" },
+            "netlink-audit=refused",
+            if own_network { "resolve=resolved" } else { "resolve=failed" },
+        ] {
             assert!(line.contains(expected), "{role}: {expected}: {line}");
         }
     }

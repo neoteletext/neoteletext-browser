@@ -97,7 +97,13 @@ impl Test {
     /// With the real script-host program, built beside this test.
     fn real() -> Self {
         let programs = script_host_built();
-        let (broker, stand_in) = StandIn::start_real(Box::new(|_| Err(String::from("no file"))), Box::new(|_| Some(Vec::new())), programs).unwrap();
+        let (broker, stand_in) = StandIn::start_real_connected(
+            Box::new(|_| Err(String::from("no file"))),
+            Box::new(|_| Some(Vec::new())),
+            programs,
+            super::super::test_support::real_connections(),
+        )
+        .unwrap();
         Self::with(broker, stand_in)
     }
 

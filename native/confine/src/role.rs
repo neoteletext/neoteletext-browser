@@ -22,9 +22,16 @@ pub enum Role {
     /// A role of its own, so that the two differ only by a recorded
     /// decision.
     Script,
-    /// A fetcher or the phone keyboard: the network, with the system's
-    /// name resolution, and nothing else.
+    /// The fetcher program (a channel's fetcher, a partition's web client,
+    /// a snapshot fetch): no network of its own on any platform, only the
+    /// sockets the broker connects and hands it on its connector channel
+    /// (DEC-7469, DEC-7502), and nothing else.
     Network,
+    /// The phone keyboard: the network, with the system's name resolution,
+    /// and nothing else. It keeps a network of its own until the engine's
+    /// `neoteletext-qrkeyboard`, which makes its connections, takes the
+    /// broker's connector (DEC-7502 item 11).
+    Keyboard,
     /// The interface: the window system, fonts, text input, the
     /// pasteboard and the Dock; no network, no sound (decision 55).
     Interface,
@@ -33,16 +40,21 @@ pub enum Role {
     Core,
     /// The sound helper: the sound output and nothing else (decision 55).
     Sound,
-    /// The updater (`installation-and-updates.md` section 8.1): TCP to one
-    /// port, the update host's or the user's proxy's, with the system's
-    /// name resolution, and its staging folder written; nothing else.
-    Updater {
-        /// The one port it may connect to.
-        port: u16,
-    },
+    /// The updater (`installation-and-updates.md` section 8.1): its staging
+    /// folder written, and as the fetcher program no network of its own,
+    /// only the sockets the broker connects to its pinned host, or the
+    /// user's proxy for it, and hands it (DEC-7502).
+    Updater,
 }
 
 impl Role {
+    /// Whether the broker connects for it: it has a connector channel and
+    /// no network of its own (DEC-7502 item 1).
+    #[must_use]
+    pub fn is_connected_by_the_broker(self) -> bool {
+        matches!(self, Self::Network | Self::Updater)
+    }
+
     /// The helper's name in what it reports.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -50,10 +62,11 @@ impl Role {
             Self::Decoder => "decoder",
             Self::Script => "script host",
             Self::Network => "fetcher",
+            Self::Keyboard => "phone keyboard",
             Self::Interface => "interface",
             Self::Core => "trusted core",
             Self::Sound => "sound",
-            Self::Updater { .. } => "updater",
+            Self::Updater => "updater",
         }
     }
 }

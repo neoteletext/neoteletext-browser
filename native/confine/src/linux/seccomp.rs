@@ -121,6 +121,9 @@ fn sockets(role: Role, rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<()
         for syscall in [libc::SYS_socket, libc::SYS_socketpair, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen, libc::SYS_accept4] {
             rules.insert(number(syscall), always());
         }
+        if role.is_connected_by_the_broker() {
+            handed_sockets_stay_put(rules)?;
+        }
         return Ok(());
     }
     // Every condition of one rule must hold, so one rule says "none of
@@ -138,6 +141,27 @@ fn sockets(role: Role, rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<()
     rules.insert(number(libc::SYS_socket), socket);
     rules.insert(number(libc::SYS_listen), always());
     rules.insert(number(libc::SYS_accept4), always());
+    Ok(())
+}
+
+/// A socket the broker handed over stays connected where the broker
+/// connected it (DEC-7502 item 8): it lives in the broker's network
+/// namespace, and Linux lets a connected UDP socket send to another
+/// address given with `sendto`, so `sendto` is refused with any
+/// destination (its fifth argument, the address, not null), and `sendmsg`
+/// and `sendmmsg`, whose destination lies in memory a filter cannot read,
+/// whole. `connect` is refused with every other socket call above. The
+/// C library's `send` is `sendto` with no address, which stays.
+fn handed_sockets_stay_put(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), String> {
+    /// `sendto`'s destination address is its fifth argument.
+    const SENDTO_ADDRESS: u8 = 4;
+    let with_address =
+        SeccompRule::new(vec![SeccompCondition::new(SENDTO_ADDRESS, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0).map_err(|error| error.to_string())?])
+            .map_err(|error| error.to_string())?;
+    rules.insert(number(libc::SYS_sendto), vec![with_address]);
+    for syscall in [libc::SYS_sendmsg, libc::SYS_sendmmsg] {
+        rules.insert(number(syscall), always());
+    }
     Ok(())
 }
 

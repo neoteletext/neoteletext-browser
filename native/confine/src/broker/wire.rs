@@ -163,7 +163,7 @@ pub(super) fn push_text(payload: &mut Vec<u8>, text: &str) -> io::Result<()> {
 pub(super) struct Fields<'a>(pub(super) &'a [u8]);
 
 impl<'a> Fields<'a> {
-    fn take(&mut self, count: usize) -> io::Result<&'a [u8]> {
+    pub(super) fn take(&mut self, count: usize) -> io::Result<&'a [u8]> {
         if self.0.len() < count {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "message ends early"));
         }
@@ -188,7 +188,7 @@ impl<'a> Fields<'a> {
         Ok(u16::from_be_bytes(self.take(2)?.try_into().map_err(|_| io::ErrorKind::InvalidData)?))
     }
 
-    fn u32(&mut self) -> io::Result<u32> {
+    pub(super) fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_be_bytes(self.take(4)?.try_into().map_err(|_| io::ErrorKind::InvalidData)?))
     }
 
@@ -465,7 +465,7 @@ pub(crate) fn header(bytes: [u8; HEADER_BYTES], max: usize) -> io::Result<(u8, u
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "a test")]
 mod tests {
     use super::*;
-    use crate::broker::{HTTPS_PORT, MAX_REQUEST};
+    use crate::broker::MAX_REQUEST;
     use crate::{MAX_OFFSET, Role};
 
     fn round_trip(request: &Request) -> Request {
@@ -578,8 +578,9 @@ mod tests {
         assert!(encode_reply(&Reply::Time(LocalTime { utc: 0, offset: -MAX_OFFSET - 1 })).is_err());
         assert!(header([KIND_SPAWN, 0xFF, 0xFF, 0xFF, 0xFF], MAX_REQUEST).is_err(), "too long");
         // The role comes from the program, never from the core.
-        assert_eq!(Program::Keyboard.role(), Role::Network);
+        assert_eq!(Program::Keyboard.role(), Role::Keyboard);
+        assert_eq!(Program::Fetcher.role(), Role::Network);
         assert_eq!(Program::Sound.role(), Role::Sound);
-        assert_eq!(Program::Updater.role(), Role::Updater { port: HTTPS_PORT }, "its port is the broker's rules', never the core's");
+        assert_eq!(Program::Updater.role(), Role::Updater);
     }
 }

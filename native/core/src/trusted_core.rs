@@ -78,7 +78,7 @@ use protocol::{ToCore, ToInterface, write_to_interface};
 use crate::session::Session;
 
 use processes::{Decoder, Fetcher};
-pub(crate) use run::{given_addresses, run};
+pub(crate) use run::{given_addresses, given_allowed_local, run};
 use windows::Shown;
 
 /// How often timed work waits on is looked at: the console's news, a

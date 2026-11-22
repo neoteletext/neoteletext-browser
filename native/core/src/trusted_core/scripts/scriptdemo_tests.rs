@@ -193,10 +193,11 @@ impl Browser {
             }
         });
         let (events, incoming) = mpsc::channel();
-        let (broker, stand_in) = StandIn::start_real(
+        let (broker, stand_in) = StandIn::start_real_connected(
             Box::new(|path| Err(format!("this test reads no file, and {} was asked for", path.display()))),
             Box::new(|_: &Started| Some(Vec::new())),
             programs(),
+            super::super::test_support::real_connections(),
         )
         .unwrap();
         let settings = Settings { tab_pictures: false, ..Settings::default() };

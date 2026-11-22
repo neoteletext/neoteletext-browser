@@ -165,3 +165,29 @@ pub fn raise_own() -> io::Result<bool> {
     checked(libc::c_long::from(unsafe { libc::raise(libc::SIGUSR1) }))?;
     Ok(RAISED.load(std::sync::atomic::Ordering::SeqCst))
 }
+
+/// Sends one byte on `socket` to `to` by `sendmsg(2)` with the address in
+/// its message: how a compromised helper would point a UDP socket the
+/// broker connected at another address (DEC-7502 item 8).
+///
+/// # Errors
+/// As `sendmsg(2)`.
+pub fn send_message_to(socket: &impl std::os::fd::AsRawFd, to: std::net::SocketAddrV4) -> io::Result<()> {
+    let mut address: libc::sockaddr_in = libc::sockaddr_in {
+        sin_family: libc::sa_family_t::try_from(libc::AF_INET).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+        sin_port: to.port().to_be(),
+        sin_addr: libc::in_addr { s_addr: u32::from(*to.ip()).to_be() },
+        sin_zero: [0; 8],
+    };
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: byte.len() };
+    // SAFETY: a zeroed msghdr is valid: null pointers and zero lengths.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_name = (&raw mut address).cast();
+    message.msg_namelen = libc::socklen_t::try_from(size_of::<libc::sockaddr_in>()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    message.msg_iov = &raw mut part;
+    message.msg_iovlen = 1;
+    // SAFETY: the message's pointers are to `address`, `part` and `byte`,
+    // all alive for the call.
+    checked(unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) } as libc::c_long).map(drop)
+}

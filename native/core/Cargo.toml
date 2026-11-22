@@ -22,6 +22,11 @@ timed-test = ["confine/timed-test", "protocol/timed-test"]
 
 [dependencies]
 confine.workspace = true
+# The rule the broker judges each network helper's connections by, and the
+# fetcher's reader of its own arguments, so the broker holds no copy of
+# either (DEC-7502 item 3); the one place to change when the engine's rule
+# crate lands (DEC-7470 item 2).
+fetcher = { path = "../fetcher", package = "neoteletext-fetcher" }
 # A redirect's query is held to what SELECT carries in every build, with
 # typing compiled out too.
 neoteletext-input = { workspace = true }

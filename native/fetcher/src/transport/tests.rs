@@ -269,11 +269,14 @@ fn a_connection_closed_while_opening_is_let_go() {
     assert!(!tcp.take_proxy_failure(), "a closed connection's failure is nobody's");
 }
 
-/// Finding F-62 (REQ-SEC-006): a name that resolves to this computer
-/// opens no connection at all, so a server reached by such a name never
-/// sees the handshake or a TLS hello naming whatever host the channel
-/// chose; the engine's own check of the peer came only after both. A
-/// local address named in the arguments is reached as before.
+/// Finding F-62 (REQ-SEC-006): a name that resolves to this computer is
+/// refused before any handshake, so a server reached by such a name never
+/// sees a TLS hello naming whatever host the channel chose. Since DEC-7502
+/// the broker resolves and refuses before it connects (its own tests,
+/// `confine/src/broker/connect/server.rs`); this process's check, the
+/// first layer, judges the address the broker reached, and refuses it
+/// before anything is sent. A local address named in the arguments is
+/// reached as before.
 #[test]
 fn a_name_resolving_to_this_computer_opens_no_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -282,7 +285,11 @@ fn a_name_resolving_to_this_computer_opens_no_connection() {
     let mut tcp = Tcp::new(Arc::new(|| {}), None, NO_LOCAL);
     tcp.connect(ConnectionId::Fetch, "localhost", port, Security::Tls).unwrap();
     assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed));
-    assert!(matches!(listener.accept(), Err(error) if error.kind() == IoErrorKind::WouldBlock), "no connection reached the server");
+    if let Ok((mut reached, _)) = listener.accept() {
+        let mut sent = [0_u8; 1];
+        reached.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        assert!(!matches!(reached.read(&mut sent), Ok(1)), "nothing, no TLS hello, was sent to the server");
+    }
     assert!(tcp.take_local_refusal(), "the refusal is told");
     assert!(!tcp.take_local_refusal(), "once");
     assert!(!tcp.take_proxy_failure());

@@ -11,10 +11,12 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
+use crate::broker::connect::CONNECTOR_VARIABLE;
 use crate::broker::{CHANNEL_VARIABLE, PARENT_VARIABLE};
 use crate::{Process, Report, Role, Spawn};
 
 mod channel;
+mod connector;
 mod descriptors;
 mod hang_up;
 mod limits;
@@ -26,6 +28,7 @@ mod time;
 mod usage;
 
 pub(crate) use channel::Channel;
+pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use descriptors::inheritable_copy;
 #[cfg(test)]
@@ -68,12 +71,22 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     command.env(PARENT_VARIABLE, std::process::id().to_string());
     // The interface's own channel to the broker (DEC-1551 item 3): its end
     // kept across the start, its number named in its environment.
-    let channel = if spawn.role == Role::Interface {
-        let (ours, theirs) = UnixStream::pair()?;
-        command.env(CHANNEL_VARIABLE, theirs.as_raw_fd().to_string());
-        Some((ours, theirs))
+    // A network helper's connector channel (DEC-7502 item 1) likewise: no
+    // role has both.
+    let variable = if spawn.role == Role::Interface {
+        Some(CHANNEL_VARIABLE)
+    } else if spawn.role.is_connected_by_the_broker() {
+        Some(CONNECTOR_VARIABLE)
     } else {
         None
+    };
+    let channel = match variable {
+        Some(variable) => {
+            let (ours, theirs) = UnixStream::pair()?;
+            command.env(variable, theirs.as_raw_fd().to_string());
+            Some((ours, theirs))
+        }
+        None => None,
     };
     hold_only(&mut command, channel.as_ref().map(|(_, theirs)| theirs.as_raw_fd()));
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
@@ -82,8 +95,14 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     #[cfg(not(target_os = "macos"))]
     let report = Report { layers: vec![String::from("confines itself at its start")] };
     let mut process = Process::new(child.stdin.take(), child.stdout.take(), child, report);
-    // Their end closes here: the interface holds its own.
-    process.broker_side = channel.map(|(ours, _theirs)| Channel::new(ours));
+    // Their end closes here: the helper holds its own.
+    if let Some((ours, _theirs)) = channel {
+        if spawn.role == Role::Interface {
+            process.broker_side = Some(Channel::new(ours));
+        } else {
+            process.connector_side = Some(ConnectorEnd::new(ours));
+        }
+    }
     Ok(process)
 }
 

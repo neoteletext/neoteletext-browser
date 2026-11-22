@@ -47,6 +47,7 @@ fn the_trusted_core_starts_confined_and_reaches_its_own_code() {
         read_font: &refuse_read,
         save: &|_, _| Err(String::from("this test saves nothing")),
         declared: std::sync::Arc::new(|_| {}),
+        connections: &|_, _, _| Err(String::from("this test connects nothing")),
     };
     let exit = serve(core, programs, &handlers).unwrap();
     assert_eq!(exit.text, REFUSED);

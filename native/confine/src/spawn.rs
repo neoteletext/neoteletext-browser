@@ -23,14 +23,10 @@ pub struct Spawn<'a> {
     /// The whole of its environment: nothing the trusted core has is
     /// passed on unasked.
     pub environment: &'a [(OsString, OsString)],
-    /// Whether a network helper may reach the local network, which the
-    /// user allowed (requirement 5.10).
+    /// Whether the phone keyboard may reach the local network, which the
+    /// user allowed (requirement 5.10); the broker's connector holds every
+    /// other helper to the rule (DEC-7502).
     pub local_network: bool,
-    /// The one UDP port a fetcher may reach, at any address its other
-    /// rules allow: its channel's own, for its tabs' shared HTTP/3
-    /// connection (REQ-6981, neoteletext-common's DEC-6979 item 6). None
-    /// for every other helper, and for a fetcher that shares nothing.
-    pub udp_port: Option<u16>,
     /// The one folder it may write: the trusted core's settings.
     pub writable: Option<&'a Path>,
 }

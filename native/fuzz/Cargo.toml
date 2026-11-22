@@ -216,6 +216,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "broker_connect_requests"
+path = "fuzz_targets/broker_connect_requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "broker_replies"
 path = "fuzz_targets/broker_replies.rs"
 test = false

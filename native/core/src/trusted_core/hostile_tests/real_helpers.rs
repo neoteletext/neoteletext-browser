@@ -236,10 +236,11 @@ impl Browser {
         decoy.set_nonblocking(true).unwrap();
         let (events, incoming) = mpsc::channel();
         let (sender, _written) = mpsc::channel();
-        let (broker, stand_in) = StandIn::start_real(
+        let (broker, stand_in) = StandIn::start_real_connected(
             Box::new(|path| Err(format!("this test reads no file, and {} was asked for", path.display()))),
             Box::new(|_: &Started| Some(Vec::new())),
             programs.to_path_buf(),
+            super::super::test_support::real_connections(),
         )
         .unwrap();
         let mut core = Core::new(

@@ -27,6 +27,9 @@ decoder = { workspace = true, features = ["stepped-clock"] }
 sound = { path = "../sound", package = "neoteletext-sound" }
 # The worker process is started confined, as the script host is.
 confine.workspace = true
+# The web client's connections are judged by the broker's own rule
+# (DEC-7502), which the runner serves as the broker does.
+fetcher = { path = "../fetcher", package = "neoteletext-fetcher" }
 # The engine's packet and record writers, and its channel file reader and
 # bounded JSON reader.
 neoteletext-core.workspace = true

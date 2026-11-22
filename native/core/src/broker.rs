@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{PipeWriter, Read as _, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use confine::Role;
-use confine::broker::{ChooseKind, Declaration, Handlers, MAX_TEXT, Opening, UpdaterGrant, read_opening, write_opening};
+use confine::broker::{ChooseKind, Declaration, Handlers, MAX_TEXT, Opening, Program, UpdaterGrant, read_opening, write_opening};
 use confine::instance::{self, Instance};
 use neoteletext::address::{self, Address};
 use neoteletext::grants;
@@ -29,7 +30,7 @@ use update::platform::Platform;
 use update::state::MAX_STATE;
 
 use crate::source;
-use crate::trusted_core::given_addresses;
+use crate::trusted_core::{given_addresses, given_allowed_local};
 
 mod access;
 
@@ -134,6 +135,10 @@ pub(crate) fn broker() -> Result<(), String> {
     if let Err(error) = confine::raise_descriptor_limit() {
         eprintln!("neoteletext: the limit on open files could not be raised: {error}");
     }
+    // The local addresses allowed, read here from the broker's own command
+    // line by the core's own reader, for the broker's judging of every
+    // connection (DEC-7502 item 3).
+    let allowed_local = given_allowed_local(given.iter().map(|argument| argument.to_string_lossy().into_owned()));
     let mut arguments = vec![OsString::from(CORE_FLAG)];
     arguments.extend(given);
     let environment = confine::environment(Role::Core);
@@ -189,6 +194,7 @@ pub(crate) fn broker() -> Result<(), String> {
         read_font: &read_font,
         save: &save,
         declared: Arc::new(declared),
+        connections: &|program, arguments, udp_port| connections(program, arguments, udp_port, &allowed_local),
     };
     let exit = confine::broker::serve(core, &programs, &handlers).map_err(|error| format!("cannot wait for the trusted core: {error}"))?;
     if exit.success { Ok(()) } else { Err(format!("the trusted core ended abnormally ({exit})")) }
@@ -636,12 +642,23 @@ fn updater_grant(arguments: &[String]) -> Result<UpdaterGrant, String> {
     let layout = installation().ok_or("no launcher installed this browser, so it does not update itself")?;
     let staging = layout.staging();
     std::fs::create_dir_all(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
-    let port = match arguments {
-        [] => release_identity::PORT,
-        [flag, proxy] if flag == "--proxy" => neoteletext_web::proxy::parse_proxy(proxy).ok_or("the proxy is not one")?.port,
+    match arguments {
+        [] => {}
+        [flag, proxy] if flag == "--proxy" => {
+            neoteletext_web::proxy::parse_proxy(proxy).ok_or("the proxy is not one")?;
+        }
         _ => return Err(String::from("the updater takes a proxy and nothing else")),
-    };
-    Ok(UpdaterGrant { staging, port })
+    }
+    Ok(UpdaterGrant { staging })
+}
+
+/// What a helper the broker connects for may reach (DEC-7502 item 3): read
+/// from the arguments the core started it with, by the helper's own
+/// reader, with the local addresses this broker was itself started
+/// allowing, which no core or helper can widen; the updater to its pinned
+/// host alone.
+fn connections(program: Program, arguments: &[String], udp_port: Option<u16>, allowed: &[IpAddr]) -> Result<confine::broker::connect::Grant, String> {
+    fetcher::broker_rules::grant(program, arguments, udp_port, allowed, (release_identity::HOST, release_identity::PORT))
 }
 
 /// The least time between two web pages the broker opens for the core:

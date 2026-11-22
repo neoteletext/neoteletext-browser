@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::connect::{Grant, serve_connector};
 use super::local_files::{ChooseKind, Declaration, acknowledgement, decode_declaration};
 use super::wire::{Exit, Reply, Request, decode_request, encode_reply};
 use super::{Channel, MAX_DECLARATION, MAX_HELPERS, MAX_REPLY, MAX_REQUEST, MAX_UPDATE_STATE, Program, SEALING_KEY_BYTES, UpdaterGrant};
@@ -68,7 +69,15 @@ pub struct Handlers<'a> {
     /// Takes what the interface declares on its own channel, on a thread
     /// of that channel's.
     pub declared: Arc<dyn Fn(Declaration) + Send + Sync>,
+    /// What a helper the broker connects for may reach, from the program,
+    /// the arguments the core started it with and its UDP port (DEC-7502
+    /// item 3): asked before it starts, and a helper refused one is not
+    /// started.
+    pub connections: &'a Granting<'a>,
 }
+
+/// What gives a helper its connector's grant.
+pub type Granting<'a> = dyn Fn(Program, &[String], Option<u16>) -> Result<Grant, String> + 'a;
 
 /// What writes a converted page where the user chose to save it.
 pub type SaveHandler = dyn Fn(ChooseKind, &[u8]) -> Result<(), String>;
@@ -89,7 +98,7 @@ pub struct Core {
 /// When it cannot be started confined.
 pub fn start_core(program: &Path, arguments: &[OsString], writable: &Path, environment: &[(OsString, OsString)]) -> io::Result<Core> {
     let (process, channel) =
-        platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, local_network: false, udp_port: None, writable: Some(writable) })?;
+        platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, local_network: false, writable: Some(writable) })?;
     let report = process.report.clone();
     Ok(Core { process, channel, report })
 }
@@ -264,12 +273,19 @@ fn start_helper(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a UDP port is a fetcher's alone"));
     }
     let path: PathBuf = programs.join(program.file_name());
-    // The updater's folder and port are the broker's rules', from where it
-    // is installed and the proxy the core names, never the core's word.
+    // The updater's folder is the broker's rules', from where it is
+    // installed, never the core's word.
     let grant = if program == Program::Updater { Some((handlers.updater)(arguments).map_err(io::Error::other)?) } else { None };
-    let role = grant.as_ref().map_or(program.role(), |grant| Role::Updater { port: grant.port });
+    let role = program.role();
     let writable = grant.as_ref().map(|grant| grant.staging.as_path());
-    start_confined(&path, role, (local_network, udp_port), arguments, &(handlers.environment)(role), writable)
+    // What it may reach is decided before it starts (DEC-7502 item 3).
+    let connections =
+        if role.is_connected_by_the_broker() { Some((handlers.connections)(program, arguments, udp_port).map_err(io::Error::other)?) } else { None };
+    let mut process = start_confined(&path, role, local_network, arguments, &(handlers.environment)(role), writable)?;
+    if let Some(connections) = connections {
+        serve_connector(&mut process, program.name(), connections)?;
+    }
+    Ok(process)
 }
 
 /// Starts the program at `path` confined as `role`, with `arguments` as the
@@ -278,13 +294,13 @@ fn start_helper(
 pub(crate) fn start_confined(
     path: &Path,
     role: Role,
-    (local_network, udp_port): (bool, Option<u16>),
+    local_network: bool,
     arguments: &[String],
     environment: &[(OsString, OsString)],
     writable: Option<&Path>,
 ) -> io::Result<Process> {
     let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, local_network, udp_port, writable })
+    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, local_network, writable })
 }
 
 /// Sends the core a started helper's number, with its two pipes.

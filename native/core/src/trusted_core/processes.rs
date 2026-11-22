@@ -936,15 +936,8 @@ mod tests {
         const DEADLINE: Duration = Duration::from_millis(200);
         let program = std::path::PathBuf::from("/bin/sleep");
         let arguments = [std::ffi::OsString::from("60")];
-        let spawn = confine::Spawn {
-            program: &program,
-            arguments: &arguments,
-            role: confine::Role::Decoder,
-            environment: &[],
-            local_network: false,
-            udp_port: None,
-            writable: None,
-        };
+        let spawn =
+            confine::Spawn { program: &program, arguments: &arguments, role: confine::Role::Decoder, environment: &[], local_network: false, writable: None };
         let child = Helper::local(confine::spawn(&spawn).unwrap());
         let (events, incoming) = mpsc::channel();
         read_bookmarks_with(child, b"<!DOCTYPE NETSCAPE-Bookmark-file-1>".to_vec(), events, DEADLINE).unwrap();

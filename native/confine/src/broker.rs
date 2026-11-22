@@ -26,6 +26,7 @@ pub(crate) use crate::unix::Channel;
 pub(crate) use crate::windows::Channel;
 
 mod client;
+pub mod connect;
 mod local_files;
 pub(crate) mod server;
 // A stand-in for tests of the trusted core (finding F-98), never shipped.
@@ -113,9 +114,6 @@ pub const MAX_SAVE: usize = 256 * 1024;
 /// The viewer key file's sealing key: 256 bits, a ChaCha20-Poly1305 key
 /// (RFC 8439 section 2.8, VS-108).
 pub const SEALING_KEY_BYTES: usize = 32;
-/// The port of TLS, the update host's (`installation-and-updates.md`
-/// section 8.1).
-const HTTPS_PORT: u16 = 443;
 /// The longest launcher state the broker hands the core: the state file's
 /// own bound (`update::state::MAX_STATE`), with room.
 pub const MAX_UPDATE_STATE: usize = 4 * 1024;
@@ -155,30 +153,28 @@ pub enum Program {
     ScriptHost,
 }
 
-/// What the broker's own rules give the updater: the folder it writes and
-/// the one port it reaches (`installation-and-updates.md` section 8.1).
+/// What the broker's own rules give the updater: the folder it writes
+/// (`installation-and-updates.md` section 8.1). What it reaches is its
+/// connector's grant (DEC-7502).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdaterGrant {
     /// Its staging folder.
     pub staging: PathBuf,
-    /// The update host's port, or the proxy's.
-    pub port: u16,
 }
 
 impl Program {
     const ALL: [Self; 7] = [Self::Decoder, Self::Fetcher, Self::Interface, Self::Keyboard, Self::Sound, Self::Updater, Self::ScriptHost];
 
-    /// The role it is confined as, decided here and never by the core; the
-    /// updater's port is the broker's handler's (`Handlers::updater`), and
-    /// this its role on the port of TLS.
+    /// The role it is confined as, decided here and never by the core.
     #[must_use]
     pub fn role(self) -> Role {
         match self {
             Self::Decoder => Role::Decoder,
-            Self::Fetcher | Self::Keyboard => Role::Network,
+            Self::Fetcher => Role::Network,
+            Self::Keyboard => Role::Keyboard,
             Self::Interface => Role::Interface,
             Self::Sound => Role::Sound,
-            Self::Updater => Role::Updater { port: HTTPS_PORT },
+            Self::Updater => Role::Updater,
             Self::ScriptHost => Role::Script,
         }
     }

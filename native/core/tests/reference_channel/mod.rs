@@ -6,7 +6,7 @@
 
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::ChildStdin;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -95,7 +95,13 @@ pub fn has_header(bytes: &[u8]) -> bool {
 pub struct Tab {
     input: Input,
     pub received: mpsc::Receiver<(Instant, FromFetcher)>,
-    process: Killed,
+    process: confine::Process,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 impl Tab {
@@ -107,7 +113,23 @@ impl Tab {
     /// Starts a fetcher for `channel`, an address on this computer, as the
     /// trusted core starts one: with the address, query and all.
     pub fn open_at(program: &Path, channel: &str) -> Self {
-        let mut fetcher = Command::new(program).args([channel, "--allow-local", "127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // Started confined, as the broker starts one, with its connections
+        // made by the broker's rule for a broker allowing this computer
+        // (DEC-7502): the fetcher has no network of its own.
+        let arguments = [channel, "--allow-local", "127.0.0.1"].map(std::ffi::OsString::from);
+        let environment = confine::environment(confine::Role::Network);
+        let mut fetcher = confine::spawn(&confine::Spawn {
+            program,
+            arguments: &arguments,
+            role: confine::Role::Network,
+            environment: &environment,
+            local_network: true,
+            writable: None,
+        })
+        .unwrap();
+        let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
+        let grant = fetcher::broker_rules::fetcher_grant(&given, None, &[std::net::IpAddr::from([127, 0, 0, 1])]).unwrap();
+        confine::broker::connect::serve_connector(&mut fetcher, "fetcher", grant).unwrap();
         let input: Input = Arc::new(Mutex::new(Some(BufWriter::new(fetcher.stdin.take().unwrap()))));
         let output = fetcher.stdout.take().unwrap();
         let (sender, received) = mpsc::channel();
@@ -138,7 +160,7 @@ impl Tab {
                 }
             }
         });
-        Self { input, received, process: Killed::new(fetcher) }
+        Self { input, received, process: fetcher }
     }
 
     /// The fetcher's input.
@@ -162,7 +184,8 @@ impl Tab {
 
     /// Ends the fetcher now, as a fault would.
     pub fn kill(&mut self) {
-        self.process.kill();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 
     /// Waits for the push connection, then HELLO and the channel's WELCOME

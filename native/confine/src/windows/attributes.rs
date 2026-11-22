@@ -117,7 +117,7 @@ pub(super) fn start(
         | mitigation::IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
     // No window system for those without a window. The sound helper keeps
     // it: Core Audio's COM apartments may need it.
-    if matches!(spawn.role, Role::Decoder | Role::Script | Role::Network | Role::Core | Role::Updater { .. }) {
+    if matches!(spawn.role, Role::Decoder | Role::Script | Role::Network | Role::Keyboard | Role::Core | Role::Updater) {
         policy |= mitigation::WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
     }
     let policy = [policy, 0_u64];

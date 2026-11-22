@@ -44,6 +44,9 @@ const REPORT: &str = "a test's stand-in broker";
 pub type ReadSource = Box<dyn Fn(&Path) -> Result<Vec<u8>, String> + Send>;
 /// What a helper says first, once started: `None` ends it at once.
 pub type FirstWords = Box<dyn Fn(&Started) -> Option<Vec<u8>> + Send>;
+/// What a real network helper may reach, as the broker's
+/// `Handlers::connections` says (DEC-7502 item 3).
+pub type Connections = Box<dyn Fn(Program, &[String], Option<u16>) -> Result<super::connect::Grant, String> + Send>;
 
 /// A helper the core asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +105,7 @@ impl StandIn {
     /// # Errors
     /// When the socket between them cannot be made.
     pub fn start(read_source: ReadSource, first_words: FirstWords) -> io::Result<(Arc<Broker>, Self)> {
-        Self::serving(read_source, first_words, None)
+        Self::serving(read_source, first_words, None, None)
     }
 
     /// As [`StandIn::start`], but a decoder or fetcher the core asks for is
@@ -113,10 +116,31 @@ impl StandIn {
     /// # Errors
     /// When the socket between them cannot be made.
     pub fn start_real(read_source: ReadSource, first_words: FirstWords, programs: PathBuf) -> io::Result<(Arc<Broker>, Self)> {
-        Self::serving(read_source, first_words, Some(programs))
+        Self::serving(read_source, first_words, Some(programs), None)
     }
 
-    fn serving(read_source: ReadSource, first_words: FirstWords, programs: Option<PathBuf>) -> io::Result<(Arc<Broker>, Self)> {
+    /// As [`StandIn::start_real`], with each real network helper's
+    /// connector served by `connections`, as the broker serves it. Without
+    /// it a real network helper's connector is closed, and it reaches
+    /// nothing.
+    ///
+    /// # Errors
+    /// When the socket between them cannot be made.
+    pub fn start_real_connected(
+        read_source: ReadSource,
+        first_words: FirstWords,
+        programs: PathBuf,
+        connections: Connections,
+    ) -> io::Result<(Arc<Broker>, Self)> {
+        Self::serving(read_source, first_words, Some(programs), Some(connections))
+    }
+
+    fn serving(
+        read_source: ReadSource,
+        first_words: FirstWords,
+        programs: Option<PathBuf>,
+        connections: Option<Connections>,
+    ) -> io::Result<(Arc<Broker>, Self)> {
         let (core, ours) = UnixStream::pair()?;
         let record = Arc::new(Mutex::new(Record::default()));
         let (written_sender, written) = mpsc::channel();
@@ -129,6 +153,7 @@ impl StandIn {
                 outputs: BTreeMap::new(),
                 alive: BTreeMap::new(),
                 programs,
+                connections,
                 read_source,
                 first_words,
                 written: written_sender,
@@ -200,6 +225,8 @@ struct Server {
     alive: BTreeMap<u32, Process>,
     /// Where the real decoder and fetcher are, when they are started.
     programs: Option<PathBuf>,
+    /// What a real network helper may reach.
+    connections: Option<Connections>,
     read_source: ReadSource,
     first_words: FirstWords,
     written: Sender<Written>,
@@ -362,7 +389,14 @@ impl Server {
     /// broker confines it, and sends the core its pipes as the broker does.
     fn start_program(&mut self, mut helper: Started, path: &Path) -> io::Result<()> {
         let role = helper.program.role();
-        let started = super::server::start_confined(path, role, (helper.local_network, helper.udp_port), &helper.arguments, &crate::environment(role), None);
+        let started = super::server::start_confined(path, role, helper.local_network, &helper.arguments, &crate::environment(role), None);
+        let started = started.and_then(|mut process| {
+            if let Some(connections) = self.connections.as_ref().filter(|_| role.is_connected_by_the_broker()) {
+                let grant = connections(helper.program, &helper.arguments, helper.udp_port).map_err(io::Error::other)?;
+                super::connect::serve_connector(&mut process, helper.program.name(), grant)?;
+            }
+            Ok(process)
+        });
         let mut process = match started {
             Ok(process) => process,
             Err(error) => {
