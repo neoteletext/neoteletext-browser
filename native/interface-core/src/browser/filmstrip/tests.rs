@@ -1,6 +1,7 @@
 //! The tab filmstrip's tests, one or more for each item of REQ-6640
 //! (DEC-6637): each says the item it verifies.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::vec::Vec;
 
@@ -495,6 +496,33 @@ fn a_rested_picture_shows_close_and_mute_buttons() {
     browser.pointer = middle(picture.close);
     browser.pointer_pressed(&mut canvas, false, now);
     assert_eq!(browser.take_outputs(), [Output::SelectTab(1)], "not rested on: the picture is chosen");
+}
+
+/// REQ-7515: the filmstrip's picture of a tab that sounded shows its
+/// mute button, and a press on it mutes, until 30 seconds after the
+/// sound, as the strip's tab does; then it shows none.
+#[test]
+fn a_picture_shows_its_speaker_for_thirty_seconds_after_its_tab_sounded() {
+    let hold = u64::try_from(crate::browser::tab_strip::SOUND_ICON_HOLD.as_millis()).unwrap();
+    let (mut browser, mut canvas) = browser_of(3);
+    let now = open(&mut browser, &mut canvas, 0);
+    let _ = browser.take_outputs();
+    let sounded = FIRST + 1;
+    browser.set_sounding(BTreeSet::from([sounded]), now);
+    browser.set_sounding(BTreeSet::new(), now);
+    let just_before = now + hold - 100;
+    assert!(!browser.settle_sound(just_before));
+    browser.draw(&mut canvas, WIDTH, HEIGHT, just_before);
+    assert!(browser.filmstrip_speaker_shown(1), "shown at 29.9 seconds");
+    assert!(!browser.filmstrip_speaker_shown(2), "a silent tab's picture shows none");
+    let picture = browser.filmstrip.pictures[1];
+    browser.filmstrip.hovered = None;
+    browser.pointer = middle(picture.speaker);
+    browser.pointer_pressed(&mut canvas, false, just_before);
+    assert_eq!(browser.take_outputs(), [Output::MuteTab(1)], "not rested on, its shown speaker mutes it");
+    assert!(browser.settle_sound(now + hold));
+    browser.draw(&mut canvas, WIDTH, HEIGHT, now + hold);
+    assert!(!browser.filmstrip_speaker_shown(1), "gone at 30 seconds");
 }
 
 /// REQ-6640 item 9: the filmstrip closes 300 milliseconds after the
