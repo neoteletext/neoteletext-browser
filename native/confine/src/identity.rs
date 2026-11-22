@@ -81,6 +81,24 @@ pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
     Ok(FileIdentity { volume, file, born })
 }
 
+/// How many names the open file `file` has, from the descriptor or handle:
+/// more than one is a hard link, a second path to the same file, which the
+/// broker never reads (REQ-3286 item 4).
+///
+/// # Errors
+/// When the system will not say.
+pub fn file_links(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        file.metadata().map(|metadata| metadata.nlink())
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::links_of(file)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test")]
 mod tests {

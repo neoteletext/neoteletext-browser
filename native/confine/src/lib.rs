@@ -58,7 +58,7 @@ mod windows;
 pub use environment::environment;
 #[cfg(windows)]
 pub use identity::opened_path;
-pub use identity::{FileIdentity, file_identity};
+pub use identity::{FileIdentity, file_identity, file_links};
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use linux::probe;
@@ -70,6 +70,8 @@ pub use spawn::{Spawn, apply, spawn};
 pub use time::{LocalTime, MAX_OFFSET, local_time, processor_time};
 #[cfg(unix)]
 pub use unix::{DESCRIPTORS_NEEDED, TERMINATION_SIGNALS, raise_descriptor_limit, termination_requests};
+#[cfg(unix)]
+pub use unix::{Opening, create_in, open_without_links, opened_path};
 #[cfg(windows)]
 pub use windows::{grant_packages_read, pointer_in_window, remove_containers};
 

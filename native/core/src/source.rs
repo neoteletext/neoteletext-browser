@@ -73,81 +73,142 @@ impl Places {
     }
 }
 
-/// Opens a file without following a link anywhere in its path, and checks
-/// the descriptor, not the path, so that nothing changed between the check
-/// and the open is read (decision 88).
-fn open_no_follow(canonical: &Path) -> Option<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // A link at any step of the path refuses the open.
-    // Without blocking, so that a pipe put in the file's place cannot hold
-    // the broker at its open; it is then refused by its type.
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK);
-    }
-    // A link at the last step refuses the open; one at an earlier step is
-    // caught by the descriptor's own path below.
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    // A reparse point (a link or a junction) at the last step is opened as
-    // itself, and then refused below by its type; one at an earlier step is
-    // caught by the handle's own path below.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(canonical).ok()?;
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use std::os::fd::AsRawFd as _;
-        // The broker is not confined, so `/proc` is there.
-        let opened = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
-        if opened != canonical {
-            return None;
-        }
-    }
-    // A junction swapped in for a folder of the path after it was resolved
-    // is followed by the open; the path the handle was resolved by then
-    // differs from the canonical one (TODO-1278 item 1, decision 88).
-    #[cfg(windows)]
-    if confine::opened_path(&file).ok()? != canonical {
-        return None;
-    }
-    let metadata = file.metadata().ok()?;
-    // Only a file: a pipe would hold the broker at its read, and a device is
-    // not a recording.
-    (metadata.is_file() && !metadata.file_type().is_symlink()).then_some(file)
+/// A file or a folder opened without following a link anywhere in its
+/// path, and where what was opened lies, which is what every rule judges
+/// (DEC-7471 item 2, REQ-3286, decision 88): the path looked at a moment
+/// before is only what was asked for. A file has one name: a hard link is
+/// never read.
+pub struct Opened {
+    handle: fs::File,
+    metadata: fs::Metadata,
+    path: PathBuf,
 }
 
-/// Opens a folder as [`open_no_follow`] opens a file, for its identity alone:
-/// its files are read by name, each without following a link.
-fn open_folder(canonical: &Path) -> Option<fs::File> {
+impl Opened {
+    /// Opens `canonical`, a path without links: a link put at any step of
+    /// it since it was resolved refuses the open, on Linux and macOS in the
+    /// one call that opens it, on Windows by the path the handle was
+    /// resolved by, which must be `canonical` itself. Only a file with one
+    /// name or a folder opens: a pipe would hold the broker at its read, and
+    /// a device is not a recording.
+    ///
+    /// # Errors
+    /// [`REFUSAL`], whatever the reason.
+    pub fn open(canonical: &Path) -> Result<Self, &'static str> {
+        // Only a look, so that a device is never opened, whose open alone
+        // may do something; what opens is judged by its own type below.
+        let looked = fs::symlink_metadata(canonical).map_err(|_| REFUSAL)?;
+        if !(looked.is_file() || looked.is_dir()) {
+            return Err(REFUSAL);
+        }
+        let handle = open_without_links(canonical).ok_or(REFUSAL)?;
+        // What opened must lie at the path asked for (REQ-3286 item 2).
+        let path = confine::opened_path(&handle).map_err(|_| REFUSAL)?;
+        if path != canonical {
+            return Err(REFUSAL);
+        }
+        let metadata = handle.metadata().map_err(|_| REFUSAL)?;
+        if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
+            return Err(REFUSAL);
+        }
+        // A file with a second name may be one from a refused place, linked
+        // into a chosen folder (REQ-3286 item 4).
+        if metadata.is_file() && confine::file_links(&handle).map_err(|_| REFUSAL)? != 1 {
+            return Err(REFUSAL);
+        }
+        Ok(Self { handle, metadata, path })
+    }
+
+    /// Where the file or folder opened lies.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether a folder was opened.
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.metadata.is_dir()
+    }
+
+    /// Its identity, from what was opened.
+    #[must_use]
+    pub fn identity(&self) -> Option<FileIdentity> {
+        file_identity(&self.handle).ok()
+    }
+
+    /// The file `name` in this folder, created or opened to write and not
+    /// yet truncated, when `name` is one step, nothing in its place is a
+    /// link, and what opened is a file with one name lying in this folder
+    /// (REQ-7503 items 3 and 4): nothing swapped into the folder's path
+    /// since it was opened redirects the write.
+    #[must_use]
+    pub fn create_in(&self, name: &std::ffi::OsStr) -> Option<fs::File> {
+        let mut steps = Path::new(name).components();
+        if !self.is_folder() || !matches!((steps.next(), steps.next()), (Some(Component::Normal(_)), None)) {
+            return None;
+        }
+        #[cfg(unix)]
+        let file = confine::create_in(&self.handle, name).ok()?;
+        // A reparse point at the name is opened as itself and refused by its
+        // type below; the handle's own path shows anything else.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+            let file = options.open(self.path.join(name)).ok()?;
+            (confine::opened_path(&file).ok()? == self.path.join(name)).then_some(file)?
+        };
+        let metadata = file.metadata().ok()?;
+        (metadata.is_file() && !metadata.file_type().is_symlink() && confine::file_links(&file).ok()? == 1).then_some(file)
+    }
+
+    /// The names in the folder opened: of the descriptor itself on Linux,
+    /// whose link in `/proc` leads to that folder whatever was put at its
+    /// path since; of its path elsewhere, each file then judged as it is
+    /// opened.
+    fn names(&self) -> Option<fs::ReadDir> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd as _;
+            fs::read_dir(format!("/proc/self/fd/{}", self.handle.as_raw_fd())).ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            fs::read_dir(&self.path).ok()
+        }
+    }
+}
+
+/// Opens a path without following a link at any step of it (DEC-7471
+/// item 2).
+#[cfg(unix)]
+fn open_without_links(canonical: &Path) -> Option<fs::File> {
+    confine::open_without_links(canonical, confine::Opening::File).ok()
+}
+
+/// Opens a path, a reparse point (a link or a junction) at its last step
+/// as itself, then refused by its type; one at an earlier step is followed,
+/// and caught by the handle's own path, which the rules judge (TODO-1278
+/// item 1, decision 88). A folder opens on Windows only with backup
+/// semantics, which a file allows too.
+#[cfg(windows)]
+fn open_without_links(canonical: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
     let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY);
+    options.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    options.open(canonical).ok()
+}
+
+/// Opens the file at `canonical` for its bytes, when what opened is a file
+/// at that very path, in no refused place.
+fn open_file(canonical: &Path, places: &Places) -> Option<Opened> {
+    if places.refuses(canonical) {
+        return None;
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
-    }
-    // A folder opens on Windows only by this flag.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
-        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    options.open(canonical).ok().filter(|folder| folder.metadata().is_ok_and(|metadata| metadata.is_dir()))
+    Opened::open(canonical).ok().filter(|opened| !opened.is_folder() && !places.refuses(&opened.path))
 }
 
 /// Whether the engine recognises the bytes as teletext in a format the
@@ -189,11 +250,8 @@ fn picture(bytes: &[u8]) -> bool {
 /// [`REFUSAL`], whatever the reason.
 pub fn read_picture(canonical: &Path, places: &Places) -> Result<Vec<u8>, &'static str> {
     let most = u64::try_from(protocol::picture::MAX_PICTURE_FILE).unwrap_or(MAX_SOURCE_BYTES);
-    let metadata = fs::symlink_metadata(canonical).map_err(|_| REFUSAL)?;
-    if !metadata.is_file() || metadata.len() > most {
-        return Err(REFUSAL);
-    }
-    read_file(canonical, places, most).map(|(bytes, _)| bytes).filter(|bytes| picture(bytes)).ok_or(REFUSAL)
+    let opened = open_file(canonical, places).filter(|opened| opened.metadata.len() <= most).ok_or(REFUSAL)?;
+    read_opened(opened, most).map(|(bytes, _)| bytes).filter(|bytes| picture(bytes)).ok_or(REFUSAL)
 }
 
 /// A font for pictures the user chose (renderer parity PAR-35), read as a
@@ -205,16 +263,13 @@ pub fn read_picture(canonical: &Path, places: &Places) -> Result<Vec<u8>, &'stat
 /// [`FONT_TOO_LARGE`] for a file over `most`, else [`REFUSAL`].
 pub fn read_font(canonical: &Path, places: &Places, most: usize) -> Result<Vec<u8>, &'static str> {
     let most = u64::try_from(most).unwrap_or(MAX_SOURCE_BYTES);
-    let metadata = fs::symlink_metadata(canonical).map_err(|_| REFUSAL)?;
-    if !metadata.is_file() {
-        return Err(REFUSAL);
-    }
-    if metadata.len() > most {
+    let opened = open_file(canonical, places).ok_or(REFUSAL)?;
+    if opened.metadata.len() > most {
         return Err(FONT_TOO_LARGE);
     }
     // One byte more than the bound is read, so that a file grown since its
     // length was looked at is refused, not cut short.
-    let (bytes, _) = read_file(canonical, places, most.saturating_add(1)).ok_or(REFUSAL)?;
+    let (bytes, _) = read_opened(opened, most.saturating_add(1)).ok_or(REFUSAL)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > most { Err(FONT_TOO_LARGE) } else { Ok(bytes) }
 }
 
@@ -225,13 +280,14 @@ pub const FONT_TOO_LARGE: &str = "the font file is larger than the renderer read
 /// A file's bytes, at most `room` of them, when the file may be read, and
 /// its identity, from the descriptor they were read through.
 fn read_file(canonical: &Path, places: &Places, room: u64) -> Option<(Vec<u8>, FileIdentity)> {
-    if places.refuses(canonical) {
-        return None;
-    }
+    read_opened(open_file(canonical, places)?, room)
+}
+
+/// The bytes of a file opened, at most `room` of them, and its identity.
+fn read_opened(opened: Opened, room: u64) -> Option<(Vec<u8>, FileIdentity)> {
+    let identity = opened.identity()?;
     let mut bytes = Vec::new();
-    let file = open_no_follow(canonical)?;
-    let identity = file_identity(&file).ok()?;
-    file.take(room).read_to_end(&mut bytes).ok()?;
+    opened.handle.take(room).read_to_end(&mut bytes).ok()?;
     Some((bytes, identity))
 }
 
@@ -246,42 +302,31 @@ const MAX_SCRIPT_FILE_BYTES: u64 = neoteletext_core::consts::MAX_SCRIPT_BYTES as
 /// name as the engine parses it, which has no separator and no dot but
 /// its ending, so that no spelling of it reaches another folder; the file
 /// is an ordinary file, never a symbolic link nor one with a second hard
-/// link, in no refused place, and at most a script's length.
+/// link (as no file the broker reads is), in no refused place, and at
+/// most a script's length.
 ///
 /// # Errors
 /// [`REFUSAL`], whatever the reason.
 pub fn read_script(given: &Path, name: &str, places: &Places) -> Result<Vec<u8>, &'static str> {
     let parsed = neoteletext_core::types::ScriptName::parse(name.as_bytes()).ok_or(REFUSAL)?;
     let name = core::str::from_utf8(parsed.as_bytes()).map_err(|_| REFUSAL)?;
-    let folder = if fs::symlink_metadata(given).map_err(|_| REFUSAL)?.is_dir() { given } else { given.parent().ok_or(REFUSAL)? };
+    // Judged by what opens at the path given.
+    let opened = Opened::open(given)?;
+    let folder = if opened.is_folder() { given } else { given.parent().ok_or(REFUSAL)? };
     let path = folder.join(name);
     // The name is one component: what it makes lies in the folder itself.
     if path.parent() != Some(folder) || path.file_name().and_then(|made| made.to_str()) != Some(name) {
         return Err(REFUSAL);
     }
-    let metadata = fs::symlink_metadata(&path).map_err(|_| REFUSAL)?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SCRIPT_FILE_BYTES || hard_linked(&metadata) {
+    let script = open_file(&path, places).ok_or(REFUSAL)?;
+    let metadata = &script.metadata;
+    if metadata.len() == 0 || metadata.len() > MAX_SCRIPT_FILE_BYTES {
         return Err(REFUSAL);
     }
     // One byte past the bound is read, so that a file that grew since it
     // was measured is refused and not cut.
-    let (bytes, _) = read_file(&path, places, MAX_SCRIPT_FILE_BYTES.saturating_add(1)).ok_or(REFUSAL)?;
+    let (bytes, _) = read_opened(script, MAX_SCRIPT_FILE_BYTES.saturating_add(1)).ok_or(REFUSAL)?;
     if bytes.is_empty() || bytes.len() as u64 > MAX_SCRIPT_FILE_BYTES { Err(REFUSAL) } else { Ok(bytes) }
-}
-
-/// Whether a file has another name besides the one it was found by: a
-/// hard link could be to a file outside the folder.
-fn hard_linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        metadata.nlink() != 1
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        false
-    }
 }
 
 impl Source {
@@ -311,20 +356,30 @@ impl Source {
         if places.refuses(canonical) {
             return Err(REFUSAL);
         }
-        let metadata = fs::symlink_metadata(canonical).map_err(|_| REFUSAL)?;
-        let is_expected = |identity: FileIdentity| expected.is_none_or(|expected| expected == identity);
-        if !metadata.is_dir() {
-            if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {
+        Self::read_opened(Opened::open(canonical)?, places, expected)
+    }
+
+    /// As [`Source::read_as`], for what was opened, judged by where it lies
+    /// (DEC-7471 item 2): the broker decides whether it was given by that
+    /// same path before this reads it.
+    ///
+    /// # Errors
+    /// [`REFUSAL`], whatever the reason.
+    pub fn read_opened(opened: Opened, places: &Places, expected: Option<FileIdentity>) -> Result<(Self, FileIdentity), &'static str> {
+        if places.refuses(&opened.path) {
+            return Err(REFUSAL);
+        }
+        let identity = opened.identity().filter(|identity| expected.is_none_or(|expected| expected == *identity)).ok_or(REFUSAL)?;
+        if !opened.is_folder() {
+            if opened.metadata.len() > MAX_SOURCE_BYTES {
                 return Err(REFUSAL);
             }
-            let (bytes, identity) = read_file(canonical, places, MAX_SOURCE_BYTES)
-                .filter(|(bytes, identity)| is_expected(*identity) && (teletext(bytes) || bookmarks(bytes)))
-                .ok_or(REFUSAL)?;
+            let (bytes, _) = read_opened(opened, MAX_SOURCE_BYTES).filter(|(bytes, _)| teletext(bytes) || bookmarks(bytes)).ok_or(REFUSAL)?;
             return Ok((Self::from_bytes(bytes), identity));
         }
-        let identity = open_folder(canonical).and_then(|folder| file_identity(&folder).ok()).filter(|identity| is_expected(*identity)).ok_or(REFUSAL)?;
-        let mut names: Vec<_> = fs::read_dir(canonical)
-            .map_err(|_| REFUSAL)?
+        let mut names: Vec<_> = opened
+            .names()
+            .ok_or(REFUSAL)?
             .filter_map(Result::ok)
             // The entry's own type: a link is never followed.
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
@@ -335,7 +390,7 @@ impl Source {
         let mut bytes = Vec::new();
         for name in names {
             let room = MAX_SOURCE_BYTES.saturating_sub(bytes.len() as u64);
-            let Some((file, _)) = read_file(&canonical.join(name), places, room).filter(|(file, _)| teletext(file)) else { continue };
+            let Some((file, _)) = read_file(&opened.path.join(name), places, room).filter(|(file, _)| teletext(file)) else { continue };
             bytes.extend(file);
             // Page files end their last line; a missing end of line
             // would join two files' lines.
@@ -568,8 +623,8 @@ mod tests {
         fs::write(folder.join("real/100.tti"), b"PN,10000\n").unwrap();
         std::os::unix::fs::symlink(folder.join("real"), folder.join("linked")).unwrap();
         let folder = folder.canonicalize().unwrap();
-        assert!(open_no_follow(&folder.join("real/100.tti")).is_some());
-        assert!(open_no_follow(&folder.join("linked/100.tti")).is_none());
+        assert!(Opened::open(&folder.join("real/100.tti")).is_ok());
+        assert!(Opened::open(&folder.join("linked/100.tti")).is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -589,13 +644,14 @@ mod tests {
         fs::write(folder.join("elsewhere/100.tti"), b"PN,10000\n").unwrap();
         let folder = folder.canonicalize().unwrap();
         let resolved = folder.join("real/100.tti").canonicalize().unwrap();
-        assert!(open_no_follow(&resolved).is_some());
+        assert!(Opened::open(&resolved).is_ok_and(|opened| opened.path() == resolved));
         // The folder is swapped for a junction to another after it was
         // resolved: `mklink /J` makes one without an administrator.
         fs::rename(folder.join("real"), folder.join("moved")).unwrap();
         let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(folder.join("real")).arg(folder.join("elsewhere")).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        assert!(open_no_follow(&resolved).is_none(), "read through the junction");
+        assert!(Opened::open(&resolved).is_ok_and(|opened| opened.path() != resolved), "the handle says it went through the junction");
+        assert!(Source::read_as(&resolved, &Places::new(None, Vec::new()), None).is_err(), "read through the junction");
         let _ = fs::remove_dir(folder.join("real"));
         fs::remove_dir_all(&folder).unwrap();
     }
