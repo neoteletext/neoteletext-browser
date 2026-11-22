@@ -76,19 +76,30 @@ impl Browser {
         let banks = Rect::new(MARGIN, body_top, MARGIN + BANKS_WIDTH, body_bottom);
         let list_width = self.list_width(banks.x1 + MARGIN, right);
         let list = Rect::new(banks.x1 + MARGIN, body_top, banks.x1 + MARGIN + list_width, body_bottom);
-        self.place_divider(list);
         let zoom = Rect::new(list.x1 + MARGIN, body_top, right, body_bottom);
-        self.draw_pages(canvas, zoom, surface, now);
-        self.draw_banks(canvas, banks, surface);
-        self.draw_list_focus(canvas, banks, ListFocus::Magazines, surface);
-        self.draw_list(canvas, list, surface, now);
-        self.draw_list_focus(canvas, list, ListFocus::Pages, surface);
-        let subpages = self.regions.subpage_list;
-        self.draw_list_focus(canvas, subpages, ListFocus::SubPages, surface);
+        self.redirecting_area = Rect::ZERO;
+        self.navigating_area = Rect::ZERO;
+        if self.strip.navigating {
+            // The whole body is cleared, down to the console when it is
+            // open, which is the browser's and shows the navigation's log;
+            // nothing of the channel being left is drawn or can be reached
+            // (REQ-7164 item 1).
+            let cleared = Rect::new(MARGIN, body_top, right, if self.console.open() { body_bottom } else { overview.y1 });
+            self.draw_cleared_body(canvas, zoom, cleared, now);
+        } else {
+            self.place_divider(list);
+            self.draw_pages(canvas, zoom, surface, now);
+            self.draw_banks(canvas, banks, surface);
+            self.draw_list_focus(canvas, banks, ListFocus::Magazines, surface);
+            self.draw_list(canvas, list, surface, now);
+            self.draw_list_focus(canvas, list, ListFocus::Pages, surface);
+            let subpages = self.regions.subpage_list;
+            self.draw_list_focus(canvas, subpages, ListFocus::SubPages, surface);
+        }
         if self.console.open() {
             self.draw_console(canvas, overview);
             self.draw_console_grabber(canvas, overview, surface);
-        } else if !self.overview.hidden {
+        } else if !self.overview.hidden && !self.strip.navigating {
             self.draw_overview(canvas, overview, surface, now);
         }
         self.draw_toolbar(canvas, width);
@@ -138,18 +149,7 @@ impl Browser {
     fn draw_pages<C: Canvas + ?Sized>(&mut self, canvas: &mut C, zoom: Rect, surface: Surface, now: u64) {
         // A redirect's notice clears the page area: nothing of the channel
         // being left is drawn (REQ-1686 item 5).
-        self.redirecting_area = Rect::ZERO;
-        self.navigating_area = Rect::ZERO;
         if self.draw_redirecting(canvas, zoom) {
-            return;
-        }
-        if self.strip.navigating {
-            // The pages are laid out and not painted: the trusted core
-            // hears which of the new channel's are on screen, and so makes
-            // ready the page these words wait for (REQ-7164 item 3).
-            self.draw_wall(&mut Unpainted::over(canvas), zoom, now);
-            self.report_visible();
-            self.draw_navigating(canvas, zoom);
             return;
         }
         self.draw_wall(canvas, zoom, now);
@@ -170,6 +170,21 @@ impl Browser {
         // A refused certificate: its screen in place of the pages.
         self.draw_refusal(canvas, zoom);
         self.report_visible();
+    }
+
+    /// The body of a tab going to another channel: `cleared`, all of it
+    /// above the console, says so, or a redirect's notice that comes first
+    /// does (DEC-7166 item 2).
+    fn draw_cleared_body<C: Canvas + ?Sized>(&mut self, canvas: &mut C, zoom: Rect, cleared: Rect, now: u64) {
+        if self.draw_redirecting(canvas, cleared) {
+            return;
+        }
+        // The pages are laid out in the page area and not painted: the
+        // trusted core hears which of the new channel's are on screen, and
+        // so makes ready the page these words wait for (REQ-7164 item 3).
+        self.draw_wall(&mut Unpainted::over(canvas), zoom, now);
+        self.report_visible();
+        self.draw_navigating(canvas, cleared);
     }
 
     /// The chosen bank's pages on the wall in `zoom`.

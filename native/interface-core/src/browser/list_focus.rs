@@ -37,6 +37,11 @@ impl Browser {
     /// page's channel takes input, when the page shown has them and a
     /// click on a list only chooses (REQ-3937 items 1 to 3).
     pub(super) fn list_with_keys(&self) -> Option<ListFocus> {
+        // While a tab goes to another channel no list is drawn, and none
+        // has the keys (REQ-7164 item 1).
+        if self.strip.navigating {
+            return None;
+        }
         // Without typing no channel takes keys, and the list clicked has them.
         #[cfg(feature = "interaction")]
         return self.list_focus.filter(|_| !self.channel_takes_keys());

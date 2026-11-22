@@ -147,8 +147,8 @@ fn a_tab_playing_sound_shows_a_speaker_that_mutes_it() {
     let (mut browser, mut canvas) = browser();
     browser.take_outputs();
     assert!(browser.regions.tabs.iter().all(|region| region.speaker.is_none()), "no sound, no speaker");
-    assert!(browser.set_sounding(BTreeSet::from([8])));
-    assert!(!browser.set_sounding(BTreeSet::from([8])), "the same again changes nothing");
+    assert!(browser.set_sounding(BTreeSet::from([8]), 0));
+    assert!(!browser.set_sounding(BTreeSet::from([8]), 0), "the same again changes nothing");
     browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
     assert!(browser.regions.tabs[0].speaker.is_none());
     let speaker = browser.regions.tabs[1].speaker.expect("the second tab plays sound");
@@ -184,8 +184,10 @@ fn a_tab_playing_sound_shows_a_speaker_that_mutes_it() {
         ],
         0,
     );
-    browser.set_sounding(BTreeSet::new());
-    browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
+    // Once the sound's hold has run out (REQ-7515).
+    browser.set_sounding(BTreeSet::new(), 0);
+    browser.settle_sound(hold());
+    browser.draw(&mut canvas, WIDTH, HEIGHT, hold());
     assert!(browser.regions.tabs[0].speaker.is_some() && browser.regions.tabs[1].speaker.is_none());
 }
 
@@ -199,13 +201,97 @@ fn among_many_tabs_the_sounding_active_tab_shows_its_speaker() {
     let mut browser = browser_with(TABS, ACTIVE);
     let mut canvas = Recorder::new();
     browser.take_outputs();
-    browser.set_sounding(BTreeSet::from([3, u32::try_from(ACTIVE).unwrap()]));
+    browser.set_sounding(BTreeSet::from([3, u32::try_from(ACTIVE).unwrap()]), 0);
     browser.draw(&mut canvas, 1440.0, 900.0, 0);
     let region = browser.regions.tabs.iter().find(|region| region.index == ACTIVE).expect("the active tab is on the strip");
     let speaker = region.speaker.expect("the active tab plays sound");
     assert!(speaker.x0 < speaker.x1, "the speaker is not cut off");
     press_at(&mut browser, &mut canvas, speaker);
     assert_eq!(browser.take_outputs(), [Output::MuteTab(ACTIVE)]);
+}
+
+/// [`SOUND_ICON_HOLD`] in milliseconds, the interface's clock.
+fn hold() -> u64 {
+    u64::try_from(SOUND_ICON_HOLD.as_millis()).unwrap()
+}
+
+/// Whether the tab at `index` shows its speaker when drawn at `now`, and
+/// whether a tip is offered on it.
+fn speaker_drawn(browser: &mut Browser, canvas: &mut Recorder, index: usize, now: u64) -> bool {
+    browser.draw(canvas, WIDTH, HEIGHT, now);
+    let speaker = browser.regions.tabs.iter().find(|region| region.index == index).and_then(|region| region.speaker);
+    let mut tips = Vec::new();
+    browser.strip_tips(&mut tips);
+    let tipped = speaker.is_some_and(|speaker| tips.iter().any(|(rect, text)| *rect == speaker && text == "Mute this tab"));
+    assert_eq!(speaker.is_some(), tipped, "the speaker's tip follows the speaker");
+    speaker.is_some()
+}
+
+/// REQ-7515: a short sound's speaker shows at once and stays until 30
+/// seconds after the sound, then goes without input, the window being due
+/// a frame at that moment. Before, it went as the sound ended, too soon
+/// for the viewer to see which tab sounded or to reach it to mute it.
+#[test]
+fn a_short_sound_keeps_its_speaker_for_thirty_seconds_then_it_goes_without_input() {
+    let (mut browser, mut canvas) = browser();
+    assert_eq!(hold(), 30_000, "REQ-7515: 30 seconds");
+    assert!(browser.set_sounding(BTreeSet::from([8]), 0), "shown at once");
+    assert!(speaker_drawn(&mut browser, &mut canvas, 1, 0));
+    assert!(!browser.set_sounding(BTreeSet::new(), 0), "the sound ends: the speaker stays");
+    assert!(speaker_drawn(&mut browser, &mut canvas, 1, 0));
+    assert!(!speaker_drawn(&mut browser, &mut canvas, 0, 0), "the silent tab shows none");
+    assert_eq!(browser.sound_hold_deadline(0), Some(hold()));
+    let just_before = hold() - 100;
+    assert!(!browser.settle_sound(just_before), "at 29.9 seconds nothing changes");
+    assert!(speaker_drawn(&mut browser, &mut canvas, 1, just_before), "still shown at 29.9 seconds");
+    assert_eq!(browser.frame_interval(just_before), Some(100), "a frame is due when the hold ends");
+    assert!(browser.settle_sound(hold()), "at 30 seconds the hold ends, with no input, and the host draws");
+    assert!(!speaker_drawn(&mut browser, &mut canvas, 1, hold()), "gone at 30 seconds");
+    assert_eq!(browser.sound_hold_deadline(hold()), None, "nothing more is due");
+}
+
+/// REQ-7515: each new sound restarts the hold, from the moment that
+/// sound ends: a second sound at 20 seconds keeps the speaker to 50.
+#[test]
+fn a_second_sound_restarts_the_hold() {
+    let (mut browser, mut canvas) = browser();
+    let second = 20_000;
+    browser.set_sounding(BTreeSet::from([8]), 0);
+    browser.set_sounding(BTreeSet::new(), 0);
+    assert!(!browser.set_sounding(BTreeSet::from([8]), second), "already shown");
+    assert_eq!(browser.sound_hold_deadline(second), None, "nothing is held while it sounds");
+    browser.set_sounding(BTreeSet::new(), second);
+    assert!(!browser.settle_sound(hold()), "30 seconds after the first sound is not the end");
+    assert!(speaker_drawn(&mut browser, &mut canvas, 1, hold()));
+    assert!(!browser.settle_sound(second + hold() - 1));
+    assert!(speaker_drawn(&mut browser, &mut canvas, 1, second + hold() - 1), "still shown just short of 50 seconds");
+    assert!(browser.settle_sound(second + hold()));
+    assert!(!speaker_drawn(&mut browser, &mut canvas, 1, second + hold()), "gone at 50 seconds");
+}
+
+/// REQ-7515: a muted tab shows its crossed-out speaker as before,
+/// whether it sounded or not, before, during and after the hold of a tab
+/// that sounded beside it, which goes at 30 seconds.
+#[test]
+fn a_muted_tab_keeps_its_crossed_speaker_through_another_tab_s_hold() {
+    let (mut browser, mut canvas) = browser();
+    let mut tabs = browser.tabs.clone();
+    tabs[0].muted = true;
+    browser.set_tabs(tabs, 0);
+    let mut tips = Vec::new();
+    for now in [0, hold() - 100, hold()] {
+        if now == 0 {
+            browser.set_sounding(BTreeSet::from([8]), 0);
+            browser.set_sounding(BTreeSet::new(), 0);
+        }
+        browser.settle_sound(now);
+        browser.draw(&mut canvas, WIDTH, HEIGHT, now);
+        let speaker = browser.regions.tabs[0].speaker.expect("the muted tab's speaker");
+        tips.clear();
+        browser.strip_tips(&mut tips);
+        assert!(tips.iter().any(|(rect, text)| *rect == speaker && text == "Unmute this tab"), "at {now}: its tip unmutes");
+        assert_eq!(browser.regions.tabs[1].speaker.is_some(), now < hold(), "at {now}: the other tab's held speaker");
+    }
 }
 
 #[test]
