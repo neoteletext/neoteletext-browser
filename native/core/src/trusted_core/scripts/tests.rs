@@ -505,10 +505,11 @@ fn a_page_file_not_found_is_no_warning_when_its_script_comes() {
     assert!(said(&mut test).contains("page 104 was refused: status 500"));
 }
 
-/// DEC-7315 version 2 (TODO-7395 step 1): the script of a page opened
-/// from disk has the network. Its request starts a web client of that
-/// page alone, with the origin `null` for its identity and this
-/// computer's address space, whose sandbox reaches this computer; the
+/// DEC-7315 version 3 items 3 and 4 (TODO-7395 step 1, TODO-7316): the
+/// script of a page opened from disk has the network. Its request starts
+/// a web client of that page alone, with the origin `null` for its
+/// identity and the public address space, whose sandbox, as a public
+/// channel's, does not reach this computer or the local network; the
 /// script host is not ended.
 #[test]
 fn a_file_pages_request_starts_a_web_client_of_the_origin_null() {
@@ -529,8 +530,8 @@ fn a_file_pages_request_starts_a_web_client_of_the_origin_null() {
     assert_eq!(clients.len(), 1);
     let [identity, flag, _token, space_flag, space] = clients[0].arguments.as_slice() else { panic!("{:?}", clients[0].arguments) };
     assert_eq!((identity.as_str(), flag.as_str()), (protocol::web::FILE_PAGE_IDENTITY, "--web-client"));
-    assert_eq!((space_flag.as_str(), space.as_str()), ("--page-space", "loopback"));
-    assert!(clients[0].local_network, "its sandbox reaches this computer and the local network");
+    assert_eq!((space_flag.as_str(), space.as_str()), ("--page-space", "public"));
+    assert!(!clients[0].local_network, "its sandbox does not reach this computer or the local network");
     // The partition is the page's own: another page from disk, or a web
     // channel, is never served by it.
     let own = test.core.partition_of(test.channel).unwrap();

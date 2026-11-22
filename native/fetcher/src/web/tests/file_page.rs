@@ -1,15 +1,28 @@
-//! A page opened from disk as a partition (DEC-7315 version 2, the
-//! owner's ruling on local files; TODO-7395 step 1; TODO-7316 item 2):
+//! A page opened from disk as a partition (DEC-7315 version 3, the
+//! owner's rulings on local files; TODO-7395 step 1; TODO-7316 item 2):
 //! its origin is written `null`, every address is cross-origin to it, its jar is its own and unkept, nothing is mixed content to it,
-//! it fetches no file, and it asks this computer and the local network
-//! unasked.
+//! it fetches no file, and it is a public page for the local network
+//! (item 4): this computer and the local network need the viewer's
+//! permission, as they do for a public `https` page.
+
+use std::net::IpAddr;
 
 use protocol::web::{AddressSpace, Credentials, FILE_PAGE_IDENTITY, FILE_PAGE_SPACE, Mode, Reason, Referrer, ResponseType};
 
-use super::support::{Client, Reply, serve, serve_tls};
+use super::super::local::{Access, Asker, local_access};
+use super::super::policy::ChannelPolicy;
+use super::support::{Client, HERE, Reply, serve, serve_tls};
 
-fn file_page() -> Client {
+/// A page opened from disk, as the trusted core starts its web client.
+fn unnamed_file_page() -> Client {
     Client::with(FILE_PAGE_IDENTITY, |setup| setup.space = FILE_PAGE_SPACE)
+}
+
+/// A page opened from disk whose test servers, all on this computer, are
+/// named as `--allow-local` names an address, and so taken as public:
+/// what the tests of its origin and cookies need is a server it may ask.
+fn file_page() -> Client {
+    Client::with(FILE_PAGE_IDENTITY, |setup| (setup.space, setup.settings.allowed) = (FILE_PAGE_SPACE, vec![HERE]))
 }
 
 fn include(start: &mut protocol::web::Start) {
@@ -138,21 +151,47 @@ fn two_file_pages_share_no_connection_and_no_state() {
     other.finish().unwrap();
 }
 
-/// The page is of this computer's address space ([`FILE_PAGE_SPACE`]):
-/// it asks this computer and the local network with no permission, where
-/// a channel from the internet over `https` is told it needs the
-/// viewer's for the same address.
+/// DEC-7315 version 3 item 4: a page opened from disk is a public page
+/// for the local network. Its request to this computer or to a device on
+/// the local network needs the viewer's permission, and is refused until
+/// the prompt exists, with the reason a public `https` page's identical
+/// request is given: a page from disk is a secure context, so it is
+/// [`Reason::DevicePermission`] for this computer and
+/// [`Reason::LocalPermission`] for the local network, never the
+/// plain-`http` page's [`Reason::LocalRefused`]. Nothing is connected to.
 #[test]
-fn a_file_page_asks_this_computer_unasked_where_a_public_page_needs_permission() {
+fn a_file_page_needs_permission_for_this_computer_and_the_local_network_as_a_public_https_page_does() {
     let secure = serve_tls(&["http/1.1"], |_| Reply::ok("here").header("access-control-allow-origin", "*"));
-    let address = secure.at("https", "localhost", "/a/x");
-    let mut page = file_page();
-    assert_eq!(page.get(&address).text(), "here");
-    assert_eq!(secure.the("/a/x").header("origin").as_deref(), Some("null"));
-    page.finish().unwrap();
+    let plain = serve(|_| Reply::ok("here").header("access-control-allow-origin", "*"));
+    let mut page = unnamed_file_page();
     let mut public = Client::with(&secure.at("https", "public.test", "/a/"), |setup| setup.space = AddressSpace::Public);
-    assert_eq!(public.get(&address).reason(), Reason::DevicePermission);
-    assert_eq!(public.get("https://192.168.1.1/").reason(), Reason::LocalPermission);
+    let addresses =
+        [secure.at("https", "localhost", "/a/x"), plain.url("/a/x"), "https://10.0.0.1/".into(), "http://192.168.1.1/".into(), "https://[fe80::1]/".into()];
+    let expected = [Reason::DevicePermission, Reason::DevicePermission, Reason::LocalPermission, Reason::LocalPermission, Reason::LocalPermission];
+    let from_disk: Vec<Reason> = addresses.iter().map(|address| page.get(address).reason()).collect();
+    assert_eq!(from_disk, expected, "the page from disk");
+    let from_public: Vec<Reason> = addresses.iter().filter(|address| address.starts_with("https:")).map(|address| public.get(address).reason()).collect();
+    assert_eq!(from_public, [Reason::DevicePermission, Reason::LocalPermission, Reason::LocalPermission], "the public https page, as the page from disk");
+    page.finish().unwrap();
     public.finish().unwrap();
-    assert_eq!(secure.asked().len(), 1, "the public page connected to nothing");
+    assert!(secure.asked().is_empty() && plain.asked().is_empty(), "nothing was connected to");
+}
+
+/// DEC-7315 version 3 item 4: a page opened from disk asks a public
+/// address as it always did. End to end, a server taken as public (named
+/// as `--allow-local` names one, every test server being on this
+/// computer) answers it; and the one rule, given the page as its web
+/// client is given it (its space and its secure context), allows every
+/// public address.
+#[test]
+fn a_file_pages_request_to_a_public_address_is_made() {
+    let server = serve(|_| Reply::ok("public").header("access-control-allow-origin", "null"));
+    let mut page = file_page();
+    assert_eq!(page.get(&server.url("/x")).text(), "public");
+    assert_eq!(server.the("/x").header("origin").as_deref(), Some("null"));
+    page.finish().unwrap();
+    let asker = Asker { space: FILE_PAGE_SPACE, secure: ChannelPolicy::new(FILE_PAGE_IDENTITY).unwrap().is_secure_context() };
+    for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        assert_eq!(local_access(asker, address.parse::<IpAddr>().unwrap(), &[]), Access::Allowed, "{address}");
+    }
 }

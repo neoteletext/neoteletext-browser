@@ -497,13 +497,20 @@ impl AddressSpace {
 /// address space; a space's own number is [`AddressSpace::code`].
 const TARGET_SPACE_NONE: u8 = 0;
 
-/// The address space of a page opened from disk. The behaviour DEC-7315
-/// follows makes it this computer's own, so its script reaches this
-/// computer and the local network unasked; whether NeoTeletext does the
-/// same is with the owner and not yet decided, and this one value is
-/// where either answer is set ([`AddressSpace::Public`] makes such a
-/// page ask).
-pub const FILE_PAGE_SPACE: AddressSpace = AddressSpace::Loopback;
+/// The address space of a page opened from disk: public, the owner's
+/// ruling of 23 November 2026 (DEC-7315 version 3 item 4, under
+/// DEC-7465's rule that a security choice takes the more secure
+/// outcome). The behaviour DEC-7315 follows makes such a page this
+/// computer's own, so that a page file someone sends the viewer reaches
+/// the viewer's router, printer and development servers unasked; here
+/// its requests to this
+/// computer or the local network need the viewer's permission exactly as
+/// a public `https` page's do, and since a page from disk is a secure
+/// context they are told [`Reason::DevicePermission`] or
+/// [`Reason::LocalPermission`], never the plain-`http` page's
+/// [`Reason::LocalRefused`]. Its requests to public addresses are
+/// unchanged.
+pub const FILE_PAGE_SPACE: AddressSpace = AddressSpace::Public;
 
 /// The channel identity a web client is started with for a page opened
 /// from disk (DEC-7315 version 2, TODO-7395 step 1): its origin as it is

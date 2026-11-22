@@ -125,9 +125,11 @@ fn start_client(broker: &Arc<Broker>, partition: Partition, generation: u64, eve
     let token = PartitionToken::new(bytes);
     let mut arguments = vec![partition.channel.clone(), String::from("--web-client"), token_argument(&token)];
     arguments.extend(partition.reach.iter().cloned());
-    // A page opened from disk asks this computer and the local network
-    // unasked, so its web client's sandbox lets it.
-    let local_network = partition.file.is_some() || arguments.iter().any(|argument| argument == "--allow-local");
+    // Only an address the viewer named is reached on this computer or the
+    // local network: a page opened from disk is public for that rule
+    // (FILE_PAGE_SPACE, DEC-7315 version 3 item 4), so its sandbox is a
+    // public channel's.
+    let local_network = arguments.iter().any(|argument| argument == "--allow-local");
     // No UDP: a web client shares no HTTP/3 connection (REQ-6981 is a
     // channel fetcher's).
     let mut child = broker.spawn_fetcher(&arguments, local_network, None).map_err(|error| format!("cannot start the web client: {error}"))?;
@@ -141,8 +143,8 @@ fn start_client(broker: &Arc<Broker>, partition: Partition, generation: u64, eve
 impl Core {
     /// The partition of `channel`: its web address and its tab's jar. A
     /// page opened from disk has a partition of its own, with no address
-    /// but the origin `null` and this computer's address space, as the
-    /// behaviour DEC-7315 version 2 follows gives a local file.
+    /// but the origin `null` (DEC-7315 item 3), and the public address
+    /// space (DEC-7315 version 3 item 4, [`FILE_PAGE_SPACE`]).
     pub(super) fn partition_of(&self, channel: u32) -> Option<Partition> {
         let tab = self.session.all_tabs().find(|tab| tab.channel.id == channel)?;
         let mut reach = Reach::of(&self.allow_local, &self.settings).web_client_arguments();
