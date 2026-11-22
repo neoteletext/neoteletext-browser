@@ -281,7 +281,7 @@ Every process speaks the same framing, the engine's: one kind byte, a 32-bit big
 | Core to interface | Page | A page arrived, with its cleaned title |
 | Core to interface | Updated | A page changed |
 | Core to interface | Frame | One page image: channel and page, frame version, and the image in `protocol::frame`'s form: palette, screen colour, and dots raw, in runs or as changes against the frame of the page the interface holds (decision 61) |
-| Core to interface | Sounding | The channels sounding now, muted or not, for the tabs' speakers; the sound helper says it and the trusted core passes it on (decision 55) |
+| Core to interface | Sounding | The channels sounding now, muted or not, for the tabs' speakers, which the interface holds for 30 seconds after a channel last sounded (REQ-7515); the sound helper says it and the trusted core passes it on (decision 55) |
 | Core to interface | Link: page links | Where each link of one image of a page lies and what kind of place it leads to, never its target; and the page numbers it remaps |
 | Core to interface | Link: pointing, prompt | What the strip shows of the link under the pointer or the focus; the web-browser prompt, with its number |
 | Core to interface | Link: show, aliases | Open a page a link led to; the page numbers the channel's descriptor links elsewhere |
