@@ -44,6 +44,88 @@ pub enum Next<'a> {
 /// and a file that is not teletext, so no answer says which (decision 88).
 pub const REFUSAL: &str = "not a channel this browser can open";
 
+/// Why the broker did not read or write a file for the trusted core: for
+/// the broker's own log alone (DEC-7471 item 4, REQ-7506). What the core
+/// is told is [`Refusal::sentence`], one sentence whatever the reason but a
+/// font's size (decision 88).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Nothing is at the path, or it cannot be looked at.
+    Missing,
+    /// Nobody gave it: no grant, declaration or naming (REQ-1698).
+    NotGiven,
+    /// It is not the file chosen in the dialog for this use.
+    NotChosen,
+    /// It lies in a place no file is read from or written to (decision 88).
+    RefusedPlace,
+    /// It is not an ordinary file, or a folder where one is read.
+    NotAFile,
+    /// It has a second name (REQ-3286 item 4).
+    HardLinked,
+    /// It is larger than its use reads.
+    TooLarge,
+    /// The engine does not recognise it as teletext or bookmarks.
+    NotTeletext,
+    /// It does not start as a picture of the five formats.
+    NotAPicture,
+    /// It is no script of the page file's own folder by its name.
+    NotAScript,
+    /// A link at some step of its path refused the open (REQ-3286 item 1).
+    Link,
+    /// What opened does not lie at the path judged (REQ-3286 item 2).
+    OpenedElsewhere,
+    /// Another file is at a grant's path, or its folder is not the one
+    /// chosen (DEC-1551 item 1, REQ-7503).
+    NotTheSameFile,
+    /// It could not be opened, read or written.
+    Unreadable,
+    /// A font for pictures larger than its renderer reads (PAR-35).
+    FontTooLarge,
+}
+
+impl Refusal {
+    /// What the trusted core is told.
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Self::FontTooLarge => FONT_TOO_LARGE,
+            _ => REFUSAL,
+        }
+    }
+
+    /// The reason, in the broker's log.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Missing => "nothing is there",
+            Self::NotGiven => "nobody gave it",
+            Self::NotChosen => "not the file chosen for this",
+            Self::RefusedPlace => "a place no file is read from or written to",
+            Self::NotAFile => "not an ordinary file or folder",
+            Self::HardLinked => "it has a second name (a hard link)",
+            Self::TooLarge => "too large",
+            Self::NotTeletext => "not teletext",
+            Self::NotAPicture => "not a picture",
+            Self::NotAScript => "not a script of its page file's folder",
+            Self::Link => "a link at some step of its path",
+            Self::OpenedElsewhere => "what opened lies at another path",
+            Self::NotTheSameFile => "not the same file or folder as was given",
+            Self::Unreadable => "it could not be opened, read or written",
+            Self::FontTooLarge => "a font larger than its renderer reads",
+        }
+    }
+}
+
+/// Why an open failed: a link where the system says one refused it.
+fn open_failure(error: &std::io::Error) -> Refusal {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return Refusal::Link;
+    }
+    let _ = error;
+    Refusal::Unreadable
+}
+
 /// The places no file channel is read from (decision 88): every entry
 /// beginning with a dot under the home folder, and the folders named, each
 /// with all beneath it. The browser's own folders are among them, the only
@@ -93,28 +175,34 @@ impl Opened {
     /// a device is not a recording.
     ///
     /// # Errors
-    /// [`REFUSAL`], whatever the reason.
-    pub fn open(canonical: &Path) -> Result<Self, &'static str> {
+    /// Why it did not open.
+    pub fn open(canonical: &Path) -> Result<Self, Refusal> {
         // Only a look, so that a device is never opened, whose open alone
         // may do something; what opens is judged by its own type below.
-        let looked = fs::symlink_metadata(canonical).map_err(|_| REFUSAL)?;
+        let looked = fs::symlink_metadata(canonical).map_err(|_| Refusal::Missing)?;
+        if looked.file_type().is_symlink() {
+            return Err(Refusal::Link);
+        }
         if !(looked.is_file() || looked.is_dir()) {
-            return Err(REFUSAL);
+            return Err(Refusal::NotAFile);
         }
-        let handle = open_without_links(canonical).ok_or(REFUSAL)?;
+        let handle = open_without_links(canonical).map_err(|error| open_failure(&error))?;
         // What opened must lie at the path asked for (REQ-3286 item 2).
-        let path = confine::opened_path(&handle).map_err(|_| REFUSAL)?;
+        let path = confine::opened_path(&handle).map_err(|_| Refusal::Unreadable)?;
         if path != canonical {
-            return Err(REFUSAL);
+            return Err(Refusal::OpenedElsewhere);
         }
-        let metadata = handle.metadata().map_err(|_| REFUSAL)?;
-        if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
-            return Err(REFUSAL);
+        let metadata = handle.metadata().map_err(|_| Refusal::Unreadable)?;
+        if metadata.file_type().is_symlink() {
+            return Err(Refusal::Link);
+        }
+        if !(metadata.is_file() || metadata.is_dir()) {
+            return Err(Refusal::NotAFile);
         }
         // A file with a second name may be one from a refused place, linked
         // into a chosen folder (REQ-3286 item 4).
-        if metadata.is_file() && confine::file_links(&handle).map_err(|_| REFUSAL)? != 1 {
-            return Err(REFUSAL);
+        if metadata.is_file() && confine::file_links(&handle).map_err(|_| Refusal::Unreadable)? != 1 {
+            return Err(Refusal::HardLinked);
         }
         Ok(Self { handle, metadata, path })
     }
@@ -142,14 +230,16 @@ impl Opened {
     /// link, and what opened is a file with one name lying in this folder
     /// (REQ-7503 items 3 and 4): nothing swapped into the folder's path
     /// since it was opened redirects the write.
-    #[must_use]
-    pub fn create_in(&self, name: &std::ffi::OsStr) -> Option<fs::File> {
+    ///
+    /// # Errors
+    /// Why it was not made or opened.
+    pub fn create_in(&self, name: &std::ffi::OsStr) -> Result<fs::File, Refusal> {
         let mut steps = Path::new(name).components();
         if !self.is_folder() || !matches!((steps.next(), steps.next()), (Some(Component::Normal(_)), None)) {
-            return None;
+            return Err(Refusal::NotAFile);
         }
         #[cfg(unix)]
-        let file = confine::create_in(&self.handle, name).ok()?;
+        let file = confine::create_in(&self.handle, name).map_err(|error| open_failure(&error))?;
         // A reparse point at the name is opened as itself and refused by its
         // type below; the handle's own path shows anything else.
         #[cfg(windows)]
@@ -157,11 +247,23 @@ impl Opened {
             use std::os::windows::fs::OpenOptionsExt as _;
             let mut options = fs::OpenOptions::new();
             options.write(true).create(true).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-            let file = options.open(self.path.join(name)).ok()?;
-            (confine::opened_path(&file).ok()? == self.path.join(name)).then_some(file)?
+            let file = options.open(self.path.join(name)).map_err(|error| open_failure(&error))?;
+            if confine::opened_path(&file).map_err(|_| Refusal::Unreadable)? != self.path.join(name) {
+                return Err(Refusal::OpenedElsewhere);
+            }
+            file
         };
-        let metadata = file.metadata().ok()?;
-        (metadata.is_file() && !metadata.file_type().is_symlink() && confine::file_links(&file).ok()? == 1).then_some(file)
+        let metadata = file.metadata().map_err(|_| Refusal::Unreadable)?;
+        if metadata.file_type().is_symlink() {
+            return Err(Refusal::Link);
+        }
+        if !metadata.is_file() {
+            return Err(Refusal::NotAFile);
+        }
+        if confine::file_links(&file).map_err(|_| Refusal::Unreadable)? != 1 {
+            return Err(Refusal::HardLinked);
+        }
+        Ok(file)
     }
 
     /// The names in the folder opened: of the descriptor itself on Linux,
@@ -184,8 +286,8 @@ impl Opened {
 /// Opens a path without following a link at any step of it (DEC-7471
 /// item 2).
 #[cfg(unix)]
-fn open_without_links(canonical: &Path) -> Option<fs::File> {
-    confine::open_without_links(canonical, confine::Opening::File).ok()
+fn open_without_links(canonical: &Path) -> std::io::Result<fs::File> {
+    confine::open_without_links(canonical, confine::Opening::File)
 }
 
 /// Opens a path, a reparse point (a link or a junction) at its last step
@@ -194,21 +296,28 @@ fn open_without_links(canonical: &Path) -> Option<fs::File> {
 /// item 1, decision 88). A folder opens on Windows only with backup
 /// semantics, which a file allows too.
 #[cfg(windows)]
-fn open_without_links(canonical: &Path) -> Option<fs::File> {
+fn open_without_links(canonical: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
     let mut options = fs::OpenOptions::new();
     options.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-    options.open(canonical).ok()
+    options.open(canonical)
 }
 
 /// Opens the file at `canonical` for its bytes, when what opened is a file
 /// at that very path, in no refused place.
-fn open_file(canonical: &Path, places: &Places) -> Option<Opened> {
+fn open_file(canonical: &Path, places: &Places) -> Result<Opened, Refusal> {
     if places.refuses(canonical) {
-        return None;
+        return Err(Refusal::RefusedPlace);
     }
-    Opened::open(canonical).ok().filter(|opened| !opened.is_folder() && !places.refuses(&opened.path))
+    let opened = Opened::open(canonical)?;
+    if opened.is_folder() {
+        return Err(Refusal::NotAFile);
+    }
+    if places.refuses(&opened.path) {
+        return Err(Refusal::RefusedPlace);
+    }
+    Ok(opened)
 }
 
 /// Whether the engine recognises the bytes as teletext in a format the
@@ -247,11 +356,15 @@ fn picture(bytes: &[u8]) -> bool {
 /// its five formats.
 ///
 /// # Errors
-/// [`REFUSAL`], whatever the reason.
-pub fn read_picture(canonical: &Path, places: &Places) -> Result<Vec<u8>, &'static str> {
+/// Why it was not read.
+pub fn read_picture(canonical: &Path, places: &Places) -> Result<Vec<u8>, Refusal> {
     let most = u64::try_from(protocol::picture::MAX_PICTURE_FILE).unwrap_or(MAX_SOURCE_BYTES);
-    let opened = open_file(canonical, places).filter(|opened| opened.metadata.len() <= most).ok_or(REFUSAL)?;
-    read_opened(opened, most).map(|(bytes, _)| bytes).filter(|bytes| picture(bytes)).ok_or(REFUSAL)
+    let opened = open_file(canonical, places)?;
+    if opened.metadata.len() > most {
+        return Err(Refusal::TooLarge);
+    }
+    let (bytes, _) = read_opened(opened, most)?;
+    if picture(&bytes) { Ok(bytes) } else { Err(Refusal::NotAPicture) }
 }
 
 /// A font for pictures the user chose (renderer parity PAR-35), read as a
@@ -260,17 +373,18 @@ pub fn read_picture(canonical: &Path, places: &Places) -> Result<Vec<u8>, &'stat
 /// read: the decoders parse it with their renderers' bounded parsers.
 ///
 /// # Errors
-/// [`FONT_TOO_LARGE`] for a file over `most`, else [`REFUSAL`].
-pub fn read_font(canonical: &Path, places: &Places, most: usize) -> Result<Vec<u8>, &'static str> {
+/// [`Refusal::FontTooLarge`] for a file over `most`, else why it was not
+/// read.
+pub fn read_font(canonical: &Path, places: &Places, most: usize) -> Result<Vec<u8>, Refusal> {
     let most = u64::try_from(most).unwrap_or(MAX_SOURCE_BYTES);
-    let opened = open_file(canonical, places).ok_or(REFUSAL)?;
+    let opened = open_file(canonical, places)?;
     if opened.metadata.len() > most {
-        return Err(FONT_TOO_LARGE);
+        return Err(Refusal::FontTooLarge);
     }
     // One byte more than the bound is read, so that a file grown since its
     // length was looked at is refused, not cut short.
-    let (bytes, _) = read_opened(opened, most.saturating_add(1)).ok_or(REFUSAL)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > most { Err(FONT_TOO_LARGE) } else { Ok(bytes) }
+    let (bytes, _) = read_opened(opened, most.saturating_add(1))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > most { Err(Refusal::FontTooLarge) } else { Ok(bytes) }
 }
 
 /// Why a font for pictures was refused before it was read: it is larger
@@ -279,16 +393,16 @@ pub const FONT_TOO_LARGE: &str = "the font file is larger than the renderer read
 
 /// A file's bytes, at most `room` of them, when the file may be read, and
 /// its identity, from the descriptor they were read through.
-fn read_file(canonical: &Path, places: &Places, room: u64) -> Option<(Vec<u8>, FileIdentity)> {
+fn read_file(canonical: &Path, places: &Places, room: u64) -> Result<(Vec<u8>, FileIdentity), Refusal> {
     read_opened(open_file(canonical, places)?, room)
 }
 
 /// The bytes of a file opened, at most `room` of them, and its identity.
-fn read_opened(opened: Opened, room: u64) -> Option<(Vec<u8>, FileIdentity)> {
-    let identity = opened.identity()?;
+fn read_opened(opened: Opened, room: u64) -> Result<(Vec<u8>, FileIdentity), Refusal> {
+    let identity = opened.identity().ok_or(Refusal::Unreadable)?;
     let mut bytes = Vec::new();
-    opened.handle.take(room).read_to_end(&mut bytes).ok()?;
-    Some((bytes, identity))
+    opened.handle.take(room).read_to_end(&mut bytes).map_err(|_| Refusal::Unreadable)?;
+    Ok((bytes, identity))
 }
 
 /// The longest script read from a file's folder: a script's own bound
@@ -306,27 +420,30 @@ const MAX_SCRIPT_FILE_BYTES: u64 = neoteletext_core::consts::MAX_SCRIPT_BYTES as
 /// most a script's length.
 ///
 /// # Errors
-/// [`REFUSAL`], whatever the reason.
-pub fn read_script(given: &Path, name: &str, places: &Places) -> Result<Vec<u8>, &'static str> {
-    let parsed = neoteletext_core::types::ScriptName::parse(name.as_bytes()).ok_or(REFUSAL)?;
-    let name = core::str::from_utf8(parsed.as_bytes()).map_err(|_| REFUSAL)?;
+/// Why it was not read.
+pub fn read_script(given: &Path, name: &str, places: &Places) -> Result<Vec<u8>, Refusal> {
+    let parsed = neoteletext_core::types::ScriptName::parse(name.as_bytes()).ok_or(Refusal::NotAScript)?;
+    let name = core::str::from_utf8(parsed.as_bytes()).map_err(|_| Refusal::NotAScript)?;
     // Judged by what opens at the path given.
     let opened = Opened::open(given)?;
-    let folder = if opened.is_folder() { given } else { given.parent().ok_or(REFUSAL)? };
+    let folder = if opened.is_folder() { given } else { given.parent().ok_or(Refusal::NotAScript)? };
     let path = folder.join(name);
     // The name is one component: what it makes lies in the folder itself.
     if path.parent() != Some(folder) || path.file_name().and_then(|made| made.to_str()) != Some(name) {
-        return Err(REFUSAL);
+        return Err(Refusal::NotAScript);
     }
-    let script = open_file(&path, places).ok_or(REFUSAL)?;
+    let script = open_file(&path, places)?;
     let metadata = &script.metadata;
-    if metadata.len() == 0 || metadata.len() > MAX_SCRIPT_FILE_BYTES {
-        return Err(REFUSAL);
+    if metadata.len() == 0 {
+        return Err(Refusal::NotAScript);
+    }
+    if metadata.len() > MAX_SCRIPT_FILE_BYTES {
+        return Err(Refusal::TooLarge);
     }
     // One byte past the bound is read, so that a file that grew since it
     // was measured is refused and not cut.
-    let (bytes, _) = read_opened(script, MAX_SCRIPT_FILE_BYTES.saturating_add(1)).ok_or(REFUSAL)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_SCRIPT_FILE_BYTES { Err(REFUSAL) } else { Ok(bytes) }
+    let (bytes, _) = read_opened(script, MAX_SCRIPT_FILE_BYTES.saturating_add(1))?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_SCRIPT_FILE_BYTES { Err(Refusal::TooLarge) } else { Ok(bytes) }
 }
 
 impl Source {
@@ -337,12 +454,12 @@ impl Source {
     /// a folder with none that is teletext is refused.
     ///
     /// # Errors
-    /// [`REFUSAL`], whatever the reason.
+    /// Why it was not read.
     ///
     /// The broker reads a canonical path with [`Source::read_as`]; this is
     /// the tests' way in, which the trusted core's own tests share.
-    pub fn read(path: &Path, places: &Places) -> Result<Self, &'static str> {
-        let canonical = path.canonicalize().map_err(|_| REFUSAL)?;
+    pub fn read(path: &Path, places: &Places) -> Result<Self, Refusal> {
+        let canonical = path.canonicalize().map_err(|_| Refusal::Missing)?;
         Self::read_as(&canonical, places, None).map(|(source, _)| source)
     }
 
@@ -351,10 +468,10 @@ impl Source {
     /// the file's or folder's identity, from what was opened, for its grant.
     ///
     /// # Errors
-    /// [`REFUSAL`], whatever the reason.
-    pub fn read_as(canonical: &Path, places: &Places, expected: Option<FileIdentity>) -> Result<(Self, FileIdentity), &'static str> {
+    /// Why it was not read.
+    pub fn read_as(canonical: &Path, places: &Places, expected: Option<FileIdentity>) -> Result<(Self, FileIdentity), Refusal> {
         if places.refuses(canonical) {
-            return Err(REFUSAL);
+            return Err(Refusal::RefusedPlace);
         }
         Self::read_opened(Opened::open(canonical)?, places, expected)
     }
@@ -364,22 +481,28 @@ impl Source {
     /// same path before this reads it.
     ///
     /// # Errors
-    /// [`REFUSAL`], whatever the reason.
-    pub fn read_opened(opened: Opened, places: &Places, expected: Option<FileIdentity>) -> Result<(Self, FileIdentity), &'static str> {
+    /// Why it was not read.
+    pub fn read_opened(opened: Opened, places: &Places, expected: Option<FileIdentity>) -> Result<(Self, FileIdentity), Refusal> {
         if places.refuses(&opened.path) {
-            return Err(REFUSAL);
+            return Err(Refusal::RefusedPlace);
         }
-        let identity = opened.identity().filter(|identity| expected.is_none_or(|expected| expected == *identity)).ok_or(REFUSAL)?;
+        let identity = opened.identity().ok_or(Refusal::Unreadable)?;
+        if expected.is_some_and(|expected| expected != identity) {
+            return Err(Refusal::NotTheSameFile);
+        }
         if !opened.is_folder() {
             if opened.metadata.len() > MAX_SOURCE_BYTES {
-                return Err(REFUSAL);
+                return Err(Refusal::TooLarge);
             }
-            let (bytes, _) = read_opened(opened, MAX_SOURCE_BYTES).filter(|(bytes, _)| teletext(bytes) || bookmarks(bytes)).ok_or(REFUSAL)?;
+            let (bytes, _) = read_opened(opened, MAX_SOURCE_BYTES)?;
+            if !(teletext(&bytes) || bookmarks(&bytes)) {
+                return Err(Refusal::NotTeletext);
+            }
             return Ok((Self::from_bytes(bytes), identity));
         }
         let mut names: Vec<_> = opened
             .names()
-            .ok_or(REFUSAL)?
+            .ok_or(Refusal::Unreadable)?
             .filter_map(Result::ok)
             // The entry's own type: a link is never followed.
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
@@ -390,14 +513,14 @@ impl Source {
         let mut bytes = Vec::new();
         for name in names {
             let room = MAX_SOURCE_BYTES.saturating_sub(bytes.len() as u64);
-            let Some((file, _)) = read_file(&opened.path.join(name), places, room).filter(|(file, _)| teletext(file)) else { continue };
+            let Some((file, _)) = read_file(&opened.path.join(name), places, room).ok().filter(|(file, _)| teletext(file)) else { continue };
             bytes.extend(file);
             // Page files end their last line; a missing end of line
             // would join two files' lines.
             bytes.push(b'\n');
         }
         if bytes.is_empty() {
-            return Err(REFUSAL);
+            return Err(Refusal::NotTeletext);
         }
         Ok((Self::from_bytes(bytes), identity))
     }
@@ -482,8 +605,8 @@ mod tests {
         fs::write(&at_bound, vec![b'#'; BOUND]).unwrap();
         fs::write(&over, vec![b'#'; BOUND + 1]).unwrap();
         assert_eq!(read_font(&at_bound, &places, BOUND).map(|bytes| bytes.len()), Ok(BOUND));
-        assert_eq!(read_font(&over, &places, BOUND), Err(FONT_TOO_LARGE));
-        assert_eq!(read_font(&folder, &places, BOUND), Err(REFUSAL));
+        assert_eq!(read_font(&over, &places, BOUND).map_err(Refusal::sentence), Err(FONT_TOO_LARGE));
+        assert_eq!(read_font(&folder, &places, BOUND).map_err(Refusal::sentence), Err(REFUSAL));
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -549,7 +672,7 @@ mod tests {
             fs::write(&file, bytes).unwrap();
             let refused = Source::read(&file, &Places::new(None, Vec::new())).err();
             fs::remove_dir_all(&folder).unwrap();
-            refused == Some(REFUSAL)
+            refused.map(Refusal::sentence) == Some(REFUSAL)
         };
         let mut transport = noise(TS_PACKET * 8);
         transport.iter_mut().step_by(TS_PACKET).for_each(|byte| *byte = TS_SYNC);
@@ -565,7 +688,8 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_refused() {
-        assert_eq!(Source::read(Path::new("/nonexistent/teletext.t42"), &Places::new(None, Vec::new())).err(), Some(REFUSAL));
+        assert_eq!(Source::read(Path::new("/nonexistent/teletext.t42"), &Places::new(None, Vec::new())).err(), Some(Refusal::Missing));
+        assert_eq!(Refusal::Missing.sentence(), REFUSAL, "in the same words as every refusal");
     }
 
     /// Only a file or a folder is a channel: a socket, like a pipe or a
@@ -581,7 +705,7 @@ mod tests {
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         fs::write(folder.join("100.tti"), b"PN,10000\n").unwrap();
         let places = Places::new(None, Vec::new());
-        assert_eq!(Source::read(&socket, &places).err(), Some(REFUSAL));
+        assert_eq!(Source::read(&socket, &places).err(), Some(Refusal::NotAFile));
         assert!(Source::read(&folder, &places).is_ok(), "the folder itself is a channel, with the socket skipped");
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -603,11 +727,11 @@ mod tests {
         assert!(Source::read_as(&file, &places, Some(identity)).is_ok());
         let (_, of_folder) = Source::read_as(&folder.join("pages"), &places, None).unwrap();
         assert!(Source::read_as(&folder.join("pages"), &places, Some(of_folder)).is_ok());
-        assert_eq!(Source::read_as(&folder.join("pages"), &places, Some(identity)).err(), Some(REFUSAL));
+        assert_eq!(Source::read_as(&folder.join("pages"), &places, Some(identity)).err(), Some(Refusal::NotTheSameFile));
         fs::remove_file(&file).unwrap();
         fs::write(folder.join("other"), b"PN,10000\n").unwrap();
         fs::write(&file, b"PN,10000\n").unwrap();
-        assert_eq!(Source::read_as(&file, &places, Some(identity)).err(), Some(REFUSAL), "another file at its path");
+        assert_eq!(Source::read_as(&file, &places, Some(identity)).err(), Some(Refusal::NotTheSameFile), "another file at its path");
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -711,14 +835,14 @@ mod tests {
             "o\u{0308}wn.js",
         ];
         for name in outside {
-            assert_eq!(read_script(&page, name, &places), Err(REFUSAL), "{name:?}");
+            assert_eq!(read_script(&page, name, &places).map_err(Refusal::sentence), Err(REFUSAL), "{name:?}");
         }
         for name in ["link.js", "hard.js", "folder.js", "empty.js", "long.js", "absent.js", "outside.js", "inner.js"] {
-            assert_eq!(read_script(&page, name, &places), Err(REFUSAL), "{name}");
+            assert_eq!(read_script(&page, name, &places).map_err(Refusal::sentence), Err(REFUSAL), "{name}");
         }
         // A refused place refuses its scripts too.
         let refusing = Places::new(None, vec![folder.clone()]);
-        assert_eq!(read_script(&page, "own.js", &refusing), Err(REFUSAL));
+        assert_eq!(read_script(&page, "own.js", &refusing), Err(Refusal::RefusedPlace));
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -40,7 +40,19 @@ pub(super) enum Admission {
     Fresh {
         /// The grant is kept.
         keep: bool,
+        /// Who gave it.
+        by: Given,
     },
+}
+
+/// Who gave a file just now, as the broker's log says (REQ-7506).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Given {
+    /// Named to the broker itself: on its command line, by a second start
+    /// or in the chooser.
+    Named,
+    /// Declared by the interface on its own channel.
+    Declared,
 }
 
 /// The broker's table.
@@ -101,10 +113,10 @@ impl Access {
         }
         self.declared.retain(|declared| now.saturating_duration_since(declared.at) < DECLARED_FOR);
         if let Some((_, keep)) = self.named.iter().find(|(named, _)| named == canonical) {
-            return Admission::Fresh { keep: *keep };
+            return Admission::Fresh { keep: *keep, by: Given::Named };
         }
         if let Some(declared) = self.declared.iter().find(|declared| declared.path == canonical) {
-            return Admission::Fresh { keep: declared.keep };
+            return Admission::Fresh { keep: declared.keep, by: Given::Declared };
         }
         match self.run.find(canonical).or_else(|| self.kept.find(canonical)) {
             Some(grant) => Admission::Granted(grant.identity),
@@ -199,7 +211,10 @@ mod tests {
         let now = Instant::now();
         let mut access = Access::default();
         access.declare(&declaration(&path, true), None, now);
-        assert_eq!(access.admit(&path, now + DECLARED_FOR.saturating_sub(Duration::from_millis(1)), WALL), Admission::Fresh { keep: true });
+        assert_eq!(
+            access.admit(&path, now + DECLARED_FOR.saturating_sub(Duration::from_millis(1)), WALL),
+            Admission::Fresh { keep: true, by: Given::Declared }
+        );
         assert_eq!(access.admit(&path, now + DECLARED_FOR, WALL), Admission::Refused);
 
         // A typed `~` is the home folder on macOS and Linux; on Windows a
@@ -207,7 +222,7 @@ mod tests {
         if cfg!(unix) {
             let mut access = Access::default();
             access.declare(&Declaration { paths: vec!["~/a.tti".into()], keep: true }, Some(&home), now);
-            assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true });
+            assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true, by: Given::Declared });
         }
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -244,7 +259,7 @@ mod tests {
         let now = Instant::now();
         let mut access = Access::default();
         access.name(&path, true);
-        assert_eq!(access.admit(&path, now + 2 * DECLARED_FOR, WALL), Admission::Fresh { keep: true });
+        assert_eq!(access.admit(&path, now + 2 * DECLARED_FOR, WALL), Admission::Fresh { keep: true, by: Given::Named });
         access.read(&path, IDENTITY, true, WALL);
         assert_eq!(access.admit(&path, now, WALL), Admission::Granted(IDENTITY));
         std::fs::remove_dir_all(&home).unwrap();
@@ -259,7 +274,7 @@ mod tests {
         let mut access = Access::default();
         access.read(&path, IDENTITY, false, WALL);
         access.name(&path, true);
-        assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true });
+        assert_eq!(access.admit(&path, now, WALL), Admission::Fresh { keep: true, by: Given::Named });
         std::fs::remove_dir_all(&home).unwrap();
     }
 
