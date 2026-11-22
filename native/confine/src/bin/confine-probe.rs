@@ -67,6 +67,9 @@ mod macos {
 
     /// The folder a role that writes one may write.
     const WRITABLE: &str = "NEOTELETEXT_CONFINE_PROBE_WRITABLE";
+    /// Another process of the same user, whose information the probe
+    /// asks for (DEC-7471 item 6).
+    const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
 
     pub fn main() {
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
@@ -74,8 +77,9 @@ mod macos {
         let own = std::env::current_exe().ok().into_iter().collect::<Vec<_>>();
         let writable = std::env::var_os(WRITABLE).map(PathBuf::from);
         let written = writable.map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok()).map_or_else(|| String::from("none"), confine::probe::other_process);
         println!(
-            "PROBE home={}; outside={}; allowed={}; own-folder={written};",
+            "PROBE home={}; outside={}; allowed={}; own-folder={written}; other-process={other}",
             super::escape(home.as_deref()),
             super::escape(outside.as_deref()),
             super::allowed(&own)
@@ -120,6 +124,8 @@ mod linux {
     /// Another process of the same user, whose environment and command
     /// line the probe tries to read (DEC-7471 item 6).
     const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
+    /// The role a broker's helper is confined as (`parent`, `helper`).
+    const HELPER_ROLE: &str = "NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE";
 
     /// As a distribution that forbids unprivileged user namespaces does:
     /// `unshare` is refused.
@@ -153,26 +159,39 @@ mod linux {
         }
     }
 
-    /// A broker: it starts a helper, and lives until it is ended.
+    /// A broker: it starts a helper, says the helper's number as the
+    /// broker knows it once the helper is confined, and lives until it is
+    /// ended.
     fn parent() {
-        let mut helper = Command::new(std::env::current_exe().unwrap()).env(PROBE, "helper").spawn().unwrap();
+        use std::io::BufRead as _;
+        let mut helper = Command::new(std::env::current_exe().unwrap()).env(PROBE, "helper").stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let said = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("PROBE"));
+        match said.as_deref() {
+            Some("PROBE confined") => println!("PROBE helper={}", helper.id()),
+            other => println!("PROBE helper not confined: {other:?}"),
+        }
         std::thread::sleep(LINGER);
         let _ = helper.kill();
         let _ = helper.wait();
     }
 
-    /// Its helper, confined: says who it is, and lives on.
+    /// Its helper, confined as `NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE`
+    /// names, a decoder by default: says so, and lives on.
     fn helper() {
-        if let Err(error) = confine::apply(Role::Decoder, None) {
+        let role = std::env::var(HELPER_ROLE).map_or(Role::Decoder, |name| role(&name));
+        if let Err(error) = confine::apply(role, None) {
             println!("PROBE refused: {error}");
             return;
         }
-        println!("PROBE helper={}", std::process::id());
+        println!("PROBE confined");
         std::thread::sleep(LINGER);
     }
 
-    /// What became of reading another process's environment and command
-    /// line in `/proc` (`proc_pid_environ(5)`, `proc_pid_cmdline(5)`).
+    /// What became of reading another process's entries in `/proc`
+    /// (`proc_pid_environ(5)`, `proc_pid_cmdline(5)`, `proc_pid_stat(5)`,
+    /// `proc_pid_status(5)`), each read, empty, refused or absent, and of
+    /// listing the processes there: how many other than its own it saw, or
+    /// refused (DEC-7471 item 6).
     fn other_process(pid: Option<u32>) -> String {
         let Some(pid) = pid else { return String::from("none") };
         let read = |name: &str| match std::fs::read(format!("/proc/{pid}/{name}")) {
@@ -181,7 +200,21 @@ mod linux {
             Err(error) if error.kind() == ErrorKind::PermissionDenied => "refused",
             Err(_) => "absent",
         };
-        format!("{}/{}", read("environ"), read("cmdline"))
+        let own = std::process::id().to_string();
+        let listed = match std::fs::read_dir("/proc") {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()) && name != own.as_str()
+                })
+                .count()
+                .to_string(),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) => format!("failed ({error})"),
+        };
+        format!("environ:{} cmdline:{} stat:{} status:{}; other-pids={listed}", read("environ"), read("cmdline"), read("stat"), read("status"))
     }
 
     /// The role `probe` names, the interface's for any other.

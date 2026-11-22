@@ -24,6 +24,8 @@ use std::process::Command;
 
 use crate::{Report, Role, Spawn};
 
+pub mod probe;
+
 /// The profile's parameters: `sandbox-exec -D NAME=value` for each, named
 /// in the profile as `(param "NAME")`. A path goes here, never into the
 /// profile's text (finding F-51).
@@ -102,14 +104,29 @@ fn own_bundle_reads(parameters: &mut Parameters, program: &Path) -> String {
     }
 }
 
-/// Every profile's start: nothing, then Apple's baseline, then the
-/// program itself, named as the parameter `PROGRAM`, and the null device
-/// for what is not wanted.
+/// Every profile's start: nothing, then Apple's baseline, then nothing of
+/// any other process, then the program itself, named as the parameter
+/// `PROGRAM`, and the null device for what is not wanted.
+///
+/// Apple's baseline allows every `sysctl` read and does not deny the
+/// process-information calls, so under it every role read another
+/// process's command line and environment (`kern.procargs2`), its record
+/// as `ps` reads it (`kern.proc.pid`), its task information and its
+/// program's path (`proc_pidinfo`, `proc_pidpath`), and listed every
+/// process (`proc_listallpids`): seen on macOS 15.6, 23 November 2026
+/// (DEC-7471 item 6, REQ-7508). The process-information calls are denied
+/// but for the process itself, as Apple's own daemons' profiles do, and
+/// the `sysctl` names that read other processes are denied whole; a
+/// process still reads its own record by `kern.proc.pid`, as libraries
+/// ask for it (seen in `escape_macos.rs`).
 fn preamble(program: &str) -> String {
     format!(
         "(version 1)
 (deny default)
 (import \"system.sb\")
+(deny process-info*)
+(allow process-info* (target self))
+(deny sysctl-read (sysctl-name-prefix \"kern.procargs\") (sysctl-name-prefix \"kern.proc.\"))
 (allow process-exec (literal {program}))
 (allow file-read* (literal {program}))
 (allow file-write-data (literal \"/dev/null\"))

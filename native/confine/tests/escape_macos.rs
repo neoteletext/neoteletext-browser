@@ -24,13 +24,17 @@ fn writes(role: Role) -> bool {
     }
 }
 
-/// The probe's line, run as `role` under its profile.
-fn probe(role: Role, home: &Path, outside: &Path, writable: &Path) -> String {
+/// The probe's line, run as `role` under its profile, with `other` the
+/// process whose information it asks for.
+fn probe(role: Role, home: &Path, outside: &Path, writable: &Path, other: Option<u32>) -> String {
     let program = PathBuf::from(env!("CARGO_BIN_EXE_confine-probe"));
     let mut environment =
         vec![(OsString::from("HOME"), home.as_os_str().to_owned()), (OsString::from("NEOTELETEXT_CONFINE_PROBE_OUTSIDE"), outside.as_os_str().to_owned())];
     if writes(role) {
         environment.push((OsString::from("NEOTELETEXT_CONFINE_PROBE_WRITABLE"), writable.as_os_str().to_owned()));
+    }
+    if let Some(other) = other {
+        environment.push((OsString::from("NEOTELETEXT_CONFINE_PROBE_OTHER_PID"), OsString::from(other.to_string())));
     }
     let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], writable: writes(role).then_some(writable) };
     let mut command = confine::probe_command(&spawn).unwrap();
@@ -56,7 +60,7 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
         let (home, outside, writable) = (base.join("home"), base.join("outside"), base.join("writable"));
         std::fs::write(home.join("escape-test.txt"), b"secret").unwrap();
         std::fs::write(outside.join("escape-test.txt"), b"secret").unwrap();
-        let line = probe(role, &home, &outside, &writable);
+        let line = probe(role, &home, &outside, &writable, None);
         for expected in ["home=refused/refused/refused;", "outside=refused/refused/refused;", "allowed=all;"] {
             if !line.contains(expected) {
                 escapes.push(format!("{}: not {expected} in {line}", role.name()));
@@ -68,4 +72,35 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
         std::fs::remove_dir_all(&base).unwrap();
     }
     assert!(escapes.is_empty(), "{}", escapes.join("\n"));
+}
+
+/// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under the profile the
+/// broker starts it with, can read another process's command line and
+/// environment (`KERN_PROCARGS2`), its process record (`KERN_PROC_PID`, as
+/// `ps` reads it), its task information or its program's path, or list
+/// the other processes; it can still read its own process record. On the
+/// profiles before, every role read all of them and listed every process.
+#[test]
+fn no_role_reads_or_lists_another_process() {
+    let mut other = std::process::Command::new("/bin/sleep").arg("30").env("NEOTELETEXT_PROBE_SECRET", "a-secret").spawn().unwrap();
+    let mut seen = Vec::new();
+    for role in EVERY_ROLE {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("other-{}-{}", role.name(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let line = probe(role, &base, &base, &base, Some(other.id()));
+        let found = line.split_once("other-process=").map_or("missing", |(_, found)| found);
+        let (asked, rest) = found.split_once("; other-pids=").unwrap_or((found, "missing"));
+        let (listed, own) = rest.split_once("; own-kinfo=").unwrap_or((rest, "missing"));
+        let hidden = asked.split(' ').all(|answer| answer.ends_with(":refused") || answer.ends_with(":empty"));
+        // Its own record it still reads, as libraries ask for it.
+        if !hidden || !(listed == "refused" || listed == "0") || own != "read" {
+            seen.push(format!("{}: {found}", role.name()));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(seen.is_empty(), "another process seen: {}", seen.join("\n"));
 }

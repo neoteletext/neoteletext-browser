@@ -24,13 +24,19 @@ pub(super) fn no_new_privileges() -> Result<(), String> {
 /// The user namespace that makes that possible maps the user to
 /// themselves, so the sound server and the display still see who is
 /// connecting; unmapped, the process would be "nobody" to them, and
-/// `PipeWire` drops such a client.
-pub(super) fn network_namespace() -> Result<(), String> {
+/// `PipeWire` drops such a client. With `own_processes`, a process
+/// namespace too, which the caller's next child is the first process of
+/// (`processes`, DEC-7471 item 6).
+pub(super) fn network_namespace(own_processes: bool) -> Result<(), String> {
     // SAFETY: these take no pointers and read the process's own ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // In one call, so the new user namespace owns the others and the
+    // process may then mount a `/proc` of its process namespace
+    // (`user_namespaces(7)`).
+    let processes = if own_processes { libc::CLONE_NEWPID } else { 0 };
     // SAFETY: unshare takes flags only; the process has one thread here,
     // which CLONE_NEWUSER requires.
-    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS) };
+    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | processes) };
     if result != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
