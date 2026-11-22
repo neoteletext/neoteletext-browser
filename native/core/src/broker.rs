@@ -111,7 +111,7 @@ pub(crate) fn broker() -> Result<(), String> {
     {
         return Ok(());
     }
-    let access = Arc::new(Mutex::new(Access::load(Some(own_folder.clone()))));
+    let access = Arc::new(Mutex::new(Access::load(Some(own_folder.clone()), grants::now())));
     for file in &files {
         lock(&access).name(Path::new(file), true);
     }
@@ -228,15 +228,17 @@ fn read_given(path: &Path, access: &Mutex<Access>, places: &source::Places) -> R
     let canonical = path.canonicalize().map_err(|_| String::from(source::REFUSAL))?;
     let opened = source::Opened::open(&canonical).map_err(String::from)?;
     let opened_at = opened.path().to_path_buf();
-    let admission = lock(access).admit(&opened_at, Instant::now());
+    let admission = lock(access).admit(&opened_at, Instant::now(), grants::now());
     let expected = match admission {
         Admission::Refused => return Err(source::REFUSAL.to_owned()),
         Admission::Granted(identity) => Some(identity),
         Admission::Fresh { .. } => None,
     };
     let (read, identity) = source::Source::read_opened(opened, places, expected).map_err(String::from)?;
-    if let Admission::Fresh { keep } = admission {
-        lock(access).read(&opened_at, identity, keep);
+    match admission {
+        Admission::Fresh { keep } => lock(access).read(&opened_at, identity, keep, grants::now()),
+        Admission::Granted(_) => lock(access).used(&opened_at, grants::now()),
+        Admission::Refused => {}
     }
     Ok(read.into_bytes())
 }
@@ -249,7 +251,7 @@ fn read_given(path: &Path, access: &Mutex<Access>, places: &source::Places) -> R
 fn read_script_given(path: &Path, name: &str, access: &Mutex<Access>, places: &source::Places) -> Result<Vec<u8>, String> {
     let canonical = path.canonicalize().map_err(|_| String::from(source::REFUSAL))?;
     let real = source::Opened::open(&canonical).map_err(String::from)?.path().to_path_buf();
-    if !matches!(lock(access).admit(&real, Instant::now()), Admission::Granted(_)) {
+    if !matches!(lock(access).admit(&real, Instant::now(), grants::now()), Admission::Granted(_)) {
         return Err(source::REFUSAL.to_owned());
     }
     source::read_script(&real, name, places).map_err(String::from)
