@@ -40,7 +40,7 @@ use protocol::web::{
 };
 use ring::rand::SecureRandom as _;
 
-use super::super::processes::{Reach, end, relay};
+use super::super::processes::{end, relay};
 use super::super::{Core, Event};
 
 /// How long a web client whose last tab closed has to send what the tab
@@ -174,7 +174,7 @@ impl Core {
     /// (DEC-7315 version 3 item 4, [`FILE_PAGE_SPACE`]).
     pub(super) fn partition_of(&self, channel: u32) -> Option<Partition> {
         let tab = self.session.all_tabs().find(|tab| tab.channel.id == channel)?;
-        let mut reach = Reach::of(self.allow_local.as_ref(), &self.settings).web_client_arguments();
+        let mut reach = self.reach().web_client_arguments();
         let Some(address) = tab.channel.web.clone() else {
             reach.extend([String::from("--page-space"), String::from(FILE_PAGE_SPACE.name())]);
             return Some(Partition { channel: String::from(FILE_PAGE_IDENTITY), private: tab.private, reach, file: Some(channel) });

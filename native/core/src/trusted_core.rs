@@ -29,6 +29,7 @@ mod page_cost;
 mod phone;
 mod picture;
 mod processes;
+mod proxy_address;
 mod recording;
 mod redirects;
 mod regis_pointer;
@@ -178,6 +179,9 @@ enum Event {
     WebClientSaid(u64, protocol::web::FromClientFrame),
     /// The web client of that generation ended or broke the protocol.
     WebClientEnded(u64, Option<String>),
+    /// The proxy of that address (its `url`) resolved, or did not, and why
+    /// (DEC-637 version 4 item 3).
+    ProxyResolved(String, Result<std::net::SocketAddr, String>),
 }
 
 /// The frame a decoder last sent of a page (animation.md ANIM-5).
@@ -212,6 +216,8 @@ struct Core {
     /// On Windows, the administrator's command that lets the fetchers
     /// reach this computer (decision 78, TODO-1251); none elsewhere.
     loopback_exemption: Option<String>,
+    /// The configured proxy's name, resolved (DEC-637 version 4 item 3).
+    proxy_address: proxy_address::ProxyAddress,
     /// What the strip says, until when (requirements 19.3, 19.10).
     notice: Option<(String, std::time::Instant)>,
     /// The developer console's entries (requirement 19.9).
@@ -433,6 +439,7 @@ impl Core {
             recording_sent: None,
             refusal: None,
             loopback_exemption: loopback::this_computers_exemption(),
+            proxy_address: proxy_address::ProxyAddress::None,
             notice: None,
             invalid: BTreeMap::new(),
             naplps_gates: BTreeMap::new(),

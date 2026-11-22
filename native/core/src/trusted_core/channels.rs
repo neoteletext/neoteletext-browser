@@ -10,7 +10,7 @@ use protocol::console::Level;
 use protocol::decoder::{FIRST_STORE_PAGES, MAX_STORE_PAGES, ToDecoder};
 
 use super::Core;
-use super::processes::{Decoder, Fetcher, FetcherKey, Reach, start_decoder, start_fetcher, stop_decoder};
+use super::processes::{Decoder, Fetcher, FetcherKey, start_decoder, start_fetcher, stop_decoder};
 
 /// The most times a channel's decoder is replaced, for stopping reading,
 /// in [`DECODER_RESTART_WINDOW`] before the channel is given up (finding
@@ -153,7 +153,7 @@ impl Core {
                 && !self.given_up.contains(id)
             {
                 self.generation = self.generation.wrapping_add(1);
-                let key = FetcherKey::of(address, *private, &Reach::of(self.allow_local.as_ref(), &self.settings));
+                let key = FetcherKey::of(address, *private, &self.reach());
                 // A tab of a channel and jar another tab shows joins that
                 // tab's process; the first starts one.
                 let fetcher = match self.fetchers.values().find(|fetcher| fetcher.serves(&key)) {
@@ -555,7 +555,7 @@ mod tests {
         );
         assert_eq!(core.fetchers.len(), 4, "each tab has its place");
         let channels: Vec<u32> = core.session.tabs.iter().map(|tab| tab.channel.id).collect();
-        let key = |address: &str, private: bool| FetcherKey::of(address, private, &Reach::of(None, &core.settings));
+        let key = |address: &str, private: bool| FetcherKey::of(address, private, &super::super::processes::Reach::of(None, &core.settings));
         assert!(core.fetchers[&channels[0]].serves(&key(CHANNEL, false)) && core.fetchers[&channels[1]].serves(&key(CHANNEL, false)));
         assert!(!core.fetchers[&channels[2]].serves(&key(CHANNEL, false)), "REQ-881: a private tab never shares an ordinary tab's process");
         assert!(core.fetchers[&channels[2]].serves(&key(CHANNEL, true)));

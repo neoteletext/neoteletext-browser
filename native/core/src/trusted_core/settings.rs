@@ -79,6 +79,7 @@ impl Core {
             naplps_font: clean(&self.fonts.names().1, protocol::settings::MAX_FONT_NAME),
             refusal: self.refusal.as_deref().map(|refusal| clean(refusal, protocol::settings::MAX_REFUSAL)),
             loopback_exemption: self.loopback_exemption.clone(),
+            proxy_address: self.proxy_address_view().map(|address| clean(&address, protocol::settings::MAX_PROXY_ADDRESS)),
         };
         self.send(&ToInterface::Settings(view))
     }
@@ -108,6 +109,7 @@ impl Core {
         let current = self.session.active_tab().and_then(|tab| tab.address()).map(|address| address.channel_text().to_owned());
         let may_know = if let SettingChange::ChannelsMayKnow(allowed) = change { Some(allowed) } else { None };
         let remote = matches!(change, SettingChange::Remote(_));
+        let proxy = matches!(change, SettingChange::Proxy(_));
         let checking = if let SettingChange::CheckUpdates(on) = change { Some(on) } else { None };
         let home = matches!(change, SettingChange::Home(_));
         let painting = if let SettingChange::PaintGradually(on) = change { Some(on) } else { None };
@@ -138,6 +140,11 @@ impl Core {
                 }
                 if remote {
                     self.send(&ToInterface::Remote(self.settings.remote))?;
+                }
+                // The proxy's name, resolved as it is configured (DEC-637
+                // version 4 item 3).
+                if proxy {
+                    self.resolve_proxy();
                 }
                 if home {
                     self.home_named();

@@ -752,3 +752,23 @@ fn every_connection_is_made_by_the_gateways_one_connect_step() {
     assert!(tcp.take_local_refusal(), "10.0.0.1 is not listed");
     assert_eq!(*step.asked.lock().unwrap(), ["127.0.0.1"], "the step was asked for the listed address alone");
 }
+
+/// DEC-637 version 4 item 3: the proxy's own address and port are reached
+/// for the proxy's connections alone. Asked for as a destination, through
+/// the proxy, they are judged as any address is, and without the flag
+/// refused before anything connects; the gateway holds the address the
+/// name resolved to at start.
+#[test]
+fn the_proxys_own_address_is_no_destination_without_the_flag() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let at = listener.local_addr().unwrap();
+    let proxy = Proxy::parse(&format!("http://{at}")).unwrap();
+    let reach = proxied(&proxy);
+    assert_eq!(reach.gateway().proxy_address(), Some(at), "resolved at start");
+    let mut tcp = Tcp::new(Arc::new(|| {}), reach);
+    tcp.connect(ConnectionId::Fetch, "127.0.0.1", at.port(), Security::Plain).unwrap();
+    assert!(matches!(settled(&mut tcp, ConnectionId::Fetch), LinkState::Failed));
+    assert!(tcp.take_local_refusal(), "refused as local");
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == IoErrorKind::WouldBlock), "the proxy heard nothing");
+}

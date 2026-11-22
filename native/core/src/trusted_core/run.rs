@@ -45,6 +45,7 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
             }
         }
         Event::FramePhase(phase, read_at) => core.frame_phase(phase, read_at),
+        Event::ProxyResolved(url, answer) => core.proxy_resolved(url, answer)?,
         Event::Intent(intent) => {
             // What the intent changes in a tab's list is stamped with now.
             core.session.now = neoteletext::calendar::utc_now();
@@ -164,6 +165,8 @@ pub(crate) fn run(broker: &Arc<Broker>, given: impl Iterator<Item = String>, con
         core.tab_pictures_off();
     }
     core.keep_session();
+    // The proxy's name, resolved at the start (DEC-637 version 4 item 3).
+    core.resolve_proxy();
     core.start_sound();
     // Updates: the launcher's state, then the updater, when the settings
     // let it check (`installation-and-updates.md` section 3.4).

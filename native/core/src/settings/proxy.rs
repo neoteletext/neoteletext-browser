@@ -22,6 +22,17 @@ pub enum Proxy {
 }
 
 impl Proxy {
+    /// The same proxy at `address`, its name replaced by the address it
+    /// resolved to (DEC-637 version 4 item 3).
+    #[must_use]
+    pub fn at(&self, address: std::net::SocketAddr) -> Self {
+        let host = address.ip().to_canonical().to_string();
+        match self {
+            Self::Http { .. } => Self::Http { host, port: address.port() },
+            Self::Socks5 { .. } => Self::Socks5 { host, port: address.port() },
+        }
+    }
+
     /// The proxy as the engine's `http://host:port` or `socks5://host:port`.
     #[must_use]
     pub fn url(&self) -> String {
