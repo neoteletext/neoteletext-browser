@@ -92,21 +92,27 @@ pub fn updater_grant(given: &[String], host: &str, port: u16, access: Option<&Lo
 
 /// The grant of the phone keyboard started with `given`: its relay, at
 /// any host the relay names, judged as the browser's own fetch, through
-/// its proxy if one was given.
+/// its proxy if one was given; and the local access the broker was started
+/// with only when the trusted core gave the keyboard the flag, which it
+/// does for a test's own relay alone (decision 100, DEC-7466).
 ///
 /// # Errors
 /// When the arguments name a proxy that is not one.
 pub fn keyboard_grant(given: &[String], access: Option<&LocalAccess>) -> Result<Grant, String> {
     let mut proxy = None;
+    let mut local = false;
     let mut arguments = given.iter();
     while let Some(argument) = arguments.next() {
         if argument == "--proxy" {
             let value = arguments.next().ok_or("--proxy needs a value")?;
             let parsed = neoteletext_web::proxy::Proxy::parse(value).map_err(|error| error.to_string())?;
             proxy = Some((parsed.host, parsed.port));
+        } else if argument.starts_with(protocol::local_access::FLAG) {
+            local = true;
         }
     }
-    Ok(Grant { judge: Arc::new(Rule { asker: None, access: access.cloned() }), proxy, udp_port: None, only: None })
+    let access = access.filter(|_| local).cloned();
+    Ok(Grant { judge: Arc::new(Rule { asker: None, access }), proxy, udp_port: None, only: None })
 }
 
 /// The grant of `program` started with `given`, as the broker asks it

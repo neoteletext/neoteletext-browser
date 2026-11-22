@@ -2,7 +2,7 @@
 //! layer be set up before the next forbids setting things up:
 //!
 //! 1. No new privileges, so no program it might start could gain any.
-//! 2. For every helper but the phone keyboard, an empty network namespace:
+//! 2. For every helper, an empty network namespace:
 //!    nothing to connect to at all, the network processes using only the
 //!    sockets the broker hands them (DEC-7502); and for the interface and the sound helper, which
 //!    open local sockets, their own `/run` and `/tmp` holding only the
@@ -46,13 +46,10 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
         report.layers.push(String::from("memory limit"));
     }
     namespace::no_new_privileges().map_err(|error| format!("cannot refuse new privileges: {error}"))?;
-    // Only the phone keyboard keeps a network of its own (DEC-7502 item
-    // 11); the fetcher program and the updater use the sockets the broker
-    // hands them, which live in the broker's namespace.
-    if role != Role::Keyboard {
-        namespace::network_namespace().map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
-        report.layers.push(String::from("network namespace"));
-    }
+    // Every helper: the network processes use the sockets the broker hands
+    // them, which live in the broker's namespace (DEC-7502).
+    namespace::network_namespace().map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
+    report.layers.push(String::from("network namespace"));
     if matches!(role, Role::Interface | Role::Sound) {
         runtime::private_runtime(role).map_err(|error| format!("cannot make its own /run and /tmp: {error}"))?;
         report.layers.push(String::from("private /run and /tmp"));

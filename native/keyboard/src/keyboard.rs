@@ -96,16 +96,14 @@ fn run(relay: &str, pin: bool, local: Option<&LocalAccess>, proxy: Option<&Proxy
     let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
     let finished = watch_input(Arc::clone(&waker));
     let config = ScreenConfig { name: NAME.into(), layout: Layout::Terminal, pin, rejoin_seconds: Some(REJOIN_SECONDS) };
-    // Every relay connection through the engine's connector, by the one
-    // rule: nothing local without the list (DEC-7466), and the proxy's
-    // name resolved now, once (DEC-637 version 4 item 3).
-    let connector = match neoteletext_transport::SystemConnector::new(local.map(LocalAccess::list), proxy) {
-        Ok(connector) => Arc::new(connector),
-        Err(error) => {
-            send(&mut output, &FromKeyboard::State(PhoneState::Finished))?;
-            return Err(format!("no phone keyboard: the proxy: {error}"));
-        }
-    };
+    // Every relay connection through the broker (DEC-7469, DEC-7502): this
+    // process has no network of its own; the broker judges the relay's name
+    // and every address by the one rule, with the local access it was
+    // itself started with, which it gives this process only for a test's
+    // own relay. Through a proxy the broker is asked for the checked
+    // address (DEC-637 version 4).
+    let _ = local;
+    let connector = Arc::new(fetcher::sockets::BrokerStep { proxy: proxy.map(|proxy| proxy.kind) });
     let mut screen = match Screen::create(relay, config, connector) {
         Ok(screen) => screen,
         Err(error) => {
@@ -217,7 +215,7 @@ pub fn main() -> ExitCode {
     // First, before any thread: the network and nothing else. What
     // confined it is not printed: this process prints one thing, why it
     // stopped (REQ-INT-137).
-    match confine::apply(confine::Role::Keyboard, None)
+    match confine::apply(confine::Role::Network, None)
         .map(drop)
         .and_then(|()| arguments(std::env::args().skip(1)))
         .and_then(|read| run(&read.relay, read.pin, read.local.as_ref(), read.proxy.as_ref()))

@@ -389,7 +389,7 @@ impl Server {
     /// broker confines it, and sends the core its pipes as the broker does.
     fn start_program(&mut self, mut helper: Started, path: &Path) -> io::Result<()> {
         let role = helper.program.role();
-        let started = super::server::start_confined(path, role, helper.local_network, &helper.arguments, &crate::environment(role), None);
+        let started = super::server::start_confined(path, role, &helper.arguments, &crate::environment(role), None);
         let started = started.and_then(|mut process| {
             if let Some(connections) = self.connections.as_ref().filter(|_| role.is_connected_by_the_broker()) {
                 let grant = connections(helper.program, &helper.arguments, helper.udp_port).map_err(io::Error::other)?;

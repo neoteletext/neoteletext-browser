@@ -23,15 +23,10 @@ pub enum Role {
     /// decision.
     Script,
     /// The fetcher program (a channel's fetcher, a partition's web client,
-    /// a snapshot fetch): no network of its own on any platform, only the
+    /// a snapshot fetch) and the phone keyboard: no network of its own on any platform, only the
     /// sockets the broker connects and hands it on its connector channel
     /// (DEC-7469, DEC-7502), and nothing else.
     Network,
-    /// The phone keyboard: the network, with the system's name resolution,
-    /// and nothing else. It keeps a network of its own until the engine's
-    /// `neoteletext-qrkeyboard`, which makes its connections, takes the
-    /// broker's connector (DEC-7502 item 11).
-    Keyboard,
     /// The interface: the window system, fonts, text input, the
     /// pasteboard and the Dock; no network, no sound (decision 55).
     Interface,
@@ -62,7 +57,6 @@ impl Role {
             Self::Decoder => "decoder",
             Self::Script => "script host",
             Self::Network => "fetcher",
-            Self::Keyboard => "phone keyboard",
             Self::Interface => "interface",
             Self::Core => "trusted core",
             Self::Sound => "sound",

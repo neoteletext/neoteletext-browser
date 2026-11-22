@@ -200,7 +200,7 @@ impl Gateway {
                 }
                 address.map(|address| ConfiguredProxy { kind: proxy.kind, address })
             });
-            Self { access: access.cloned(), lookups: Lookups::default(), step: Arc::new(crate::sockets::BrokerStep), proxy }
+            Self { access: access.cloned(), lookups: Lookups::default(), step: Arc::new(crate::sockets::BrokerStep::default()), proxy }
         }
         #[cfg(test)]
         Self::own(access, proxy)

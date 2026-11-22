@@ -1683,9 +1683,9 @@ name = "neoteletext-keyboard"
 version = "0.1.0"
 dependencies = [
  "confine",
+ "neoteletext-fetcher",
  "neoteletext-input",
  "neoteletext-qrkeyboard",
- "neoteletext-transport",
  "neoteletext-web",
  "protocol",
 ]

@@ -68,7 +68,7 @@ pub(crate) use time::{local_offset, processor_time};
 
 use acl::grant;
 use attributes::start;
-use container::{INTERNET_CLIENT_SID, PRIVATE_NETWORK_SID, container};
+use container::container;
 use handles::{ContainerSid, Owned, Sid, keep_ours, last_error, pipe};
 pub(crate) use handles::{final_path_of, identity_of, links_of};
 use job::job;
@@ -156,18 +156,11 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let spawn = &Spawn { environment: &environment, ..*spawn };
     let job = job(spawn.role)?;
     let mut report = Report { layers: vec![String::from("job object"), String::from("mitigation policies"), String::from("no child processes")] };
-    let mut capabilities = Vec::new();
-    // Only the phone keyboard has a network of its own; the fetcher
-    // program and the updater use the sockets the broker shares with
-    // them, and their containers have no network capability (DEC-7502
-    // item 8). Not yet run on Windows: if a shared socket needs the
-    // capability, DEC-7469 item 5 keeps it as an added layer.
-    if spawn.role == Role::Keyboard {
-        capabilities.push(Sid::parse(INTERNET_CLIENT_SID)?);
-        if spawn.local_network {
-            capabilities.push(Sid::parse(PRIVATE_NETWORK_SID)?);
-        }
-    }
+    // No container has a network capability: the network processes use
+    // the sockets the broker shares with them (DEC-7502 item 8). Not yet
+    // run on Windows: if a shared socket needs the capability, DEC-7469
+    // item 5 keeps it as an added layer (TODO-7525).
+    let capabilities: Vec<Sid> = Vec::new();
     if matches!(spawn.role, Role::Core | Role::Updater)
         && let Some(folder) = spawn.writable
     {

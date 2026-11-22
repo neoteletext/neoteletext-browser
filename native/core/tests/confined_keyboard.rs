@@ -1,8 +1,9 @@
 //! The phone keyboard process started confined as the trusted core
-//! starts it, reaching its relay: name resolution and TLS inside the
-//! sandbox of the network role, on the platform this runs on (on Windows,
-//! the `AppContainer` with the internet client capability). It needs the
-//! internet, so it runs only when asked: `cargo test -- --ignored`.
+//! starts it, reaching its relay: with no network of its own, its name
+//! resolved and its connection made by the broker (DEC-7502), and TLS
+//! inside the sandbox of the network role, on the platform this runs on.
+//! It needs the internet, so it runs only when asked: `cargo test --
+//! --ignored`.
 
 #![cfg(feature = "phone-keyboard")]
 
@@ -47,16 +48,11 @@ fn keyboard() -> std::path::PathBuf {
 fn the_keyboard_reaches_its_relay_confined() {
     let program = keyboard();
     let arguments: [OsString; 0] = [];
-    let environment = confine::environment(Role::Keyboard);
-    let mut process = confine::spawn(&Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: Role::Keyboard,
-        environment: &environment,
-        local_network: false,
-        writable: None,
-    })
-    .unwrap();
+    let environment = confine::environment(Role::Network);
+    let mut process =
+        confine::spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
+    // Its connections as the broker makes them, with no local access.
+    confine::broker::connect::serve_connector(&mut process, "phone keyboard", fetcher::broker_rules::keyboard_grant(&[], None).unwrap()).unwrap();
     eprintln!("started: {}", process.report);
     let mut output = BufReader::new(process.stdout.take().unwrap());
     let started = Instant::now();

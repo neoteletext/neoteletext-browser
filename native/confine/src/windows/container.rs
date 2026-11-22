@@ -12,18 +12,15 @@ use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteA
 use super::handles::{ContainerSid, sid_text, wide};
 use crate::Role;
 
-/// The internet client capability (`SECURITY_CAPABILITY_INTERNET_CLIENT`).
-pub(super) const INTERNET_CLIENT_SID: &str = "S-1-15-3-1";
-/// The private network client and server capability.
-pub(super) const PRIVATE_NETWORK_SID: &str = "S-1-15-3-3";
 /// The `AppContainer` profiles, one a role, registered once for the user.
 const CONTAINER_DECODER: &str = "NeoTeletext.Decoder";
 /// The script host's (DEC-7266): its own, so that nothing a decoder's
 /// container is ever granted reaches a script.
 const CONTAINER_SCRIPT: &str = "NeoTeletext.Script";
 const CONTAINER_NETWORK: &str = "NeoTeletext.Fetcher";
-/// The phone keyboard's, which keeps the network capabilities the
-/// fetcher's container no longer has (DEC-7502 item 11).
+/// The phone keyboard's, from when it had a network of its own: no helper
+/// starts in it since DEC-7502, and it is kept here only so that the
+/// uninstaller removes a profile an earlier version made.
 const CONTAINER_KEYBOARD: &str = "NeoTeletext.Keyboard";
 const CONTAINER_CORE: &str = "NeoTeletext.Core";
 const CONTAINER_SOUND: &str = "NeoTeletext.Sound";
@@ -71,7 +68,6 @@ pub(super) fn container(role: Role) -> io::Result<ContainerSid> {
         Role::Sound => CONTAINER_SOUND,
         Role::Updater => CONTAINER_UPDATER,
         Role::Network => CONTAINER_NETWORK,
-        Role::Keyboard => CONTAINER_KEYBOARD,
         Role::Interface => CONTAINER_INTERFACE,
     })
 }

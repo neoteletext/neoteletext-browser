@@ -91,7 +91,6 @@ impl Live {
             arguments: &arguments,
             role: confine::Role::Network,
             environment: &environment,
-            local_network: local,
             writable: None,
         })
         .map_err(|error| fail(error.to_string()))?;

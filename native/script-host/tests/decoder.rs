@@ -50,9 +50,7 @@ impl Browser {
         let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-script-host"));
         let environment = confine::environment(Role::Script);
         let arguments: [OsString; 0] = [];
-        let mut host =
-            confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Script, environment: &environment, local_network: false, writable: None })
-                .unwrap();
+        let mut host = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Script, environment: &environment, writable: None }).unwrap();
         let mut output = BufReader::new(host.stdout.take().unwrap());
         let (said, from_host) = channel();
         std::thread::spawn(move || {

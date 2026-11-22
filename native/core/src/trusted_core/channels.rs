@@ -393,15 +393,7 @@ mod tests {
         let program = PathBuf::from("/bin/sleep");
         let arguments = [OsString::from("60")];
         let mut child = Helper::local(
-            confine::spawn(&confine::Spawn {
-                program: &program,
-                arguments: &arguments,
-                role: Role::Decoder,
-                environment: &[],
-                local_network: false,
-                writable: None,
-            })
-            .unwrap(),
+            confine::spawn(&confine::Spawn { program: &program, arguments: &arguments, role: Role::Decoder, environment: &[], writable: None }).unwrap(),
         );
         let input = Outbox::new(child.stdin.take().unwrap());
         core.decoders.insert(1, Decoder::new(child, input, 1));

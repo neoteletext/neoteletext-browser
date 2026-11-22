@@ -7,7 +7,6 @@
 
 use std::io::Read;
 use std::net::TcpListener;
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -27,16 +26,17 @@ fn closing_its_input_ends_it_while_the_relay_never_answers() {
     // closes, which it does when the process ends.
     let relay = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = relay.local_addr().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_neoteletext-keyboard"))
-        .arg(format!("http://{address}"))
-        // The relay is on this computer, which only the list reaches
-        // (DEC-7466).
-        .arg(format!("--allow-local-ips={}", address.ip()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    // The relay is on this computer, which only the list reaches
+    // (DEC-7466); the keyboard is started confined, as the broker starts
+    // it, with its connections made by the broker (DEC-7502).
+    let arguments = [format!("http://{address}"), format!("--allow-local-ips={}", address.ip())];
+    let given: Vec<std::ffi::OsString> = arguments.iter().map(std::ffi::OsString::from).collect();
+    let environment = confine::environment(confine::Role::Network);
+    let program = std::path::Path::new(env!("CARGO_BIN_EXE_neoteletext-keyboard"));
+    let mut child =
+        confine::spawn(&confine::Spawn { program, arguments: &given, role: confine::Role::Network, environment: &environment, writable: None }).unwrap();
+    let here = protocol::local_access::LocalAccess::parse([address.ip().to_string().as_str()]).unwrap();
+    confine::broker::connect::serve_connector(&mut child, "phone keyboard", fetcher::broker_rules::keyboard_grant(&arguments, Some(&here)).unwrap()).unwrap();
     let (said, heard) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut connection, _)) = relay.accept() else { return };

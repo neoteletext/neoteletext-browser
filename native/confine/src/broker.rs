@@ -170,8 +170,7 @@ impl Program {
     pub fn role(self) -> Role {
         match self {
             Self::Decoder => Role::Decoder,
-            Self::Fetcher => Role::Network,
-            Self::Keyboard => Role::Keyboard,
+            Self::Fetcher | Self::Keyboard => Role::Network,
             Self::Interface => Role::Interface,
             Self::Sound => Role::Sound,
             Self::Updater => Role::Updater,

@@ -97,8 +97,7 @@ pub struct Core {
 /// # Errors
 /// When it cannot be started confined.
 pub fn start_core(program: &Path, arguments: &[OsString], writable: &Path, environment: &[(OsString, OsString)]) -> io::Result<Core> {
-    let (process, channel) =
-        platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, local_network: false, writable: Some(writable) })?;
+    let (process, channel) = platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, writable: Some(writable) })?;
     let report = process.report.clone();
     Ok(Core { process, channel, report })
 }
@@ -139,11 +138,13 @@ pub fn serve(mut core: Core, programs: &Path, handlers: &Handlers<'_>) -> io::Re
 /// Carries out one request and writes its reply.
 fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Handlers<'_>, request: Request) -> io::Result<()> {
     let reply = match request {
-        Request::Spawn { program, local_network, udp_port, arguments } => {
+        // The spawn request's local network flag decides no sandbox since
+        // DEC-7502: the broker's own list decides every helper's reach.
+        Request::Spawn { program, local_network: _, udp_port, arguments } => {
             if helpers.alive.len() >= MAX_HELPERS {
                 Reply::Failed(String::from("too many helpers"))
             } else {
-                match start_helper(programs, program, (local_network, udp_port), &arguments, handlers) {
+                match start_helper(programs, program, udp_port, &arguments, handlers) {
                     Ok(mut process) => {
                         let id = helpers.next;
                         helpers.next = helpers.next.wrapping_add(1).max(1);
@@ -260,13 +261,7 @@ pub(crate) fn hear_declarations(mut channel: Channel, declared: Arc<dyn Fn(Decla
 }
 
 /// Starts one of the browser's own helpers, beside the broker.
-fn start_helper(
-    programs: &Path,
-    program: Program,
-    (local_network, udp_port): (bool, Option<u16>),
-    arguments: &[String],
-    handlers: &Handlers<'_>,
-) -> io::Result<Process> {
+fn start_helper(programs: &Path, program: Program, udp_port: Option<u16>, arguments: &[String], handlers: &Handlers<'_>) -> io::Result<Process> {
     // A UDP port is a fetcher's alone (REQ-6981): the request's reader
     // refused any other, and so does the broker's own start.
     if !super::wire::udp_allowed(program, udp_port) {
@@ -281,7 +276,7 @@ fn start_helper(
     // What it may reach is decided before it starts (DEC-7502 item 3).
     let connections =
         if role.is_connected_by_the_broker() { Some((handlers.connections)(program, arguments, udp_port).map_err(io::Error::other)?) } else { None };
-    let mut process = start_confined(&path, role, local_network, arguments, &(handlers.environment)(role), writable)?;
+    let mut process = start_confined(&path, role, arguments, &(handlers.environment)(role), writable)?;
     if let Some(connections) = connections {
         serve_connector(&mut process, program.name(), connections)?;
     }
@@ -294,13 +289,12 @@ fn start_helper(
 pub(crate) fn start_confined(
     path: &Path,
     role: Role,
-    local_network: bool,
     arguments: &[String],
     environment: &[(OsString, OsString)],
     writable: Option<&Path>,
 ) -> io::Result<Process> {
     let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, local_network, writable })
+    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, writable })
 }
 
 /// Sends the core a started helper's number, with its two pipes.

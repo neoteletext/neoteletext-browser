@@ -69,12 +69,30 @@ pub(crate) fn through_proxy(destination: SocketAddr) -> Result<TcpStream, ReachE
     reached.map(|(socket, _)| socket).map_err(|failed| reach_error(&host, failed))
 }
 
-/// The connect step through the broker.
+/// The connect step through the broker: direct, or, for a process given
+/// a proxy that needs a whole connector (the phone keyboard's relay),
+/// through the proxy of that kind, asked for the destination's checked
+/// address (DEC-637 version 4).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct BrokerStep;
+pub struct BrokerStep {
+    /// The kind of the proxy every connection goes through, if one.
+    pub proxy: Option<neoteletext_web::proxy::ProxyKind>,
+}
 
 impl Connector for BrokerStep {
     fn connect_tcp(&self, host: &str, port: u16, _purpose: Purpose) -> Result<Reached, ReachError> {
+        if let Some(kind) = self.proxy {
+            // The broker judges the name, resolves it, and judges the
+            // address it is then asked to reach through the proxy.
+            let destination = *lookup(host, port)
+                .map_err(|error| ReachError::Resolve { host: host.to_owned(), error })?
+                .first()
+                .ok_or_else(|| ReachError::NoAddress { host: host.to_owned() })?;
+            let mut socket = through_proxy(destination)?;
+            let early =
+                neoteletext_transport::through_proxy(&mut socket, kind, destination).map_err(|error| ReachError::Tunnel { host: host.to_owned(), error })?;
+            return Ok(Reached { socket, peer: destination, early });
+        }
         let reached = connector().and_then(|connector| connector.tcp(host, port, until()));
         let (socket, peer) = reached.map_err(|failed| reach_error(host, failed))?;
         Ok(Reached { socket, peer, early: Vec::new() })

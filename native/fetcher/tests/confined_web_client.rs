@@ -61,8 +61,7 @@ fn a_confined_web_client_fetches_through_its_pipes() {
     // Its channel was loaded from this computer, so it may ask it.
     let arguments = [channel.as_str(), "--web-client", TOKEN_ARGUMENT, "--page-space", "loopback", "--allow-local-ips=127.0.0.1"].map(OsString::from);
     let environment = confine::environment(Role::Network);
-    let mut process =
-        confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, local_network: true, writable: None }).unwrap();
+    let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
     // The broker's connections for it (DEC-7502), as a broker started with
     // `--allow-local 127.0.0.1` makes them: it has no network of its own.
     let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();

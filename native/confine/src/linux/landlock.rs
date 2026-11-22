@@ -33,9 +33,7 @@ pub(super) fn landlock(role: Role, writable: Option<&Path>) -> Result<(), String
     let abi = LANDLOCK_ABI;
     let mut ruleset =
         Ruleset::default().set_compatibility(CompatLevel::HardRequirement).handle_access(AccessFs::from_all(abi)).map_err(|error| error.to_string())?;
-    if role != Role::Keyboard {
-        ruleset = ruleset.handle_access(AccessNet::from_all(abi)).map_err(|error| error.to_string())?;
-    }
+    ruleset = ruleset.handle_access(AccessNet::from_all(abi)).map_err(|error| error.to_string())?;
     let mut created = ruleset.create().map_err(|error| error.to_string())?;
     for path in readable(role) {
         let Ok(fd) = PathFd::new(&path) else { continue };
@@ -46,7 +44,7 @@ pub(super) fn landlock(role: Role, writable: Option<&Path>) -> Result<(), String
         Role::Core | Role::Updater => writable,
         // Its own empty `/dev/shm`, which nothing else sees (`runtime`).
         Role::Interface => Some(Path::new(super::runtime::SHARED_MEMORY)).filter(|folder| folder.is_dir()),
-        Role::Decoder | Role::Script | Role::Network | Role::Keyboard => None,
+        Role::Decoder | Role::Script | Role::Network => None,
     };
     if let Some(folder) = written
         && let Ok(fd) = PathFd::new(folder)

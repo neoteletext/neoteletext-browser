@@ -194,7 +194,6 @@ mod linux {
             }
             "script" => Role::Script,
             "network" => Role::Network,
-            "keyboard" => Role::Keyboard,
             "updater" => Role::Updater,
             "sound" => Role::Sound,
             "core" => Role::Core,

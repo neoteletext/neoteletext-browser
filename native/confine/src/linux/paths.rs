@@ -9,11 +9,6 @@ use std::path::PathBuf;
 
 use crate::Role;
 
-/// Where the resolver's files and the C library's name services live;
-/// the phone keyboard may read them (as the engine's `neottx` lists them).
-/// The fetcher program and the updater resolve nothing: the broker does
-/// (DEC-7502 item 4 c).
-const RESOLVER_PATHS: &[&str] = &["/etc", "/usr/lib", "/lib", "/usr/lib64", "/lib64", "/run/systemd/resolve", "/run/resolvconf"];
 /// What the window system, fonts, the input method and the sound server
 /// keep that the interface reads; `/run` and `/tmp` are its own, holding
 /// only its display's sockets (decision 86).
@@ -37,14 +32,6 @@ pub(super) fn families(role: Role) -> &'static [u64] {
         // The fetcher program and the updater open no socket: the broker
         // hands them each one, connected (DEC-7502 item 8).
         Role::Decoder | Role::Script | Role::Core | Role::Network | Role::Updater => &[],
-        // The resolver uses routing netlink to ask which address families
-        // the host has (seccomp refuses every other netlink protocol). No
-        // local-domain socket (decision 86): a path socket reaches the
-        // session bus, where systemd starts any program unconfined. glibc's
-        // name service modules that use one (nscd, nss-resolve, mymachines)
-        // then fail with EPERM, which glibc takes as "unavailable", and
-        // names are resolved by its `dns` module over UDP.
-        Role::Keyboard => &[libc::AF_INET as u64, libc::AF_INET6 as u64, libc::AF_NETLINK as u64],
         // The display, the sound server and the input method are
         // local-domain sockets, reached in the helper's own `/run` and
         // `/tmp`, which hold only them (`runtime`).
@@ -56,7 +43,6 @@ pub(super) fn families(role: Role) -> &'static [u64] {
 pub(super) fn readable(role: Role) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = match role {
         Role::Decoder | Role::Script | Role::Core | Role::Network | Role::Updater => Vec::new(),
-        Role::Keyboard => RESOLVER_PATHS.iter().map(PathBuf::from).collect(),
         Role::Sound => {
             let mut paths: Vec<PathBuf> = SOUND_PATHS.iter().map(PathBuf::from).collect();
             if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute()) {

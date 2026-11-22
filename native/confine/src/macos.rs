@@ -118,13 +118,12 @@ fn preamble(program: &str) -> String {
 }
 
 /// The profile for `program` as `role` says, with the parameters its paths
-/// are passed as; `writable` is the core's settings folder, and
-/// `local_network` whether the phone keyboard may reach this computer.
-fn profile(program: &Path, role: Role, writable: Option<&Path>, local_network: bool) -> Result<(String, Parameters), String> {
+/// are passed as; `writable` is the core's settings folder.
+fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(String, Parameters), String> {
     let mut parameters = Parameters::default();
     let mut profile = preamble(&parameters.path("PROGRAM", program));
     match role {
-        // The fetcher program has no network of its own: every socket it
+        // The fetcher program and the phone keyboard have no network of their own: every socket it
         // uses the broker connected and handed it, which a process denied
         // every network operation still sends and receives on (verified on
         // the Mac mini, macOS 15.6, 23 November 2026), while its own
@@ -132,22 +131,6 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>, local_network: b
         // reconnect of it are refused (DEC-7502 item 8). The UDP rules of
         // REQ-6981 went with it: the broker connects the UDP socket.
         Role::Decoder | Role::Script | Role::Network => profile.push_str("(deny network*)\n"),
-        // Names are resolved through mDNSResponder's socket and
-        // opendirectoryd's libinfo, with the hosts file: the phone
-        // keyboard's own network, until the engine's qrkeyboard takes the
-        // broker's connector (DEC-7502 item 11).
-        Role::Keyboard => {
-            profile.push_str(RESOLVER);
-            // Its refusal of this computer's addresses, when the user has
-            // not allowed the local network (decision 89, requirement
-            // 5.10): after the allowing of TCP, and the later rule wins.
-            // The profile language names `localhost` but no private
-            // ranges, so the local network beyond this computer is left to
-            // the keyboard's own check.
-            if !local_network {
-                profile.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
-            }
-        }
         // Found by running the interface under candidate profiles (21
         // October 2026): it needs to read the system's folders and the
         // metadata of any path (the root's symbolic links), and the
@@ -195,13 +178,6 @@ fn writable_folder(profile: &mut String, parameters: &mut Parameters, folder: Op
     }
 }
 
-/// The phone keyboard's name resolution: outbound TCP, mDNSResponder,
-/// opendirectoryd's libinfo and the resolver's files.
-const RESOLVER: &str = "(system-network)
-(allow network-outbound (remote tcp \"*:*\") (literal \"/private/var/run/mDNSResponder\"))
-(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.DirectoryService.libinfo_v1\"))
-(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (literal \"/private/var/run/resolv.conf\"))
-";
 /// The window system's services the interface reaches.
 const INTERFACE_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.windowserver.active\")
@@ -270,7 +246,7 @@ pub fn probe_command(spawn: &Spawn<'_>) -> Result<Command, String> {
 /// The command that runs the helper under its profile, each path a `-D`
 /// parameter (finding F-51).
 pub(crate) fn command(spawn: &Spawn<'_>) -> Result<Command, String> {
-    let (profile, parameters) = profile(spawn.program, spawn.role, spawn.writable, spawn.local_network)?;
+    let (profile, parameters) = profile(spawn.program, spawn.role, spawn.writable)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command.arg("-p").arg(profile);
     for (name, value) in parameters.values {
@@ -289,25 +265,25 @@ mod tests {
     /// Every profile starts from nothing, names its program as a
     /// parameter, and gives the network only to the network helpers.
     #[test]
-    fn profiles_start_from_nothing_and_give_the_network_only_to_the_keyboard() {
+    fn profiles_start_from_nothing_and_give_the_network_to_none() {
         let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-decoder");
-        for role in [Role::Decoder, Role::Script, Role::Network, Role::Keyboard, Role::Interface, Role::Core, Role::Sound] {
-            let (profile, parameters) = profile(program, role, None, false).unwrap();
+        for role in [Role::Decoder, Role::Script, Role::Network, Role::Interface, Role::Core, Role::Sound] {
+            let (profile, parameters) = profile(program, role, None).unwrap();
             assert!(profile.starts_with("(version 1)\n(deny default)\n(import \"system.sb\")\n"), "{role:?}");
             assert!(profile.contains("(allow process-exec (literal (param \"PROGRAM\")))"), "{role:?}");
             assert_eq!(parameters.values.first().map(|(name, path)| (name.as_str(), path.as_path())), Some(("PROGRAM", program)), "{role:?}");
-            assert_eq!(profile.contains("(deny network*)"), role != Role::Keyboard, "{role:?}");
-            assert_eq!(profile.contains("(system-network)"), role == Role::Keyboard, "{role:?}");
+            assert!(profile.contains("(deny network*)"), "{role:?}");
+            assert!(!profile.contains("(system-network)"), "{role:?}");
             assert!(!profile.contains("(allow default)"));
         }
-        assert!(!profile(program, Role::Decoder, None, false).unwrap().0.contains("mach-lookup"), "a decoder looks nothing up");
-        assert!(!profile(program, Role::Core, None, false).unwrap().0.contains("mach-lookup"), "nor does the core");
-        assert!(!profile(program, Role::Interface, None, false).unwrap().0.contains("audio"), "sound is the sound helper's");
+        assert!(!profile(program, Role::Decoder, None).unwrap().0.contains("mach-lookup"), "a decoder looks nothing up");
+        assert!(!profile(program, Role::Core, None).unwrap().0.contains("mach-lookup"), "nor does the core");
+        assert!(!profile(program, Role::Interface, None).unwrap().0.contains("audio"), "sound is the sound helper's");
         assert!(
-            profile(program, Role::Interface, None, false).unwrap().0.contains("(global-name \"com.apple.windowmanager.server\")"),
+            profile(program, Role::Interface, None).unwrap().0.contains("(global-name \"com.apple.windowmanager.server\")"),
             "without it the window never reaches the screen"
         );
-        let (core, parameters) = profile(program, Role::Core, Some(Path::new("/Users/someone/Library/Application Support/NeoTeletext")), false).unwrap();
+        let (core, parameters) = profile(program, Role::Core, Some(Path::new("/Users/someone/Library/Application Support/NeoTeletext"))).unwrap();
         assert!(core.contains("(allow file-read* file-write* (subpath (param \"WRITABLE\")))"));
         assert_eq!(
             parameters.values.iter().find(|(name, _)| name == "WRITABLE").map(|(_, path)| path.as_path()),
@@ -321,7 +297,7 @@ mod tests {
     #[test]
     fn a_crafted_path_stays_a_parameter() {
         let program = Path::new("/tmp/x\")(allow default)(\"/neoteletext-decoder");
-        let (profile, parameters) = profile(program, Role::Decoder, None, false).unwrap();
+        let (profile, parameters) = profile(program, Role::Decoder, None).unwrap();
         assert!(!profile.contains("allow default"), "the path reached the profile: {profile}");
         assert!(profile.contains("(literal (param \"PROGRAM\"))"));
         assert_eq!(parameters.values.first().map(|(_, path)| path.as_path()), Some(program));
@@ -335,7 +311,7 @@ mod tests {
     fn the_system_reads_name_only_this_user_s_folders() {
         let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-interface");
         for role in [Role::Interface, Role::Sound] {
-            let (profile, parameters) = profile(program, role, None, false).unwrap();
+            let (profile, parameters) = profile(program, role, None).unwrap();
             assert!(!profile.contains("(subpath \"/private/var/folders\")"), "{role:?} still reads all of /private/var/folders: {profile}");
             assert!(profile.contains("(subpath (param \"USER_CACHE\")) (subpath (param \"USER_TEMP\"))"), "{role:?}: {profile}");
             for name in ["USER_CACHE", "USER_TEMP"] {
@@ -352,7 +328,7 @@ mod tests {
     fn the_interface_lists_its_own_folders_for_its_bundle() {
         let read = |parameters: &Parameters, name: &str| parameters.values.iter().find(|(parameter, _)| parameter == name).map(|(_, path)| path.clone());
         let bundled = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-interface");
-        let (rules, parameters) = profile(bundled, Role::Interface, None, false).unwrap();
+        let (rules, parameters) = profile(bundled, Role::Interface, None).unwrap();
         assert!(
             rules.contains(
                 "(allow file-read* (literal (param \"BUNDLE\")) (literal (param \"BUNDLE_CONTENTS\")) (literal (param \"BUNDLE_PROGRAMS\")) (literal (param \"BUNDLE_INFORMATION\")))"
@@ -365,12 +341,12 @@ mod tests {
         assert_eq!(read(&parameters, "BUNDLE_INFORMATION"), Some(PathBuf::from("/Applications/NeoTeletext.app/Contents/Info.plist")));
         assert!(!rules.contains("(subpath (param \"BUNDLE"), "listings, not the bundle's files");
         let built = Path::new("/Users/someone/neoteletext-browser/native/target/release/neoteletext-interface");
-        let (rules, parameters) = profile(built, Role::Interface, None, false).unwrap();
+        let (rules, parameters) = profile(built, Role::Interface, None).unwrap();
         assert!(rules.contains("(allow file-read* (literal (param \"PROGRAM_FOLDER\")))"), "{rules}");
         assert_eq!(read(&parameters, "PROGRAM_FOLDER"), Some(PathBuf::from("/Users/someone/neoteletext-browser/native/target/release")));
         assert!(!rules.contains("BUNDLE"), "not a bundle: {rules}");
         for role in [Role::Decoder, Role::Script, Role::Network, Role::Core, Role::Sound] {
-            let (rules, _) = profile(bundled, role, None, false).unwrap();
+            let (rules, _) = profile(bundled, role, None).unwrap();
             assert!(!rules.contains("BUNDLE") && !rules.contains("PROGRAM_FOLDER"), "{role:?}");
         }
     }
@@ -381,7 +357,7 @@ mod tests {
     fn the_updater_has_no_network_and_writes_only_its_staging_folder() {
         let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-updater");
         let staging = Path::new("/Users/someone/Library/Application Support/NeoTeletext Updates/staging");
-        let (updater, parameters) = profile(program, Role::Updater, Some(staging), false).unwrap();
+        let (updater, parameters) = profile(program, Role::Updater, Some(staging)).unwrap();
         assert!(updater.starts_with("(version 1)\n(deny default)\n"));
         assert!(updater.contains("(deny network*)"));
         assert!(!updater.contains("network-outbound") && !updater.contains("(system-network)") && !updater.contains("mach-lookup"), "{updater}");
@@ -389,15 +365,6 @@ mod tests {
         assert!(updater.contains("(allow file-read* file-write* (subpath (param \"WRITABLE\")))"));
         assert_eq!(parameters.values.iter().find(|(name, _)| name == "WRITABLE").map(|(_, path)| path.as_path()), Some(staging));
         assert!(!updater.contains("process-fork") && !updater.contains("(allow process-exec*"), "it starts nothing");
-    }
-
-    /// Decision 89: the phone keyboard's loopback deny is present only when
-    /// the local network is not allowed.
-    #[test]
-    fn the_keyboard_denies_loopback_only_when_the_local_network_is_not_allowed() {
-        let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-keyboard");
-        assert!(profile(program, Role::Keyboard, None, false).unwrap().0.contains("(deny network-outbound (remote ip \"localhost:*\"))"));
-        assert!(!profile(program, Role::Keyboard, None, true).unwrap().0.contains("localhost"));
     }
 
     /// DEC-7502 item 8, REQ-7490, REQ-7491: the fetcher program's profile
@@ -408,12 +375,10 @@ mod tests {
     #[test]
     fn the_fetcher_has_no_network_of_its_own() {
         let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-fetcher");
-        for local_network in [false, true] {
-            let (rules, _) = profile(program, Role::Network, None, local_network).unwrap();
-            assert!(rules.contains("(deny network*)"), "{rules}");
-            for allowing in ["network-outbound", "network-bind", "network-inbound", "(system-network)", "udp", "mDNSResponder", "libinfo"] {
-                assert!(!rules.contains(allowing), "{allowing} in {rules}");
-            }
+        let (rules, _) = profile(program, Role::Network, None).unwrap();
+        assert!(rules.contains("(deny network*)"), "{rules}");
+        for allowing in ["network-outbound", "network-bind", "network-inbound", "(system-network)", "udp", "mDNSResponder", "libinfo"] {
+            assert!(!rules.contains(allowing), "{allowing} in {rules}");
         }
     }
 }

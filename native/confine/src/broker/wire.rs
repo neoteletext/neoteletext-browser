@@ -578,7 +578,7 @@ mod tests {
         assert!(encode_reply(&Reply::Time(LocalTime { utc: 0, offset: -MAX_OFFSET - 1 })).is_err());
         assert!(header([KIND_SPAWN, 0xFF, 0xFF, 0xFF, 0xFF], MAX_REQUEST).is_err(), "too long");
         // The role comes from the program, never from the core.
-        assert_eq!(Program::Keyboard.role(), Role::Keyboard);
+        assert_eq!(Program::Keyboard.role(), Role::Network);
         assert_eq!(Program::Fetcher.role(), Role::Network);
         assert_eq!(Program::Sound.role(), Role::Sound);
         assert_eq!(Program::Updater.role(), Role::Updater);

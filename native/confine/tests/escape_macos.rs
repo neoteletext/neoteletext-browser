@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use confine::{Role, Spawn};
 
 /// Every role, with the folder it may write where it writes one.
-const EVERY_ROLE: [Role; 8] = [Role::Decoder, Role::Script, Role::Network, Role::Keyboard, Role::Updater, Role::Interface, Role::Sound, Role::Core];
+const EVERY_ROLE: [Role; 7] = [Role::Decoder, Role::Script, Role::Network, Role::Updater, Role::Interface, Role::Sound, Role::Core];
 
 /// Whether `role` writes a folder of its own: a role added to
 /// `confine::Role` fails to compile here until it has an escape case.
 fn writes(role: Role) -> bool {
     match role {
         Role::Updater | Role::Core => true,
-        Role::Decoder | Role::Script | Role::Network | Role::Keyboard | Role::Interface | Role::Sound => false,
+        Role::Decoder | Role::Script | Role::Network | Role::Interface | Role::Sound => false,
     }
 }
 
@@ -32,7 +32,7 @@ fn probe(role: Role, home: &Path, outside: &Path, writable: &Path) -> String {
     if writes(role) {
         environment.push((OsString::from("NEOTELETEXT_CONFINE_PROBE_WRITABLE"), writable.as_os_str().to_owned()));
     }
-    let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], local_network: false, writable: writes(role).then_some(writable) };
+    let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], writable: writes(role).then_some(writable) };
     let mut command = confine::probe_command(&spawn).unwrap();
     command.env_clear().envs(environment);
     let output = command.output().unwrap();

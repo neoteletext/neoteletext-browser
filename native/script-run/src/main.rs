@@ -81,15 +81,9 @@ fn in_worker(given: &[Blob]) -> Result<Vec<Blob>, Failure> {
     let fail = |why: String| Failure::usage(format!("the worker process: {why}"));
     let program = std::env::current_exe().map_err(|error| fail(error.to_string()))?;
     let arguments = [std::ffi::OsString::from(WORKER)];
-    let mut process = confine::spawn(&confine::Spawn {
-        program: &program,
-        arguments: &arguments,
-        role: confine::Role::Script,
-        environment: &[],
-        local_network: false,
-        writable: None,
-    })
-    .map_err(|error| fail(error.to_string()))?;
+    let mut process =
+        confine::spawn(&confine::Spawn { program: &program, arguments: &arguments, role: confine::Role::Script, environment: &[], writable: None })
+            .map_err(|error| fail(error.to_string()))?;
     let (Some(mut to), Some(mut from)) = (process.stdin.take(), process.stdout.take()) else { return Err(fail("it has no pipes".into())) };
     // Written on a thread of its own: the worker reads everything before
     // it writes anything, but a pipe's room is not ours to count on.

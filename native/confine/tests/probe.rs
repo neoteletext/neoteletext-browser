@@ -88,17 +88,6 @@ fn a_fetcher_has_no_network_of_its_own() {
     assert!(line.contains("resolve=failed"), "it resolves nothing: {line}");
 }
 
-/// The phone keyboard keeps a network of its own until the engine's
-/// qrkeyboard takes the broker's connector (DEC-7502 item 11): it may
-/// connect, but not write or start programs.
-#[test]
-fn the_keyboard_has_the_network_and_nothing_else() {
-    let line = probe("keyboard", &[]);
-    assert!(line.starts_with("PROBE report=Landlock, seccomp;"), "{line}");
-    assert!(line.contains("program=refused") && line.contains("write=refused"), "{line}");
-    assert!(line.contains("tcp=no listener") || line.contains("tcp=connected"), "the network is open: {line}");
-}
-
 /// `installation-and-updates.md` section 8.1 and DEC-7502: the updater
 /// writes its staging folder and nothing else, starts nothing, and has no
 /// network of its own: the broker connects it to its pinned host. On the
@@ -224,29 +213,20 @@ impl Drop for Runtime {
     }
 }
 
-/// Decision 86 (finding F-01): a fetcher, the phone keyboard and the
-/// updater may open no local socket, so none can reach the session bus,
-/// where systemd starts any program unconfined, the system bus, or an
-/// agent's socket. The phone keyboard keeps routing netlink alone, which
-/// the resolver asks, and names still resolve for it; the fetcher and the
-/// updater open no netlink socket and resolve nothing, since the broker
-/// resolves for them (DEC-7502). Before, `bus` connected, and so did an
-/// audit netlink socket.
+/// Decision 86 (finding F-01): the fetcher program, the phone keyboard and
+/// the updater (all of the network role or the updater's) may open no local
+/// socket, so none can reach the session bus, where systemd starts any
+/// program unconfined, the system bus, or an agent's socket; they open no
+/// netlink socket and resolve nothing, since the broker resolves for them
+/// (DEC-7502). Before, `bus` connected, and so did an audit netlink socket.
 #[test]
 fn a_network_helper_reaches_no_local_socket() {
     let runtime = Runtime::new();
-    for role in ["network", "updater", "keyboard"] {
+    for role in ["network", "updater"] {
         let line = runtime.probe(role);
-        let own_network = role == "keyboard";
-        for expected in [
-            "bus=refused",
-            "display=refused",
-            "user-bus=refused",
-            "system-bus=refused",
-            if own_network { "netlink-route=opened" } else { "netlink-route=refused" },
-            "netlink-audit=refused",
-            if own_network { "resolve=resolved" } else { "resolve=failed" },
-        ] {
+        for expected in
+            ["bus=refused", "display=refused", "user-bus=refused", "system-bus=refused", "netlink-route=refused", "netlink-audit=refused", "resolve=failed"]
+        {
             assert!(line.contains(expected), "{role}: {expected}: {line}");
         }
     }
@@ -358,7 +338,7 @@ fn a_helper_ends_with_its_broker() {
 /// its broker.
 #[test]
 fn a_helper_signals_only_itself() {
-    for role in ["decoder", "network", "keyboard", "interface", "sound", "updater"] {
+    for role in ["decoder", "network", "interface", "sound", "updater"] {
         let line = probe(role, &[]);
         for expected in ["signal-parent=refused", "own-signal=handled"] {
             assert!(line.contains(expected), "{role}: {expected}: {line}");
@@ -367,7 +347,7 @@ fn a_helper_signals_only_itself() {
 }
 
 /// Every role the probe can stand for, by its name there.
-const EVERY_ROLE: [&str; 8] = ["decoder", "script", "network", "keyboard", "updater", "interface", "sound", "core"];
+const EVERY_ROLE: [&str; 7] = ["decoder", "script", "network", "updater", "interface", "sound", "core"];
 
 /// The probe's name of `role`: a role added to `confine::Role` fails to
 /// compile here until it has an escape case (REQ-7505).
@@ -376,7 +356,6 @@ fn probe_name(role: confine::Role) -> &'static str {
         confine::Role::Decoder => "decoder",
         confine::Role::Script => "script",
         confine::Role::Network => "network",
-        confine::Role::Keyboard => "keyboard",
         confine::Role::Updater => "updater",
         confine::Role::Interface => "interface",
         confine::Role::Sound => "sound",
@@ -410,7 +389,6 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
         confine::Role::Decoder,
         confine::Role::Script,
         confine::Role::Network,
-        confine::Role::Keyboard,
         confine::Role::Updater,
         confine::Role::Interface,
         confine::Role::Sound,
