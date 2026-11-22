@@ -92,7 +92,15 @@ fn open_at(folder: Option<&File>, path: &Path, flags: libc::c_int, mode: libc::m
     use std::os::unix::ffi::OsStrExt as _;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holding a zero byte"))?;
     let at = folder.map_or(libc::AT_FDCWD, File::as_raw_fd);
+    // `O_NOFOLLOW` on Linux, where `openat2` may be missing and it is the
+    // fallback's refusal of a link at the last step. Not on macOS: there
+    // `O_NOFOLLOW_ANY` covers every step, the last among them, and the two
+    // together are refused with `EINVAL` (measured on macOS 15.6, 23
+    // November 2026), which failed every open.
+    #[cfg(target_os = "linux")]
     let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    #[cfg(not(target_os = "linux"))]
+    let flags = flags | libc::O_CLOEXEC;
     #[cfg(target_os = "linux")]
     let descriptor = {
         let beneath = if folder.is_some() { libc::RESOLVE_BENEATH } else { 0 };
