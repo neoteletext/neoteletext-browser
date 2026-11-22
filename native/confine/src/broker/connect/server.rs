@@ -508,6 +508,51 @@ pub(crate) mod tests {
             }
         }
 
+        /// REQ-7493's instrument: the time from asking for a TCP connection to
+        /// holding it, for `COST_SAMPLES` new connections to a listener on
+        /// this computer, made directly as the fetcher made them before
+        /// DEC-7502, and through the broker's channel, rule and hand-over,
+        /// with the median and the 99th percentile of each. Run by hand in
+        /// a release build (`cargo test --release -p confine --features
+        /// test-support --lib -- --ignored --nocapture cost_per_connection`).
+        #[test]
+        #[ignore = "a measurement, run by hand in a release build on a quiet machine (REQ-7493)"]
+        fn cost_per_connection() {
+            /// REQ-7493's least number of new connections measured.
+            const COST_SAMPLES: usize = 1_000;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let accepting = std::thread::spawn(move || {
+                for _ in 0..2 * COST_SAMPLES {
+                    drop(listener.accept().unwrap());
+                }
+            });
+            let summary = |mut times: Vec<Duration>| {
+                times.sort();
+                (times[times.len() / 2], times[times.len() * 99 / 100])
+            };
+            let direct: Vec<Duration> = (0..COST_SAMPLES)
+                .map(|_| {
+                    let started = Instant::now();
+                    drop(TcpStream::connect(address).unwrap());
+                    started.elapsed()
+                })
+                .collect();
+            let connector = served(listed(&["127.0.0.1"], None));
+            let brokered: Vec<Duration> = (0..COST_SAMPLES)
+                .map(|_| {
+                    let started = Instant::now();
+                    drop(connector.tcp("127.0.0.1", address.port(), until()).unwrap());
+                    started.elapsed()
+                })
+                .collect();
+            accepting.join().unwrap();
+            let ((direct_median, direct_99), (brokered_median, brokered_99)) = (summary(direct), summary(brokered));
+            println!(
+                "COST {COST_SAMPLES} connections: direct median {direct_median:?} p99 {direct_99:?}; through the broker median {brokered_median:?} p99 {brokered_99:?}"
+            );
+        }
+
         /// DEC-7502 item 2: a helper that breaks the connector's protocol loses
         /// its channel, and with it the network.
         #[test]
