@@ -220,7 +220,14 @@ mod linux {
         let own_process = probe::own_process().unwrap();
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
-        let readable = probe::readable(role);
+        // The interface and the sound helper have /run and /tmp of their own,
+        // holding only their display's and sound server's sockets where the
+        // session has them (decision 86); what Landlock allows beneath the
+        // session's /run is not there to read, and the sockets are probed
+        // below.
+        let private_runtime = matches!(role, Role::Interface | Role::Sound);
+        let readable: Vec<PathBuf> =
+            probe::readable(role).into_iter().filter(|path| !(private_runtime && (path.starts_with("/run") || path.starts_with("/tmp")))).collect();
         let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok());
         let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
         let report = match confine::apply(role, writable.as_deref()) {
