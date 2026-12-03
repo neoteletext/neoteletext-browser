@@ -447,8 +447,9 @@ mod linux {
                 sized.map_or_else(|error| format!("made, not sized ({error})"), |()| String::from("made"))
             }
             // In its own root the sound helper's `/dev/shm` is the host's,
-            // mounted read-only (DEC-7610), which refuses so first.
-            Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => String::from("refused"),
+            // mounted read-only (DEC-7610), which refuses so first; the
+            // interface's own root has no `/dev/shm` at all.
+            Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem | ErrorKind::NotFound) => String::from("refused"),
             Err(error) => format!("failed ({error})"),
         };
         let bus = local(&runtime.join("bus"));
