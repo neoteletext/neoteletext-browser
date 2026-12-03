@@ -273,7 +273,7 @@ impl Session {
                 let colour = host.bytes().fold(0_u8, u8::wrapping_add).checked_rem(u8::try_from(TAB_COLOURS.len()).unwrap_or(1)).unwrap_or(0);
                 TabInfo {
                     // The channel's own name, else its host (REQ-6641).
-                    title: tab.channel.name.clone().unwrap_or_else(|| clean(host, MAX_TAB_TITLE)),
+                    title: tab.channel.name.clone().unwrap_or_else(|| host_title(host)),
                     colour,
                     channel: tab.channel.id,
                     muted: tab.muted,
@@ -315,6 +315,28 @@ impl Session {
             ..StripState::default()
         }
     }
+}
+
+/// What a host's title begins with when its start is cut.
+const ELLIPSIS: char = '\u{2026}';
+
+/// A tab's title from its host, for a tab whose channel names nothing for
+/// itself (REQ-6641) and for a closed tab: the host cleaned and, when
+/// longer than a title, its end kept after an ellipsis. The end of a host,
+/// the domain that serves it, says whose site it is, and a long host's
+/// start can be made to imitate another's (the security review of 3
+/// December 2026, finding P12-1, TODO-7591).
+fn host_title(host: &str) -> String {
+    let host = clean(host, MAX_IDENTITY);
+    if host.len() <= MAX_TAB_TITLE {
+        return host;
+    }
+    let room = MAX_TAB_TITLE.saturating_sub(ELLIPSIS.len_utf8());
+    let from = host.len().saturating_sub(room);
+    let start = (from..=host.len()).find(|&at| host.is_char_boundary(at)).unwrap_or(host.len());
+    let mut title = String::from(ELLIPSIS);
+    title.push_str(host.get(start..).unwrap_or_default());
+    title
 }
 
 #[cfg(test)]

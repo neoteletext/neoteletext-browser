@@ -144,9 +144,10 @@ fontique = { version = "=0.12.0", default-features = false, features = ["fontcon
 # Without its "wayland-csd-adwaita" default feature: on Linux the window
 # asks for no system decorations (interface/src/window.rs), so winit's
 # Adwaita title bar, and the unmaintained ttf-parser under it
-# (RUSTSEC-2026-0192), was compiled in and never drawn (DEC-2339). The
-# other defaults are kept as they were.
-winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# (RUSTSEC-2026-0192), was compiled in and never drawn (DEC-2339).
+# Without "x11": the Linux browser runs only in a Wayland session, and no
+# X11 code is built (DEC-7604).
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
 # The interface's own presenting of its drawn pixels to the window, on
 # each platform's own path (DEC-7168, replacing softbuffer).
 presenter = { path = "presenter" }
@@ -208,8 +209,9 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"
 unicode-normalization = "=0.1.25"
 # MIT or Apache-2.0: the system clipboard's text, for a paste into a page
 # that takes input (REQ-INT-136; decision 49): AppKit's pasteboard on
-# macOS, the Win32 clipboard (clipboard-win, BSL-1.0) on Windows, X11 on
-# Linux. Without default features, so no image support.
+# macOS, the Win32 clipboard (clipboard-win, BSL-1.0) on Windows. Not a
+# dependency on Linux, where its clipboard is an X11 client (DEC-7604).
+# Without default features, so no image support.
 arboard = { version = "=3.6.1", default-features = false }
 
 # Warnings are errors in every gate (scripts/check.sh).

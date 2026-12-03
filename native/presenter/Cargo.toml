@@ -1,6 +1,6 @@
 [package]
 name = "presenter"
-description = "Hands the interface's drawn pixels to its window, limited to what changed where the platform allows: X11 shared memory or PutImage, Wayland wl_shm, a Core Animation layer's image on macOS, GDI on Windows (DEC-7168)"
+description = "Hands the interface's drawn pixels to its window, limited to what changed where the platform allows: Wayland wl_shm on Linux (DEC-7604: no X11), a Core Animation layer's image on macOS, GDI on Windows (DEC-7168)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,17 +13,13 @@ raw-window-handle = "=0.6.2"
 
 # Every crate below is already in the build for winit (or, on macOS, for
 # arboard's AppKit), at these versions; these only enable the parts the
-# presentation calls. On Linux: x11rb with libxcb loaded at run time and
-# the shared-memory extension (MIT-SHM); x11-dl for Xlib's
-# `XGetXCBConnection`, which winit has already loaded; wayland-client over
-# the system's libwayland-client, loaded at run time as winit loads it;
-# rustix for the shared memory.
+# presentation calls. On Linux: wayland-client over the system's
+# libwayland-client, loaded at run time as winit loads it; rustix for the
+# shared memory. No X11 crate: X11 is not supported (DEC-7604).
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
-x11rb = { version = "=0.13.2", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shm"] }
-x11-dl = "=2.21.0"
 wayland-client = "=0.31.15"
 wayland-backend = { version = "=0.3.17", features = ["client_system"] }
-rustix = { workspace = true, features = ["fs", "mm", "shm"] }
+rustix = { workspace = true, features = ["fs", "mm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

@@ -5,9 +5,8 @@
 use std::collections::VecDeque;
 
 use interface_core::library::{MAX_CLOSED, MAX_WINDOWS};
-use protocol::{MAX_TAB_TITLE, clean};
 
-use super::{ClosedTab, MAX_TABS, Pending, Session, Tab};
+use super::{ClosedTab, MAX_TABS, Pending, Session, Tab, host_title};
 
 impl Session {
     /// Reopens a closed tab, the most recent or the one numbered `id`,
@@ -63,7 +62,7 @@ impl Session {
         if tab.private {
             return;
         }
-        let title = clean(tab.address().map_or("", |address| address.host.as_str()), MAX_TAB_TITLE);
+        let title = host_title(tab.address().map_or("", |address| address.host.as_str()));
         let id = self.next_closed;
         self.next_closed = self.next_closed.wrapping_add(1).max(1);
         self.closed.push_front(ClosedTab { id, history: tab.history, position: tab.position, muted: tab.muted, title, window });

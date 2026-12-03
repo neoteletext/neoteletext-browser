@@ -21,7 +21,8 @@
 #   7. on Linux, a launcher release replacing the launcher;
 #   8. removal, asking before the settings go.
 # A window opens for each start: the version's health is its window drawn.
-# On Linux it opens on a virtual display (Xvfb).
+# On Linux it opens in the Wayland session this runs in: the browser runs
+# only under Wayland (DEC-7604), so the run stops at once without one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repository_root="$PWD"
@@ -39,6 +40,16 @@ fail() {
     printf '\nFAILED: %s\n' "$*" >&2
     exit 1
 }
+
+# The browser's own rule for the display (confine::display, after
+# wl_display_connect): WAYLAND_DISPLAY, an absolute path as it is and any
+# other name in XDG_RUNTIME_DIR, wayland-0 when it is not set.
+if [[ "$system" == linux ]]; then
+    wayland="${WAYLAND_DISPLAY:-wayland-0}"
+    [[ "$wayland" == /* ]] || wayland="${XDG_RUNTIME_DIR:-}/$wayland"
+    [[ -n "${XDG_RUNTIME_DIR:-}" || "${WAYLAND_DISPLAY:-}" == /* ]] && [[ -S "$wayland" ]] \
+        || fail "no Wayland display (looked for $wayland): run this in a Wayland session, the only one the browser runs in (DEC-7604)"
+fi
 
 # Everything of a run before goes but its build folders, which only save time.
 mkdir -p "$work"
@@ -175,7 +186,7 @@ start() {
     if [[ "$system" == darwin ]]; then
         env -i HOME="$home" PATH=/usr/bin:/bin TMPDIR="$work/" "$launcher" 2>"$log" &
     else
-        env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" xvfb-run -a "$launcher" 2>"$log" &
+        env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" "$launcher" 2>"$log" &
     fi
     launched=$!
     local waited=0
@@ -199,9 +210,8 @@ start() {
             waited=$((waited + 1))
         done
     fi
-    # Only what runs from the installation: xvfb-run's own command line
-    # names the launcher too, and ended before it has ended its Xvfb, it
-    # leaves the display server running for good.
+    # Only what runs from the installation, by its path: nothing else this
+    # user runs is ended.
     pkill -f "^$installed" 2>/dev/null || true
     wait "$launched" 2>/dev/null || true
 }

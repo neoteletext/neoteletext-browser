@@ -64,6 +64,6 @@ Measured on 20 October 2026 from `cargo metadata --all-features` and from the bu
   - `libbz2`: BSD-style
   - `libbrotli`: MIT
 
-  X11 and Wayland libraries (MIT) are opened at run time by `winit`.
+  The Wayland libraries (MIT) are opened at run time by `winit`; no X11 library is built or opened (DEC-7604).
 - **Windows:** Windows's own libraries. Microsoft's C runtime is linked into each program from the build tools' static libraries (`libvcruntime`, `libucrt`, `libcmt`; `.cargo/config.toml`), so no program needs `VCRUNTIME140.dll` or the universal C runtime's libraries, and none is shipped; the owner to confirm this use against the build tools' licence terms.
 - **macOS:** the system frameworks and libraries (AppKit, Core Audio, `libSystem`, `libiconv` and others), part of macOS and never shipped.

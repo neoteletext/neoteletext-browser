@@ -9,10 +9,9 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 pub(crate) const WINDOW_TITLE: &str = "NeoTeletext";
-/// The windows' application name on Linux, X11's class and instance and
-/// Wayland's application identifier, which name the menu entry the
-/// launcher installs, and with it the icon, for every window
-/// (`StartupWMClass`; decision 124).
+/// The windows' application name on Linux, Wayland's application
+/// identifier, which names the menu entry the launcher installs, and with
+/// it the icon, for every window (`StartupWMClass`; decision 124).
 #[cfg(target_os = "linux")]
 const APPLICATION_NAME: &str = "neoteletext";
 
@@ -73,8 +72,8 @@ pub(crate) const FRAME: Frame = Frame { left_inset: 72.0, window_buttons: false 
 pub(crate) const FRAME: Frame = Frame { left_inset: 0.0, window_buttons: true };
 
 /// The windows' icon (decision 124), which Windows shows in the title bar
-/// and the taskbar and X11 gives the window manager; macOS takes the
-/// bundle's, and Wayland the menu entry's.
+/// and the taskbar; macOS takes the bundle's, and Wayland the menu
+/// entry's (winit gives a Wayland window no icon).
 #[cfg(not(target_os = "macos"))]
 fn icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(WINDOW_ICON.to_vec(), WINDOW_ICON_SIDE, WINDOW_ICON_SIDE).ok()
@@ -123,7 +122,7 @@ pub(crate) fn attributes(kept: Option<WindowGeometry>) -> winit::window::WindowA
     #[cfg(target_os = "windows")]
     let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon());
     #[cfg(target_os = "linux")]
-    let attributes = winit::platform::x11::WindowAttributesExtX11::with_name(attributes, APPLICATION_NAME, APPLICATION_NAME);
+    let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, APPLICATION_NAME, APPLICATION_NAME);
     #[cfg(not(target_os = "macos"))]
     attributes.with_decorations(false).with_window_icon(icon())
 }

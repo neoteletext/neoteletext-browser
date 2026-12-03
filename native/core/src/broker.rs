@@ -88,10 +88,32 @@ const OLD_COOKIE_ACCOUNT: &str = "cookies.bin";
 /// log of it is not taken for a quit.
 const LAUNCHER_GONE_EXIT: i32 = 1;
 
+/// Sets what the core and the helpers inherit from the broker. Without
+/// either the browser still works.
+fn set_what_processes_inherit() {
+    // A short slice, so that a thread a key, a sound message or a frame
+    // wakes runs at once rather than after whatever else holds its
+    // processor (RULE-64, RULE-65; DEC-6753). Without it, only later.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = confine::scheduling::ask_for_short_slices() {
+        eprintln!("neoteletext: the short scheduling slice was refused: {error}");
+    }
+    // Room for two pipes a helper where the system starts a program with
+    // less (macOS gives 256).
+    #[cfg(unix)]
+    if let Err(error) = confine::raise_descriptor_limit() {
+        eprintln!("neoteletext: the limit on open files could not be raised: {error}");
+    }
+}
+
 /// The broker (decision 56): the program the user starts, and the one
 /// process not confined. It starts the trusted core confined, then serves
 /// its requests until it ends.
 pub(crate) fn broker() -> Result<(), String> {
+    // Before anything is started, read or made: without a Wayland display
+    // the browser does not run, and says why (DEC-7604 items 1 and 2).
+    #[cfg(target_os = "linux")]
+    confine::display::require_wayland(tell_desktop)?;
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     // First of all: a registered link or file allows one argument, and no
     // switch takes effect with it (REQ-1673). A launch refused opens nothing.
@@ -129,20 +151,7 @@ pub(crate) fn broker() -> Result<(), String> {
     if let Some(place) = &place {
         listen(place, &access, &openings_writer);
     }
-    // The core and the helpers inherit it too: a short slice, so that a
-    // thread a key, a sound message or a frame wakes runs at once rather
-    // than after whatever else holds its processor (RULE-64, RULE-65;
-    // DEC-6753). Without it the browser still works, only later.
-    #[cfg(target_os = "linux")]
-    if let Err(error) = confine::scheduling::ask_for_short_slices() {
-        eprintln!("neoteletext: the short scheduling slice was refused: {error}");
-    }
-    // The core and the helpers inherit it: room for two pipes a helper
-    // where the system starts a program with less (macOS gives 256).
-    #[cfg(unix)]
-    if let Err(error) = confine::raise_descriptor_limit() {
-        eprintln!("neoteletext: the limit on open files could not be raised: {error}");
-    }
+    set_what_processes_inherit();
     // The local addresses allowed, read here from the broker's own command
     // line by the core's own reader, for the broker's judging of every
     // connection (DEC-7502 item 3).
@@ -705,6 +714,16 @@ fn tell_launcher_healthy() -> Result<(), String> {
 /// deadline begins. Only when a launcher started the browser; a failed
 /// write is ignored, and the launcher's start deadline then ends the
 /// trial.
+/// Shows `text` under `heading` on the desktop as a critical notification
+/// (DEC-7604 item 2); a session with no bus or no notification service is
+/// told on standard error alone.
+#[cfg(target_os = "linux")]
+fn tell_desktop(heading: &str, text: &str) {
+    if let Err(error) = dbus::notify_critical(confine::display::APPLICATION, confine::display::DESKTOP_ENTRY, heading, text) {
+        eprintln!("neoteletext: the desktop could not be told that X11 is not supported: {error}");
+    }
+}
+
 fn tell_launcher_started() {
     if installation().is_some() {
         let _ = write_started(&mut std::io::stdout().lock());

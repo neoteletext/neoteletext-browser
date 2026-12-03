@@ -133,21 +133,14 @@ impl App {
         self.send(event_loop, &ToCore::FromSystem(opened));
     }
 
-    /// The window to place the file dialog over, as the chooser reads it: an
-    /// X window's number or a Windows handle, each of which means the same
-    /// in any process. Wayland has no such number, and macOS places the
-    /// panel itself, so there the chooser is first let take the foreground
-    /// (`yieldActivation`, DEC-1551 item 5).
-    #[cfg_attr(target_os = "macos", allow(clippy::unused_self, reason = "the panel places itself"))]
+    /// The window to place the file dialog over, as the chooser reads it: a
+    /// Windows handle, which means the same in any process. Wayland, the
+    /// only Linux display (DEC-7604), has no such number, and macOS places
+    /// the panel itself, so there the chooser is first let take the
+    /// foreground (`yieldActivation`, DEC-1551 item 5).
+    #[cfg_attr(not(windows), allow(clippy::unused_self, reason = "only a Windows window has a handle another process can use"))]
     pub(super) fn window_for_dialog(&self) -> String {
         dock_menu::yield_activation(dock_menu::CHOOSER_IDENTIFIER);
-        #[cfg(target_os = "linux")]
-        if let Some(graphics) = &self.view.graphics
-            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&*graphics.window)
-            && let winit::raw_window_handle::RawWindowHandle::Xlib(window) = handle.as_raw()
-        {
-            return format!("x11:{:x}", window.window);
-        }
         #[cfg(windows)]
         if let Some(graphics) = &self.view.graphics
             && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&*graphics.window)

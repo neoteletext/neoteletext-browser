@@ -62,7 +62,7 @@ On macOS the Edit menu's items and their Command keys do it; on Windows and Linu
 
 A word's step right ends after the word on macOS and Linux, and on the start of the next on Windows. A word ends at the punctuation of an address. The measure for each platform is that system's own text fields and Chrome's address bar, so a field behaves as a viewer's other fields do. The mouse is the same in every field (`interface-core/src/browser/field_mouse.rs`): a press places the caret, Shift extends the selection, a drag selects, a double click selects a word and a drag from it goes by words, and a triple click selects it all. A field has all of this by being an `Editor` that `focused_field` returns and that `widgets::field` draws; the address field, which draws itself, says where it was drawn with `Editor::mark_drawn`.
 
-The clipboard is read and written by the interface process, which already reads it to paste into a channel (decision 49, the `arboard` library). Nothing the trusted core holds is copied: the address field shows only what the strip already shows.
+The clipboard is read and written by the interface process, which already reads it to paste into a channel (decision 49, the `arboard` library, on macOS and Windows; on Linux, which runs only under Wayland (DEC-7604), `arboard`'s clipboard is an X11 client and is not built, so the system clipboard is not yet reached there). Nothing the trusted core holds is copied: the address field shows only what the strip already shows.
 
 ## 5. Where the code is
 
@@ -81,5 +81,5 @@ Built on 23 October 2026.
 1. **Menu items send keys, not new messages:** a menu item reports its tag; the interface turns it into the browser key the table names, and the interface core does what that key does. No new message reaches the trusted core.
 2. **Copy and paste reach every field through the interface core:** the field with the keys is asked for its selection; a paste is typed into it, so each field's own rules hold.
 3. **The menu takes its keys first:** `AppKit` gives a Command key to the menu bar before the window sees it, so a key with a menu item does its work once. Measured by hand on macOS with keys posted to the interface: Command-N opened one window; Command-M, which only the menu answers, minimised it; Paste typed the clipboard once.
-4. **The clipboard is held open** once used: on Linux what was copied is served only while it is.
+4. **The clipboard is held open** once used.
 5. **About NeoTeletext** stays in the application menu, as winit's default menu had it. Since 25 October 2026 it shows the name NeoTeletext and the version the trusted core reports, the installed one or, for a browser built and not installed, the one it was built as, through `orderFrontStandardAboutPanelWithOptions:`; before, it stopped the interface: its sandbox kept `AppKit` from finding the program's bundle (`sandboxing.md` section 6 item 5). Every item with the browser's action is checked to have a key the interface core takes (`every_menu_item_s_key_is_taken`); the system's items (Hide, Hide Others, Show All, Quit, Minimise, Zoom) are `AppKit`'s own and are checked by hand.

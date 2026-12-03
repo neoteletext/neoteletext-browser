@@ -2,10 +2,12 @@
 //! (freedesktop.org, version 0.43): the session bus's address
 //! ("Server Addresses"), SASL EXTERNAL authentication ("Authentication
 //! Protocol"), the message format ("Message Protocol") and the method calls
-//! and signals two callers need. The browser speaks D-Bus only on Linux,
-//! and only from its two unconfined processes: the chooser, for the
-//! desktop portal's `FileChooser` and `Settings`, and the broker, for the
-//! Secret Service that keeps the viewer key file's sealing key.
+//! and signals its callers need. The browser speaks D-Bus only on Linux,
+//! and only from its unconfined processes: the chooser, for the desktop
+//! portal's `FileChooser` and `Settings`; the broker, for the Secret
+//! Service that keeps the viewer key file's sealing key; and the launcher
+//! and the broker, for the one notification that says X11 is not
+//! supported (DEC-7604).
 //!
 //! Everything read from the bus is untrusted: a message is at most
 //! [`MAX_MESSAGE_BYTES`], a signature at most [`MAX_SIGNATURE_BYTES`] and
@@ -38,6 +40,8 @@ mod address;
 mod connection;
 mod error;
 mod message;
+#[cfg(unix)]
+mod notification;
 mod value;
 mod wire;
 
@@ -46,6 +50,8 @@ pub use address::{Address, parse_addresses};
 pub use connection::{CALL_TIMEOUT, Connection, MAX_EXPECTED_SIGNALS, MAX_WAITING_SIGNALS};
 pub use error::Error;
 pub use message::{Kind, MAX_MESSAGE_BYTES, Message};
+#[cfg(unix)]
+pub use notification::{NOTIFY_SIGNATURE, critical_notification, notify_critical};
 pub use value::{
     MAX_ARRAY_DEPTH, MAX_DECODED_NODES_PER_BYTE, MAX_DEPTH, MAX_SIGNATURE_BYTES, MAX_STRUCT_DEPTH, Type, Value, nodes, parse_signature, valid_object_path, wipe,
 };

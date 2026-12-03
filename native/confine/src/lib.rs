@@ -62,6 +62,8 @@ pub use environment::environment;
 pub use identity::opened_path;
 pub use identity::{FileIdentity, file_identity, file_links};
 #[cfg(target_os = "linux")]
+pub use linux::display;
+#[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use linux::probe;
 #[cfg(target_os = "linux")]

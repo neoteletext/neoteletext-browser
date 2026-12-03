@@ -37,8 +37,6 @@ mod present_phase;
 mod test_display;
 #[cfg(feature = "interaction")]
 mod typing;
-#[cfg(target_os = "linux")]
-mod wheel_buttons;
 mod windows;
 
 #[derive(Default)]
@@ -86,10 +84,11 @@ enum Heard {
 /// One window and what it shows (`multiple-windows.md`): the interface
 /// holds the window at hand in [`App::view`] and sets the others aside.
 /// A window's size in its own pixels and whether it is maximized or full
-/// screen. On X11 asking any of these is a round trip to the X server,
-/// which held a key up to 2.7 milliseconds on its way to the trusted core
-/// and each frame up to 1.8 in the timed test (DEC-6753): they are asked
-/// once and kept until the window is resized, moved or rescaled.
+/// screen. Asking any of these can be a round trip to the display server
+/// (on X11, while it was supported, it held a key up to 2.7 milliseconds on
+/// its way to the trusted core and each frame up to 1.8 in the timed test,
+/// DEC-6753): they are asked once and kept until the window is resized,
+/// moved or rescaled.
 #[derive(Clone, Copy)]
 struct WindowFrame {
     size: winit::dpi::PhysicalSize<u32>,
@@ -207,10 +206,6 @@ pub struct App {
     /// the window it left: that window opens there, at that size.
     torn_at: Option<WindowGeometry>,
     modifiers: ModifiersState,
-    /// Which wheel event is a wheel button's release, under X11, where a
-    /// notch given as a button is reported twice.
-    #[cfg(target_os = "linux")]
-    wheel_buttons: wheel_buttons::WheelButtons,
     output: outputs::CorePipe<io::Stdout>,
     /// The interface's own channel to the broker (DEC-1551 item 3).
     declarer: Option<confine::broker::Declarer>,
@@ -227,9 +222,9 @@ pub struct App {
     /// a session is restored (`history-and-bookmarks.md` section 15.3).
     resumed: bool,
     heard: Heard,
-    /// The system clipboard, opened when first used and then held: on
-    /// Linux, what was copied is served only while it is open.
-    clipboard: Option<arboard::Clipboard>,
+    /// The system clipboard, opened when first used and then held; never
+    /// on Linux, which has none (`clipboard::SystemClipboard`).
+    clipboard: Option<clipboard::SystemClipboard>,
     /// The timed test's display, composing at 60 hertz (RULE-66).
     #[cfg(feature = "timed-test")]
     test_display: test_display::TestDisplay,
@@ -258,8 +253,6 @@ impl App {
             focused: protocol::FIRST_WINDOW,
             torn_at: None,
             modifiers: ModifiersState::empty(),
-            #[cfg(target_os = "linux")]
-            wheel_buttons: wheel_buttons::WheelButtons::default(),
             output: outputs::CorePipe::new(io::stdout()),
             declarer: files::declarer(),
             dropped: Vec::new(),
@@ -418,20 +411,7 @@ impl ApplicationHandler<Incoming> for App {
         }
     }
 
-    /// A raw button under X11 says whether a wheel button went down or
-    /// came up, which the window's wheel event for it does not; no other
-    /// device event is used.
-    #[cfg(target_os = "linux")]
-    fn device_event(&mut self, event_loop: &ActiveEventLoop, _device: winit::event::DeviceId, event: winit::event::DeviceEvent) {
-        use winit::platform::x11::ActiveEventLoopExtX11;
-        if let winit::event::DeviceEvent::Button { button, state } = event
-            && event_loop.is_x11()
-        {
-            self.wheel_buttons.raw_button(button, state == winit::event::ElementState::Pressed);
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
+    /// No device event is used.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device: winit::event::DeviceId, _event: winit::event::DeviceEvent) {}
 
     /// Redraws while something animates; otherwise sleeps until the next

@@ -3,7 +3,7 @@
 //! opens at start, and the entries removed with history.
 
 use interface_core::library::{MAX_CLOSED, WindowGeometry};
-use protocol::{MAX_TAB_TITLE, clean};
+use protocol::clean;
 
 use neoteletext::address::parse;
 use neoteletext::session_file::{self, Saved};
@@ -117,7 +117,7 @@ impl Session {
                 break;
             }
             let Some(history) = kept_history(kept) else { continue };
-            let title = clean(history.get(kept.position).map_or("", |visit| visit.address.host.as_str()), MAX_TAB_TITLE);
+            let title = super::host_title(history.get(kept.position).map_or("", |visit| visit.address.host.as_str()));
             let id = self.next_closed;
             self.next_closed = self.next_closed.wrapping_add(1).max(1);
             self.closed.push_back(ClosedTab { id, history, position: kept.position, muted: kept.muted, title, window: kept.window });

@@ -20,7 +20,7 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 
-use crate::shared_memory::{Kind, Mapping};
+use crate::shared_memory::Mapping;
 use crate::{BYTES_PER_PIXEL, Error, Rect, pixel_count};
 
 /// The version of `wl_surface` from which damage is given in the buffer's
@@ -52,7 +52,7 @@ struct Buffer {
 
 impl Buffer {
     fn new(shm: &wl_shm::WlShm, queue: &QueueHandle<State>, width: u32, height: u32) -> Result<Self, Error> {
-        let memory = Mapping::new(Kind::Sealed, pixel_count(width, height))?;
+        let memory = Mapping::new(pixel_count(width, height))?;
         let size = i32::try_from(memory.bytes()).map_err(|_| Error::new("a buffer beyond Wayland's sizes"))?;
         let pool = shm.create_pool(memory.as_fd(), size, queue, ());
         let released = Arc::new(AtomicBool::new(true));

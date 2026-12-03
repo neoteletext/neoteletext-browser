@@ -9,9 +9,9 @@
 //! it draw its frames, which it then hands back. Those moments say where
 //! the display's compositions are only on a platform that paces them by
 //! the display, as Wayland's frame callback does for winit's redraws: a
-//! frame asked for is drawn just after a composition. Where frames are presented whenever they are
-//! drawn (X11 without a compositor's pacing, a Windows `BitBlt`, a macOS
-//! layer's contents), the moments fall anywhere in the period, and a phase
+//! frame asked for is drawn just after a composition. Where frames are
+//! presented whenever they are drawn (a Windows `BitBlt`, a macOS layer's
+//! contents), the moments fall anywhere in the period, and a phase
 //! taken from them would put the decoder's paint points at no particular
 //! place before the display's frames, delaying a picture by up to a period
 //! for nothing. So the phase is told only once the presents have come at

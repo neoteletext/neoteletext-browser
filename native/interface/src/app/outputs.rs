@@ -168,7 +168,7 @@ impl App {
                 return None;
             }
             Output::Copy(text) => {
-                self.copy_text(text);
+                self.copy_text(&text);
                 return None;
             }
         })

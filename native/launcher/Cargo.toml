@@ -27,6 +27,12 @@ os-install.workspace = true
 rustix = { workspace = true, features = ["process"] }
 confine.workspace = true
 
+# Linux runs only under Wayland, and the launcher says so on the desktop
+# before it chooses a version (DEC-7604 items 1 and 2), over the browser's
+# own D-Bus client, as the broker does.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus.workspace = true
+
 # Windows: the uninstaller removes the helpers' AppContainer profiles.
 [target.'cfg(windows)'.dependencies]
 confine.workspace = true

@@ -3,12 +3,8 @@
 //! each platform's own path, limited to the boxes that changed wherever the
 //! platform takes them (DEC-1255):
 //!
-//! - X11: the window's own connection to the X server (Xlib's, as winit
-//!   opened it), and an image the server shares with the interface through
-//!   the shared-memory extension (`MIT-SHM`, `ShmPutImage` for each box),
-//!   or sent in the request (`PutImage`, box by box) where the server
-//!   cannot share memory;
-//! - Wayland: two shared-memory buffers (`wl_shm`) attached in turn, each
+//! - Linux, Wayland only (DEC-7604: X11 is not supported, and no X11 path
+//!   is built): two shared-memory buffers (`wl_shm`) attached in turn, each
 //!   box marked damaged (`wl_surface.damage_buffer`);
 //! - macOS: a Core Animation layer over the window's view, whose contents
 //!   are set to an image of the frame (`CGImage`); Core Animation takes
@@ -24,7 +20,7 @@
 //! Each present returns before the frame is shown: the platform shows it
 //! at its next composition, and a newer frame replaces one not yet shown
 //! (requirement 18.14, REQ-RCH-004). Where the platform reads the buffer
-//! after the present returns (X11's shared memory, Wayland's buffers), the
+//! after the present returns (Wayland's buffers), the
 //! next frame waits for it to be done before it is drawn into.
 
 use std::num::NonZeroU32;
@@ -39,12 +35,9 @@ mod shared_memory;
 mod wayland;
 #[cfg(windows)]
 mod windows;
-#[cfg(all(unix, not(target_vendor = "apple")))]
-mod x11;
 
-/// The widest and tallest window presented, in pixels: X11's coordinates
-/// are 16-bit, and no display is larger. A larger size is refused rather
-/// than allocated.
+/// The widest and tallest window presented, in pixels: no display is
+/// larger. A larger size is refused rather than allocated.
 pub const MAX_SIDE: u32 = 16_384;
 /// Bytes in a pixel.
 pub const BYTES_PER_PIXEL: usize = 4;
@@ -83,8 +76,6 @@ impl std::error::Error for Error {}
 /// The platform's way of presenting to one window.
 enum Platform {
     #[cfg(all(unix, not(target_vendor = "apple")))]
-    X11(x11::Surface),
-    #[cfg(all(unix, not(target_vendor = "apple")))]
     Wayland(wayland::Surface),
     #[cfg(target_os = "macos")]
     MacOs(macos::Surface),
@@ -117,10 +108,6 @@ impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
     fn platform(display: RawDisplayHandle, handle: RawWindowHandle) -> Result<Platform, Error> {
         match (display, handle) {
             #[cfg(all(unix, not(target_vendor = "apple")))]
-            (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => {
-                Ok(Platform::X11(x11::Surface::new(display, handle)?))
-            }
-            #[cfg(all(unix, not(target_vendor = "apple")))]
             (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => Ok(Platform::Wayland(wayland::Surface::new(display, window)?)),
             #[cfg(target_os = "macos")]
             (_, RawWindowHandle::AppKit(window)) => Ok(Platform::MacOs(macos::Surface::new(window)?)),
@@ -146,8 +133,6 @@ impl<W> Surface<W> {
             return Ok(());
         }
         match &mut self.platform {
-            #[cfg(all(unix, not(target_vendor = "apple")))]
-            Platform::X11(surface) => surface.resize(width, height)?,
             #[cfg(all(unix, not(target_vendor = "apple")))]
             Platform::Wayland(surface) => surface.resize(width, height),
             #[cfg(target_os = "macos")]
@@ -188,8 +173,6 @@ impl Platform {
     fn prepare(&mut self) -> Result<u8, Error> {
         match self {
             #[cfg(all(unix, not(target_vendor = "apple")))]
-            Self::X11(surface) => surface.prepare(),
-            #[cfg(all(unix, not(target_vendor = "apple")))]
             Self::Wayland(surface) => surface.prepare(),
             #[cfg(target_os = "macos")]
             Self::MacOs(surface) => Ok(surface.prepare()),
@@ -200,8 +183,6 @@ impl Platform {
 
     fn pixels(&self) -> &[u32] {
         match self {
-            #[cfg(all(unix, not(target_vendor = "apple")))]
-            Self::X11(surface) => surface.pixels(),
             #[cfg(all(unix, not(target_vendor = "apple")))]
             Self::Wayland(surface) => surface.pixels(),
             #[cfg(target_os = "macos")]
@@ -214,8 +195,6 @@ impl Platform {
     fn pixels_mut(&mut self) -> &mut [u32] {
         match self {
             #[cfg(all(unix, not(target_vendor = "apple")))]
-            Self::X11(surface) => surface.pixels_mut(),
-            #[cfg(all(unix, not(target_vendor = "apple")))]
             Self::Wayland(surface) => surface.pixels_mut(),
             #[cfg(target_os = "macos")]
             Self::MacOs(surface) => surface.pixels_mut(),
@@ -226,8 +205,6 @@ impl Platform {
 
     fn present(&mut self, damage: &[Rect]) -> Result<(), Error> {
         match self {
-            #[cfg(all(unix, not(target_vendor = "apple")))]
-            Self::X11(surface) => surface.present(damage),
             #[cfg(all(unix, not(target_vendor = "apple")))]
             Self::Wayland(surface) => surface.present(damage),
             #[cfg(target_os = "macos")]

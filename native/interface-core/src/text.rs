@@ -43,6 +43,37 @@ pub fn fitted<C: Canvas + ?Sized>(canvas: &mut C, text: &str, width: f64, style:
     if canvas.text_width(&shown, style) <= width { shown } else { String::new() }
 }
 
+/// As much of the end of `text` as fits in `width`, beginning with an
+/// ellipsis when cut: the counterpart of [`fitted`] for a host, whose end,
+/// the domain that serves it, says whose it is and must stay in view (the
+/// security review of 3 December 2026, finding P12-1, TODO-7591).
+pub fn fitted_from_end<C: Canvas + ?Sized>(canvas: &mut C, text: &str, width: f64, style: Style) -> String {
+    if canvas.text_width(text, style) <= width {
+        return String::from(text);
+    }
+    let boundaries: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |dropped: usize| {
+        let start = boundaries.get(dropped).copied().unwrap_or(text.len());
+        let mut shown = String::from(ELLIPSIS);
+        shown.push_str(text.get(start..).unwrap_or(""));
+        shown
+    };
+    // The fewest characters dropped from the start that leave a fit with
+    // the ellipsis: widths only shrink as more are dropped, so a binary
+    // search finds it. At least one is dropped, as the whole did not fit.
+    let (mut low, mut high) = (1, boundaries.len());
+    while low < high {
+        let middle = low.midpoint(high);
+        if canvas.text_width(&cut(middle), style) <= width {
+            high = middle;
+        } else {
+            low = middle.saturating_add(1);
+        }
+    }
+    let shown = cut(low);
+    if canvas.text_width(&shown, style) <= width { shown } else { String::new() }
+}
+
 /// `line` in parts each no wider than `widest` in `style`, broken between
 /// characters, as an address has no spaces to break at: each part the
 /// longest that fits, found by halving, and at least one character so every
@@ -170,5 +201,12 @@ mod tests {
             "seven characters and the ellipsis, the space before it dropped"
         );
         assert_eq!(fitted(&mut canvas, "Wider", character * 0.5, ROW_TITLE), "", "nothing fits");
+        assert_eq!(fitted_from_end(&mut canvas, "Short", character * 10.0, ROW_TITLE), "Short", "what fits is whole");
+        assert_eq!(
+            fitted_from_end(&mut canvas, "www.bank.example.attacker.example", character * 17.0, ROW_TITLE),
+            "\u{2026}attacker.example",
+            "the end kept, the start cut"
+        );
+        assert_eq!(fitted_from_end(&mut canvas, "Wider", character * 0.5, ROW_TITLE), "", "nothing fits");
     }
 }

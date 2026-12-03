@@ -107,16 +107,14 @@ fn choose(kind: ChooseKind, parent: &str, folder: Option<&Path>) -> Result<Optio
     dialog::choose(&dialog)
 }
 
-/// The desktop portal's dialog on Linux, parented by `parent`: `x11:` and a
-/// window's number in hexadecimal, or nothing.
+/// The desktop portal's dialog on Linux, with no parent window: the only
+/// identifier the chooser could be given from another process was an X
+/// window's number, and X11 is not supported (DEC-7604), so whatever
+/// `_parent` says is not passed on.
 #[cfg(target_os = "linux")]
-fn choose(kind: ChooseKind, parent: &str, folder: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    /// A window's number, on the command line and to the portal
-    /// (`FileChooser`'s "Window Identifiers": `x11:` and hexadecimal).
-    const HEXADECIMAL: u32 = 16;
-    let parent = parent.strip_prefix("x11:").and_then(|number| u32::from_str_radix(number, HEXADECIMAL).ok()).map(|window| format!("x11:{window:x}"));
+fn choose(kind: ChooseKind, _parent: &str, folder: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let dialog = portal::Dialog {
-        parent: parent.unwrap_or_default(),
+        parent: String::new(),
         title: title(kind),
         save_name: kind.is_save().then(|| save_name(kind)),
         directory: kind == ChooseKind::Folder,

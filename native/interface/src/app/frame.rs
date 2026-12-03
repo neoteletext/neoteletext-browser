@@ -12,11 +12,8 @@
 //! and commits, waiting before drawing into the other until the
 //! compositor has released it, and winit, told before each present, asks
 //! for the next redraw only once the compositor's frame callback has come;
-//! on X11 its next frame waits for the server to finish the last
-//! shared-memory `PutImage`, or goes in the requests themselves without
-//! shared memory, which the server handles in order; on Windows
-//! `SetDIBitsToDevice` copies each changed box into the window at once,
-//! for the compositor to show at its next refresh.
+//! on Windows `SetDIBitsToDevice` copies each changed box into the window
+//! at once, for the compositor to show at its next refresh.
 
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};

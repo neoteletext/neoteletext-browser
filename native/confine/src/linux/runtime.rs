@@ -39,9 +39,6 @@ const PRIVATE_BYTES: usize = 64 * 1024;
 const PRIVATE_ENTRIES: usize = 64;
 /// Only its owner may look in a private folder or a folder made in it.
 const PRIVATE_MODE: u32 = 0o700;
-/// The Wayland display when `WAYLAND_DISPLAY` is not set, as
-/// `wl_display_connect` defaults to it (libwayland's `wayland-client.c`).
-const WAYLAND_DEFAULT: &str = "wayland-0";
 /// `PipeWire`'s socket in its runtime folder (`PW_DEFAULT_REMOTE`).
 const PIPEWIRE_SOCKET: &str = "pipewire-0";
 /// `PulseAudio`'s socket in the runtime folder, and in `PULSE_RUNTIME_PATH`.
@@ -64,12 +61,9 @@ fn needed(role: Role) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     match role {
         Role::Interface => {
-            let wayland = std::env::var_os("WAYLAND_DISPLAY").filter(|name| !name.is_empty()).map_or_else(|| PathBuf::from(WAYLAND_DEFAULT), PathBuf::from);
-            if wayland.is_absolute() {
-                paths.push(wayland);
-            } else if let Some(runtime) = &runtime {
-                paths.push(runtime.join(wayland));
-            }
+            // The one rule for where the display is, which the broker
+            // looked by before it started anything (DEC-7604 item 1).
+            paths.extend(super::display::wayland_path_here());
         }
         Role::Sound => {
             if let Some(folder) = absolute("PIPEWIRE_RUNTIME_DIR").or_else(|| runtime.clone()) {

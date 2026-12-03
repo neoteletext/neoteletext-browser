@@ -8,6 +8,7 @@ use crate::browser::widgets::underline_composing;
 use crate::browser::{Browser, Key, Modifiers, Output};
 use crate::canvas::Canvas;
 use crate::geometry::Rect;
+use crate::text::fitted_from_end;
 use crate::theme::{ADDRESS, Colour, DIM, FIELD_INK, FIELD_SELECTION};
 
 pub(super) const FIELD_PADDING: f64 = 12.0;
@@ -144,17 +145,30 @@ impl Browser {
                 .and_then(|rest| rest.find(self.strip.identity.as_str()))
                 .map(|at| at.saturating_add(host_from))
                 .filter(|_| !self.strip.identity.is_empty());
-            let mut x = area.x0;
-            let parts: [(&str, Colour); 3] = identity_at
-                .and_then(|start| {
-                    let (before, rest) = address.split_at_checked(start)?;
-                    let (identity, after) = rest.split_at_checked(self.strip.identity.len())?;
-                    Some([(before, DIM), (identity, FIELD_INK), (after, DIM)])
-                })
-                .unwrap_or([(address, FIELD_INK), ("", DIM), ("", DIM)]);
-            for (part, colour) in parts {
-                canvas.text(Rect::new(x, y, area.x1, y + line), part, ADDRESS, colour);
-                x += canvas.text_width(part, ADDRESS);
+            let emphasised = identity_at.and_then(|start| {
+                let (before, rest) = address.split_at_checked(start)?;
+                let (identity, after) = rest.split_at_checked(self.strip.identity.len())?;
+                Some([(before, DIM), (identity, FIELD_INK), (after, DIM)])
+            });
+            // The end of the host says whose site this is: one too long to
+            // follow its scheme in the field shows its end, right-aligned
+            // after an ellipsis, so no host can push the domain that serves
+            // it out of view beside a padlock (the security review of 3
+            // December 2026, finding P12-1, TODO-7591). The path goes first,
+            // clipped at the field's end, as browsers do.
+            if let Some([(before, _), (identity, _), _]) = emphasised
+                && canvas.text_width(before, ADDRESS) + canvas.text_width(identity, ADDRESS) > area.width()
+            {
+                let shown = fitted_from_end(canvas, identity, area.width(), ADDRESS);
+                let x = area.x1 - canvas.text_width(&shown, ADDRESS);
+                canvas.text(Rect::new(x, y, area.x1, y + line), &shown, ADDRESS, FIELD_INK);
+            } else {
+                let mut x = area.x0;
+                let parts: [(&str, Colour); 3] = emphasised.unwrap_or([(address, FIELD_INK), ("", DIM), ("", DIM)]);
+                for (part, colour) in parts {
+                    canvas.text(Rect::new(x, y, area.x1, y + line), part, ADDRESS, colour);
+                    x += canvas.text_width(part, ADDRESS);
+                }
             }
         }
         canvas.pop_clip();
@@ -216,6 +230,29 @@ mod tests {
             let at = parts.iter().position(|part| *part == before).unwrap_or_else(|| panic!("{address}: {parts:?}"));
             assert_eq!(parts.get(at + 1..at + 3), Some(&[host, after][..]), "{address}");
         }
+    }
+
+    /// The security review of 3 December 2026, finding P12-1 (TODO-7591):
+    /// a host too long for the field keeps its end, the domain that serves
+    /// the channel, inside the field's text area, in full ink. On the code
+    /// before, the host was drawn from the field's left and its end clipped
+    /// away, leaving only the name it imitates beside the padlock.
+    #[test]
+    fn a_long_host_keeps_its_end_in_view() {
+        let host = "www.bbc.co.uk.ceefax-account-session-verify-0001.ceefax-account-session-verify-0002.ceefax-account-session-verify-0003.attacker.example";
+        let address = alloc::format!("https://{host}/100/a/long/path");
+        let (mut browser, _) = browser();
+        browser.set_strip(StripState { address, identity: host.into(), encrypted: true, ..StripState::default() });
+        let mut canvas = Recorder::new();
+        browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
+        let area = browser.regions.field_text;
+        assert!(canvas.text_width(&alloc::format!("https://{host}"), ADDRESS) > area.width(), "the host must not fit: {area:?}");
+        let (rect, shown) = canvas.texts.iter().find(|(_, text)| text.ends_with("attacker.example")).cloned().unwrap_or_else(|| panic!("{:?}", canvas.texts));
+        let right = rect.x0 + canvas.text_width(&shown, ADDRESS);
+        assert!(rect.x0 >= area.x0 && right <= area.x1 + 0.01, "inside the text area {area:?}: {shown} from {} to {right}", rect.x0);
+        assert!(shown.starts_with('\u{2026}'), "it says it was cut: {shown}");
+        assert!(canvas.inks.iter().any(|(text, colour)| *text == shown && *colour == FIELD_INK), "in full ink");
+        assert!(!canvas.texts.iter().any(|(_, text)| text.starts_with("www.bbc.co.uk")), "the start it imitates is not shown whole: {:?}", canvas.texts);
     }
 
     #[test]

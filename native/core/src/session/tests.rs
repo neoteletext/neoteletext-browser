@@ -47,6 +47,25 @@ fn a_tab_is_titled_by_its_channels_name_else_its_host() {
     assert_eq!(session.tab_infos()[0].title, "app.neottx.com", "another channel is unnamed until it says");
 }
 
+// The security review of 3 December 2026, finding P12-1 (TODO-7591): a tab
+// whose channel names nothing is titled by its host's end when the host is
+// longer than a title, so the domain that serves it is not cut away, and a
+// closed tab keeps the same title. On the code before, the title kept the
+// host's start, the part a long host makes imitate another site.
+#[test]
+fn a_long_hosts_tab_title_keeps_the_hosts_end() {
+    let host = "www.bbc.co.uk.ceefax-account-session-verify-0001.ceefax-account-session-verify-0002.ceefax-account-session-verify-0003.attacker.example";
+    assert!(host.len() > MAX_TAB_TITLE, "longer than a title");
+    let mut session = Session::new(Bookmarks::default());
+    session.open(&format!("https://{host}/100")).unwrap();
+    let title = session.tab_infos()[0].title.clone();
+    assert!(title.ends_with(".attacker.example"), "{title}");
+    assert!(title.starts_with('\u{2026}') && title.len() <= MAX_TAB_TITLE, "{title}");
+    session.open("news.invalid").unwrap();
+    session.close(0);
+    assert_eq!(session.closed[0].title, title, "a closed tab keeps it");
+}
+
 // REQ-714, DEC-1527: two tabs on one channel are two channels here, each
 // with its own number and so its own fetcher, connection and decoder, and
 // going to another address leaves the other tab's untouched.

@@ -157,7 +157,7 @@ fn census(family: &BTreeMap<u32, Process>) -> BTreeMap<String, usize> {
 // for the web channel, and nothing else: no phone keyboard, which is started
 // only when the viewer opens it.
 #[test]
-#[ignore = "needs a desktop session: run by hand with --ignored on each platform's (Linux X or Wayland, macOS logged in, the Windows virtual machine's desktop through desktop-run.ps1)"]
+#[ignore = "needs a desktop session: run by hand with --ignored on each platform's (Linux in a Wayland session, the only one it runs in (DEC-7604), macOS logged in, the Windows virtual machine's desktop through desktop-run.ps1)"]
 fn the_browser_started_whole_runs_exactly_the_processes_it_names() {
     let (site_program, _) = programs();
     build_helpers();

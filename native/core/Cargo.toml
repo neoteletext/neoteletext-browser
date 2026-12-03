@@ -54,6 +54,12 @@ release-identity.workspace = true
 # it recognises (decision 88).
 neoteletext-formats.workspace = true
 
+# The broker's one notification on the Linux desktop, that X11 is not
+# supported (DEC-7604 item 2), over the browser's own D-Bus client, which
+# the broker already links through secret-store for the Secret Service.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus.workspace = true
+
 # The broker opens a file channel without following links (decision 88).
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.190"

@@ -2,6 +2,10 @@
 //! starts, on every desktop. It parses no network data: its only inputs
 //! are its own state file and a version's signed files.
 //!
+//! On Linux, first of all, a start with no Wayland display ends in failure
+//! and says that X11 is not supported, before any version is chosen or any
+//! trial's start counted (DEC-7604; `command::run`).
+//!
 //! At each start, holding the installation's lock alone:
 //!
 //! 1. It reads the state (section 3.1), and on macOS makes the installed

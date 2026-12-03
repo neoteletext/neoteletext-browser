@@ -1031,6 +1031,7 @@ dependencies = [
  "libc",
  "neoteletext-audio",
  "neoteletext-core",
+ "neoteletext-dbus",
  "neoteletext-fetcher",
  "neoteletext-formats",
  "neoteletext-icon",

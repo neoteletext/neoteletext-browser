@@ -28,6 +28,7 @@ use std::path::Path;
 
 use crate::{Report, Role};
 
+pub mod display;
 mod landlock;
 mod namespace;
 mod paths;

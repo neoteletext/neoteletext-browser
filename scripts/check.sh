@@ -91,6 +91,7 @@ readonly FILE_ALLOWANCES=(
     native/confine/tests/escape_macos.rs
     native/confine/tests/instance.rs
     native/confine/tests/probe.rs
+    native/confine/tests/wayland_display.rs
     native/core/build.rs
     native/core/src/bookmarks/file.rs
     native/core/src/bookmarks/tests.rs
@@ -121,6 +122,7 @@ readonly FILE_ALLOWANCES=(
     native/core/tests/confined_core.rs
     native/core/tests/process_list.rs
     native/core/tests/window_on_screen.rs
+    native/core/tests/x11_not_supported.rs
     native/dbus/tests/session_bus.rs
     native/draw-embedded/examples/write_screen.rs
     native/draw-raster/examples/write_window.rs
@@ -145,6 +147,7 @@ readonly FILE_ALLOWANCES=(
     native/launcher/src/unix/linux.rs
     native/launcher/src/windows.rs
     native/launcher/tests/launcher.rs
+    native/launcher/tests/x11_not_supported.rs
     native/protocol/src/timed_test.rs
     native/release-identity/build.rs
     native/script-host/tests/deadline.rs

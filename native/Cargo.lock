@@ -79,12 +79,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "as-raw-xcb-connection"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1487,6 +1481,7 @@ dependencies = [
  "neoteletext-audio-instruments",
  "neoteletext-audio-mix",
  "neoteletext-core",
+ "neoteletext-dbus",
  "neoteletext-decoder",
  "neoteletext-fetcher",
  "neoteletext-formats",
@@ -1695,6 +1690,7 @@ name = "neoteletext-launcher"
 version = "0.1.0"
 dependencies = [
  "confine",
+ "neoteletext-dbus",
  "neoteletext-icon",
  "os-install",
  "release-identity",
@@ -2421,8 +2417,6 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "windows-sys 0.52.0",
- "x11-dl",
- "x11rb",
 ]
 
 [[package]]
@@ -3788,7 +3782,6 @@ dependencies = [
  "atomic-waker",
  "bitflags 2.13.2",
  "block2",
- "bytemuck",
  "calloop",
  "cfg_aliases",
  "concurrent-queue",
@@ -3805,7 +3798,6 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "objc2-ui-kit",
  "orbclient",
- "percent-encoding",
  "pin-project",
  "raw-window-handle",
  "redox_syscall 0.4.1",
@@ -3823,8 +3815,6 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",
- "x11-dl",
- "x11rb",
  "xkbcommon-dl",
 ]
 
@@ -3862,27 +3852,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "x11-dl"
-version = "2.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38735924fedd5314a6e548792904ed8c6de6636285cb9fec04d5b1db85c1516f"
-dependencies = [
- "libc",
- "once_cell",
- "pkg-config",
-]
-
-[[package]]
 name = "x11rb"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
- "as-raw-xcb-connection",
  "gethostname",
- "libc",
- "libloading",
- "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",
 ]

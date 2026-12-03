@@ -203,7 +203,7 @@ A launcher release replaces `bin/` by `renameat2(…, RENAME_EXCHANGE)`, measure
 
 **Signing:** Linux has no platform signature. Each release file carries a detached Ed25519 signature by the release key (section 5), which the launcher checks with `ring`, already in the browser.
 
-**Systems.** Any x86-64 distribution with the C library 2.28 or later and a display (X11 or Wayland). arm64 when there is a machine to build and test on. Every sandbox layer is required (decision 58): Linux 6.10 or later with Landlock, and unprivileged user namespaces allowed for the browser, which a default Ubuntu from 24.04 allows only through an AppArmor profile installed with root; how a per-user install meets that is open (`sandboxing.md` section 8.3).
+**Systems.** Any x86-64 distribution with the C library 2.28 or later and a Wayland session: the browser does not run under X11, and says so on standard error and on the desktop (DEC-7604, `sandboxing.md` section 9.11). arm64 when there is a machine to build and test on. Every sandbox layer is required (decision 58): Linux 6.10 or later with Landlock, and unprivileged user namespaces allowed for the browser, which a default Ubuntu from 24.04 allows only through an AppArmor profile installed with root; how a per-user install meets that is open (`sandboxing.md` section 8.3).
 
 ## 5. Two signatures, by keys held apart
 
@@ -411,6 +411,6 @@ Decision 124 gives the browser the owner's art as its icon (requirement 12.19). 
 
 **The file list:** with the icon files a Linux version has 32 files, so the most a version may have, `update::platform::MAX_FILES`, rises from 32 to 48; the manifest's bound on its own length still holds every file at its longest (checked when the code is compiled).
 
-**The windows:** the interface carries the art's pixels from its build and gives them to every window on Windows and X11; on Linux every window's class and Wayland application identifier is `neoteletext`, so the desktop finds the menu entry, and its icon, for the window. On macOS the bundle's icon is the Dock's; a browser run outside a bundle, as from `cargo run`, gives the Dock the art at 1024 pixels.
+**The windows:** the interface carries the art's pixels from its build and gives them to every window on Windows; on Linux every window's Wayland application identifier is `neoteletext`, so the desktop finds the menu entry, and its icon, for the window. On macOS the bundle's icon is the Dock's; a browser run outside a bundle, as from `cargo run`, gives the Dock the art at 1024 pixels.
 
 The security reasoning is `installation-and-updates-security.md` section 4b.

@@ -29,8 +29,9 @@ const FILTER_MEDIA_TYPE: u32 = 1;
 
 /// One dialog, as the chooser asks for it.
 pub(crate) struct Dialog<'a> {
-    /// The window to parent the dialog to: `x11:` and its number in
-    /// hexadecimal, or empty.
+    /// The window to parent the dialog to, as `FileChooser`'s "Window
+    /// Identifiers" give it; empty for none, which is all the chooser
+    /// passes (DEC-7604: no X window's number).
     pub(crate) parent: String,
     pub(crate) title: &'a str,
     /// A save dialog, offering this name; otherwise an open dialog.

@@ -235,8 +235,8 @@ fn push_suggestion(payload: &mut Vec<u8>, number: u32, new_tab: bool) {
     payload.push(u8::from(new_tab));
 }
 
-/// The longest window identifier the chooser is told: a portal's `x11:` and
-/// a number, or an exported Wayland handle.
+/// The longest window identifier the chooser is told: a Windows window's
+/// `win32:` and its handle in hexadecimal; empty on Linux and macOS.
 const MAX_PARENT: usize = 256;
 
 fn open_kind_code(kind: OpenKind) -> u8 {

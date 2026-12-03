@@ -52,11 +52,47 @@ fn bounded(mut text: String) -> String {
     text
 }
 
+/// The system clipboard: AppKit's pasteboard on macOS and the Win32
+/// clipboard on Windows.
+#[cfg(not(target_os = "linux"))]
+pub(super) type SystemClipboard = arboard::Clipboard;
+
+/// Linux has no system clipboard the interface can open, so this has no
+/// value: the only clipboard built for Linux was an X11 client's, X11 is
+/// not supported and none of its code is built (DEC-7604 item 4), and the
+/// interface is given no X display (item 3). Cut, Copy and Paste therefore
+/// find no clipboard on Linux until one is built on the Wayland connection
+/// the window already holds.
+#[cfg(target_os = "linux")]
+pub(super) enum SystemClipboard {}
+
+/// Why Linux's clipboard cannot be opened: there is none.
+#[cfg(target_os = "linux")]
+pub(super) struct Unavailable;
+
+#[cfg(target_os = "linux")]
+impl SystemClipboard {
+    /// Never opens: see the type.
+    fn new() -> Result<Self, Unavailable> {
+        Err(Unavailable)
+    }
+
+    /// Never called: the type has no value.
+    fn get_text(&mut self) -> Result<String, Unavailable> {
+        match *self {}
+    }
+
+    /// Never called: the type has no value.
+    fn set_text(&mut self, _text: &str) -> Result<(), Unavailable> {
+        match *self {}
+    }
+}
+
 impl App {
     /// The system clipboard, opened when first needed.
-    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+    fn clipboard(&mut self) -> Option<&mut SystemClipboard> {
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = SystemClipboard::new().ok();
         }
         self.clipboard.as_mut()
     }
@@ -67,7 +103,7 @@ impl App {
     }
 
     /// Puts `text` on the clipboard; returns whether it is there.
-    pub(super) fn copy_text(&mut self, text: String) -> bool {
+    pub(super) fn copy_text(&mut self, text: &str) -> bool {
         self.clipboard().is_some_and(|clipboard| clipboard.set_text(text).is_ok())
     }
 
@@ -80,13 +116,13 @@ impl App {
         match action {
             EditAction::Copy => {
                 if let Some(text) = self.view.browser.selected_text() {
-                    self.copy_text(text);
+                    self.copy_text(&text);
                 }
                 false
             }
             // Removed only once it is on the clipboard.
             EditAction::Cut => {
-                let copied = self.view.browser.selected_text().is_some_and(|text| self.copy_text(text));
+                let copied = self.view.browser.selected_text().is_some_and(|text| self.copy_text(&text));
                 copied && self.view.browser.cut(now).is_some()
             }
             EditAction::Paste => {
