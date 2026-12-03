@@ -186,7 +186,8 @@ fn the_interface_alone_has_a_channel_to_the_broker() {
 }
 
 /// What a spawned copy of this test binary reaches as a fetcher: a TCP
-/// listener's and a UDP server's ports on this computer.
+/// listener's, a UDP server's and a second UDP socket's ports on this
+/// computer, the last the one it tries to point the handed UDP socket at.
 #[cfg(any(target_os = "macos", windows))]
 const HANDED_PORTS: &str = "NEOTELETEXT_CONFINE_HANDED_PORTS";
 
@@ -198,8 +199,8 @@ fn handed_probe() {
     use std::io::Write as _;
     let Some(ports) = std::env::var_os(HANDED_PORTS) else { return };
     let ports = ports.to_string_lossy().into_owned();
-    let (tcp_port, udp_port) = ports.split_once(',').unwrap();
-    let (tcp_port, udp_port): (u16, u16) = (tcp_port.parse().unwrap(), udp_port.parse().unwrap());
+    let ports: Vec<u16> = ports.split(',').map(|port| port.parse().unwrap()).collect();
+    let [tcp_port, udp_port, elsewhere_port] = ports[..] else { panic!("three ports: {ports:?}") };
     let refused = |result: io::Result<()>| result.map_or_else(|error| format!("refused ({:?})", error.kind()), |()| String::from("done"));
     let own_tcp = refused(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], tcp_port).into(), CONNECT_WAIT).map(drop));
     let own_udp = refused(std::net::UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.send_to(b"own", ("127.0.0.1", udp_port))).map(drop));
@@ -209,10 +210,13 @@ fn handed_probe() {
         connector.tcp("127.0.0.1", tcp_port, until).map_err(|error| io::Error::other(error.to_string())).and_then(|(mut socket, _)| socket.write_all(b"ping")),
     );
     let (udp, _) = connector.udp("127.0.0.1", udp_port, until).unwrap();
+    // An answer that never comes is a failure, not a probe that waits for
+    // ever and a test that waits on it.
+    udp.set_read_timeout(Some(CONNECT_WAIT)).unwrap();
     let handed_udp = refused(udp.send(b"quic").map(drop));
     let mut answer = [0_u8; 8];
     let heard = refused(udp.recv(&mut answer).map(drop));
-    let redirected = refused(udp.send_to(b"elsewhere", ("127.0.0.1", tcp_port)).map(drop));
+    let redirected = refused(udp.send_to(b"elsewhere", ("127.0.0.1", elsewhere_port)).map(drop));
     println!("HANDED own-tcp={own_tcp}; own-udp={own_udp}; handed-tcp={handed_tcp}; handed-udp={handed_udp}; heard={heard}; redirected={redirected}");
 }
 
@@ -244,28 +248,57 @@ fn a_fetcher_has_no_network_but_the_sockets_the_broker_hands_it() {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let (tcp_port, udp_port) = (listener.local_addr().unwrap().port(), server.local_addr().unwrap().port());
+    let elsewhere = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (tcp_port, udp_port, elsewhere_address) = (listener.local_addr().unwrap().port(), server.local_addr().unwrap().port(), elsewhere.local_addr().unwrap());
     let program = std::env::current_exe().unwrap();
     let arguments = [OsString::from("--exact"), OsString::from("spawn::tests::handed_probe"), OsString::from("--nocapture")];
     let mut environment = environment(Role::Network);
-    environment.push((OsString::from(HANDED_PORTS), OsString::from(format!("{tcp_port},{udp_port}"))));
+    environment.push((OsString::from(HANDED_PORTS), OsString::from(format!("{tcp_port},{udp_port},{}", elsewhere_address.port()))));
     let mut process = spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
     let grant = Grant { judge: Arc::new(ThisComputer), proxy: None, udp_port: Some(udp_port), only: None };
     crate::broker::connect::serve_connector(&mut process, "fetcher", grant).unwrap();
+    // Nothing here waits for ever on a probe that failed, and nothing waits
+    // on a clock: the listener is read only once the probe has said its
+    // connection was made, which the listener's backlog then holds; the
+    // echo, which answers the probe while it runs, and the socket the probe
+    // tries to redirect to, each take what arrives until an empty datagram
+    // of the test's own, sent once the probe has ended.
+    let echo_address = server.local_addr().unwrap();
     let echo = std::thread::spawn(move || {
+        let mut arrived = Vec::new();
         let mut datagram = [0_u8; 16];
-        let (count, from) = server.recv_from(&mut datagram).unwrap();
-        server.send_to(&datagram[..count], from).unwrap();
-        datagram[..count].to_vec()
+        loop {
+            let (count, from) = server.recv_from(&mut datagram).unwrap();
+            if count == 0 {
+                return arrived;
+            }
+            server.send_to(&datagram[..count], from).unwrap();
+            arrived.push(datagram[..count].to_vec());
+        }
     });
+    let line = BufReader::new(process.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("HANDED")).unwrap_or_default();
+    let _ = process.wait();
+    let waker = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for address in [echo_address, elsewhere_address] {
+        waker.send_to(b"", address).unwrap();
+    }
+    let mut redirected = Vec::new();
+    let mut datagram = [0_u8; 16];
+    while let (count @ 1.., _) = elsewhere.recv_from(&mut datagram).unwrap() {
+        redirected.push(datagram[..count].to_vec());
+    }
+    assert!(line.contains("handed-tcp=done"), "the probe made no handed TCP connection: {line:?} ({})", process.report);
     let (mut accepted, _) = listener.accept().unwrap();
     let mut ping = [0_u8; 4];
     accepted.read_exact(&mut ping).unwrap();
-    let line = BufReader::new(process.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("HANDED")).unwrap_or_default();
-    let _ = process.wait();
     assert_eq!(&ping, b"ping", "the handed TCP socket reached the listener");
-    assert_eq!(echo.join().unwrap(), b"quic", "the handed UDP socket reached its peer");
-    for expected in ["own-tcp=refused", "own-udp=refused", "handed-tcp=done", "handed-udp=done", "heard=done", "redirected=refused"] {
+    // What the probe's own and redirected datagrams reached is what arrived,
+    // not what its send said: Windows's AppContainer firewall drops them
+    // after the send has succeeded (measured in the Windows virtual machine
+    // on 3 December 2026), where macOS's sandbox refuses the send.
+    assert_eq!(echo.join().unwrap(), [b"quic".to_vec()], "the handed UDP socket alone reached its peer: {line}");
+    assert_eq!(redirected, Vec::<Vec<u8>>::new(), "the handed UDP socket was pointed elsewhere: {line}");
+    for expected in ["own-tcp=refused", "handed-tcp=done", "handed-udp=done", "heard=done"] {
         assert!(line.contains(expected), "{expected}: {line} ({})", process.report);
     }
 }
