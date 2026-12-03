@@ -86,7 +86,7 @@ pub(super) struct WebClients {
 impl WebClients {
     /// The web client that serves `channel` and the channel's tab in it.
     /// Whether a web client serves `channel`'s scripts in a tab of its own.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn serves(&mut self, channel: u32) -> bool {
         self.place(channel).is_some()
     }

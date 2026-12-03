@@ -40,7 +40,7 @@ use std::time::Instant;
 
 use confine::broker::{Broker, Exit, Helper, Program};
 use neoteletext::outbox::Outbox;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use neoteletext::script_network::NETWORK_DRAIN;
 use neoteletext::script_network::{Asked, NetworkClaim};
 use protocol::console::Level;

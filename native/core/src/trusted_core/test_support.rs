@@ -309,6 +309,7 @@ pub(super) fn selects_sent(core: &mut Core, channel: u32, written: &mpsc::Receiv
 /// A real network helper's connections as the broker makes them (DEC-7502),
 /// for a stand-in broker started allowing this computer, as the tests'
 /// channels on 127.0.0.1 need; the updater's host is one no test reaches.
+#[cfg(unix)]
 pub(super) fn real_connections() -> confine::broker::stand_in::Connections {
     const UPDATE_HOST: (&str, u16) = ("update.invalid", 443);
     Box::new(|program, arguments, udp_port| {

@@ -6,7 +6,6 @@
 
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::ChildStdin;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -31,7 +30,7 @@ pub fn programs() -> (PathBuf, PathBuf) {
 /// The fetcher's input, written by the test and by the thread that answers
 /// its viewer-state challenges as the trusted core does, one message at a
 /// time.
-pub type Input = Arc<Mutex<Option<BufWriter<ChildStdin>>>>;
+pub type Input = Arc<Mutex<Option<BufWriter<confine::Input>>>>;
 
 /// An input message alone: not a move, nothing more of its moment.
 #[must_use]

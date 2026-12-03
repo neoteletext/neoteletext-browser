@@ -900,6 +900,7 @@ mod tests {
     }
 
     /// The lines a log wrote, each without its time.
+    #[cfg(unix)]
     fn lines(log: &Mutex<FileLog>) -> Vec<String> {
         let log = log.lock().unwrap();
         log.written_lines.iter().map(|line| line.split_once(" UTC: ").map_or_else(|| line.clone(), |(_, rest)| rest.to_owned())).collect()

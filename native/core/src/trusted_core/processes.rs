@@ -228,7 +228,7 @@ impl Fetcher {
     /// A fetcher process `child` of its own for one tab, whose place is of
     /// `generation`, given `input` if it has one, which has said nothing
     /// yet: a process no other tab joins, as a test makes one.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn new(child: Helper, generation: u64, input: Option<Outbox>) -> Self {
         Self::first(child, None, 0, generation, input, Arc::default())
     }
@@ -278,7 +278,7 @@ impl Fetcher {
     }
 
     /// As [`Decoder::heard`]: its process said it is confined.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn heard(&self) -> bool {
         locked(&self.process).heard.load(Ordering::Acquire)
     }
@@ -996,9 +996,11 @@ mod tests {
     }
 
     /// What a test reads of what was written to a fetcher process's pipe.
+    #[cfg(unix)]
     #[derive(Clone)]
     struct Kept(Arc<Mutex<Vec<u8>>>);
 
+    #[cfg(unix)]
     impl Write for Kept {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             locked(&self.0).extend_from_slice(bytes);
@@ -1011,6 +1013,7 @@ mod tests {
     }
 
     /// Every message written to a fetcher process so far, with its tab.
+    #[cfg(unix)]
     fn written(kept: &Kept) -> Vec<(u32, ToFetcher)> {
         // The outbox's own thread writes: what was flushed arrives soon.
         thread::sleep(Duration::from_millis(100));

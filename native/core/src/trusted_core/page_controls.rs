@@ -1098,7 +1098,7 @@ mod tests {
     /// DEC-6358, fault 10: a sub-page chosen on a page that is not open
     /// opens the page at it with one selection, of that sub-page, where
     /// the page was first selected with no sub-page and then the sub-page.
-    #[cfg(feature = "interaction")]
+    #[cfg(all(unix, feature = "interaction"))]
     #[test]
     fn a_sub_page_chosen_on_a_page_not_open_is_one_selection() {
         use super::super::test_support::{selects_sent, wire};

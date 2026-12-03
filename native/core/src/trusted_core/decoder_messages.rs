@@ -269,7 +269,7 @@ fn timed_marks(message: &FromDecoder) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::naive_bytecount, reason = "a test")]
 mod area_tests {
     use super::super::test_support::test_core;

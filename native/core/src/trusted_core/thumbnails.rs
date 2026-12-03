@@ -275,7 +275,7 @@ impl Core {
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 mod tests {
     use super::*;
-    use neoteletext::snapshots::{INITIAL_PAGE_ASKED, WHOLE_PAGE};
+    use neoteletext::snapshots::WHOLE_PAGE;
 
     fn want(channel: u32, host: &str, page: u16) -> Wanted {
         Wanted { channel, place: Place { channel: format!("https://{host}/tt/"), page, sub: WHOLE_PAGE }, host: host.to_owned() }
@@ -373,6 +373,7 @@ mod tests {
     /// The bytes of `bytes` with each one's parity bit cleared (EN 300 706
     /// clause 8.2: data bytes are seven bits and odd parity), so that text
     /// in packets can be looked for.
+    #[cfg(unix)]
     fn without_parity(bytes: &[u8]) -> Vec<u8> {
         bytes.iter().map(|byte| byte & 0x7F).collect()
     }
@@ -394,7 +395,8 @@ mod tests {
         const CONCEAL: u8 = 0x18;
         const HIDDEN: &[u8] = b"XYZZY";
 
-        let mut file = PageFile { address: PageAddress::from_mpp(INITIAL_PAGE_ASKED).unwrap(), subcode: SubCode::new(0), ..PageFile::default() };
+        let mut file =
+            PageFile { address: PageAddress::from_mpp(neoteletext::snapshots::INITIAL_PAGE_ASKED).unwrap(), subcode: SubCode::new(0), ..PageFile::default() };
         let mut codes = [b' '; COLUMNS];
         let text = [&[ALPHA_WHITE][..], b"OPEN ", &[CONCEAL], HIDDEN].concat();
         codes[..text.len()].copy_from_slice(&text);
