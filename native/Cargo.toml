@@ -183,7 +183,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false }
 url = { version = "=2.5.9", default-features = false, features = ["std"] }
 # MIT or Apache-2.0: the Set-Cookie and Cookie headers and the jar
 # (DEC-7260 item 8).
-cookie = { version = "=0.18.2", default-features = false }
+cookie = { version = "=0.18.3", default-features = false }
 cookie_store = { version = "=0.22.1", default-features = false }
 # MIT or Apache-2.0: the public suffix list's reader, for the jars' rule
 # that no cookie is set for a public suffix and for what a site is. The

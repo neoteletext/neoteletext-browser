@@ -27,7 +27,7 @@ portable-dispatch = ["wasmi/portable-dispatch"]
 # assertions) and a plain loop otherwise. Without the feature it is tail
 # calls always, and in a build with debug assertions those nest on the
 # native stack until it overflows.
-wasmi = { version = "=2.0.2", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 # HKDF-SHA-256 and ChaCha20, for a context's random sources (script-api.md
 # section 13 item 7; TODO-7279, TODO-7285 item 2).
 ring.workspace = true
