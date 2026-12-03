@@ -4,9 +4,10 @@
 //! RULE-62; REQ-6535). The instruments are the instrument process's work
 //! (DEC-7605) on a thread of the test's, over the link the helper uses.
 
-use std::io::Write as _;
+use std::io::{PipeReader, PipeWriter, Write as _};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::Duration;
 
 use neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES;
 use protocol::audio::{Audio, LocalStart, Sound, WatchSlot};
@@ -310,6 +311,77 @@ fn a_notes_samples_are_unbroken_across_a_change_of_buffer() {
     let (changed, unchanged) = (played(&changing), played(&steady));
     assert!(changed.iter().any(|&sample| sample != 0), "the note sounds");
     assert_eq!(changed, unchanged, "not a sample lost, repeated or moved across the changes");
+}
+
+/// An instrument process on a thread that answers each block `delay` after
+/// its request, as a loaded machine's might: the sound helper's ends of its
+/// two pipes, the requests' and the replies'.
+fn slow_instruments(delay: Duration) -> (PipeWriter, PipeReader) {
+    let (requests_read, requests) = std::io::pipe().unwrap();
+    let (replies, mut replies_written) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut requests_read = std::io::BufReader::new(requests_read);
+        let mut held = instruments::Instruments::default();
+        while let Ok(Some(request)) = read_to_instruments(&mut requests_read) {
+            let answer = match request {
+                ToInstruments::Start(start) => {
+                    let local = start.local;
+                    FromInstruments::Started { local, made: held.start(start) }
+                }
+                ToInstruments::Render(render) => {
+                    std::thread::sleep(delay);
+                    FromInstruments::Block(held.render(&render))
+                }
+                ToInstruments::End { local } => {
+                    held.end(local);
+                    continue;
+                }
+            };
+            if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
+                return;
+            }
+        }
+    });
+    (requests, replies)
+}
+
+/// RULE-62 (REQ-6535), DEC-7681: a view whose local sounds take longer to
+/// render than the buffers they fill, for `LOCAL_OVERRUN_BUFFERS` buffers
+/// running, is stopped and told once where a device waits for each buffer
+/// (`Deadlines::SHIPPED`), and never where none does
+/// (`Deadlines::PATIENT`: the script runner's file, and these tests on a
+/// loaded machine), whose note sounds on however slowly it is rendered.
+/// Fails on the code before DEC-7681, which stopped the patient link's
+/// note too, so that `a_notes_samples_are_unbroken_across_a_change_of_buffer`
+/// failed under load.
+#[test]
+fn only_a_waiting_device_stops_local_sounds_that_overrun() {
+    // A buffer of one block, so that every buffer waits for one, and each
+    // block twice that buffer's time in coming: within the shipped
+    // deadline of a usual device buffer, so no block is missed.
+    let frames = LOCAL_BLOCK_SAMPLES;
+    let fills = Duration::from_micros(u64::try_from(frames).unwrap() * 1_000_000 / u64::from(RATE));
+    let delay = 2 * fills;
+    assert!(delay < Deadlines::SHIPPED.block);
+    let overrun_buffers = usize::try_from(LOCAL_OVERRUN_BUFFERS).unwrap();
+    let buffers = 4 * overrun_buffers;
+    let played = |deadlines: Deadlines| {
+        let (mut mixers, told) = unlinked();
+        let (requests, replies) = slow_instruments(delay);
+        mixers.attach(Link::new(requests, replies, deadlines));
+        let mixers = Mutex::new(mixers);
+        start(&mixers, FAMILIES[1].1, FAMILIES[1].2);
+        midi(&mixers, 0x90, 60, 100);
+        let played: Vec<Vec<i16>> = (0..buffers).map(|_| buffer(&mixers, frames)).collect();
+        let overruns: Vec<Told> = told.try_iter().filter(|told| matches!(told, Told::Overrun { .. })).collect();
+        (played, overruns)
+    };
+    let (shipped, overruns) = played(Deadlines::SHIPPED);
+    assert_eq!(overruns, [Told::Overrun { channel: VIEW }], "a device waits: the view is stopped and told once");
+    assert!(shipped.last().unwrap().iter().all(|&sample| sample == 0), "a device waits: the stopped note is silent");
+    let (patient, overruns) = played(Deadlines::PATIENT);
+    assert_eq!(overruns, [] as [Told; 0], "no device waits: nothing is stopped");
+    assert!(patient.iter().rev().take(overrun_buffers).all(|samples| samples.iter().any(|&sample| sample != 0)), "no device waits: the note sounds on");
 }
 
 /// DEC-7605 (TODO-7590): the sound helper renders no instrument itself. A
