@@ -11,3 +11,14 @@
 filter = 'test(keys_round_trip_and_pages_reach_the_screen_within_budget)'
 threads-required = "num-test-threads"
 retries = 2
+
+# The rules latency test measures a key's time to its sound and to its
+# level's report against RULE-64 and RULE-65, with the instrument
+# process's work on a thread of the test (DEC-7605). Beside the whole
+# suite on a 20-processor machine its greatest were 39.5 and 86.1 ms
+# against budgets of 17 and 45 ms, and alone 13.2 and 27.4 ms (3 December
+# 2026): what it measures is the scheduler's delay under that load, not
+# the browser's. So it runs with no other test beside it.
+[[profile.default.overrides]]
+filter = 'test(a_key_sounds_and_lights_its_level_within_the_budgets)'
+threads-required = "num-test-threads"
