@@ -34,6 +34,19 @@ threads-required = "num-test-threads"
 filter = 'package(neoteletext-script) & (binary(budget) | binary(budget_openings))'
 threads-required = "num-test-threads"
 
+# The script host's process tests start the confined script host, whose
+# contexts open under the browser's own time limits, not the unhurried
+# ones the in-process tests use. In the full gate's run of 4 December
+# 2026, beside the whole suite with a load average near 18, the top level
+# of the first context ran past the one-second start limit and was
+# stopped (the_scripts_do_the_same_in_a_process_of_their_own_as_in_the_callers);
+# run alone a minute later at a load average of 16, all nine passed in
+# 8.1 seconds. What failed was the scheduler's delay, not the host. So
+# they run with no other test beside them.
+[[profile.default.overrides]]
+filter = 'package(neoteletext-script-host) & binary(process)'
+threads-required = "num-test-threads"
+
 # The timed test between the real processes times a key to its sound and
 # to its level's report against RULE-64 and RULE-65 through the broker,
 # the trusted core, the decoder, the sound helper and its instrument
