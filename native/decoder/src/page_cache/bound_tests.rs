@@ -60,7 +60,6 @@ fn one(number: u16, x: i16) -> Held {
 /// records it keeps. Before the fix every record was kept until the
 /// tab's 32 MiB budget, about 220,000 of them, and each recount made the
 /// time quadratic.
-#[cfg(feature = "page-cache")]
 #[test]
 fn records_of_one_object_replace_each_other_and_the_bytes_kept_are_those_held() {
     let mut sources = PictureSources::default();
@@ -87,7 +86,6 @@ fn records_of_one_object_replace_each_other_and_the_bytes_kept_are_those_held() 
 /// record defined replaces that object inside it, and a record of a new
 /// object past the renderer's `MAX_OBJECTS` is not kept, since the
 /// renderer refuses it.
-#[cfg(feature = "page-cache")]
 #[test]
 fn an_object_of_a_whole_record_is_replaced_in_it_and_no_more_than_the_renderer_holds_are_kept() {
     let mut sources = PictureSources::default();

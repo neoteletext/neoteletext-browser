@@ -149,6 +149,7 @@ fn object_bytes(object: &naplps::Object) -> usize {
 }
 
 /// The bytes a sub-page's drawing links keep.
+#[cfg(feature = "links")]
 fn links_bytes(links: &[(u16, String)]) -> usize {
     links.iter().map(|(_, target)| target.len().saturating_add(RECORD_COST)).fold(0, usize::saturating_add)
 }
@@ -424,7 +425,8 @@ impl PictureSources {
     }
 }
 
-#[cfg(test)]
+// What it tests is kept only with the cache on.
+#[cfg(all(test, feature = "page-cache"))]
 mod bound_tests;
 
 #[cfg(test)]
