@@ -175,7 +175,7 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
         None
     };
     let spawn = &Spawn { environment: &environment, ..*spawn };
-    let job = job(spawn.role)?;
+    let job = job(spawn.role, spawn.role.memory_limit(spawn.arguments))?;
     let mut report = Report { layers: vec![String::from("job object"), String::from("mitigation policies"), String::from("no child processes")] };
     // No container has a network capability: the network processes use
     // the sockets the broker shares with them (DEC-7502 item 8). Not yet

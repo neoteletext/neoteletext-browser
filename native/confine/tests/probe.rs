@@ -8,7 +8,14 @@ use std::process::Command;
 
 /// The probe's one line, run as `role` with `environment` added.
 fn probe(role: &str, environment: &[(&str, &str)]) -> String {
+    probe_with(role, &[], environment)
+}
+
+/// The probe's one line, run as `role` with `arguments` and `environment`
+/// added: a helper's mode is in its arguments.
+fn probe_with(role: &str, arguments: &[&str], environment: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_confine-probe"));
+    command.args(arguments);
     command.env("NEOTELETEXT_CONFINE_PROBE", role);
     for (name, value) in environment {
         command.env(name, value);
@@ -23,7 +30,7 @@ fn probe(role: &str, environment: &[(&str, &str)]) -> String {
 #[test]
 fn a_decoder_can_do_nothing_but_compute() {
     let line = probe("decoder", &[]);
-    assert!(line.starts_with("PROBE report=network namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, Landlock, seccomp;"), "{line}");
     for refused in ["file=refused", "program=refused", "tcp=refused", "write=refused"] {
         assert!(line.contains(refused), "{line}");
     }
@@ -33,7 +40,7 @@ fn a_decoder_can_do_nothing_but_compute() {
 /// exactly a decoder's confinement, so it can open no file, start no
 /// program, make no connection and reach no local socket, and beside it
 /// the kernel's limit on its memory; it can still start a thread, which
-/// its watchdog is. A decoder has no such limit.
+/// its watchdog is. A decoder's limit is higher (TODO-7601).
 #[test]
 fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     let line = probe("script", &[]);
@@ -57,6 +64,26 @@ fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     }
     let decoder = probe("decoder", &[]);
     assert!(decoder.contains("memory=reserved") && decoder.contains("thread=ran"), "{decoder}");
+}
+
+/// TODO-7601 (security review of 3 December 2026, P10-2 and P08-1): a
+/// decoder, one converting a picture, and the fetcher program started as
+/// a web client each run under the kernel's limit on their memory, set
+/// first, and cannot reserve more than it in one piece; the fetcher
+/// program in its other modes, and the interface, have none. On the code
+/// before, only the script host had a limit, and every reservation here
+/// succeeded.
+#[test]
+fn a_decoder_and_a_web_client_hold_their_memory_to_their_bound() {
+    for (role, arguments) in [("decoder", &[][..]), ("decoder", &["--picture"][..]), ("network", &["--web-client"][..])] {
+        let line = probe_with(role, arguments, &[]);
+        assert!(line.starts_with("PROBE report=memory limit, "), "{role} {arguments:?}: {line}");
+        assert!(line.contains("large-memory=refused"), "{role} {arguments:?}: {line}");
+    }
+    for (role, arguments) in [("network", &[][..]), ("interface", &[][..])] {
+        let line = probe_with(role, arguments, &[]);
+        assert!(line.contains("large-memory=reserved"), "{role} {arguments:?}: {line}");
+    }
 }
 
 /// REQ-7490, DEC-7502 item 8: the fetcher program has no network of its

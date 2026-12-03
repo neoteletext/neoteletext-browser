@@ -46,7 +46,8 @@ pub fn mode() -> Result<Mode, String> {
         (None, _) => Ok(Mode::Channel(FIRST_STORE_PAGES)),
         (Some("--store-pages"), Some(Ok(pages))) if (FIRST_STORE_PAGES..=MAX_STORE_PAGES).contains(&pages) => Ok(Mode::Channel(pages)),
         (Some("--bookmarks"), None) => Ok(Mode::Bookmarks),
-        (Some("--picture"), None) => Ok(Mode::Picture),
+        // The one name the confinement reads the mode by (TODO-7601).
+        (Some(confine::PICTURE_ARGUMENT), None) => Ok(Mode::Picture),
         (Some("--font"), None) => Ok(Mode::Font),
         (Some("--snapshot"), None) => Ok(Mode::Snapshot),
         _ => {
@@ -714,7 +715,9 @@ fn shown_subpage(sent: &BTreeMap<u16, Rendered>, page: u16) -> Option<u16> {
     sent.get(&page).map(|rendered| rendered.subpages.shown)
 }
 
-/// When the earliest repaint owed to a ReGIS picture on screen may be made.
+/// When the earliest repaint owed to a ReGIS or NAPLPS picture on screen
+/// may be made: a NAPLPS picture's repaints are held to a meter as a
+/// ReGIS picture's are (security review of 3 December 2026, P11-3).
 fn regis_owed(engine: &mut Engine, showing: &[u16], sent: &BTreeMap<u16, Rendered>, now_us: u64) -> Option<u64> {
     // A held picture is owed nothing until its release (PAR-32).
     let mut owed = None;
@@ -722,8 +725,10 @@ fn regis_owed(engine: &mut Engine, showing: &[u16], sent: &BTreeMap<u16, Rendere
         if engine.held(page) {
             continue;
         }
-        let due = engine.regis().owed_us(page, shown_subpage(sent, page), now_us);
-        owed = [owed, due].into_iter().flatten().min();
+        let sub = shown_subpage(sent, page);
+        let due = engine.regis().owed_us(page, sub, now_us);
+        let naplps = engine.naplps().owed_us(page, sub, now_us);
+        owed = [owed, due, naplps].into_iter().flatten().min();
     }
     owed
 }

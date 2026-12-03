@@ -238,12 +238,15 @@ const SOUND_SERVICES: &str = "(allow mach-lookup
 ";
 
 /// A process's own side: the broker confined it at its start.
-/// A script host also holds its own memory to its bound
-/// (`script-api.md` section 11.1), which no profile can say.
+/// A script host, a decoder and a web client also hold their own memory
+/// to their role's bound (`script-api.md` section 11.1; TODO-7601),
+/// which no profile can say; whether macOS enforces it is not verified
+/// (TODO-7292).
 pub(crate) fn apply(role: Role) -> Result<Report, String> {
     let mut report = Report { layers: vec![String::from("sandbox-exec, by its parent")] };
-    if role == Role::Script {
-        crate::unix::limit_memory(crate::SCRIPT_MEMORY_BYTES).map_err(|error| format!("cannot limit its memory: {error}"))?;
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(bytes) = role.memory_limit(&arguments) {
+        crate::unix::limit_memory(bytes).map_err(|error| format!("cannot limit its memory: {error}"))?;
         report.layers.push(String::from("memory limit"));
     }
     Ok(report)

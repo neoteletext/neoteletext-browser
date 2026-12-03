@@ -17,8 +17,9 @@ use windows_sys::Win32::System::JobObjects::{
 use super::handles::{Owned, last_error};
 use crate::Role;
 
-/// The job the helper runs in.
-pub(super) fn job(role: Role) -> io::Result<Owned> {
+/// The job the helper runs in; `memory` is its role's limit on its
+/// committed memory, if it has one (`Role::memory_limit`).
+pub(super) fn job(role: Role, memory: Option<usize>) -> io::Result<Owned> {
     // SAFETY: no security attributes and no name: both null, as allowed.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job == 0 {
@@ -31,13 +32,13 @@ pub(super) fn job(role: Role) -> io::Result<Owned> {
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    // A script host's committed memory is held to its bound by the job
-    // (`script-api.md` section 10.6, DEC-7266): an allocation past it
-    // fails in the process, which the job's parent set and the process
-    // cannot change.
-    if role == Role::Script {
+    // The committed memory of a script host, a decoder and a web client is
+    // held to its bound by the job (`script-api.md` section 10.6,
+    // DEC-7266; TODO-7601): an allocation past it fails in the process,
+    // which the job's parent set and the process cannot change.
+    if let Some(bytes) = memory {
         limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-        limits.ProcessMemoryLimit = crate::SCRIPT_MEMORY_BYTES;
+        limits.ProcessMemoryLimit = bytes;
     }
     // SAFETY: the job is owned here; the limits are a live local of the size given.
     if unsafe {

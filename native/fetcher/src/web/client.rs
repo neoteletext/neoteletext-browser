@@ -30,8 +30,8 @@ use super::cookies::{Jar, Suffixes, bundled_suffixes};
 use super::cors::PreflightCache;
 use super::fetch::{Engine, Fetched, fetch};
 use super::limits::{
-    BODY_IDLE_TIMEOUT, DEFAULT_RETRY, KEEPALIVE_DEADLINE, MAX_KEEPALIVE_BODY_BYTES, MAX_REQUESTS_PER_TAB, MAX_RETRY, MAX_WAITING_PER_TAB, MIN_RETRY,
-    QUEUED_MESSAGES, START_BURST, STARTS_PER_SECOND,
+    BODY_IDLE_TIMEOUT, DEFAULT_RETRY, KEEPALIVE_DEADLINE, MAX_BODY_BYTES_PER_TAB, MAX_HELD_BODY_BYTES, MAX_KEEPALIVE_BODY_BYTES, MAX_REQUESTS_PER_TAB,
+    MAX_RETRY, MAX_UPLOADS_PER_TAB, MAX_WAITING_PER_TAB, MIN_RETRY, QUEUED_MESSAGES, START_BURST, STARTS_PER_SECOND,
 };
 use super::policy::ChannelPolicy;
 use super::pool::Pool;
@@ -97,6 +97,11 @@ impl Room {
 struct Tab {
     under_way: Semaphore,
     waiting: Cell<usize>,
+    /// Its request bodies still arriving, at most [`MAX_UPLOADS_PER_TAB`].
+    uploads: Cell<usize>,
+    /// The bytes of its request bodies held, at most
+    /// [`MAX_BODY_BYTES_PER_TAB`].
+    body_bytes: Cell<usize>,
     /// Starts it may still make, in thousandths, and when that was last
     /// added to.
     starts: Cell<u64>,
@@ -120,6 +125,8 @@ impl Tab {
         Self {
             under_way: Semaphore::new(MAX_REQUESTS_PER_TAB),
             waiting: Cell::new(0),
+            uploads: Cell::new(0),
+            body_bytes: Cell::new(0),
             starts: Cell::new(u64::from(START_BURST).saturating_mul(START)),
             refilled: Cell::new(Instant::now()),
         }
@@ -148,6 +155,67 @@ impl Tab {
     }
 }
 
+/// The bytes of one request's body held, counted against its tab and the
+/// process (security review of 3 December 2026, P08-1), and given back
+/// when it is dropped, however the request ends: refused, aborted, closed
+/// with its context or tab, or ended.
+struct BodyBytes {
+    tab: Rc<Tab>,
+    process: Rc<Cell<usize>>,
+    bytes: usize,
+}
+
+impl BodyBytes {
+    /// Counts `more` bytes, unless the tab or the process would then hold
+    /// more than its bound; then nothing is counted and it says no.
+    fn add(&mut self, more: usize) -> bool {
+        let tab = self.tab.body_bytes.get().saturating_add(more);
+        let process = self.process.get().saturating_add(more);
+        if tab > MAX_BODY_BYTES_PER_TAB || process > MAX_HELD_BODY_BYTES {
+            return false;
+        }
+        self.tab.body_bytes.set(tab);
+        self.process.set(process);
+        self.bytes = self.bytes.saturating_add(more);
+        true
+    }
+}
+
+impl Drop for BodyBytes {
+    fn drop(&mut self) {
+        self.tab.body_bytes.set(self.tab.body_bytes.get().saturating_sub(self.bytes));
+        self.process.set(self.process.get().saturating_sub(self.bytes));
+    }
+}
+
+/// A request body arriving, counted among its tab's [`Tab::uploads`]
+/// until it is whole or the request ends.
+struct Arriving(Rc<Tab>);
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        self.0.uploads.set(self.0.uploads.get().saturating_sub(1));
+    }
+}
+
+/// A request whose body is arriving: its start, the body so far, and
+/// what it counts against its tab and the process.
+struct Upload {
+    start: Box<Start>,
+    body: Vec<u8>,
+    held: BodyBytes,
+    _arriving: Arriving,
+}
+
+impl Upload {
+    /// The upload of `start`, counted among `tab`'s, with the process's
+    /// count of bytes held `process`.
+    fn new(start: Box<Start>, tab: &Rc<Tab>, process: &Rc<Cell<usize>>) -> Self {
+        tab.uploads.set(tab.uploads.get().saturating_add(1));
+        Self { start, body: Vec::new(), held: BodyBytes { tab: Rc::clone(tab), process: Rc::clone(process), bytes: 0 }, _arriving: Arriving(Rc::clone(tab)) }
+    }
+}
+
 /// A socket's task's end of its commands, and the count of bytes handed
 /// over to it.
 type Socket = (mpsc::UnboundedReceiver<Command>, Rc<Cell<usize>>);
@@ -163,7 +231,7 @@ struct Live {
     /// Its task, once its body is whole.
     task: Option<JoinHandle<()>>,
     /// Its start and the body so far, while the body is arriving.
-    upload: Option<(Box<Start>, Vec<u8>)>,
+    upload: Option<Upload>,
     /// Whether it is a keepalive request, which outlives its context.
     keepalive: bool,
     /// A socket's way in for what the script sends, and the bytes handed
@@ -200,6 +268,9 @@ struct Shared {
     events: mpsc::Sender<(u32, FromWebClient)>,
     /// The bytes of the bodies of the keepalive requests under way.
     keepalive_bytes: Cell<usize>,
+    /// The bytes of every request body held, arriving or under way, at
+    /// most [`MAX_HELD_BODY_BYTES`] (P08-1).
+    body_bytes: Rc<Cell<usize>>,
 }
 
 /// A keepalive request's share of the quota, given back when its task
@@ -384,8 +455,11 @@ const fn failure(id: u32, reason: Reason) -> FromWebClient {
     FromWebClient::Failed { id, error, reason }
 }
 
-/// One request, from its place among its tab's to its last event.
-async fn serve(shared: Rc<Shared>, tab: Rc<Tab>, key: Key, start: Box<Start>, body: Option<Bytes>, room: Rc<Room>, socket: Option<Socket>) {
+/// One request, from its place among its tab's to its last event. Its
+/// body's bytes stay counted against its tab and the process until it
+/// ends.
+async fn serve(shared: Rc<Shared>, tab: Rc<Tab>, key: Key, start: Box<Start>, body: Option<(Bytes, BodyBytes)>, room: Rc<Room>, socket: Option<Socket>) {
+    let (body, _held) = body.map_or((None, None), |(bytes, held)| (Some(bytes), Some(held)));
     let outcome = async {
         // The keepalive requests under way together have a bound on their
         // bodies, which the script host held first and may not have.
@@ -429,8 +503,9 @@ fn tab_of(shared: &Shared, tab: u32) -> Rc<Tab> {
     Rc::clone(shared.tabs.borrow_mut().entry(tab).or_insert_with(|| Rc::new(Tab::new())))
 }
 
-/// Starts the task of a request whose body, if it has one, is whole.
-fn spawn(shared: &Rc<Shared>, key: Key, start: Box<Start>, body: Option<Vec<u8>>) {
+/// Starts the task of a request whose body, if it has one, is whole, with
+/// the bytes it holds counted.
+fn spawn(shared: &Rc<Shared>, key: Key, start: Box<Start>, body: Option<(Vec<u8>, BodyBytes)>) {
     let tab = tab_of(shared, key.0);
     let mut live = shared.live.borrow_mut();
     let Some(entry) = live.get_mut(&key) else { return };
@@ -448,7 +523,7 @@ fn spawn(shared: &Rc<Shared>, key: Key, start: Box<Start>, body: Option<Vec<u8>>
         RequestKind::EventSource => LocalKind::EventStream,
         RequestKind::WebSocket => LocalKind::WebSocket,
     };
-    let served = serve(Rc::clone(shared), tab, key, start, body.map(Bytes::from), Rc::clone(&entry.room), socket);
+    let served = serve(Rc::clone(shared), tab, key, start, body.map(|(bytes, held)| (Bytes::from(bytes), held)), Rc::clone(&entry.room), socket);
     entry.task = Some(tokio::task::spawn_local(super::connect::ASKING.scope((key.0, kind), served)));
 }
 
@@ -468,39 +543,52 @@ fn stated(body: BodySource) -> usize {
     }
 }
 
+/// Starts the request `start` of the tab `tab`, or refuses it: its tab
+/// past its rate, or a body more than the tab may have arriving.
+async fn start_request(shared: &Rc<Shared>, tab: u32, start: Box<Start>) {
+    let key = (tab, start.id);
+    // A number is its script host's choice, so one in use twice is
+    // that host's fault alone and costs no one else: the second
+    // start is not served, and the first goes on.
+    if shared.live.borrow().contains_key(&key) {
+        return;
+    }
+    let counts = tab_of(shared, tab);
+    let admitted = counts.admits(Instant::now());
+    let room = Room::new();
+    shared.live.borrow_mut().insert(
+        key,
+        Live { context: start.context, room, task: None, upload: None, keepalive: start.keepalive && start.kind == RequestKind::Fetch, socket: None },
+    );
+    // A body arriving is counted against its tab before any of it
+    // is held (P08-1): a tab with as many as its script host may
+    // have under way is busy.
+    if !admitted || (start.body != BodySource::None && counts.uploads.get() >= MAX_UPLOADS_PER_TAB) {
+        refuse(shared, key, failure(start.id, Reason::Busy)).await;
+    } else if start.body == BodySource::None {
+        spawn(shared, key, start, None);
+    } else if let Some(live) = shared.live.borrow_mut().get_mut(&key) {
+        live.upload = Some(Upload::new(start, &counts, &shared.body_bytes));
+    }
+}
+
 /// Does what one message for the tab `tab` asks.
 ///
 /// # Errors
 /// What ends the process: a kept jar past its bound.
 async fn handle(shared: &Rc<Shared>, kept: &mut [Vec<u8>; 2], tab: u32, message: ToWebClient) -> Result<(), String> {
     match message {
-        ToWebClient::Start(start) => {
-            let key = (tab, start.id);
-            // A number is its script host's choice, so one in use twice is
-            // that host's fault alone and costs no one else: the second
-            // start is not served, and the first goes on.
-            if shared.live.borrow().contains_key(&key) {
-                return Ok(());
-            }
-            let admitted = tab_of(shared, tab).admits(Instant::now());
-            let room = Room::new();
-            shared.live.borrow_mut().insert(
-                key,
-                Live { context: start.context, room, task: None, upload: None, keepalive: start.keepalive && start.kind == RequestKind::Fetch, socket: None },
-            );
-            if !admitted {
-                refuse(shared, key, failure(start.id, Reason::Busy)).await;
-            } else if start.body == BodySource::None {
-                spawn(shared, key, start, None);
-            } else if let Some(live) = shared.live.borrow_mut().get_mut(&key) {
-                live.upload = Some((start, Vec::new()));
-            }
-        }
+        ToWebClient::Start(start) => start_request(shared, tab, start).await,
         ToWebClient::RequestBody { id, bytes } => {
             let key = (tab, id);
-            let too_large = shared.live.borrow_mut().get_mut(&key).and_then(|live| live.upload.as_mut()).is_some_and(|(start, body)| {
-                body.extend_from_slice(&bytes);
-                body.len() > stated(start.body)
+            // A piece past the body's own bound, or past what its tab or
+            // the process may hold of bodies (P08-1), is not held.
+            let too_large = shared.live.borrow_mut().get_mut(&key).and_then(|live| live.upload.as_mut()).is_some_and(|upload| {
+                if upload.body.len().saturating_add(bytes.len()) > stated(upload.start.body) || !upload.held.add(bytes.len()) {
+                    return true;
+                }
+                upload.body.extend_from_slice(&bytes);
+                false
             });
             if too_large {
                 refuse(shared, key, failure(id, Reason::TooLarge)).await;
@@ -511,10 +599,14 @@ async fn handle(shared: &Rc<Shared>, kept: &mut [Vec<u8>; 2], tab: u32, message:
             let upload = shared.live.borrow_mut().get_mut(&key).and_then(|live| live.upload.take());
             match upload {
                 // Bytes of a stated length are that many, no fewer.
-                Some((start, body)) if matches!(start.body, BodySource::Bytes(_)) && body.len() != stated(start.body) => {
+                Some(upload) if matches!(upload.start.body, BodySource::Bytes(_)) && upload.body.len() != stated(upload.start.body) => {
                     refuse(shared, key, failure(id, Reason::Request)).await;
                 }
-                Some((start, body)) => spawn(shared, key, start, Some(body)),
+                // Whole: no longer arriving, its bytes still held.
+                Some(Upload { start, body, held, _arriving: arriving }) => {
+                    drop(arriving);
+                    spawn(shared, key, start, Some((body, held)));
+                }
                 None => {}
             }
         }
@@ -687,6 +779,7 @@ pub(crate) fn run_with(
         tabs: RefCell::default(),
         events,
         keepalive_bytes: Cell::new(0),
+        body_bytes: Rc::default(),
     });
     let local = tokio::task::LocalSet::new();
     let ran = local.block_on(&runtime, serve_core(shared, from_core));

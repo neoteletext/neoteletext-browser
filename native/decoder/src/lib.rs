@@ -47,6 +47,7 @@ pub mod scripts;
 pub mod snapshot;
 mod title;
 mod voice_sink;
+mod work_meter;
 
 pub use changes::Changed;
 #[cfg(feature = "links")]

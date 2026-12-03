@@ -3,7 +3,10 @@
 //! (`script-api.md` sections 10.6 and 11.1, DEC-7266): the WebAssembly
 //! container bounds what a script's own memory may grow to, and this
 //! bounds the whole process around it, whatever a fault in the
-//! interpreter or the host lets a script make it hold.
+//! interpreter or the host lets a script make it hold. A decoder and a
+//! web client set theirs the same way (TODO-7601, `Role::memory_limit`):
+//! whatever a channel's bytes or a compromised script host make them
+//! hold comes out of their own bound, not the viewer's machine.
 //!
 //! - **Linux:** `RLIMIT_DATA`, which since Linux 4.7 counts the heap and
 //!   every private writable mapping, so every byte the process can write

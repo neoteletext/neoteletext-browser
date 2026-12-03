@@ -146,6 +146,9 @@ impl Engine {
     pub(super) fn apply_held_kept(&mut self, items: Vec<Held>, keep: bool) {
         let place = |page: u16, sub: u16| PageAddress::from_mpp(page).map(|page| (page, SubCode::new(sub)));
         let now = self.now_us();
+        // The renderers' meters earn by the decoder's clock (P11-1).
+        self.regis.tell_time(now);
+        self.naplps.tell_time(now);
         for item in items {
             if keep {
                 self.pictures.record(&item, now);
@@ -155,12 +158,19 @@ impl Engine {
                 Held::Stream { language, page: number, sub, generation, offset, data } => {
                     let Some((page, subcode)) = place(number, sub) else { continue };
                     let record = RegisRecord { page, subcode, generation, offset, data: &data };
+                    // A record drawn again from the kept source earns the
+                    // rebuild meter nothing: the channel sent it once (P11-2).
                     match language {
-                        Language::Regis => self.regis.read(&record),
+                        Language::Regis if keep => self.regis.read(&record),
+                        Language::Regis => self.regis.read_kept(&record),
                         Language::Naplps => {
                             // A new stream takes the title kept for it.
                             let before = self.naplps.title(number).map(String::from);
-                            self.naplps.read(&record);
+                            if keep {
+                                self.naplps.read(&record);
+                            } else {
+                                self.naplps.read_kept(&record);
+                            }
                             self.note_title(number, before.as_deref());
                         }
                     }

@@ -109,6 +109,12 @@ const RECORD_COST: usize = size_of::<Held>();
 /// stream from the first byte, how that stream is painted (its PAINT
 /// record, DEC-7031 item 1), its objects, its cursor and its drawing
 /// links. Its animation state is local and never kept (DEC-6587 item 3).
+///
+/// Its byte count is kept up to date as each record is added, replaced or
+/// dropped, never counted again from the start: counting every record
+/// held at each record received made a channel's `NAPLPS_OBJECTS`
+/// records cost time quadratic in their number (security review of 3
+/// December 2026, P10-1).
 #[derive(Debug, Default)]
 struct Source {
     sheet: Option<Held>,
@@ -116,6 +122,9 @@ struct Source {
     /// while it names that stream's language and generation.
     paint: Option<Held>,
     stream: Option<Held>,
+    /// Its `NAPLPS_OBJECTS` records: at most one whole record and one
+    /// record for each object number, of the kept stream's generation and
+    /// of one other, as the renderer holds them (P10-1).
     objects: Vec<Held>,
     cursor: Option<Held>,
     links: Option<Vec<(u16, String)>>,
@@ -128,20 +137,108 @@ struct Source {
 fn held_bytes(held: &Held) -> usize {
     let data = match held {
         Held::Stream { data, .. } | Held::Sheet { data, .. } => data.len(),
-        Held::Objects { objects, title, .. } => objects
-            .iter()
-            .map(|object| size_of::<naplps::Object>().saturating_add(object.label.len()).saturating_add(object.frames.len()))
-            .fold(title.as_ref().map_or(0, String::len), usize::saturating_add),
+        Held::Objects { objects, title, .. } => objects.iter().map(object_bytes).fold(title.as_ref().map_or(0, String::len), usize::saturating_add),
         _ => 0,
     };
     data.saturating_add(RECORD_COST)
 }
 
+/// The bytes one NAPLPS object keeps.
+fn object_bytes(object: &naplps::Object) -> usize {
+    size_of::<naplps::Object>().saturating_add(object.label.len()).saturating_add(object.frames.len())
+}
+
+/// The bytes a sub-page's drawing links keep.
+fn links_bytes(links: &[(u16, String)]) -> usize {
+    links.iter().map(|(_, target)| target.len().saturating_add(RECORD_COST)).fold(0, usize::saturating_add)
+}
+
+/// The bytes an optional record keeps.
+fn kept_bytes(held: Option<&Held>) -> usize {
+    held.map_or(0, held_bytes)
+}
+
 impl Source {
-    fn count(&mut self) {
-        let records = self.sheet.iter().chain(&self.paint).chain(&self.stream).chain(&self.objects).chain(&self.cursor);
-        let links = self.links.iter().flatten().map(|(_, target)| target.len().saturating_add(RECORD_COST)).fold(0, usize::saturating_add);
-        self.bytes = records.map(held_bytes).fold(links, usize::saturating_add);
+    /// Replaces the record in `slot` by what `change` makes of it, keeping
+    /// the source's byte count: what it held is taken off, what it holds
+    /// added.
+    fn change(bytes: &mut usize, slot: &mut Option<Held>, apply: impl FnOnce(&mut Option<Held>)) {
+        let before = kept_bytes(slot.as_ref());
+        apply(slot);
+        *bytes = bytes.saturating_sub(before).saturating_add(kept_bytes(slot.as_ref()));
+    }
+
+    /// The generation of the kept stream, if any.
+    fn stream_generation(&self) -> Option<u16> {
+        match &self.stream {
+            Some(Held::Stream { generation, .. }) => Some(*generation),
+            _ => None,
+        }
+    }
+
+    /// Drops the object records `drop` picks, taking their bytes off.
+    fn drop_objects(&mut self, picks: impl Fn(&Held) -> bool) {
+        let mut freed = 0_usize;
+        self.objects.retain(|held| {
+            let dropped = picks(held);
+            if dropped {
+                freed = freed.saturating_add(held_bytes(held));
+            }
+            !dropped
+        });
+        self.bytes = self.bytes.saturating_sub(freed);
+    }
+
+    /// Keeps a `NAPLPS_OBJECTS` record as the renderer applies it
+    /// (DEC-6638 item 3): a whole record replaces every object record; a
+    /// record of one object replaces the record of that object, or that
+    /// object inside the whole record, of its generation, and is added
+    /// only while that generation has fewer than the renderer's
+    /// `MAX_OBJECTS`, as the renderer refuses one more. Object records of
+    /// a generation that is neither the record's nor the kept stream's
+    /// are dropped: the renderer keeps those of one stream not yet begun
+    /// (ANIM-11). So a source keeps a bounded number of object records,
+    /// however many come (P10-1).
+    fn keep_objects(&mut self, item: &Held) {
+        let Held::Objects { generation, scope, objects, .. } = item else { return };
+        if *scope == crate::naplps::Scope::Whole {
+            self.drop_objects(|_| true);
+            self.bytes = self.bytes.saturating_add(held_bytes(item));
+            self.objects.push(item.clone());
+            return;
+        }
+        let Some(object) = objects.first() else { return };
+        let (generation, number) = (*generation, object.number);
+        let stream = self.stream_generation();
+        self.drop_objects(|held| matches!(held, Held::Objects { generation: of, .. } if *of != generation && Some(*of) != stream));
+        let of_generation = |held: &Held| matches!(held, Held::Objects { generation: of, .. } if *of == generation);
+        let holds = |held: &Held| matches!(held, Held::Objects { objects, .. } if objects.iter().any(|kept| kept.number == number));
+        if let Some(held) = self.objects.iter_mut().find(|held| of_generation(held) && holds(held)) {
+            let before = held_bytes(held);
+            let alone = matches!(held, Held::Objects { scope: crate::naplps::Scope::One, .. });
+            if alone {
+                // One object held alone: the new record is the one kept.
+                *held = item.clone();
+            } else if let Held::Objects { objects: kept, .. } = held
+                && let Some(kept) = kept.iter_mut().find(|kept| kept.number == number)
+            {
+                // One object of a whole record: that object, and the
+                // record's title, are kept as the renderer keeps them.
+                *kept = object.clone();
+            }
+            self.bytes = self.bytes.saturating_sub(before).saturating_add(held_bytes(held));
+            return;
+        }
+        let count = self
+            .objects
+            .iter()
+            .filter(|held| of_generation(held))
+            .map(|held| if let Held::Objects { objects, .. } = held { objects.len() } else { 0 })
+            .fold(0, usize::saturating_add);
+        if count < naplps::limits::MAX_OBJECTS {
+            self.bytes = self.bytes.saturating_add(held_bytes(item));
+            self.objects.push(item.clone());
+        }
     }
 
     /// Adds `data` at `offset` to a stream or sheet record of
@@ -185,9 +282,17 @@ pub(crate) type Restored = (Vec<Held>, Option<(u16, u16, Vec<(u16, String)>)>);
 /// first, within [`MAX_KEPT_PICTURE_SOURCE_BYTES`]. A kept picture shown
 /// again is drawn from its records into a new terminal at once; the
 /// channel sending the picture again replaces them.
+///
+/// Recording a record costs time bounded by what one source holds, not
+/// by how many sources there are (P10-1): the total is kept up to date as
+/// each source changes, and the sources are kept in the order they were
+/// last used, so the one drawn longest ago is found at once.
 #[derive(Debug, Default)]
 pub struct PictureSources {
     sources: BTreeMap<(u16, u16), Source>,
+    /// Each source by when it was last used: the first is the one drawn
+    /// longest ago.
+    order: BTreeMap<u64, (u16, u16)>,
     bytes: usize,
     uses: u64,
 }
@@ -198,35 +303,45 @@ impl PictureSources {
         if !KEEPS {
             return;
         }
+        // Only a picture's own records are kept: no source is made for
+        // anything else, which would hold no byte and so never be dropped.
+        if !matches!(item, Held::Stream { .. } | Held::Sheet { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Paint { .. }) {
+            return;
+        }
         let Some(key) = item.key() else { return };
-        self.uses = self.uses.saturating_add(1);
-        let uses = self.uses;
+        let uses = self.next_use();
         let source = self.sources.entry(key).or_default();
+        let before = source.bytes;
         match item {
             Held::Stream { generation, offset, .. } => {
-                let renewed = *offset == 0 && !matches!(source.stream, Some(Held::Stream { generation: held, .. }) if held == *generation);
-                Source::extend(&mut source.stream, item);
+                let renewed = *offset == 0 && source.stream_generation() != Some(*generation);
+                Source::change(&mut source.bytes, &mut source.stream, |kept| Source::extend(kept, item));
                 // A new stream's objects come with it, after it.
                 if renewed {
-                    source.objects.retain(|held| matches!(held, Held::Objects { generation: of, .. } if of == generation));
+                    source.drop_objects(|held| !matches!(held, Held::Objects { generation: of, .. } if of == generation));
                 }
             }
-            Held::Sheet { .. } => Source::extend(&mut source.sheet, item),
-            Held::Objects { scope, .. } => {
-                if *scope == crate::naplps::Scope::Whole {
-                    source.objects.clear();
-                }
-                source.objects.push(item.clone());
-            }
-            Held::Cursor { .. } => source.cursor = Some(item.clone()),
+            Held::Sheet { .. } => Source::change(&mut source.bytes, &mut source.sheet, |kept| Source::extend(kept, item)),
+            Held::Objects { .. } => source.keep_objects(item),
+            Held::Cursor { .. } => Source::change(&mut source.bytes, &mut source.cursor, |kept| *kept = Some(item.clone())),
             // Kept with the stream, so that a picture drawn again from its
             // source is replayed as it was first painted (DEC-7031 item 1).
-            Held::Paint { .. } => source.paint = Some(item.clone()),
-            _ => return,
+            Held::Paint { .. } => Source::change(&mut source.bytes, &mut source.paint, |kept| *kept = Some(item.clone())),
+            _ => {}
         }
         source.stored_us = now_us;
-        source.used = uses;
+        let (after, last_use) = (source.bytes, core::mem::replace(&mut source.used, uses));
+        self.order.remove(&last_use);
+        self.order.insert(uses, key);
+        self.bytes = self.bytes.saturating_sub(before).saturating_add(after);
         self.settle(key);
+    }
+
+    /// The next use's number: each is a source's alone, so that
+    /// [`Self::order`] holds every source once.
+    fn next_use(&mut self) -> u64 {
+        self.uses = self.uses.saturating_add(1);
+        self.uses
     }
 
     /// Keeps a sub-page's drawing links, received whole.
@@ -236,27 +351,32 @@ impl PictureSources {
             return;
         }
         if let Some(source) = self.sources.get_mut(&(page, sub)) {
+            let before = source.links.as_deref().map_or(0, links_bytes);
             source.links = Some(links.to_vec());
+            source.bytes = source.bytes.saturating_sub(before).saturating_add(links_bytes(links));
+            self.bytes = self.bytes.saturating_sub(before).saturating_add(links_bytes(links));
             self.settle((page, sub));
         }
     }
 
-    /// Counts the source of `key` again and holds every source to the
-    /// budget, dropping those drawn longest ago first; a source larger
+    /// Forgets the source of `key`, and its bytes.
+    fn drop_source(&mut self, key: (u16, u16)) {
+        if let Some(source) = self.sources.remove(&key) {
+            self.order.remove(&source.used);
+            self.bytes = self.bytes.saturating_sub(source.bytes);
+        }
+    }
+
+    /// Holds every source to the budget after the source of `key`
+    /// changed, dropping those drawn longest ago first; a source larger
     /// than the whole budget is not kept.
     fn settle(&mut self, key: (u16, u16)) {
-        if let Some(source) = self.sources.get_mut(&key) {
-            source.count();
-            if source.bytes > MAX_KEPT_PICTURE_SOURCE_BYTES {
-                self.sources.remove(&key);
-            }
+        if self.sources.get(&key).is_some_and(|source| source.bytes > MAX_KEPT_PICTURE_SOURCE_BYTES) {
+            self.drop_source(key);
         }
-        self.bytes = self.sources.values().map(|source| source.bytes).fold(0, usize::saturating_add);
         while self.bytes > MAX_KEPT_PICTURE_SOURCE_BYTES {
-            let oldest = self.sources.iter().filter(|(held, _)| **held != key).min_by_key(|(_, source)| source.used).map(|(held, _)| *held);
-            let dropped = oldest.unwrap_or(key);
-            let freed = self.sources.remove(&dropped).map_or(0, |source| source.bytes);
-            self.bytes = self.bytes.saturating_sub(freed);
+            let dropped = self.order.values().copied().find(|held| *held != key).unwrap_or(key);
+            self.drop_source(dropped);
             if dropped == key {
                 break;
             }
@@ -270,22 +390,22 @@ impl PictureSources {
     pub(crate) fn restore(&mut self, page: u16, sub: Option<u16>, now_us: u64) -> Option<Restored> {
         let key = match sub {
             Some(sub) if sub != neoteletext_core::limits::SUBCODE_ANY => (page, sub),
-            _ => self.sources.keys().find(|(held, _)| *held == page).copied()?,
+            _ => self.sources.range((page, 0)..=(page, u16::MAX)).next().map(|(key, _)| *key)?,
         };
         let source = self.sources.get(&key)?;
         source.stream.as_ref()?;
         if now_us.saturating_sub(source.stored_us) > CACHED_PAGE_LIFETIME_US {
-            let freed = self.sources.remove(&key).map_or(0, |source| source.bytes);
-            self.bytes = self.bytes.saturating_sub(freed);
+            self.drop_source(key);
             return None;
         }
-        self.uses = self.uses.saturating_add(1);
-        let uses = self.uses;
+        let uses = self.next_use();
         let source = self.sources.get_mut(&key)?;
-        source.used = uses;
+        let last_use = core::mem::replace(&mut source.used, uses);
         // The PAINT record goes before the stream it is for, as it came.
         let records = source.sheet.iter().chain(source.paint_of_stream()).chain(&source.stream).chain(&source.objects).chain(&source.cursor).cloned().collect();
         let links = source.links.clone().map(|links| (key.0, key.1, links));
+        self.order.remove(&last_use);
+        self.order.insert(uses, key);
         Some((records, links))
     }
 
@@ -303,6 +423,9 @@ impl PictureSources {
         self.sources.get(&(page, sub)).is_some_and(|source| source.stream.is_some())
     }
 }
+
+#[cfg(test)]
+mod bound_tests;
 
 #[cfg(test)]
 mod tests {

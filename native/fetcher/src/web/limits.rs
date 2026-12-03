@@ -38,6 +38,23 @@ pub(crate) const MAX_REQUESTS_PER_TAB: usize = protocol::web::MAX_REQUESTS_IN_FL
 /// The requests of one tab that may wait for one of
 /// [`MAX_REQUESTS_PER_TAB`]; one more fails as busy.
 pub(crate) const MAX_WAITING_PER_TAB: usize = 64;
+/// The request bodies one tab may have arriving at once (security review
+/// of 3 December 2026, P08-1; TODO-7601 section 1): as many as its
+/// script host may have fetches under way, so an honest host never meets
+/// it. One more start with a body fails as busy; before, a compromised
+/// host could leave any number of bodies arriving and never ended.
+pub(crate) const MAX_UPLOADS_PER_TAB: usize = protocol::web::MAX_REQUESTS_IN_FLIGHT;
+/// The bytes of request bodies one tab's requests may hold, arriving,
+/// waiting for a place or under way: each of its uploads at the bound on
+/// a body, and the keepalive bodies that outlive a page (P08-1). A piece
+/// past it fails its request as too large.
+pub(crate) const MAX_BODY_BYTES_PER_TAB: usize = MAX_UPLOADS_PER_TAB * protocol::web::MAX_REQUEST_BODY_BYTES + MAX_KEEPALIVE_BODY_BYTES;
+/// The bytes of request bodies the whole process may hold, about 256 MiB:
+/// two tabs' worth, so that the tabs of a partition together cannot hold
+/// more than that whatever their number (P08-1), and half the process's
+/// memory limit (`confine::WEB_CLIENT_MEMORY_BYTES`). A piece past it
+/// fails its request as too large.
+pub(crate) const MAX_HELD_BODY_BYTES: usize = 2 * MAX_BODY_BYTES_PER_TAB;
 /// How long an idle HTTP/1.1 connection is kept for its next request:
 /// under the 100 seconds after which common servers close one.
 pub(crate) const IDLE_CONNECTION: Duration = Duration::from_secs(90);

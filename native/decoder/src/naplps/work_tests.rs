@@ -1,0 +1,190 @@
+//! What the decoder's own handling of NAPLPS terminals costs (security
+//! review of 3 December 2026, P11-1 to P11-3; TODO-7599 sections 3 to
+//! 5): a stream begun again buys no fresh work allowance, the sub-page on
+//! screen is not forgotten for another, and composing the picture is held
+//! to a repaint meter over time, as a ReGIS picture's repaints are.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "a test reports a failure by panicking, and counts what it made"
+)]
+
+use naplps::limits::{MAX_COMPOSE_WORK, MAX_MACRO_BYTES, MAX_OBJECTS, RASTER_HEIGHT, RASTER_WIDTH, WORK_CAP, WORK_PER_BYTE};
+use naplps::{Object, ObjectKind};
+use neoteletext_core::types::{PageAddress, SubCode};
+use neoteletext_web::records::regis::RegisRecord;
+
+use super::{MAX_NAPLPS_PAGES, NaplpsPages, Scope};
+
+fn record(page: u16, generation: u16, offset: u32, data: &[u8]) -> RegisRecord<'_> {
+    RegisRecord { page: PageAddress::from_mpp(page).unwrap(), subcode: SubCode::new(0), generation, offset, data }
+}
+
+/// A NAPLPS coordinate pair of three bytes (ANSI X3.110-1983 section
+/// 5.3.2.2.3): three bits of x and three of y in each, from bit 6 down.
+fn pair(x: u8, y: u8) -> [u8; 3] {
+    let (x, y) = (u16::from(x), u16::from(y));
+    let byte = |shift: u16| 0x40 | ((((x >> shift) & 7) as u8) << 3) | (((y >> shift) & 7) as u8);
+    [byte(6), byte(3), byte(0)]
+}
+
+/// POINT SET at (`x`, `y`) and RECTANGLE (FILLED) of `size` 256ths
+/// (sections 5.3.3.1 and 5.3.3.4): eight bytes.
+fn rectangle(x: u8, y: u8, size: u8) -> Vec<u8> {
+    let mut bytes = vec![0x24];
+    bytes.extend(pair(x, y));
+    bytes.push(0x31);
+    bytes.extend(pair(size, size));
+    bytes
+}
+
+/// SO, then `fills` rectangles over the whole unit screen: each costs
+/// about a whole canvas of pixel work.
+fn whole_screen_fills(fills: usize) -> Vec<u8> {
+    let mut stream = vec![0x0e];
+    for _ in 0..fills {
+        stream.extend(rectangle(0, 0, 255));
+    }
+    stream
+}
+
+/// The most work the decoder may let a channel's NAPLPS terminals spend
+/// when no time passes, for `bytes` received: the rebuild meter's whole
+/// holding (one `WORK_CAP` for each sub-page kept), the one terminal
+/// begun last, which may spend a whole `WORK_CAP` past it, and
+/// `WORK_PER_BYTE` for each byte. Written from the renderer's figures so
+/// that the test reads the same on the code before the fix.
+fn bound(bytes: usize) -> u64 {
+    let held = u64::try_from(MAX_NAPLPS_PAGES).unwrap() * WORK_CAP;
+    held + WORK_CAP + WORK_PER_BYTE * u64::try_from(bytes).unwrap()
+}
+
+/// P11-1: a sheet that spends a whole allowance (200 fills, past the 128
+/// screens of `WORK_CAP`), then one-byte records at offset 0 to the same
+/// sub-page, each of which began a new terminal with a whole new
+/// allowance and fed it the sheet again. Before the fix each record cost
+/// a whole `WORK_CAP`.
+#[test]
+fn a_stream_begun_again_buys_no_fresh_allowance() {
+    /// The records at offset 0 after the first.
+    const RESTARTS: usize = 8;
+    let sheet = whole_screen_fills(200);
+    let mut pages = NaplpsPages::default();
+    pages.read_sheet(0x100, 0, 1, 0, &sheet);
+    let mut work = 0;
+    for _ in 0..=RESTARTS {
+        pages.read(&record(0x100, 1, 0, b"A"));
+        let held = pages.pages.get(&(0x100, 0)).unwrap();
+        // A record not followed began no terminal; one followed began one.
+        if !held.lost {
+            work += held.terminal.work_spent();
+        }
+    }
+    let bound = bound(sheet.len() + RESTARTS + 1);
+    assert!(work <= bound, "{} records at offset 0 cost {work} units, over the bound of {bound}", RESTARTS + 1);
+}
+
+/// P11-2: the sub-page on screen is not forgotten to make room for
+/// others while others can be.
+#[test]
+fn the_sub_page_on_screen_is_not_forgotten_for_another() {
+    let mut pages = NaplpsPages::default();
+    pages.read(&record(0x100, 1, 0, b"A"));
+    assert!(pages.take(0x100, Some(0)).is_some(), "on screen");
+    for other in 1..=u16::try_from(MAX_NAPLPS_PAGES).unwrap() {
+        pages.read(&record(0x200 + other, 1, 0, b"A"));
+    }
+    assert!(pages.has(0x100), "the sub-page on screen is kept");
+}
+
+/// The sub-page of Appendix B.2 in TODO-7599: a macro of whole-screen
+/// fills, and `MAX_OBJECTS` objects over the whole raster that each draw
+/// it, so that each composing reaches the renderer's `MAX_COMPOSE_WORK`
+/// (measured there at 50.5 milliseconds). The offset its stream's next
+/// byte has.
+fn dear_picture(pages: &mut NaplpsPages) -> u32 {
+    let mut stream = vec![0x0e, 0x80, 0x20];
+    for _ in 0..MAX_MACRO_BYTES / 8 {
+        stream.extend(rectangle(0, 0, 255));
+    }
+    stream.push(0x85);
+    pages.read(&record(0x100, 1, 0, &stream));
+    let objects = (1..=MAX_OBJECTS as u16)
+        .map(|number| Object {
+            number,
+            kind: ObjectKind::Macro,
+            shown: true,
+            detectable: false,
+            layer: 1,
+            order: 0,
+            x: 0,
+            y: 0,
+            width: RASTER_WIDTH as u16,
+            height: RASTER_HEIGHT as u16,
+            origin_x: 0,
+            origin_y: 0,
+            cover: 0,
+            hover: 0,
+            pressed: 0,
+            alternative: 0,
+            frames: vec![0x20],
+            label: String::new(),
+        })
+        .collect();
+    pages.set_objects(0x100, 0, 1, Scope::Whole, None, objects);
+    let _ = pages.take(0x100, Some(0));
+    u32::try_from(stream.len()).unwrap()
+}
+
+/// P11-3: small records, each followed by a wish to draw the picture,
+/// with no time passing: the composing they buy is the repaint meter's
+/// holding (two composings at the bound) and the one composing that
+/// started last, not one at the bound for every record as before the
+/// fix.
+#[test]
+fn composing_is_held_to_the_repaint_meter() {
+    /// The small records sent.
+    const ROUNDS: u8 = 40;
+    let mut pages = NaplpsPages::default();
+    let mut offset = dear_picture(&mut pages);
+    let mut work = 0;
+    for round in 0..ROUNDS {
+        let small = rectangle(round, 100, 2);
+        pages.read(&record(0x100, 1, offset, &small));
+        offset += u32::try_from(small.len()).unwrap();
+        if pages.take(0x100, Some(0)).is_some() {
+            work += pages.pages.get(&(0x100, 0)).unwrap().terminal.compose_work().0;
+        }
+    }
+    let bound = 2 * MAX_COMPOSE_WORK + MAX_COMPOSE_WORK;
+    assert!(work <= bound, "{ROUNDS} records cost {work} units of composing, over the bound of {bound}");
+}
+
+/// P11-3: a repaint the meter held back is owed, made once the time it
+/// names has passed, and is of the last scene: nothing more is owed.
+#[test]
+fn a_repaint_held_back_is_made_when_the_meter_allows() {
+    let mut pages = NaplpsPages::default();
+    let mut offset = dear_picture(&mut pages);
+    let mut held_back = None;
+    for round in 0..10 {
+        let small = rectangle(round, 100, 2);
+        pages.read(&record(0x100, 1, offset, &small));
+        offset += u32::try_from(small.len()).unwrap();
+        if pages.take(0x100, Some(0)).is_none() {
+            held_back = Some(round);
+            break;
+        }
+    }
+    assert!(held_back.is_some(), "the meter holds a repaint back");
+    let owed = pages.owed_us(0x100, Some(0), 0).unwrap();
+    assert!(owed > 0, "owed at a later time");
+    assert!(pages.owed_us(0x100, Some(0), owed - 1).is_some(), "not a microsecond sooner");
+    assert!(pages.take(0x100, Some(0)).is_none(), "nor made sooner");
+    pages.tell_time(owed);
+    assert!(pages.take(0x100, Some(0)).is_some(), "made at the time owed");
+    assert!(!pages.pages.get(&(0x100, 0)).unwrap().changed, "the last scene is shown");
+    assert_eq!(pages.owed_us(0x100, Some(0), owed), None, "nothing more is owed");
+}

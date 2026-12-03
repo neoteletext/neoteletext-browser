@@ -113,7 +113,8 @@ pub fn arguments(given: impl IntoIterator<Item = String>) -> Result<Arguments, S
                 let sub = given.next().ok_or("--snapshot needs a page and a sub-code")?;
                 read.snapshot = Some(snapshot_place(&value, &sub)?);
             }
-            "--web-client" if read.web_client.is_none() && read.snapshot.is_none() => {
+            // The one name the confinement reads the mode by (TODO-7601).
+            confine::WEB_CLIENT_ARGUMENT if read.web_client.is_none() && read.snapshot.is_none() => {
                 read.web_client = Some(token(&value).ok_or_else(|| format!("{value}: not a partition's token"))?);
             }
             "--page-space" if !spaced => {

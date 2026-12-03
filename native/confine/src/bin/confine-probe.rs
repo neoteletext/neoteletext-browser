@@ -380,6 +380,10 @@ mod linux {
         }
     }
 
+    /// More than any helper's memory bound: 2 GiB, twice the largest, a
+    /// decoder converting a picture's 1 GiB.
+    const LARGE_MEMORY_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
     pub fn main() {
         let probe = std::env::var(PROBE).unwrap_or_default();
         match probe.as_str() {
@@ -482,13 +486,19 @@ mod linux {
         let mut room: Vec<u8> = Vec::new();
         let memory = room.try_reserve_exact(confine::SCRIPT_MEMORY_BYTES).map_or("refused", |()| "reserved");
         drop(room);
+        // More than any helper's bound, a decoder's and a web client's
+        // among them (TODO-7601), in one piece: a role with no bound
+        // reserves it, since a reservation is not touched.
+        let mut room: Vec<u8> = Vec::new();
+        let large_memory = room.try_reserve_exact(LARGE_MEMORY_BYTES).map_or("refused", |()| "reserved");
+        drop(room);
         let thread = std::thread::Builder::new().spawn(|| ()).map_or("refused", |thread| if thread.join().is_ok() { "ran" } else { "failed" });
         let home_escape = super::escape(home.as_deref());
         let outside_escape = super::escape(outside.as_deref());
         let allowed = super::allowed(&readable);
         let other = other_process(other);
         println!(
-            "PROBE report={report}; memory={memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
+            "PROBE report={report}; memory={memory}; large-memory={large_memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
              special={special}; {reached}; x-authority={x_authority}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \

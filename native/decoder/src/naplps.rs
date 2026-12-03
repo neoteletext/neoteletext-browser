@@ -44,6 +44,15 @@
 //! terminal at the line's pace (REQ-7024), each WAIT's time added to it.
 //! When the player has nothing left to draw the picture is painted, and
 //! the open page's rule table is told (REQ-7026).
+//!
+//! What the decoder does with terminals is bounded as for ReGIS (security
+//! review of 3 December 2026, P11-1 to P11-3; TODO-7599): every terminal
+//! of the channel's NAPLPS is paid for from one meter, earned by the
+//! bytes the channel sends and by time, and none is begun afresh while it
+//! has nothing in hand; the sub-page on screen is not forgotten to make
+//! room for another while another can be; and every composing of a
+//! page's picture is paid for from that page's repaint meter, which time
+//! alone fills, as a ReGIS picture's repaints are (REQ-6380).
 
 use std::collections::BTreeMap;
 
@@ -64,6 +73,7 @@ use crate::animation::frames::Paint;
 use crate::animation::{Counters, WholePicture, next_cycle_tick};
 use crate::parts::{Figures, Sent, parts_to_send};
 use crate::regis::Drawn;
+use crate::work_meter::Meter;
 
 /// The colour map's address bits: sixteen entries, the picture's colours.
 const PALETTE_BITS: u32 = 4;
@@ -88,6 +98,53 @@ pub const MAX_NAPLPS_PAGES: usize = crate::regis::MAX_REGIS_PAGES;
 /// The most pages whose sheet, and sub-pages whose objects for a stream
 /// not yet begun, are kept.
 const MAX_WAITING: usize = MAX_NAPLPS_PAGES;
+
+/// The seconds in which the rebuild meter earns back one whole terminal's
+/// allowance, `WORK_CAP`, as for ReGIS (security review of 3 December
+/// 2026, P11-1; chosen without the owner, TODO-7599). A NAPLPS
+/// `WORK_CAP` was measured to cost 514 to 542 milliseconds (release
+/// build, 3 December 2026), so a channel that spends the meter as fast
+/// as it fills holds about a quarter of a core.
+const REBUILD_REFILL_SECONDS: u64 = 2;
+/// What the rebuild meter holds at most: one whole allowance for each
+/// sub-page kept.
+const REBUILD_WORK_HELD: u64 = MAX_NAPLPS_PAGES as u64 * naplps::limits::WORK_CAP;
+/// What the rebuild meter earns a second.
+const REBUILD_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP / REBUILD_REFILL_SECONDS;
+
+/// What a page's repaint meter earns a second (P11-3): two composings at
+/// the renderer's bound, `MAX_COMPOSE_WORK`, as the ReGIS renderer's
+/// `REPAINT_WORK_PER_SECOND` is two repaints at its `MAX_REBUILD_WORK`
+/// (its REQ-6368), so a picture at the bound is repainted twice a second.
+/// One such composing was measured at 50.5 milliseconds (release build,
+/// 3 December 2026): about a tenth of a core.
+pub(crate) const REPAINT_WORK_PER_SECOND: u64 = 2 * naplps::limits::MAX_COMPOSE_WORK;
+/// What a page's repaint meter holds at most: a second's worth, as the
+/// ReGIS renderer's `REPAINT_WORK_HELD` is.
+pub(crate) const REPAINT_WORK_HELD: u64 = REPAINT_WORK_PER_SECOND;
+/// The most pages whose repaint meter is kept: every page number there is
+/// (EN 300 706: eight magazines, page numbers 00 to FF in each), since a
+/// meter is made only for a page on screen, which the viewer chose.
+const MAX_REPAINT_METERS: usize = 8 * 256;
+
+/// The meter every terminal of a channel's NAPLPS is paid for from: full
+/// at first.
+struct Rebuilds(Meter);
+
+impl Default for Rebuilds {
+    fn default() -> Self {
+        Self(Meter::new(REBUILD_WORK_HELD, REBUILD_WORK_PER_SECOND))
+    }
+}
+
+/// The repaint meter of `page`, made full when it has none: within
+/// [`MAX_REPAINT_METERS`], the lowest page's dropped past it.
+fn repaint_of(repaints: &mut BTreeMap<u16, Meter>, page: u16) -> &mut Meter {
+    if !repaints.contains_key(&page) && repaints.len() >= MAX_REPAINT_METERS {
+        repaints.pop_first();
+    }
+    repaints.entry(page).or_insert_with(|| Meter::new(REPAINT_WORK_HELD, REPAINT_WORK_PER_SECOND))
+}
 
 const _: () = assert!((1 << PALETTE_BITS) == REGIS_COLOURS);
 // RAS-11: the interface's figures, which it has without the renderer, are
@@ -164,6 +221,9 @@ struct Page {
     /// Whether the whole picture's "painted" event is owed (DEC-7031
     /// item 5).
     whole: WholePicture,
+    /// The work its terminal had spent when it was last paid for from
+    /// the rebuild meter.
+    charged: u64,
 }
 
 /// Which of the NAPLPS renderer's work bounds (DEC-6851) a sub-page's
@@ -280,7 +340,16 @@ impl Page {
             cursor: Cursor::default(),
             stopped: Stopped::default(),
             whole: WholePicture::default(),
+            charged: 0,
         })
+    }
+
+    /// Pays the rebuild meter for what its terminal spent since it was
+    /// last paid for.
+    fn charge(&mut self, meter: &mut Meter) {
+        let spent = self.terminal.work_spent();
+        meter.spend(spent.saturating_sub(self.charged));
+        self.charged = spent;
     }
 
     /// Whether its stream's drawing has stopped at the renderer's work
@@ -659,6 +728,13 @@ pub struct NaplpsPages {
     /// `painted` trigger (DEC-7031 items 4 and 5), which a terminal made
     /// for it is told.
     watch: Option<(u16, u16)>,
+    /// What every terminal is paid for from (P11-1, P11-2).
+    rebuilds: Rebuilds,
+    /// Each page's repaint meter, kept across its terminals (P11-3).
+    repaints: BTreeMap<u16, Meter>,
+    /// The decoder's clock, in microseconds, as last told: the meters
+    /// earn by it.
+    now_us: u64,
 }
 
 /// The pace of a line of `speed` bits a second (REQ-7024): as many bytes
@@ -725,14 +801,74 @@ impl NaplpsPages {
         )
     }
 
+    /// The words for a stream not drawn because the channel's pictures
+    /// have spent what begins a terminal afresh (P11-1).
+    fn rebuild_refused_text() -> String {
+        format!(
+            "NAPLPS: the picture is not drawn: the channel's pictures were begun afresh faster than the decoder allows (WORK_CAP {} each, {} a second)",
+            naplps::limits::WORK_CAP,
+            REBUILD_WORK_PER_SECOND
+        )
+    }
+
     /// The sub-pages whose drawing met a work bound since the last call
     /// (DEC-6851), for the developer console.
     pub fn take_notes(&mut self) -> Vec<StoppedNote> {
         core::mem::take(&mut self.notes)
     }
 
-    /// Reads one NAPLPS record: its bytes go to its sub-page's terminal.
+    /// Reads one NAPLPS record from the channel: its bytes go to its
+    /// sub-page's terminal, and earn the rebuild meter what they earn a
+    /// terminal (`WORK_PER_BYTE` each).
     pub fn read(&mut self, record: &RegisRecord<'_>) {
+        let bytes = u64::try_from(record.data.len()).unwrap_or(u64::MAX);
+        self.rebuilds.0.earn(bytes.saturating_mul(naplps::limits::WORK_PER_BYTE));
+        self.read_record(record);
+    }
+
+    /// Reads one NAPLPS record of a sub-page's kept source, drawn again
+    /// (renderer parity PAR-34): as [`Self::read`], but bytes received
+    /// once earn nothing again (P11-2).
+    pub(crate) fn read_kept(&mut self, record: &RegisRecord<'_>) {
+        self.read_record(record);
+    }
+
+    /// The decoder's clock now, in microseconds: the meters earn by it.
+    pub(crate) fn tell_time(&mut self, now_us: u64) {
+        self.now_us = self.now_us.max(now_us);
+    }
+
+    /// Pays the rebuild meter for all its terminals have spent, and says
+    /// whether a terminal may be begun afresh now (P11-1, P11-2).
+    pub(crate) fn may_rebuild(&mut self) -> bool {
+        let meter = &mut self.rebuilds.0;
+        for held in self.pages.values_mut() {
+            held.charge(meter);
+        }
+        meter.earn_time(self.now_us);
+        meter.may_spend()
+    }
+
+    /// The sub-page to forget to make room for another: the one fed
+    /// longest ago that is not a page's picture last sent, the one on
+    /// screen (P11-2), or with none such the one fed longest ago.
+    fn to_forget(&self) -> Option<(u16, u16)> {
+        let on_screen = |key: &(u16, u16)| self.sent_sub.get(&key.0) == Some(&key.1);
+        let others = self.pages.iter().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
+        others.or_else(|| self.pages.iter().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+    }
+
+    /// Forgets the terminal of the sub-page `key`, its work paid for
+    /// first: a terminal begun and forgotten unpaid would leave the meter
+    /// as full as before (P11-1).
+    fn remove_page(&mut self, key: (u16, u16)) {
+        if let Some(mut held) = self.pages.remove(&key) {
+            held.charge(&mut self.rebuilds.0);
+        }
+    }
+
+    /// Reads one NAPLPS record, received or drawn again.
+    fn read_record(&mut self, record: &RegisRecord<'_>) {
         let key = (record.page.mpp(), record.subcode.value());
         self.records = self.records.saturating_add(1);
         // A first byte again, of the same generation, is the stream sent
@@ -742,17 +878,23 @@ impl NaplpsPages {
         if fresh {
             // A stream is followed from its first byte: one joined part
             // way through waits for the next generation.
-            if record.offset != 0 {
+            // A terminal begun afresh is paid for (P11-1): while the meter
+            // has nothing in hand the stream is not followed, and its
+            // channel sends it again, or the viewer selects it again.
+            if record.offset != 0 || !self.may_rebuild() {
                 if let Some(page) = self.pages.get_mut(&key) {
                     page.lost = true;
                 }
+                if record.offset == 0 {
+                    Self::note(&mut self.notes, key, Self::rebuild_refused_text());
+                }
                 return;
             }
-            if !self.pages.contains_key(&key) && self.pages.len() >= MAX_NAPLPS_PAGES {
-                let oldest = self.pages.iter().min_by_key(|(_, page)| page.fed).map(|(key, _)| *key);
-                if let Some(oldest) = oldest {
-                    self.pages.remove(&oldest);
-                }
+            if !self.pages.contains_key(&key)
+                && self.pages.len() >= MAX_NAPLPS_PAGES
+                && let Some(forgotten) = self.to_forget()
+            {
+                self.remove_page(forgotten);
             }
             let sheet = self.sheets.get(&key).map(|(_, bytes, _)| bytes.as_slice());
             // What the pointer is doing stays with the sub-page, as for ReGIS.
@@ -980,7 +1122,7 @@ impl NaplpsPages {
                 self.sheets.pop_first();
             }
             if self.sheets.insert(key, (generation, Vec::new(), offset != 0)).is_some() {
-                self.pages.remove(&key);
+                self.remove_page(key);
                 if self.sent_sub.get(&page) == Some(&sub) {
                     self.sent_sub.remove(&page);
                 }
@@ -999,7 +1141,7 @@ impl NaplpsPages {
     /// its objects waiting and its animation state (page-rules.md
     /// RULE-111: a page closed drops its local state).
     pub fn forget(&mut self, page: u16, sub: u16) {
-        self.pages.remove(&(page, sub));
+        self.remove_page((page, sub));
         self.sheets.remove(&(page, sub));
         self.waiting.remove(&(page, sub));
         self.pending.remove(&(page, sub));
@@ -1150,6 +1292,22 @@ impl NaplpsPages {
         count
     }
 
+    /// When the picture of a page's sub-page on screen, owed a repaint its
+    /// meter holds back (P11-3), may be made, in microseconds of the
+    /// decoder's clock at `now_us`; `None` when none is owed or it may be
+    /// made now. The loop waits on it as on a ReGIS picture's.
+    pub fn owed_us(&mut self, page: u16, sub: Option<u16>, now_us: u64) -> Option<u64> {
+        self.tell_time(now_us);
+        let key = self.shown(page, sub)?;
+        if !self.pages.get(&key)?.changed {
+            return None;
+        }
+        let repaint = repaint_of(&mut self.repaints, key.0);
+        repaint.earn_time(self.now_us);
+        let wait = repaint.microseconds_until_ready();
+        (wait > 0).then(|| now_us.saturating_add(wait))
+    }
+
     /// What the animation of the sub-page of `page` on screen has cost
     /// since it was last asked (ANIM-16, RULE-48).
     pub fn take_counters(&mut self, page: u16, sub: Option<u16>) -> Counters {
@@ -1166,11 +1324,26 @@ impl NaplpsPages {
     /// take the tick's pixels past the animation budget waits for the
     /// next tick, its damage merged with what follows (ANIM-16): the
     /// animation slows, and nothing else.
+    ///
+    /// Every composing is paid for from the page's repaint meter (P11-3):
+    /// while it has nothing in hand no composing is made, the damage of
+    /// every change meanwhile waits for one, and [`Self::owed_us`] says
+    /// when to ask again; the picture then made is of the latest scene.
     pub fn take(&mut self, page: u16, sub: Option<u16>) -> Option<Drawn> {
         let key = self.shown(page, sub)?;
         let same_sub = self.sent_sub.get(&key.0) == Some(&key.1);
         let held = self.pages.get_mut(&key)?;
         if !held.changed {
+            return None;
+        }
+        let repaint = repaint_of(&mut self.repaints, key.0);
+        repaint.earn_time(self.now_us);
+        if !repaint.may_spend() {
+            // Over the meter the animation slows and nothing else does
+            // (ANIM-16), as over the ReGIS repaint budget.
+            if held.motion.animated && !core::mem::replace(&mut held.motion.slowed, true) {
+                held.counters.slowed = held.counters.slowed.saturating_add(1);
+            }
             return None;
         }
         // Only a repaint the animation state asked for is held to the
@@ -1190,6 +1363,7 @@ impl NaplpsPages {
         held.motion.slowed = false;
         // A picture the renderer cannot compose is sent as it stands.
         let _ = held.terminal.compose(&held.canvas, &mut held.presented);
+        repaint.spend(held.terminal.compose_work().0);
         if held.newly_stopped_composing() {
             let text = format!(
                 "NAPLPS: drawing the picture's objects stopped at the composing work bound (MAX_COMPOSE_WORK {}); only part of them is shown",
@@ -1207,6 +1381,9 @@ impl NaplpsPages {
         Some(Drawn { page: key.0, sub: key.1, picture: parts.pop()?, pick: pick_changed.then_some(pick), more })
     }
 }
+
+#[cfg(test)]
+mod work_tests;
 
 #[cfg(test)]
 mod tests {

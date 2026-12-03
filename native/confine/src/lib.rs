@@ -72,7 +72,9 @@ pub use linux::scheduling;
 #[doc(hidden)]
 pub use macos::{probe, probe_command};
 pub use process::{Input, Output, Process};
-pub use role::{Report, Role, SCRIPT_MEMORY_BYTES};
+pub use role::{
+    DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, WEB_CLIENT_ARGUMENT, WEB_CLIENT_MEMORY_BYTES,
+};
 pub use spawn::{Spawn, apply, spawn, start_beside_helpers};
 pub use time::{LocalTime, MAX_OFFSET, local_time, processor_time};
 #[cfg(unix)]

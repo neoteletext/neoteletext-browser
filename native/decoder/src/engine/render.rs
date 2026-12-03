@@ -128,10 +128,17 @@ impl Engine {
         if self.held(page) {
             return (None, None);
         }
+        self.regis.tell_time(now_us);
+        self.naplps.tell_time(now_us);
         // A picture sub-page no live terminal holds is drawn again from its
-        // kept source at once (PAR-34), as a teletext page is from the store.
+        // kept source at once (PAR-34), as a teletext page is from the store,
+        // when the renderers' rebuild meters allow a terminal begun afresh
+        // (security review of 3 December 2026, P11-2): otherwise at a later
+        // paint point, and the kept source is not even read meanwhile.
         if !self.regis.holds(page, sub)
             && !self.naplps.holds(page, sub)
+            && self.regis.may_rebuild()
+            && self.naplps.may_rebuild()
             && let Some((records, links)) = self.pictures.restore(page, sub, now_us)
         {
             self.apply_held_kept(records, false);

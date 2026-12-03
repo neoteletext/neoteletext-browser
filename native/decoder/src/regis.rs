@@ -8,7 +8,16 @@
 //! and how much repainting each may cost in a second (REQ-6380): a
 //! picture is repainted only while its repaint budget has something in
 //! hand, and a repaint held back is made once, of the latest scene, when
-//! the budget allows.
+//! the budget allows. The budget is the page's, not the terminal's: a
+//! stream begun again, or a sub-page drawn again from its kept source,
+//! buys no repaint (security review of 3 December 2026, P11-1).
+//!
+//! What the decoder's own rebuilding of terminals costs is bounded too
+//! (P11-1 and P11-2): every terminal of the channel's ReGIS is paid for
+//! from one meter (`work_meter`), earned by the bytes the channel sends and by time,
+//! and no terminal is begun afresh while it has nothing in hand. The
+//! sub-page on screen is not forgotten to make room for another while
+//! another can be.
 //!
 //! A sub-page's stream may be painted as a show (DEC-7031 item 5): a PAINT
 //! record, read before the generation of the stream it names, gives a
@@ -32,6 +41,7 @@ use crate::animation::frames::Paint;
 use crate::animation::{Counters, WholePicture, next_cycle_tick};
 
 use crate::parts::{Changed, Figures, Sent, parts_to_send};
+use crate::work_meter::Meter;
 
 /// The most sub-pages whose ReGIS is kept. Each holds two pages of pixels,
 /// a picture and its drawings: about a megabyte and a half before any
@@ -41,6 +51,68 @@ pub const MAX_REGIS_PAGES: usize = 4;
 /// Microseconds in a millisecond: the decoder's clock counts the first,
 /// the repaint budget the second.
 const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
+
+/// The seconds in which the rebuild meter earns back one whole terminal's
+/// allowance, `WORK_CAP` (security review of 3 December 2026, P11-1;
+/// chosen without the owner, TODO-7599): about 47 milliseconds of a
+/// core's time a second at the 94 milliseconds a `WORK_CAP` was measured
+/// to cost (release build, 3 December 2026), well inside the renderer's
+/// own repaint budget of two whole repaints a second (its
+/// `REPAINT_WORK_PER_SECOND`).
+const REBUILD_REFILL_SECONDS: u64 = 2;
+/// What the rebuild meter holds at most: one whole allowance for each
+/// sub-page kept, so that a channel opening its pictures pays nothing
+/// it would not have paid before.
+pub(crate) const REBUILD_WORK_HELD: u64 = MAX_REGIS_PAGES as u64 * regis::limits::WORK_CAP;
+/// What the rebuild meter earns a second.
+const REBUILD_WORK_PER_SECOND: u64 = regis::limits::WORK_CAP / REBUILD_REFILL_SECONDS;
+/// The most pages whose repaint budget is kept: every page number there
+/// is (EN 300 706: eight magazines, page numbers 00 to FF in each), since a
+/// budget is made only for a page on screen, which the viewer chose.
+const MAX_REPAINT_BUDGETS: usize = 8 * 256;
+
+/// The repaint budget of one page's picture (REQ-6380), kept apart from
+/// its sub-pages' terminals so that one begun again buys no repaint
+/// (security review of 3 December 2026, P11-1).
+#[derive(Default)]
+struct Repaint {
+    budget: RepaintBudget,
+    /// The time the budget was last credited to, in milliseconds of the
+    /// decoder's clock; `None` before its first repaint, when it is full.
+    earned_ms: Option<u64>,
+}
+
+impl Repaint {
+    /// Credits the budget for the time since it was last credited.
+    fn earn(&mut self, now_us: u64) {
+        let milliseconds = now_us.checked_div(MICROSECONDS_PER_MILLISECOND).unwrap_or(0);
+        if let Some(earned) = self.earned_ms {
+            self.budget.earn(milliseconds.saturating_sub(earned));
+        }
+        if self.earned_ms.is_none_or(|earned| milliseconds > earned) {
+            self.earned_ms = Some(milliseconds);
+        }
+    }
+
+    /// The budget of `page`, made full when it has none: within
+    /// [`MAX_REPAINT_BUDGETS`], the lowest page's dropped past it.
+    fn of(repaints: &mut BTreeMap<u16, Self>, page: u16) -> &mut Self {
+        if !repaints.contains_key(&page) && repaints.len() >= MAX_REPAINT_BUDGETS {
+            repaints.pop_first();
+        }
+        repaints.entry(page).or_default()
+    }
+}
+
+/// The meter every terminal of a channel's ReGIS is paid for from (see
+/// the module's comment): full at first.
+struct Rebuilds(Meter);
+
+impl Default for Rebuilds {
+    fn default() -> Self {
+        Self(Meter::new(REBUILD_WORK_HELD, REBUILD_WORK_PER_SECOND))
+    }
+}
 
 /// The layer of a top-level drawing that names none (animation.md
 /// ANIM-10: the attribute `G` defaults to 1, the scene).
@@ -77,11 +149,9 @@ struct Page {
     /// The cursor is to be shown for a full half period from the next
     /// time the clock is read: it changed, or the picture did.
     blink_again: bool,
-    /// What bounds its repainting (the renderer's REQ-6368).
-    budget: RepaintBudget,
-    /// The time the budget was last credited to, in milliseconds of the
-    /// decoder's clock; `None` before its first repaint, when it is full.
-    earned_ms: Option<u64>,
+    /// The work its terminal had spent when it was last paid for from
+    /// the rebuild meter.
+    charged: u64,
     /// The picture last sent, which the next is sent as a part of
     /// (REQ-6399); `None` when the next must be whole.
     sent: Option<Sent>,
@@ -187,8 +257,7 @@ impl Page {
             cursor: 0,
             blink_from: None,
             blink_again: false,
-            budget: RepaintBudget::new(),
-            earned_ms: None,
+            charged: 0,
             sent: None,
             picked: None,
             animation: Box::new(AnimationStore::new()),
@@ -323,13 +392,12 @@ impl Page {
         Some(from.saturating_add(halves.saturating_add(1).saturating_mul(Self::BLINK_US)))
     }
 
-    /// Credits the repaint budget for the time since it was last credited.
-    fn earn(&mut self, now_us: u64) {
-        let milliseconds = now_us.checked_div(MICROSECONDS_PER_MILLISECOND).unwrap_or(0);
-        if let Some(earned) = self.earned_ms {
-            self.budget.earn(milliseconds.saturating_sub(earned));
-        }
-        self.earned_ms = Some(milliseconds);
+    /// Pays the rebuild meter for what its terminal spent since it was
+    /// last paid for.
+    fn charge(&mut self, meter: &mut Meter) {
+        let spent = self.terminal.base_work();
+        meter.spend(spent.saturating_sub(self.charged));
+        self.charged = spent;
     }
 }
 
@@ -572,6 +640,13 @@ pub struct RegisPages {
     /// What the open page's rule table watches the painting of (DEC-7031
     /// item 5), which a terminal made for its sub-page is told.
     watch: Option<Watch>,
+    /// Each page's repaint budget, kept across its terminals (P11-1).
+    repaints: BTreeMap<u16, Repaint>,
+    /// What every terminal is paid for from (P11-1, P11-2).
+    rebuilds: Rebuilds,
+    /// The decoder's clock, in microseconds, as last told: the rebuild
+    /// meter earns by it.
+    now_us: u64,
 }
 
 /// The sub-page whose rule table has `painted` triggers, and what they
@@ -608,8 +683,59 @@ struct Sheet {
 const MAX_SHEETS: usize = MAX_REGIS_PAGES;
 
 impl RegisPages {
-    /// Reads one REGIS record: its bytes go to its sub-page's terminal.
+    /// Reads one REGIS record from the channel: its bytes go to its
+    /// sub-page's terminal, and earn the rebuild meter what they earn a
+    /// terminal (`WORK_PER_BYTE` each).
     pub fn read(&mut self, record: &RegisRecord<'_>) {
+        let bytes = u64::try_from(record.data.len()).unwrap_or(u64::MAX);
+        self.rebuilds.0.earn(bytes.saturating_mul(regis::limits::WORK_PER_BYTE));
+        self.read_record(record);
+    }
+
+    /// Reads one REGIS record of a sub-page's kept source, drawn again
+    /// (renderer parity PAR-34): as [`Self::read`], but bytes received
+    /// once earn nothing again (P11-2).
+    pub(crate) fn read_kept(&mut self, record: &RegisRecord<'_>) {
+        self.read_record(record);
+    }
+
+    /// The decoder's clock now, in microseconds: the rebuild meter earns
+    /// by it.
+    pub(crate) fn tell_time(&mut self, now_us: u64) {
+        self.now_us = self.now_us.max(now_us);
+    }
+
+    /// Pays the rebuild meter for all its terminals have spent, and says
+    /// whether a terminal may be begun afresh now (P11-1, P11-2).
+    pub(crate) fn may_rebuild(&mut self) -> bool {
+        let meter = &mut self.rebuilds.0;
+        for held in self.pages.values_mut() {
+            held.charge(meter);
+        }
+        meter.earn_time(self.now_us);
+        meter.may_spend()
+    }
+
+    /// The sub-page to forget to make room for another: the one fed
+    /// longest ago that is not a page's picture last sent, the one on
+    /// screen (P11-2), or with none such the one fed longest ago.
+    fn to_forget(&self) -> Option<(u16, u16)> {
+        let on_screen = |key: &(u16, u16)| self.sent_sub.get(&key.0) == Some(&key.1);
+        let others = self.pages.iter().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
+        others.or_else(|| self.pages.iter().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+    }
+
+    /// Forgets the terminal of the sub-page `key`, its work paid for
+    /// first: a terminal begun and forgotten unpaid would leave the meter
+    /// as full as before (P11-1).
+    fn remove_page(&mut self, key: (u16, u16)) {
+        if let Some(mut held) = self.pages.remove(&key) {
+            held.charge(&mut self.rebuilds.0);
+        }
+    }
+
+    /// Reads one REGIS record, received or drawn again.
+    fn read_record(&mut self, record: &RegisRecord<'_>) {
         let key = (record.page.mpp(), record.subcode.value());
         self.records = self.records.saturating_add(1);
         // A first byte again, of the same generation, is the stream sent
@@ -619,17 +745,20 @@ impl RegisPages {
         if fresh {
             // A stream is followed from its first byte: one joined part
             // way through waits for the next generation.
-            if record.offset != 0 {
+            // A terminal begun afresh is paid for (P11-1): while the meter
+            // has nothing in hand the stream is not followed, and its
+            // channel sends it again, or the viewer selects it again.
+            if record.offset != 0 || !self.may_rebuild() {
                 if let Some(page) = self.pages.get_mut(&key) {
                     page.lost = true;
                 }
                 return;
             }
-            if !self.pages.contains_key(&key) && self.pages.len() >= MAX_REGIS_PAGES {
-                let oldest = self.pages.iter().min_by_key(|(_, page)| page.fed).map(|(key, _)| *key);
-                if let Some(oldest) = oldest {
-                    self.pages.remove(&oldest);
-                }
+            if !self.pages.contains_key(&key)
+                && self.pages.len() >= MAX_REGIS_PAGES
+                && let Some(forgotten) = self.to_forget()
+            {
+                self.remove_page(forgotten);
             }
             // What the pointer was doing, and which drawing is the cursor,
             // are not the stream's to change.
@@ -852,6 +981,7 @@ impl RegisPages {
     /// scene, however much changed meanwhile (REQ-6380).
     pub fn take(&mut self, page: u16, sub: Option<u16>, now_us: u64) -> Option<Drawn> {
         let key = self.shown(page, sub)?;
+        self.tell_time(now_us);
         let same_sub = self.sent_sub.get(&key.0) == Some(&key.1);
         let held = self.pages.get_mut(&key)?;
         held.apply_viewer(now_us);
@@ -860,11 +990,13 @@ impl RegisPages {
         }
         #[cfg(feature = "timed-test")]
         protocol::timed_test::mark("decoder", "compose-begin", std::time::Instant::now(), format_args!(""));
-        held.earn(now_us);
-        if !held.budget.may_repaint() {
+        // The page's budget, whichever terminal draws it (P11-1).
+        let repaint = Repaint::of(&mut self.repaints, key.0);
+        repaint.earn(now_us);
+        if !repaint.budget.may_repaint() {
             // RULE-66's hops: a repaint the budget held back.
             #[cfg(feature = "timed-test")]
-            protocol::timed_test::mark("decoder", "regis-held", std::time::Instant::now(), format_args!("{}", held.budget.milliseconds_until_repaint()));
+            protocol::timed_test::mark("decoder", "regis-held", std::time::Instant::now(), format_args!("{}", repaint.budget.milliseconds_until_repaint()));
             // Over the budget the animation slows and nothing else does
             // (ANIM-16): the state has changed already, the painting
             // waits, and the damage of every change meanwhile is painted
@@ -879,7 +1011,7 @@ impl RegisPages {
         held.terminal.compose(&held.screen, &mut held.picture);
         #[cfg(feature = "timed-test")]
         protocol::timed_test::mark("decoder", "composed", std::time::Instant::now(), format_args!("{}", held.picture.work()));
-        held.budget.spend(held.picture.work());
+        repaint.budget.spend(held.picture.work());
         let pixels = held.picture.canvas().pixels();
         let palette = held.terminal.palette().colours();
         // The rows whose pixels this compose changed since the one before,
@@ -1024,7 +1156,7 @@ impl RegisPages {
             let renewed = self.sheets.contains_key(&key);
             self.sheets.insert(key, Sheet { generation, bytes: Vec::new(), lost: offset != 0 });
             if renewed {
-                self.pages.remove(&key);
+                self.remove_page(key);
                 if self.sent_sub.get(&page) == Some(&sub) {
                     self.sent_sub.remove(&page);
                 }
@@ -1043,7 +1175,7 @@ impl RegisPages {
     /// its animation state (page-rules.md RULE-111: a page closed drops its
     /// local state; its channel sends it afresh on the next selection).
     pub fn forget(&mut self, page: u16, sub: u16) {
-        self.pages.remove(&(page, sub));
+        self.remove_page((page, sub));
         self.sheets.remove(&(page, sub));
         self.pending.remove(&(page, sub));
         if self.sent_sub.get(&page) == Some(&sub) {
@@ -1063,11 +1195,15 @@ impl RegisPages {
         if !held.changed {
             return blink;
         }
-        held.earn(now_us);
-        let wait = held.budget.milliseconds_until_repaint().saturating_mul(MICROSECONDS_PER_MILLISECOND);
+        let repaint = Repaint::of(&mut self.repaints, key.0);
+        repaint.earn(now_us);
+        let wait = repaint.budget.milliseconds_until_repaint().saturating_mul(MICROSECONDS_PER_MILLISECOND);
         Some(blink.map_or(now_us.saturating_add(wait), |blink| blink.min(now_us.saturating_add(wait))))
     }
 }
+
+#[cfg(test)]
+mod work_tests;
 
 #[cfg(test)]
 mod tests {

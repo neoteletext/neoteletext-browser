@@ -231,6 +231,23 @@ impl Engine {
         self.arrivals()
     }
 
+    /// Holds the receiver's rows to the sub-pages the store holds (security
+    /// review of 3 December 2026, P10-2): the store forgets its oldest
+    /// sub-page without saying so, and a row kept for each sub-page ever
+    /// read grew with a channel's distinct page and sub-code pairs, about
+    /// 157 MiB for 1,600,000 of them. Once the table holds twice as many
+    /// rows as the store has room for, the rows of sub-pages the store no
+    /// longer holds are dropped, which leaves at most `store_pages`; so
+    /// the table never passes twice the store, and dropping costs no more
+    /// than the rows added since the last time.
+    pub(super) fn bound_receiver_rows(&mut self) {
+        if self.receiver_rows.len() < self.store_pages.saturating_mul(2) {
+            return;
+        }
+        let store = self.decoder.store();
+        self.receiver_rows.retain(|&(page, sub), _| PageAddress::from_mpp(page).is_some_and(|address| store.get(address, SubCode::new(sub)).is_some()));
+    }
+
     /// After a pushed message, each sub-page's links are what the message
     /// said: a frame with no LINKS record means no links, whole or changed
     /// rows (neoteletext-common's DEC-1517). A TTI page pushed whole is not
@@ -353,6 +370,7 @@ impl Engine {
     /// Display pages received completely and not yet reported, each with
     /// a title from its text.
     pub(super) fn arrivals(&mut self) -> Vec<(u16, String)> {
+        self.bound_receiver_rows();
         let mut fresh = Vec::new();
         // Only pages whose reception completed can have arrived or changed:
         // the engine's events say which, so the store is not searched.

@@ -43,6 +43,8 @@ pub mod script;
 pub mod script_reports;
 #[cfg(test)]
 mod script_tests;
+#[cfg(test)]
+mod side_table_tests;
 mod snapshot;
 #[cfg(test)]
 mod snapshot_tests;
@@ -179,8 +181,11 @@ pub struct Engine {
     changes: Changes,
     /// The pages and sub-pages the store has room for.
     store_pages: usize,
-    /// Every page and sub-page whose reception started: when there are as
-    /// many as the store has room for, it is full.
+    /// Pages and sub-pages whose reception started: when there are as
+    /// many as the store has room for, it is full. Only that count is
+    /// read, so no more than `store_pages` are kept (security review of 3
+    /// December 2026, P10-2): a channel's distinct page and sub-code
+    /// pairs, millions of them, once grew it without bound.
     started_pages: BTreeSet<(u16, u16)>,
     /// The full store was reported.
     full_told: bool,
@@ -220,7 +225,9 @@ pub struct Engine {
     /// The sub-pages the channel draws in NAPLPS (DEC-6407).
     naplps: crate::naplps::NaplpsPages,
     /// The row 24 the receiver draws for each page file with `LN` lines,
-    /// by page and sub-code (REQ-NAV-011, the engine's E.108).
+    /// by page and sub-code (REQ-NAV-011, the engine's E.108). Held to the
+    /// sub-pages the store holds (security review of 3 December 2026,
+    /// P10-2): see [`Self::bound_receiver_rows`].
     receiver_rows: BTreeMap<(u16, u16), ReceiverRow>,
     /// Which rows of each page drawn changed since it was last drawn (the
     /// engine's REQ-RND-019 and REQ-RND-032): a flash phase redraws only
@@ -407,7 +414,12 @@ impl Engine {
     /// shown page is to be drawn again.
     pub fn take_changed(&mut self) -> Changed {
         let (started, changed) = self.changes.take_changed();
-        self.started_pages.extend(started);
+        for key in started {
+            if self.started_pages.len() >= self.store_pages {
+                break;
+            }
+            self.started_pages.insert(key);
+        }
         changed
     }
 

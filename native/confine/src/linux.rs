@@ -44,10 +44,13 @@ mod seccomp;
 /// (decision 58).
 pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, String> {
     let mut report = Report::default();
-    // First, while nothing has been read: a script host's memory is held
-    // to its bound by the kernel (`script-api.md` section 11.1).
-    if role == Role::Script {
-        crate::unix::limit_memory(crate::SCRIPT_MEMORY_BYTES).map_err(|error| format!("cannot limit its memory: {error}"))?;
+    // First, while nothing has been read: the memory of a script host, a
+    // decoder and a web client is held to its role's bound by the kernel
+    // (`script-api.md` section 11.1; TODO-7601), the web client's by the
+    // mode its arguments name.
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(bytes) = role.memory_limit(&arguments) {
+        crate::unix::limit_memory(bytes).map_err(|error| format!("cannot limit its memory: {error}"))?;
         report.layers.push(String::from("memory limit"));
     }
     namespace::no_new_privileges().map_err(|error| format!("cannot refuse new privileges: {error}"))?;

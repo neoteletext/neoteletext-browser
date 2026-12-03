@@ -504,3 +504,25 @@ In `confine/src/windows/security_tests.rs`, a file of its own so that it copies 
 - `a_role_cannot_carry_its_grant_through_a_mount_point`: the trusted core's and the updater's probes try to make a mount point in their folder aimed at a folder outside, and after a second grant to write there (the review's check C6).
 - By hand: `by_hand_c3_what_the_interface_sees_of_the_desktop` (check C3: every other window title the interface reads, and what it captures of the screen, beside an unconfined capture), and `a_pipe_another_account_serves_is_refused` with `squatter` run first as a second local account.
 
+
+## 15. Memory limits for the decoder and the web client (TODO-7601)
+
+The security review of 3 December 2026 found that only the script host ran under the operating system's limit on its memory: a channel could grow its decoder's side tables until the machine ran short (finding P10-2), and a script host compromised by a channel's script could leave request bodies arriving in its partition's web client without end, about 512 MiB more each second (finding P08-1). The limit is now a property of the role and its mode, `Role::memory_limit` (`confine/src/role.rs`), applied in the one place each platform has, before the helper reads anything:
+
+| Helper | Limit | Constant |
+|---|---|---|
+| Script host | 128 MiB, the specification's figure | `SCRIPT_MEMORY_BYTES` |
+| Decoder of a channel, of bookmarks, of a font or of a snapshot | 512 MiB | `DECODER_MEMORY_BYTES` |
+| Decoder converting a picture the viewer chose (`--picture`) | 1 GiB: the 512 MiB the image library may allocate to decode one picture, and as much again for the picture converted from it | `DECODER_PICTURE_MEMORY_BYTES` |
+| The fetcher program as a partition's web client (`--web-client`) | 512 MiB: twice the request bodies the web client may hold, about 256 MiB | `WEB_CLIENT_MEMORY_BYTES` |
+| Every other helper: a channel's fetcher, a snapshot fetch, the phone keyboard, the interface, the sound helper, the updater, the trusted core | none | |
+
+**The web client keeps its role.** `Role::Network` covers the whole fetcher program and the phone keyboard; a role of its own for the web client would be a new process role, which needs the owner's approval, so the web client's figure is chosen by its mode instead: the helper's arguments name it (`confine::WEB_CLIENT_ARGUMENT`, which the fetcher's own argument reader matches by the same constant, as the decoder's reader matches `confine::PICTURE_ARGUMENT`). The arguments are the trusted core's, given at the start; a helper cannot choose a higher figure for itself after it is confined.
+
+**Each platform.** Linux sets `RLIMIT_DATA` (`unix::limit_memory`, as for the script host), and the report gains the layer "memory limit"; macOS sets `RLIMIT_DATA` and `RLIMIT_AS`, and whether its kernel enforces either is not verified (TODO-7292, TODO-7358 item 3); Windows sets the job object's `JOB_OBJECT_LIMIT_PROCESS_MEMORY` from the arguments the helper is started with (`windows/job.rs`), written and not yet built or run on Windows.
+
+**The figures are not measured yet.** They were chosen from the bounds each helper keeps: the decoder's page store (at most `MAX_STORE_PAGES` sub-pages), its four ReGIS and four NAPLPS sub-pages each within its renderer's `MAX_HELD_BYTES`, 32 MiB of kept picture source a tab and its sheets; the web client's bodies, connections and jar. Each is to be measured against the heaviest honest channel and page with a margin and recorded in a decision (TODO-7601 common step 3).
+
+**The web client's own bounds on request bodies** (`fetcher/src/web/limits.rs`), which keep an honest partition far from its limit: a tab may have at most `MAX_UPLOADS_PER_TAB` (8, as many fetches as its script host may have under way) bodies arriving, and one more start with a body fails as busy; a tab's requests may hold at most `MAX_BODY_BYTES_PER_TAB` (8 bodies at the 16 MiB bound and the 64 KiB of keepalive bodies), and the process at most `MAX_HELD_BODY_BYTES` (two tabs' worth), arriving, waiting for a place or under way; a piece past either fails its request as too large. The bytes are counted as they arrive and given back when the request ends, however it ends.
+
+**Tests.** `a_decoder_and_a_web_client_hold_their_memory_to_their_bound` (`confine/tests/probe.rs`, Linux): a decoder, a decoder converting a picture and a web client report the memory limit layer and cannot reserve 2 GiB in one piece; the fetcher program in its other modes and the interface can. `a_decoder_can_do_nothing_but_compute` now expects the layer. `a_tab_has_no_more_bodies_arriving_than_its_fetches` and `the_process_holds_no_more_body_bytes_than_its_bound` (`fetcher/src/web/tests/uploads.rs`).
