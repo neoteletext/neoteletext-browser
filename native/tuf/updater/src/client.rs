@@ -3,8 +3,10 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: the updater's staging folder (DEC-7471 item 1)")]
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
+use tough::schema::{Root, Signed};
 use tough::{IntoVec as _, Limits, Repository, RepositoryLoader, TargetName};
 use update::files;
 use update::manifest::MAX_MANIFEST;
@@ -29,6 +31,12 @@ const ROOT_VERSION: &str = update::layout::UPDATER_ROOT_VERSION;
 /// The longest that file is: a root version, at most `u64::MAX`'s 20
 /// decimal digits, and its line's end.
 const MAX_ROOT_VERSION: usize = 21;
+/// The file in it holding the newest root the last check reached, which
+/// `tough` writes there (The Update Framework's specification, step 5.3.8:
+/// "persist root metadata ... as `FILENAME.EXT` (e.g. `root.json`)"; `tough`
+/// 0.24.0 `src/lib.rs`, `load_root`). The launcher keeps it, as a test
+/// asserts, and each check starts from it when it may (DEC-7609).
+const STORED_ROOT: &str = "root.json";
 /// How far ahead of the clock `tough`'s record of the latest time it saw
 /// may be and still be kept (finding F-49): a computer's clock put right
 /// by up to a day is the clock being behind, said as such until it
@@ -130,16 +138,19 @@ impl Config {
     /// workflow (its specification's section 5: root rotation, then the
     /// timestamp, snapshot and targets, each signed by its role's keys to
     /// threshold, unexpired, and never older than the versions kept). The
-    /// chain of roots is verified from the built-in root every time, and a
-    /// root older than the highest one reached before is refused: a host
-    /// that stops serving the newer roots cannot take the updater back to
-    /// keys a rotation retired (decision 91).
+    /// chain of roots starts from the root stored at the last check when
+    /// the chain from the built-in root leads to it, else from the
+    /// built-in root (`Config::starting_root`, DEC-7609), and a root
+    /// older than the highest one reached before is refused: a host that
+    /// stops serving the newer roots cannot take the updater back to keys
+    /// a rotation retired (decision 91).
     pub(super) async fn load(&self) -> Result<Repository, String> {
         std::fs::create_dir_all(self.metadata()).map_err(|error| format!("{}: {error}", self.metadata().display()))?;
         let base = |folder: Folder| folder_address(&self.host, self.port, folder);
+        let start = self.starting_root();
         let loader = || {
             Ok::<_, String>(
-                RepositoryLoader::new(&self.root, base(Folder::Metadata)?, base(Folder::Targets)?)
+                RepositoryLoader::new(&start, base(Folder::Metadata)?, base(Folder::Targets)?)
                     .transport(self.https.clone())
                     .datastore(self.metadata())
                     .limits(limits()),
@@ -171,6 +182,89 @@ impl Config {
                 .map_err(|error| format!("{ROOT_VERSION}: {error}"))?,
         }
         Ok(repository)
+    }
+
+    /// The root this check's chain of roots starts from (DEC-7609 item 1):
+    /// the root stored at the last check, when the chain of signed roots
+    /// from the built-in root leads to it and its version is at least the
+    /// built-in root's and the floor of decision 91 (REQ-3408); otherwise
+    /// the built-in root, as before, with the reason said.
+    ///
+    /// The Update Framework's specification loads the trusted root from
+    /// the client's own storage at each update (its section 5.2, the root
+    /// having been persisted at step 5.3.8). Starting from the built-in
+    /// root instead had `tough` compare the final root's timestamp and
+    /// snapshot keys with the built-in root's (`tough` 0.24.0 `src/lib.rs`,
+    /// `load_root`), so after a rotation of either key it forgot the stored
+    /// timestamp and snapshot at every check, not once on the rotation as
+    /// step 5.3.11 means, and with them the versions that refuse a rollback
+    /// of either (finding P06-2 of the security review of 3 December 2026).
+    /// The stored root is a starting point only as the chain from the
+    /// built-in root reaches it, so a root written by anything else, or one
+    /// older than a root already reached, never is.
+    fn starting_root(&self) -> Cow<'_, [u8]> {
+        let built_in = Cow::Borrowed(self.root.as_slice());
+        let stored = match files::read_regular(&self.metadata().join(STORED_ROOT), limits().max_root_size) {
+            Ok(stored) => stored,
+            // The first check, or a staging folder emptied: nothing to say.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return built_in,
+            Err(error) => {
+                eprintln!("neoteletext-updater: the stored root cannot be read ({error}); this check starts from the built-in root");
+                return built_in;
+            }
+        };
+        match self.chain_leads_to(&stored) {
+            Ok(()) => Cow::Owned(stored),
+            Err(why) => {
+                eprintln!("neoteletext-updater: the stored root is not used ({why}); this check starts from the built-in root");
+                built_in
+            }
+        }
+    }
+
+    /// Whether `stored` is the root the chain of signed roots reaches from
+    /// the built-in root at `stored`'s version, that version being at least
+    /// the built-in root's and the floor's (DEC-7609 item 1). Each next
+    /// root is fetched from the update host as `tough` fetches it, within
+    /// `tough`'s bounds on a root's size and on the roots read at a time,
+    /// and checked as the specification's steps 5.3.4 and 5.3.5 check it:
+    /// signed to threshold by the root before it and by its own keys, and
+    /// exactly one version on. The roots between are fetched again rather
+    /// than kept: the launcher keeps only the files `update::layout` lists
+    /// in the updater's folder, and these are the requests the check made
+    /// anyway when it started from the built-in root.
+    ///
+    /// # Errors
+    /// Why it is not.
+    fn chain_leads_to(&self, stored: &[u8]) -> Result<(), String> {
+        let stored: Signed<Root> = serde_json::from_slice(stored).map_err(|error| format!("unreadable: {error}"))?;
+        let mut trusted: Signed<Root> = serde_json::from_slice(&self.root).map_err(|error| format!("the built-in root is unreadable: {error}"))?;
+        let wanted = stored.signed.version.get();
+        let built_in = trusted.signed.version.get();
+        if wanted < built_in {
+            return Err(format!("its version, {wanted}, is below the built-in root's, {built_in}"));
+        }
+        if let Some(floor) = self.root_floor().filter(|&floor| wanted < floor) {
+            return Err(format!("its version, {wanted}, is below the highest reached, {floor}"));
+        }
+        if wanted.saturating_sub(built_in) > limits().max_root_updates {
+            return Err(format!("its version, {wanted}, is more roots past the built-in root's than are read at a time"));
+        }
+        let max_root = usize::try_from(limits().max_root_size).unwrap_or(usize::MAX);
+        while trusted.signed.version.get() < wanted {
+            let next_version = trusted.signed.version.get().saturating_add(1);
+            let name = format!("{next_version}.root.json");
+            let (path, _) = asked_for(&self.host, self.port, Folder::Metadata, &name)?;
+            let bytes = self.https.get(&path, max_root)?.ok_or_else(|| format!("the update host has no {name}"))?;
+            let next: Signed<Root> = serde_json::from_slice(&bytes).map_err(|error| format!("{name}: {error}"))?;
+            trusted.signed.verify_role(&next).map_err(|error| format!("{name} is not signed by the root before it: {error}"))?;
+            next.signed.verify_role(&next).map_err(|error| format!("{name} is not signed by its own keys: {error}"))?;
+            if next.signed.version.get() != next_version {
+                return Err(format!("{name} says it is version {}", next.signed.version));
+            }
+            trusted = next;
+        }
+        if trusted == stored { Ok(()) } else { Err(format!("it is not the root {wanted} the chain from the built-in root reaches")) }
     }
 
     /// The newest version the repository names for this platform.
@@ -234,6 +328,14 @@ mod tests {
         let limits = limits();
         assert_eq!(Some(crate::transport::MAX_METADATA), usize::try_from(limits.max_targets_size).ok());
         assert!(limits.max_root_size <= limits.max_targets_size && limits.max_timestamp_size <= limits.max_targets_size);
+    }
+
+    /// DEC-7609: the stored root each check starts from is one of the files
+    /// the launcher keeps in the updater's folder, so it lasts from one
+    /// check to the next.
+    #[test]
+    fn the_stored_root_is_kept_between_checks() {
+        assert!(update::layout::UPDATER_METADATA_FILES.contains(&STORED_ROOT));
     }
 
     /// rdm TODO-7439: a file's name joined to the repository's folders is

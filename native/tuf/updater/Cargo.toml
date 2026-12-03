@@ -24,6 +24,11 @@ async-trait.workspace = true
 futures.workspace = true
 bytes.workspace = true
 url.workspace = true
+# MIT or Apache-2.0, already under `tough` and pinned as the release
+# tool's: the stored root and the roots before it read, to check that the
+# chain from the built-in root leads to it before a check starts from it
+# (DEC-7609).
+serde_json = "=1.0.154"
 rustls.workspace = true
 webpki-roots.workspace = true
 neoteletext-web.workspace = true

@@ -679,6 +679,7 @@ dependencies = [
  "neoteletext-web",
  "release-identity",
  "rustls",
+ "serde_json",
  "tokio",
  "tough",
  "update",

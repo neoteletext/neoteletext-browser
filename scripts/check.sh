@@ -187,6 +187,7 @@ readonly FILE_ALLOWANCES=(
     native/tuf/release/src/package.rs
     native/tuf/release/src/repo.rs
     native/tuf/release/src/test_identity.rs
+    native/tuf/release/tests/timestamp_rotation.rs
     native/tuf/release/tests/updates.rs
     native/tuf/updater/src/bin/updater-drive.rs
     native/tuf/updater/src/client.rs
