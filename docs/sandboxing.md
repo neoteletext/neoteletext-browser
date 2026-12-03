@@ -478,7 +478,7 @@ Every process of a role runs in the role's one `AppContainer` profile (`NeoTelet
 
 ### 14.2 The interface uses no other process's window handles (finding P04-3, medium)
 
-The interface's job now has `JOB_OBJECT_UILIMIT_HANDLES`, which every other role already had: without it, `GetWindowTextW` gave the interface the title of every window on the desktop from the window system's cache, past the integrity level. The interface keeps its desktop and the clipboard. Whether its window, input methods, display scaling, drag and drop, full screen and the file chooser's ownership still work with the limit is TODO-2200's list of checks by hand, to be repeated in the virtual machine.
+The interface's job now has `JOB_OBJECT_UILIMIT_HANDLES`, which every other role already had: without it, `GetWindowTextW` gave the interface the title of every window on the desktop from the window system's cache, past the integrity level. The interface keeps its desktop and the clipboard. Run in the virtual machine's desktop session on 3 December 2026 with Notepad and Edge open, the interface read 60 other windows' titles before the limit and none with it; but it captures the whole screen as before (`BitBlt` from `GetDC(NULL)`, the review's check C3), which the limit does not touch: TODO-7642. Whether its window, input methods, display scaling, drag and drop, full screen and the file chooser's ownership still work with the limit is TODO-2200's list of checks by hand, to be repeated in the virtual machine.
 
 ### 14.3 The mitigation policy's second word (finding P04-4, low)
 
