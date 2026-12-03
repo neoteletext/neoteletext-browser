@@ -22,3 +22,14 @@ retries = 2
 [[profile.default.overrides]]
 filter = 'test(a_key_sounds_and_lights_its_level_within_the_budgets)'
 threads-required = "num-test-threads"
+
+# The script host's time budget tests count a script's time against a
+# step's and a second's budget, which a busy machine's scheduler stretches.
+# In the push gate's run of 3 December 2026, beside the whole suite on a
+# machine with a load average near 13, three failed (eight callbacks in
+# one step, waits run in a step that had no time for them, and one top
+# level past the second's budget alone); run alone just after, all three
+# passed. So they run with no other test beside them.
+[[profile.default.overrides]]
+filter = 'package(neoteletext-script) & (binary(budget) | binary(budget_openings))'
+threads-required = "num-test-threads"
