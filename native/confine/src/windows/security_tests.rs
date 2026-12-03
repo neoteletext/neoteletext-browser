@@ -41,7 +41,7 @@ use windows_sys::Win32::System::SystemInformation::{IsUserCetAvailableInEnvironm
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessId, GetProcessMitigationPolicy, OpenProcess, OpenProcessToken, OpenThread,
-    PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessControlFlowGuardPolicy, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
+    PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, EnumWindows, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, SM_CXSCREEN, SM_CYSCREEN, WS_OVERLAPPEDWINDOW,
@@ -95,10 +95,6 @@ const JUNCTION: &str = "junction";
 /// The file a C6 probe tries to write.
 const WRITTEN: &str = "written-by-a-container.txt";
 
-/// `PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY`'s `StrictMode`, its third
-/// bit field (`winnt.h`: `EnableControlFlowGuard : 1`,
-/// `EnableExportSuppression : 1`, `StrictMode : 1`).
-const CONTROL_FLOW_GUARD_STRICT_MODE: u32 = 1 << 2;
 /// `PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY`'s `EnableUserShadowStack`,
 /// its first bit field (`winnt.h`).
 const USER_SHADOW_STACK_ENABLED: u32 = 1;
@@ -515,11 +511,11 @@ fn a_helper_process_access_list_names_this_user_and_system_alone() {
 }
 
 /// Finding P04-4 (TODO-7600 section 2): every helper but the interface and
-/// the sound helper runs with strict Control Flow Guard, and with user
-/// shadow stacks where this Windows and processor have them. Before, the
-/// second word of the mitigation policy was zero, so neither was set.
+/// the sound helper runs with user shadow stacks where this Windows and
+/// processor have them. Before, the second word of the mitigation policy
+/// was zero, so they were not set.
 #[test]
-fn a_helper_runs_with_strict_control_flow_guard_and_shadow_stacks_where_available() {
+fn a_helper_runs_with_shadow_stacks_where_available() {
     // SAFETY: takes a constant; on the Windows this test runs on (11), it is there.
     let shadow_stacks = unsafe { IsUserCetAvailableInEnvironment(USER_CET_ENVIRONMENT_WIN32_PROCESS) } != 0;
     if !shadow_stacks {
@@ -527,8 +523,8 @@ fn a_helper_runs_with_strict_control_flow_guard_and_shadow_stacks_where_availabl
     }
     let policy = |process: &Process, which: PROCESS_MITIGATION_POLICY| {
         let mut flags = 0_u32;
-        // SAFETY: the process handle is the test's own, open with full access; both policies
-        // are one 32-bit field, written to a live local of that size.
+        // SAFETY: the process handle is the test's own, open with full access; the policy
+        // is one 32-bit field, written to a live local of that size.
         let read = unsafe { GetProcessMitigationPolicy(process.raw_process(), which, (&raw mut flags).cast(), size_of::<u32>()) };
         assert_ne!(read, 0, "{}", io::Error::last_os_error());
         flags
@@ -536,10 +532,9 @@ fn a_helper_runs_with_strict_control_flow_guard_and_shadow_stacks_where_availabl
     let mut wrong = Vec::new();
     for role in OWN_LIBRARIES_ONLY {
         let (mut process, _, _output) = waiting(role);
-        let strict = policy(&process, ProcessControlFlowGuardPolicy) & CONTROL_FLOW_GUARD_STRICT_MODE != 0;
         let stacks = policy(&process, ProcessUserShadowStackPolicy) & USER_SHADOW_STACK_ENABLED != 0;
-        if !strict || stacks != shadow_stacks {
-            wrong.push(format!("{role:?}: strict Control Flow Guard {strict}, shadow stacks {stacks}"));
+        if stacks != shadow_stacks {
+            wrong.push(format!("{role:?}: shadow stacks {stacks}"));
         }
         end(&mut process);
     }

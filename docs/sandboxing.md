@@ -482,7 +482,7 @@ The interface's job now has `JOB_OBJECT_UILIMIT_HANDLES`, which every other role
 
 ### 14.3 The mitigation policy's second word (finding P04-4, low)
 
-Every role but the interface and the sound helper, which load other makers' libraries (input methods, audio drivers), now starts with strict Control Flow Guard (`PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`: a library not built with Control Flow Guard is refused), always on, as every Windows the browser supports has it; and with user-mode hardware shadow stacks (`PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON`) where `IsUserCetAvailableInEnvironment` says this Windows and processor have them, looked up by name since Windows 10 before version 2004 lacks the call. Shadow stacks always on would stop the browser starting on every processor made before them while protecting nothing there. The browser's programs are not themselves built with Control Flow Guard (`-C control-flow-guard`), so it guards the system's libraries in them; export suppression, `RESTRICT_INDIRECT_BRANCH_PREDICTION` and `IMAGE_LOAD_PREFER_SYSTEM32` are not set until they are measured.
+Every role but the interface and the sound helper, which load other makers' libraries (input methods, audio drivers), now starts with user-mode hardware shadow stacks (`PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON`) where `IsUserCetAvailableInEnvironment` says this Windows and processor have them, looked up by name since Windows 10 before version 2004 lacks the call. Shadow stacks always on would stop the browser starting on every processor made before them while protecting nothing there. Strict Control Flow Guard (`PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`) is not set: measured in the Windows virtual machine on 3 December 2026, Windows applies it to the helper's own program, which is not built with Control Flow Guard, and refused every confined start (system error 1657); with every program built with `-C control-flow-guard`, the script library's own tests ended in a fast fail (`0xc0000409`). Making the build work with Control Flow Guard and then setting the strict policy is TODO-7641. Export suppression, `RESTRICT_INDIRECT_BRANCH_PREDICTION` and `IMAGE_LOAD_PREFER_SYSTEM32` are not set until they are measured.
 
 ### 14.4 The single-instance pipe (finding P05-1, low)
 
@@ -498,7 +498,7 @@ In `confine/src/windows/security_tests.rs`, a file of its own so that it copies 
 - `no_helper_opens_another_of_its_role`: in every role, a probe opens another probe of its role's process for reading its memory, and must be refused.
 - `no_helper_opens_a_later_thread_of_another`: in the decoder, script host and network roles, a probe opens a thread its sibling started after it ran, to set its context, and must be refused.
 - `a_helper_process_access_list_names_this_user_and_system_alone`: each role's process allows the user and SYSTEM, and no one else; it prints each list (the review's check C1, step 3).
-- `a_helper_runs_with_strict_control_flow_guard_and_shadow_stacks_where_available`: read from the broker's side with `GetProcessMitigationPolicy`.
+- `a_helper_runs_with_shadow_stacks_where_available`: read from the broker's side with `GetProcessMitigationPolicy`.
 - `the_interface_reads_no_title_of_another_window`: the test makes a window with a known title, and the interface's probe must not read it.
 - `no_pipe_end_is_inheritable_when_made`.
 - `the_single_instance_pipe_allows_this_user_and_system_alone`.

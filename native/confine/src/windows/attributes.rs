@@ -49,12 +49,6 @@ mod mitigation {
     // `UpdateProcThreadAttribute`, `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`:
     // "a pointer to a DWORD64 or to a DWORD64 array of two elements").
 
-    /// `PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`,
-    /// `(0x00000001ui64 << 8)`: a library not built with Control Flow Guard
-    /// is refused (Windows 10 version 1703, the oldest the browser runs on,
-    /// installation-and-updates.md requirement 13.16, by `winbase.h`'s
-    /// version guard; untested there).
-    pub const STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON: u64 = 0x1 << 8;
     /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON`,
     /// `(0x00000001ui64 << 28)`: hardware shadow stacks for user mode, in
     /// their compatibility mode (Windows 10 version 2004, on a processor
@@ -94,21 +88,25 @@ fn user_shadow_stacks_available() -> bool {
 }
 
 /// The second word of a role's mitigation policy (security review of 3
-/// December 2026, finding P04-4; TODO-7600 section 2). Strict Control Flow
-/// Guard is always on: every Windows the browser runs on has it, so a start
-/// it refuses is a fault, not an old machine (decision 58). Shadow stacks
-/// are on where this Windows and processor have them and absent where they
-/// do not: always on would stop the browser starting on every processor
-/// made before them, while giving no protection there. The interface and
-/// the sound helper get neither: they load libraries of others, input
-/// methods and audio drivers, which may lack Control Flow Guard or break
-/// under shadow stacks.
+/// December 2026, finding P04-4; TODO-7600 section 2): user shadow stacks
+/// where this Windows and processor have them, absent where they do not,
+/// since always on would stop the browser starting on every processor made
+/// before them while giving no protection there. The interface and the
+/// sound helper get none: they load libraries of others, input methods and
+/// audio drivers, which may break under shadow stacks.
+///
+/// Strict Control Flow Guard
+/// (`PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`)
+/// is not set. Windows applies it to the helper's own program, which is
+/// not built with Control Flow Guard, and refused every start with system
+/// error 1657; built with `-C control-flow-guard`, the script library's own
+/// tests ended in a fast fail (`0xc0000409`) unconfined. Both measured in
+/// the Windows virtual machine on 3 December 2026; TODO-7641.
 fn second_policy(role: Role) -> u64 {
     if matches!(role, Role::Interface | Role::Sound) {
         return 0;
     }
-    let shadow_stacks = if user_shadow_stacks_available() { mitigation::CET_USER_SHADOW_STACKS_ALWAYS_ON } else { 0 };
-    mitigation::STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON | shadow_stacks
+    if user_shadow_stacks_available() { mitigation::CET_USER_SHADOW_STACKS_ALWAYS_ON } else { 0 }
 }
 
 /// How many attributes a start carries at most.
