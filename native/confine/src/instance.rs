@@ -4,8 +4,10 @@
 //! in a folder only this user reaches: the helpers' profiles deny every
 //! network operation on macOS, and on Linux the caller keeps it in the
 //! runtime folder, which the two roles allowed local sockets do not see
-//! (`linux/runtime.rs`). On Windows it is a named pipe with the default
-//! access list, which gives an `AppContainer` no access.
+//! (`linux/runtime.rs`). On Windows it is a named pipe whose access list
+//! allows this user and SYSTEM alone, served, as a second start checks,
+//! by a process of this user (security review of 3 December 2026, finding
+//! P05-1).
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,

@@ -372,7 +372,16 @@ fn short_place(own_folder: &Path, temporary: Option<&Path>) -> Option<PathBuf> {
 /// Hands `links` and `files` to the browser running at `place`: false when
 /// none answers. At most what one opening may name goes.
 fn hand_over(place: &Path, links: &[String], files: &[String]) -> bool {
-    let Ok(mut stream) = instance::connect(place) else { return false };
+    let mut stream = match instance::connect(place) {
+        Ok(stream) => stream,
+        // Served by another account, which made it first: said, never
+        // handed anything (security review of 3 December 2026, finding P05-1).
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("neoteletext: {error}");
+            return false;
+        }
+        Err(_) => return false,
+    };
     write_opening(&mut stream, &Opening::Outside { links: links.to_vec(), files: files.to_vec() }).is_ok()
 }
 
@@ -565,7 +574,9 @@ fn read_chosen_font(path: &Path, chosen: &Mutex<Option<(ChooseKind, PathBuf)>>, 
 /// What the chooser printed, bounded, read as one absolute path; nothing when
 /// the user cancelled or it failed.
 fn ask_chooser(mut command: Command) -> Option<PathBuf> {
-    let mut child = command.spawn().map_err(|error| eprintln!("neoteletext: cannot start the file dialog: {error}")).ok()?;
+    // Started so that it holds no helper's pipe ends while its dialog is
+    // open (finding P07-2).
+    let mut child = confine::start_beside_helpers(&mut command).map_err(|error| eprintln!("neoteletext: cannot start the file dialog: {error}")).ok()?;
     let mut printed = Vec::new();
     let read = child.stdout.take().map(|output| output.take((MAX_TEXT as u64).saturating_add(1)).read_to_end(&mut printed));
     let status = child.wait().ok()?;

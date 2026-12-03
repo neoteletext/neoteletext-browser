@@ -88,6 +88,7 @@ readonly FILE_ALLOWANCES=(
     native/confine/src/spawn/tests.rs
     native/confine/src/unix/opening.rs
     native/confine/src/windows/instance.rs
+    native/confine/src/windows/security_tests.rs
     native/confine/tests/escape_macos.rs
     native/confine/tests/instance.rs
     native/confine/tests/probe.rs

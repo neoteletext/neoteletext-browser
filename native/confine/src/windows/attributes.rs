@@ -1,14 +1,18 @@
 //! A confined start: the attribute list (inherited handles, mitigation
 //! policies, no child processes, the container and its capabilities) and
-//! the `CreateProcess` call that takes it.
+//! the `CreateProcess` call that takes it, with the access list of the new
+//! process and its first thread.
 
 #![expect(unsafe_code, reason = "the Win32 calls that create a confined process (requirement 10.12, decision 52)")]
 
 use std::io;
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::SystemInformation::{USER_CET_ENVIRONMENT, USER_CET_ENVIRONMENT_WIN32_PROCESS};
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -18,6 +22,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::{PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT, PROCESS_CREATION_CHILD_PROCESS_RESTRICTED};
 
+use super::descriptor::UserAndSystem;
 use super::handles::{ContainerSid, Sid, last_error, wide};
 use super::process::{command_line, environment_block};
 use crate::{Role, Spawn};
@@ -38,6 +43,72 @@ mod mitigation {
     pub const CONTROL_FLOW_GUARD_ALWAYS_ON: u64 = 0x1 << 40;
     pub const IMAGE_LOAD_NO_REMOTE_ALWAYS_ON: u64 = 0x1 << 52;
     pub const IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON: u64 = 0x1 << 56;
+
+    // The attribute's second 64 bits, `winbase.h`'s
+    // `PROCESS_CREATION_MITIGATION_POLICY2_*` (Microsoft,
+    // `UpdateProcThreadAttribute`, `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`:
+    // "a pointer to a DWORD64 or to a DWORD64 array of two elements").
+
+    /// `PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`,
+    /// `(0x00000001ui64 << 8)`: a library not built with Control Flow Guard
+    /// is refused (Windows 10 version 1703, the oldest the browser runs on,
+    /// installation-and-updates.md requirement 13.16, by `winbase.h`'s
+    /// version guard; untested there).
+    pub const STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON: u64 = 0x1 << 8;
+    /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON`,
+    /// `(0x00000001ui64 << 28)`: hardware shadow stacks for user mode, in
+    /// their compatibility mode (Windows 10 version 2004, on a processor
+    /// with Control-flow Enforcement Technology).
+    pub const CET_USER_SHADOW_STACKS_ALWAYS_ON: u64 = 0x1 << 28;
+}
+
+/// Whether this Windows and this processor give a process user-mode
+/// hardware shadow stacks: `IsUserCetAvailableInEnvironment` (Microsoft,
+/// `sysinfoapi.h`, Windows 10 version 2004 and later) says so for an
+/// ordinary process. Looked up by name, never imported: the browser runs
+/// on Windows 10 from version 1703 (requirement 13.16), whose `kernel32`
+/// lacks it, and an import a library lacks stops a program loading at all.
+/// A Windows without the call knows nothing of the policy either, so the
+/// answer there is no. Asked once.
+fn user_shadow_stacks_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        type Available = unsafe extern "system" fn(USER_CET_ENVIRONMENT) -> windows_sys::Win32::Foundation::BOOL;
+        // SAFETY: the name is a live, NUL-terminated wide string; kernel32 is mapped into
+        // every process, and the handle is not counted, so it is never freed.
+        let kernel = unsafe { GetModuleHandleW(wide("kernel32.dll").as_ptr()) };
+        if kernel == 0 {
+            return false;
+        }
+        // SAFETY: the module is kernel32's; the name is a NUL-terminated byte string.
+        let Some(found) = (unsafe { GetProcAddress(kernel, c"IsUserCetAvailableInEnvironment".as_ptr().cast()) }) else {
+            return false;
+        };
+        // SAFETY: the function `sysinfoapi.h` declares under this name, `BOOL
+        // IsUserCetAvailableInEnvironment(DWORD UserCetEnvironment)`, with the system's
+        // calling convention, which the type above is.
+        let available = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Available>(found) };
+        // SAFETY: as above; it takes a constant and touches no memory of the caller's.
+        unsafe { available(USER_CET_ENVIRONMENT_WIN32_PROCESS) != 0 }
+    })
+}
+
+/// The second word of a role's mitigation policy (security review of 3
+/// December 2026, finding P04-4; TODO-7600 section 2). Strict Control Flow
+/// Guard is always on: every Windows the browser runs on has it, so a start
+/// it refuses is a fault, not an old machine (decision 58). Shadow stacks
+/// are on where this Windows and processor have them and absent where they
+/// do not: always on would stop the browser starting on every processor
+/// made before them, while giving no protection there. The interface and
+/// the sound helper get neither: they load libraries of others, input
+/// methods and audio drivers, which may lack Control Flow Guard or break
+/// under shadow stacks.
+fn second_policy(role: Role) -> u64 {
+    if matches!(role, Role::Interface | Role::Sound) {
+        return 0;
+    }
+    let shadow_stacks = if user_shadow_stacks_available() { mitigation::CET_USER_SHADOW_STACKS_ALWAYS_ON } else { 0 };
+    mitigation::STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON | shadow_stacks
 }
 
 /// How many attributes a start carries at most.
@@ -90,17 +161,18 @@ fn add_attribute_at(attributes: &Attributes, which: usize, value: *const std::ff
 }
 
 /// Starts the helper in its container `sid`, with `capabilities`, its
-/// standard handles `stdin`, `stdout` and `stderr` (none, 0, when the
-/// broker has no standard error to relay to).
+/// standard handles `standard`, input, output and error (none, 0, when the
+/// broker has no standard error to relay to), its process and first thread
+/// opening only as `access` allows.
 pub(super) fn start(
     spawn: &Spawn<'_>,
     inherited: &[HANDLE],
-    stdin: HANDLE,
-    stdout: HANDLE,
-    stderr: HANDLE,
+    standard: [HANDLE; 3],
     sid: &ContainerSid,
     capability_sids: &[Sid],
+    access: &UserAndSystem,
 ) -> io::Result<PROCESS_INFORMATION> {
+    let [stdin, stdout, stderr] = standard;
     let attributes = attributes(ATTRIBUTES)?;
     // Only the pipes reach the helper, whatever else the core has open.
     add_attribute_at(&attributes, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, inherited.as_ptr().cast(), size_of_val(inherited))?;
@@ -120,7 +192,7 @@ pub(super) fn start(
     if matches!(spawn.role, Role::Decoder | Role::Script | Role::Network | Role::Core | Role::Updater) {
         policy |= mitigation::WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
     }
-    let policy = [policy, 0_u64];
+    let policy = [policy, second_policy(spawn.role)];
     add_attribute(&attributes, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize, &policy, size_of_val(&policy))?;
     let no_children: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     add_attribute(&attributes, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize, &no_children, size_of::<u32>())?;
@@ -164,15 +236,23 @@ pub(super) fn start(
     let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS;
     // SAFETY: likewise PROCESS_INFORMATION, which the call writes.
     let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // The process and its first thread are given an access list, never the
+    // default one, which grants their whole container: every other process
+    // of the role could open them (security review of 3 December 2026,
+    // finding P04-1; Microsoft, `CreateProcessW`: "If lpProcessAttributes is
+    // NULL ... the process gets a default security descriptor").
+    let process_attributes = access.attributes();
+    let thread_attributes = access.attributes();
     // SAFETY: every pointer is to a live local of this function (the program and the
-    // mutable command line and environment block, NUL-terminated) or to the
-    // startup information and its attribute list, all alive for the call.
+    // mutable command line and environment block, NUL-terminated, the two security
+    // attributes and the descriptor they name) or to the startup information and its
+    // attribute list, all alive for the call.
     let started = unsafe {
         CreateProcessW(
             program.as_ptr(),
             line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
+            &raw const process_attributes,
+            &raw const thread_attributes,
             1,
             flags,
             environment.as_mut_ptr().cast(),

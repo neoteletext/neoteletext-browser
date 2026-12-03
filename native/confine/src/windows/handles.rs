@@ -9,6 +9,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::FromRawHandle as _;
 use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, PSID, SetHandleInformation,
@@ -99,7 +100,7 @@ impl Drop for ContainerSid {
 /// (11 * SID_MAX_SUB_AUTHORITIES) + 1`, 187.
 const MAX_SID_TEXT: usize = 2 + 4 + 15 + 11 * SID_MAX_SUB_AUTHORITIES + 1;
 /// The most sub-authorities a SID has (`SID_MAX_SUB_AUTHORITIES`, `winnt.h`).
-const SID_MAX_SUB_AUTHORITIES: usize = 15;
+pub(super) const SID_MAX_SUB_AUTHORITIES: usize = 15;
 
 /// `sid` in its text form, `S-1-...`.
 pub(super) fn sid_text(sid: PSID) -> io::Result<String> {
@@ -135,12 +136,20 @@ pub(super) fn last_error() -> io::Error {
     io::Error::from_raw_os_error(i32::try_from(unsafe { GetLastError() }).unwrap_or(0))
 }
 
-/// A pipe: the end the helper gets inherits; ours does not.
+/// A pipe, neither end inherited (security review of 3 December 2026,
+/// finding P07-2; TODO-7600 section 4). Both ends used to be made
+/// inheritable, and stayed so until the broker cleared its own and closed
+/// the helper's, so a program the broker started meanwhile on another
+/// thread through the standard library, the file chooser, which inherits
+/// every inheritable handle (`CreateProcessW` with `bInheritHandles` and no
+/// handle list), held copies of a helper's pipes for as long as its dialog
+/// was open. The helper's ends are made inheritable only by `Inheritable`,
+/// for the one call that starts it.
 pub(super) fn pipe() -> io::Result<(Owned, Owned)> {
     let mut read: HANDLE = 0;
     let mut write: HANDLE = 0;
     let attributes =
-        SECURITY_ATTRIBUTES { nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0), lpSecurityDescriptor: ptr::null_mut(), bInheritHandle: 1 };
+        SECURITY_ATTRIBUTES { nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0), lpSecurityDescriptor: ptr::null_mut(), bInheritHandle: 0 };
     // SAFETY: both handles are written to live locals and owned by `Owned`; the security
     // attributes are a live local.
     if unsafe { CreatePipe(&raw mut read, &raw mut write, &raw const attributes, 0) } == 0 {
@@ -149,9 +158,50 @@ pub(super) fn pipe() -> io::Result<(Owned, Owned)> {
     Ok((Owned(read), Owned(write)))
 }
 
-pub(super) fn keep_ours(handle: HANDLE) -> io::Result<()> {
-    // SAFETY: `handle` is a pipe end the caller made and owns.
-    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 { Err(last_error()) } else { Ok(()) }
+/// Held while any handle of the broker is inheritable: by a confined start
+/// from the moment it makes the helper's handles inheritable until it has
+/// cleared them again, and by every other start the broker makes
+/// (`start_beside_helpers`), so that no program started through the
+/// standard library inherits a helper's pipes. Nothing it guards is left
+/// half done by a panic: `Inheritable` clears the flags as it unwinds.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Waits for the turn to start a process, and holds it.
+pub(super) fn starting() -> MutexGuard<'static, ()> {
+    STARTING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The helper's handles, inheritable while this value lives: the handle
+/// list of a confined start (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) takes
+/// only inheritable handles (Microsoft, `UpdateProcThreadAttribute`: "These
+/// handles must be created as inheritable handles"). Made and dropped
+/// under `starting`.
+pub(super) struct Inheritable<'handles>(&'handles [HANDLE]);
+
+impl<'handles> Inheritable<'handles> {
+    /// Makes each of `handles` inheritable until the value is dropped.
+    pub(super) fn make(handles: &'handles [HANDLE]) -> io::Result<Self> {
+        // Made first, so that a failure part of the way clears those done.
+        let made = Self(handles);
+        for handle in handles {
+            // SAFETY: each handle is a pipe end the caller made and owns for this
+            // value's life.
+            if unsafe { SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+                return Err(last_error());
+            }
+        }
+        Ok(made)
+    }
+}
+
+impl Drop for Inheritable<'_> {
+    fn drop(&mut self) {
+        for handle in self.0 {
+            // SAFETY: as in `make`; a handle that cannot be cleared is closed by its owner
+            // a few statements on, before the turn is given up for long.
+            unsafe { SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 }
 
 /// Duplicates `file`'s handle into the process `into` and returns its

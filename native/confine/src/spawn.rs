@@ -69,5 +69,26 @@ pub fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     platform::spawn(spawn)
 }
 
+/// Starts `command`, a program of the browser's own that runs beside the
+/// broker unconfined (the file chooser), so that it inherits nothing of a
+/// helper's. On Windows the standard library's start inherits every
+/// inheritable handle of the broker, so it waits until no confined start
+/// has a helper's pipe ends inheritable (security review of 3 December
+/// 2026, finding P07-2; TODO-7600 section 4). Elsewhere it is the
+/// standard library's start.
+///
+/// # Errors
+/// When the program cannot be started.
+pub fn start_beside_helpers(command: &mut std::process::Command) -> io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        crate::windows::start_beside_helpers(command)
+    }
+    #[cfg(not(windows))]
+    {
+        command.spawn()
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,16 @@
 //!   process is not started at all (decision 58: security is never
 //!   downgraded).
 //!
-//! Only the pipe handles are inherited, by the handle list; the
+//! - **An access list** on the new process and its first thread that
+//!   names the user and SYSTEM alone, never the container, and for the
+//!   roles that run several processes at once the same list as the
+//!   default of the helper's token, for the threads it starts later: one
+//!   decoder, script host or network process cannot open another
+//!   (security review of 3 December 2026, finding P04-1).
+//!
+//! Only the pipe handles are inherited, by the handle list, and they are
+//! inheritable only for the call that starts the helper, while no other
+//! start of the broker's runs (finding P07-2); the
 //! environment is the one the trusted core chose, and nothing else. A
 //! helper starts detached from any console, its standard error a pipe
 //! the broker relays (`crate::relay`), so it cannot type into the console the
@@ -52,6 +61,7 @@ mod attributes;
 mod channel;
 mod connector;
 mod container;
+mod descriptor;
 mod foreign_window;
 mod handles;
 pub use foreign_window::pointer_in_window;
@@ -69,7 +79,8 @@ use crate::relay::relay;
 use acl::grant;
 use attributes::start;
 use container::container;
-use handles::{ContainerSid, Owned, Sid, keep_ours, last_error, pipe};
+use descriptor::UserAndSystem;
+use handles::{ContainerSid, Inheritable, Owned, Sid, last_error, pipe, starting};
 pub(crate) use handles::{final_path_of, identity_of, links_of};
 use job::job;
 
@@ -114,24 +125,37 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     spawn_in(spawn, &sid)
 }
 
+/// Whether several processes of `role` run at once in its one container:
+/// a decoder for each channel, a script host for each tab and channel
+/// (DEC-7266), a network process for each channel and jar (DEC-6990).
+/// These are the roles one of whose processes could reach for another
+/// (security review of 3 December 2026, finding P04-1), and they have no
+/// window and no sound device, whose system libraries the narrowed default
+/// access list might otherwise refuse something they make and open again.
+fn has_siblings(role: Role) -> bool {
+    matches!(role, Role::Decoder | Role::Script | Role::Network)
+}
+
+/// Starts `command`, a program of the browser's own that is not confined
+/// (the file chooser), when no confined start has a helper's handles
+/// inheritable: the standard library's start inherits every inheritable
+/// handle of this process (security review of 3 December 2026, finding
+/// P07-2; TODO-7600 section 4).
+pub(crate) fn start_beside_helpers(command: &mut std::process::Command) -> io::Result<std::process::Child> {
+    let _turn = starting();
+    command.spawn()
+}
+
 /// Starts a helper confined as its role says, in the container `sid`.
 fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let (their_stdin, our_stdin) = pipe()?;
     let (our_stdout, their_stdout) = pipe()?;
-    keep_ours(our_stdin.raw())?;
-    keep_ours(our_stdout.raw())?;
     // SAFETY: GetStdHandle takes a constant and returns a handle this process already
     // has, or none; it is only compared, never closed.
     let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     // The helper's standard error is a pipe the broker relays, never the
     // broker's own, which may be a console (decision 100 item 1).
-    let errors = if stderr != 0 && stderr != INVALID_HANDLE_VALUE {
-        let (ours, theirs) = pipe()?;
-        keep_ours(ours.raw())?;
-        Some((ours, theirs))
-    } else {
-        None
-    };
+    let errors = if stderr != 0 && stderr != INVALID_HANDLE_VALUE { Some(pipe()?) } else { None };
     let mut inherited = vec![their_stdin.raw(), their_stdout.raw()];
     if let Some((_, theirs)) = &errors {
         inherited.push(theirs.raw());
@@ -144,8 +168,6 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let channel = if spawn.role == Role::Interface || spawn.role.is_connected_by_the_broker() {
         let (their_reader, our_writer) = pipe()?;
         let (our_reader, their_writer) = pipe()?;
-        keep_ours(our_reader.raw())?;
-        keep_ours(our_writer.raw())?;
         inherited.extend([their_reader.raw(), their_writer.raw()]);
         environment.push((OsString::from(variable), OsString::from(format!("{},{}", their_reader.raw().cast_unsigned(), their_writer.raw().cast_unsigned()))));
         Some((our_reader, our_writer, their_reader, their_writer))
@@ -166,8 +188,18 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
         grant(folder, sid)?;
     }
     let their_stderr = errors.as_ref().map_or(0, |(_, theirs)| theirs.raw());
-    let information = start(spawn, &inherited, their_stdin.raw(), their_stdout.raw(), their_stderr, sid, &capabilities)
-        .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?;
+    // The new process and its first thread open to this user and SYSTEM
+    // alone, never to the container they run in (finding P04-1).
+    let access = UserAndSystem::new().map_err(|error| io::Error::new(error.kind(), format!("cannot make its access list: {error}")))?;
+    let information = {
+        // The helper's handles are inheritable for this one call, and no
+        // other start of the broker's runs meanwhile (finding P07-2). The
+        // handles are cleared, then the turn given up, in that order.
+        let _turn = starting();
+        let _inheritable = Inheritable::make(&inherited)?;
+        start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access)
+            .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?
+    };
     report.layers.push(String::from(if matches!(spawn.role, Role::Decoder | Role::Script | Role::Core) {
         "less privileged AppContainer"
     } else {
@@ -175,6 +207,17 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     }));
     let process = Owned::new(information.hProcess);
     let thread = Owned::new(information.hThread);
+    // Before it runs a single instruction, what it will make with no
+    // access list of its own, its later threads above all, opens to this
+    // user and SYSTEM alone as well (finding P04-1). A layer like the
+    // others: a helper that cannot have it does not run (decision 58).
+    if has_siblings(spawn.role)
+        && let Err(error) = access.make_default_of(process.raw())
+    {
+        // SAFETY: the suspended process this function started, its handle still owned here.
+        unsafe { TerminateProcess(process.raw(), 1) };
+        return Err(io::Error::new(error.kind(), format!("cannot set its default access list: {error}")));
+    }
     // Into the job before it runs a single instruction.
     // SAFETY: the job and the process are handles this function made and owns, alive to
     // the end of it.
@@ -245,5 +288,7 @@ pub(crate) fn start_core(spawn: &Spawn<'_>) -> io::Result<(Process, Channel)> {
     Ok((process, Channel::new(reader, writer)))
 }
 
+#[cfg(test)]
+mod security_tests;
 #[cfg(test)]
 mod tests;

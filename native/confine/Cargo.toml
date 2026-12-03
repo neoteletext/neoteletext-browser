@@ -47,13 +47,21 @@ windows-sys = { version = "=0.52.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_System_WindowsProgramming",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The Windows tests also make a mount point, as a compromised core would
+# (check C6 of the security review of 3 December 2026): the same crate,
+# one feature more, for the tests alone.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.52.0", features = ["Win32_System_Ioctl"] }
 
 # As the Dock menu's and the web opener's crates: unsafe code is denied,
 # not forbidden, and allowed only in the Linux, Unix and Windows modules,

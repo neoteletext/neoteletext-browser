@@ -52,11 +52,23 @@ pub(super) fn job(role: Role) -> io::Result<Owned> {
         return Err(last_error());
     }
     // The interface has windows and reads the clipboard for a paste; the
-    // others have no business with the desktop at all.
-    let mut restrictions =
-        JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_GLOBALATOMS;
+    // others have no business with the desktop at all. No role uses the
+    // window system's handles of a process outside its job (Microsoft,
+    // `JOBOBJECT_BASIC_UI_RESTRICTIONS`, `JOB_OBJECT_UILIMIT_HANDLES`:
+    // "Prevents processes associated with the job from using USER handles
+    // owned by processes not associated with the same job"): without it a
+    // compromised interface read the title of every window on the desktop,
+    // which `GetWindowTextW` gives from its cache past the integrity level
+    // (security review of 3 December 2026, finding P04-3; TODO-7600 section
+    // 1). The file chooser's dialog uses the interface's window, never the
+    // reverse.
+    let mut restrictions = JOB_OBJECT_UILIMIT_EXITWINDOWS
+        | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+        | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+        | JOB_OBJECT_UILIMIT_GLOBALATOMS
+        | JOB_OBJECT_UILIMIT_HANDLES;
     if role != Role::Interface {
-        restrictions |= JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+        restrictions |= JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
     }
     let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS { UIRestrictionsClass: restrictions };
     // SAFETY: as above, for the UI restrictions.
