@@ -32,6 +32,15 @@ mod tests;
 pub const MAX_COLOURS: usize = neoteletext_core::consts::RESOLVED_COLOURS;
 /// The dots of a page, 480 by 500.
 pub const PAGE_DOTS: usize = PAGE_WIDTH as usize * PAGE_HEIGHT as usize;
+/// The most times a page may flash in any one second, whatever draws it:
+/// WCAG 2.2 success criterion 2.3.1, "Web pages do not contain anything
+/// that flashes more than three times in any one second period" (W3C,
+/// <https://www.w3.org/TR/WCAG22/>). The one definition: the trusted core
+/// holds every page's frames to it over a large area (its `flash_meter`),
+/// and the script library a colour entry's changes and a NAPLPS blink's
+/// cycle (rdm TODO-7276; the security review of 3 December 2026, finding
+/// P02-1).
+pub const MAX_FLASHES_PER_SECOND: u32 = 3;
 /// Red, green and blue: the bytes of one palette entry.
 pub(crate) const RGB_BYTES: usize = 3;
 const FORM_RAW: u8 = 0;

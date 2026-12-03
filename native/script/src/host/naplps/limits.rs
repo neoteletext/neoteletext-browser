@@ -49,6 +49,9 @@ pub const MAX_BLINKS: usize = naplps::limits::MAX_BLINKS;
 /// The longest interval of a blink, in tenths of a second: an operand
 /// byte's six bits (ANSI X3.110-1983 section 5.3.2.7).
 pub const MAX_BLINK_TENTHS: i32 = 63;
+/// The shortest cycle of a blink that flashes (section 10.5): the script
+/// library's one definition.
+pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 
 /// The ticks between two generations (section 10.6).
 pub const NAPLPS_REPAINT_TICKS: u64 = 30;

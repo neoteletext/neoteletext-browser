@@ -32,8 +32,8 @@ use protocol::script::batch::NaplpsAppend;
 use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
 use self::limits::{
-    FIRST_DEFINABLE_COLOUR, MAX_BLINK_TENTHS, MAX_BLINKS, MAX_COLOUR_NAME_BYTES, MAX_COLOUR_SETS_PER_SECOND, MAX_PAINTER_WORDS, MAX_TEXT_CHARS, NAPLPS_COLOURS,
-    NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS, WAIT_BUDGET,
+    FIRST_DEFINABLE_COLOUR, MAX_BLINK_TENTHS, MAX_BLINKS, MAX_COLOUR_NAME_BYTES, MAX_COLOUR_SETS_PER_SECOND, MAX_PAINTER_WORDS, MAX_TEXT_CHARS,
+    MIN_BLINK_CYCLE_TENTHS, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS, WAIT_BUDGET,
 };
 use self::writer::Painter;
 use super::{Host, Ints, Payload, Reply, has_control, no_payload, range, text_of, type_error};
@@ -590,6 +590,15 @@ impl Host {
         // with an interval of nothing only ends it.
         let mut blinks = self.naplps.blinks.clone();
         let [on, off, _] = tenths;
+        // A blink that flashes flashes once a cycle: at most three times a
+        // second (TODO-7276 step 1). One that only ends a blink flashes
+        // nothing, so it may name any times.
+        if !steady && on != 0 && off != 0 && u32::from(on).saturating_add(u32::from(off)) < MIN_BLINK_CYCLE_TENTHS {
+            return Err(range(
+                "MIN_BLINK_CYCLE_TENTHS",
+                &format!("a blink's on and off together are at least {MIN_BLINK_CYCLE_TENTHS} tenths of a second, at most three flashes a second"),
+            ));
+        }
         if steady {
             blinks.retain(|blink| blink.from != from);
         } else {
