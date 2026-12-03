@@ -17,6 +17,10 @@ const CONTAINER_DECODER: &str = "NeoTeletext.Decoder";
 /// The script host's (DEC-7266): its own, so that nothing a decoder's
 /// container is ever granted reaches a script.
 const CONTAINER_SCRIPT: &str = "NeoTeletext.Script";
+/// The sound helper's instrument process's (DEC-7605): its own, as the
+/// script host's is, so that nothing a decoder's container is ever granted
+/// reaches it, and no decoder shares a container with it.
+const CONTAINER_INSTRUMENTS: &str = "NeoTeletext.Instruments";
 const CONTAINER_NETWORK: &str = "NeoTeletext.Fetcher";
 /// The phone keyboard's, from when it had a network of its own: no helper
 /// starts in it since DEC-7502, and it is kept here only so that the
@@ -28,8 +32,17 @@ const CONTAINER_UPDATER: &str = "NeoTeletext.Updater";
 /// The interface's, with no capabilities (decision 90).
 const CONTAINER_INTERFACE: &str = "NeoTeletext.Interface";
 /// Every container's name, for the uninstaller to remove them.
-const CONTAINERS: [&str; 8] =
-    [CONTAINER_DECODER, CONTAINER_SCRIPT, CONTAINER_NETWORK, CONTAINER_KEYBOARD, CONTAINER_CORE, CONTAINER_SOUND, CONTAINER_UPDATER, CONTAINER_INTERFACE];
+const CONTAINERS: [&str; 9] = [
+    CONTAINER_DECODER,
+    CONTAINER_SCRIPT,
+    CONTAINER_INSTRUMENTS,
+    CONTAINER_NETWORK,
+    CONTAINER_KEYBOARD,
+    CONTAINER_CORE,
+    CONTAINER_SOUND,
+    CONTAINER_UPDATER,
+    CONTAINER_INTERFACE,
+];
 
 /// Removes the browser's `AppContainer` profiles, which the first start of
 /// each helper made for the user (requirement 13.20). A profile that is
@@ -64,6 +77,7 @@ pub(super) fn container(role: Role) -> io::Result<ContainerSid> {
     profile(match role {
         Role::Decoder => CONTAINER_DECODER,
         Role::Script => CONTAINER_SCRIPT,
+        Role::Instruments => CONTAINER_INSTRUMENTS,
         Role::Core => CONTAINER_CORE,
         Role::Sound => CONTAINER_SOUND,
         Role::Updater => CONTAINER_UPDATER,

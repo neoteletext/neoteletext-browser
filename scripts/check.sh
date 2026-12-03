@@ -43,7 +43,7 @@ $out_of_date"
 readonly NO_PANIC_ROOTS=(native/protocol/src/lib.rs native/decoder/src/lib.rs native/decoder/src/main.rs native/fetcher/src/main.rs native/fetcher/src/lib.rs
     native/core/src/lib.rs native/core/src/main.rs native/interface/src/lib.rs native/interface/src/main.rs native/interface-core/src/lib.rs native/draw-raster/src/lib.rs native/draw-embedded/src/lib.rs
     native/web-opener/src/lib.rs native/dock-menu/src/lib.rs native/dbus/src/lib.rs native/secret-store/src/lib.rs native/dialog/src/lib.rs
-    native/keyboard/src/main.rs native/sound/src/lib.rs native/sound/src/main.rs native/confine/src/lib.rs native/script/src/lib.rs
+    native/keyboard/src/main.rs native/sound/src/lib.rs native/sound/src/main.rs native/instruments/src/lib.rs native/instruments/src/main.rs native/confine/src/lib.rs native/script/src/lib.rs
     native/script-host/src/lib.rs native/script-host/src/main.rs
     native/script-run/src/lib.rs native/script-run/src/main.rs
     native/update/src/lib.rs native/icon/src/lib.rs native/launcher/src/lib.rs native/launcher/src/main.rs native/os-install/src/lib.rs native/installer/src/main.rs
@@ -376,10 +376,15 @@ tree_names() { tree_packages "$@" | sed 's/ .*//' | sort -u; }
 engine_names() { tree_packages "$@" | sed -n 's/^\([^ ]*\) v[^ ]* (\(https\|file\):.*/\1/p' | sort -u; }
 
 check_dependency_trees() {
-    step "the trusted core's engine crates, and no interpreter or toolkit where none may be (requirements 1.3, 2.2 and 3.2)"
+    step "the trusted core's engine crates, no instrument in the sound helper, and no interpreter or toolkit where none may be (requirements 1.3, 2.2 and 3.2)"
     local found crate
     found="$(engine_names -p neoteletext | tr '\n' ' ' | sed 's/ $//')"
     [[ "$found" == "$CORE_ENGINE_CRATES" ]] || fail "the trusted core links the engine crates \"$found\", not the \"$CORE_ENGINE_CRATES\" DEC-2355 permits"
+    # DEC-7605 (TODO-7590): the sound helper, which holds the sound
+    # server's socket, parses and renders no instrument; its instrument
+    # process, confined as a decoder is, alone links them.
+    found="$(tree_names -p neoteletext-sound | grep -x 'neoteletext-audio-instruments' || true)"
+    [[ -z "$found" ]] || fail "the sound helper links the instruments, which only its instrument process may (DEC-7605)"
     local -a outside=(--workspace)
     for crate in "${SCRIPT_PACKAGES[@]}"; do outside+=(--exclude "$crate"); done
     found="$( (tree_names "${outside[@]}"; cd native/tuf && cargo tree --quiet --locked --workspace -e normal,build --target all --prefix none -f '{p}' | sed 's/ .*//') | sort -u | grep -xE "$INTERPRETER_CRATES" || true)"

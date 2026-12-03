@@ -39,7 +39,7 @@ fn read_access(path: &Path, abi: ABI) -> landlock::BitFlags<AccessFs> {
 fn write_access(role: Role, abi: ABI) -> landlock::BitFlags<AccessFs> {
     match role {
         Role::Sound => AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev,
-        Role::Core | Role::Updater | Role::Interface | Role::Decoder | Role::Script | Role::Network => {
+        Role::Core | Role::Updater | Role::Interface | Role::Decoder | Role::Script | Role::Instruments | Role::Network => {
             AccessFs::from_all(abi) & !(AccessFs::MakeFifo | AccessFs::MakeSock | AccessFs::MakeChar | AccessFs::MakeBlock)
         }
     }
@@ -65,7 +65,7 @@ pub(super) fn landlock(role: Role, writable: Option<&Path>) -> Result<(), String
     let written = match role {
         Role::Sound => Some(Path::new(SOUND_DEVICES)),
         Role::Core | Role::Updater => writable,
-        Role::Interface | Role::Decoder | Role::Script | Role::Network => None,
+        Role::Interface | Role::Decoder | Role::Script | Role::Instruments | Role::Network => None,
     };
     if let Some(folder) = written
         && let Ok(fd) = PathFd::new(folder)

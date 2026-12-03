@@ -334,6 +334,7 @@ mod linux {
                 Role::Decoder
             }
             "script" => Role::Script,
+            "instruments" => Role::Instruments,
             "network" => Role::Network,
             "updater" => Role::Updater,
             "sound" => Role::Sound,

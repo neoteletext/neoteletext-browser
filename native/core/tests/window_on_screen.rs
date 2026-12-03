@@ -51,7 +51,7 @@ function run() {
 
 /// The helpers the browser starts, built beside the core, where the broker
 /// finds them.
-const HELPERS: [&str; 4] = ["neoteletext-interface", "neoteletext-decoder", "neoteletext-fetcher", "neoteletext-sound"];
+const HELPERS: [&str; 5] = ["neoteletext-interface", "neoteletext-decoder", "neoteletext-fetcher", "neoteletext-sound", "neoteletext-instruments"];
 
 /// The processes `parent` started whose command line holds `pattern`.
 fn children(parent: u32, pattern: &str) -> Vec<u32> {

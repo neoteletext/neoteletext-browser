@@ -78,6 +78,14 @@ pub enum Role {
     Core,
     /// The sound helper: the sound output and nothing else (decision 55).
     Sound,
+    /// The sound helper's instrument process (DEC-7605): it parses and
+    /// renders a page's local sounds, their bank images, setup blocks and
+    /// MIDI messages, and holds no sound socket. Exactly a decoder's
+    /// confinement, its pipes and nothing else, in a role of its own as
+    /// the script host's is, so that the two differ only by a recorded
+    /// decision and nothing a decoder's container is ever granted reaches
+    /// it.
+    Instruments,
     /// The updater (`installation-and-updates.md` section 8.1): its staging
     /// folder written, and as the fetcher program no network of its own,
     /// only the sockets the broker connects to its pinned host, or the
@@ -98,7 +106,10 @@ impl Role {
         match self {
             Self::Script => Some(SCRIPT_MEMORY_BYTES),
             Self::Decoder if given(PICTURE_ARGUMENT) => Some(DECODER_PICTURE_MEMORY_BYTES),
-            Self::Decoder => Some(DECODER_MEMORY_BYTES),
+            // The instrument process has a decoder's confinement exactly
+            // (DEC-7605), its limit too: what it holds, at most
+            // `instruments::MAX_INSTRUMENTS` bounded starts, is far below.
+            Self::Decoder | Self::Instruments => Some(DECODER_MEMORY_BYTES),
             Self::Network if given(WEB_CLIENT_ARGUMENT) => Some(WEB_CLIENT_MEMORY_BYTES),
             Self::Network | Self::Interface | Self::Core | Self::Sound | Self::Updater => None,
         }
@@ -111,6 +122,15 @@ impl Role {
         matches!(self, Self::Network | Self::Updater)
     }
 
+    /// Whether it has a channel of its own to the broker: the interface,
+    /// which declares on it what the viewer chose (DEC-1551 item 3), and
+    /// the sound helper, which is handed its instrument process's pipes on
+    /// it (DEC-7605). The trusted core never sees either.
+    #[must_use]
+    pub fn has_broker_channel(self) -> bool {
+        matches!(self, Self::Interface | Self::Sound)
+    }
+
     /// The helper's name in what it reports.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -121,6 +141,7 @@ impl Role {
             Self::Interface => "interface",
             Self::Core => "trusted core",
             Self::Sound => "sound",
+            Self::Instruments => "instruments",
             Self::Updater => "updater",
         }
     }

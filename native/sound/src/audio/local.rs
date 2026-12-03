@@ -1,26 +1,32 @@
 //! Local sounds (neoteletext-common's `docs/page-rules.md` RULE-60 and
 //! RULE-62): a synthesizer sound with no blocks from the server, whose
-//! instrument is held here and rendered just in time, on the audio thread,
-//! as the mixer asks for its pulled voice's samples, in blocks of
-//! `LOCAL_BLOCK_SAMPLES`. A rule's MIDI message waits in a small queue and
-//! is applied before the next block, so it waits at most one block.
+//! instrument is rendered just in time as the mixer asks for its pulled
+//! voice's samples, in blocks of `LOCAL_BLOCK_SAMPLES`. A rule's MIDI
+//! message waits in a small queue and goes with the next block's request,
+//! so it waits at most one block.
 //!
-//! The instruments are the engine's: integer-only, never allocating, with
-//! no unsafe code. Everything given to one here is untrusted: its bank
-//! images, its setup block and every MIDI message come from a page's
-//! channel through its decoder. The trusted core bounded each field; the
-//! instruments' own readers bound what they do with them.
+//! The instruments are not here (DEC-7605, TODO-7590): everything given to
+//! one is untrusted, its bank images, its setup block and every MIDI
+//! message coming from a page's channel through its decoder, and this
+//! helper holds the sound server's socket. They are made, fed and
+//! rendered in the instrument process, confined as a decoder is, through
+//! the link (`link.rs`); a local sound here is that process's number for
+//! it, its queue, and the meters of its last block.
 
-use neoteletext_audio::{CHANNELS, MOST_BANKS};
-use neoteletext_audio_instruments::local::Local;
-use neoteletext_audio_instruments::midi::{Banks, Instrument};
+use std::sync::Arc;
+
+use neoteletext_audio::CHANNELS;
 use neoteletext_audio_mix::{Mixer, Pull, SoundKey, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
 use protocol::audio::{LocalStart, MAX_WATCH_SLOTS, WatchSlot};
+use protocol::instruments::{MAX_QUEUED_MIDI, METER_PARTS, PartMeter};
 
-/// The MIDI messages that wait for a local sound's next block (RULE-62):
-/// one arriving at a full queue is dropped and counted.
-pub const LOCAL_MIDI_QUEUE: usize = 256;
+use super::link::{Link, Rendered};
+
+/// The MIDI messages that wait for a local sound's next block (RULE-62,
+/// REQ-6535 item 2): one arriving at a full queue is dropped and counted.
+/// All of them go with that block's request.
+pub const LOCAL_MIDI_QUEUE: usize = MAX_QUEUED_MIDI;
 /// The buffers running whose local sounds took longer to render than the
 /// time they fill, after which a view's local sounds are stopped (RULE-62).
 pub const LOCAL_OVERRUN_BUFFERS: u32 = 8;
@@ -39,18 +45,18 @@ const NOTE_ON: u8 = 0x90;
 const STATUS_KIND: u8 = 0xF0;
 
 /// One MIDI channel voice message of a rule: its status and two data bytes.
-type Midi = (u8, u8, u8);
+type Midi = [u8; 3];
 
-/// One local sound: its instrument, its banks and the messages waiting.
+/// One local sound: the instrument process's number for it, and the
+/// messages waiting for its next block.
 pub(super) struct LocalVoice {
     /// The mixer's key of its pulled sound.
     pub(super) key: SoundKey,
-    instrument: Local,
-    /// The bank images, bank index 0 first.
-    banks: Vec<Vec<u8>>,
-    /// The messages waiting, oldest first, in a ring that never grows.
+    link: Arc<Link>,
+    /// The instrument process's number for it.
+    local: u32,
+    /// The messages waiting, oldest first, in arrival order.
     queue: [Midi; LOCAL_MIDI_QUEUE],
-    queue_head: usize,
     queue_length: usize,
     /// Messages that arrived at a full queue.
     pub(super) dropped: u32,
@@ -60,50 +66,40 @@ pub(super) struct LocalVoice {
     /// It was stopped, or replaced on its audio channel: its notes ring
     /// out, and it is no longer an open local sound (RULE-97).
     pub(super) ended: bool,
-    /// A note-on was applied and its first sample that is not silence is
+    /// Each part's meter after its last block (RULE-31).
+    meters: [PartMeter; METER_PARTS],
+    /// A note-on was sent and its first sample that is not silence is
     /// still to come (RULE-66).
     #[cfg(feature = "timed-test")]
     awaiting_note: bool,
 }
 
-/// The sound's banks, as its instrument reads them: no allocation.
-fn banks_of(banks: &[Vec<u8>]) -> Banks<'_> {
-    let mut held = Banks::none();
-    for image in banks.iter().take(MOST_BANKS) {
-        held.push(image);
-    }
-    held
-}
-
 impl LocalVoice {
-    /// The instrument a start names, made and given its setup, with the
-    /// banks given for it; `None` for a family, a variant or an option
-    /// this build has no instrument for. This allocates, and is called
-    /// before the mixers' lock is taken.
-    pub(super) fn new(key: SoundKey, start: &LocalStart, banks: Vec<Vec<u8>>) -> Option<Box<Self>> {
-        let instrument = Local::new(start.family, start.variant, start.option, start.split)?;
-        let mut voice = Box::new(Self {
+    /// The instrument a start names, made and given its setup and the
+    /// banks given for it, in the instrument process; `None` for a family,
+    /// a variant or an option it has no instrument for, or when it did not
+    /// answer. This waits for the instrument process, and is called before
+    /// the mixers' lock is taken.
+    pub(super) fn new(key: SoundKey, link: &Arc<Link>, start: &LocalStart, banks: Vec<Vec<u8>>) -> Option<Box<Self>> {
+        let local = link.start(start, banks)?;
+        Some(Box::new(Self {
             key,
-            instrument,
-            banks,
-            queue: [(0, 0, 0); LOCAL_MIDI_QUEUE],
-            queue_head: 0,
+            link: Arc::clone(link),
+            local,
+            queue: [[0; 3]; LOCAL_MIDI_QUEUE],
             queue_length: 0,
             dropped: 0,
             release: false,
             ended: false,
+            meters: [PartMeter::default(); METER_PARTS],
             #[cfg(feature = "timed-test")]
             awaiting_note: false,
-        });
-        let Self { instrument, banks, .. } = &mut *voice;
-        instrument.start_with(&banks_of(banks), &start.setup);
-        Some(voice)
+        }))
     }
 
     /// Queues a rule's MIDI message for the next block (RULE-62).
     pub(super) fn queue(&mut self, message: Midi) {
-        let place = self.queue_head.saturating_add(self.queue_length).checked_rem(LOCAL_MIDI_QUEUE).unwrap_or(0);
-        match self.queue.get_mut(place).filter(|_| self.queue_length < LOCAL_MIDI_QUEUE) {
+        match self.queue.get_mut(self.queue_length) {
             Some(slot) => {
                 *slot = message;
                 self.queue_length = self.queue_length.saturating_add(1);
@@ -119,31 +115,27 @@ impl LocalVoice {
         self.release = true;
     }
 
-    /// Applies every message waiting, in arrival order, then renders the
-    /// next block (RULE-62). On the audio thread: no allocation, no wait.
+    /// Whether its instrument process has failed for good.
+    pub(super) fn lost(&self) -> bool {
+        self.link.failed()
+    }
+
+    /// Sends every message waiting, in arrival order, with the request for
+    /// the next block, and takes the block back (RULE-62). On the audio
+    /// thread: no allocation, and a wait bounded by the link's deadline.
     fn render(&mut self, block: &mut [i16]) {
-        let Self { instrument, banks, queue, queue_head, queue_length, release, .. } = self;
-        let banks = banks_of(banks);
+        let Self { link, local, queue, queue_length, release, meters, .. } = self;
+        let waiting = queue.get(..*queue_length).unwrap_or(&[]);
         #[cfg(feature = "timed-test")]
-        let mut note_began = false;
-        while *queue_length != 0 {
-            if let Some(&(status, data1, data2)) = queue.get(*queue_head) {
-                instrument.channel_message(status, data1, data2, &banks);
-                #[cfg(feature = "timed-test")]
-                {
-                    note_began |= status & STATUS_KIND == NOTE_ON && data2 != 0;
-                }
-            }
-            *queue_head = queue_head.saturating_add(1).checked_rem(LOCAL_MIDI_QUEUE).unwrap_or(0);
-            *queue_length = queue_length.saturating_sub(1);
+        let note_began = waiting.iter().any(|&[status, _, velocity]| status & STATUS_KIND == NOTE_ON && velocity != 0);
+        let rendered = link.render(*local, *release, waiting, block, meters);
+        if rendered != Rendered::Busy {
+            *queue_length = 0;
+            *release = false;
         }
-        if core::mem::take(release) {
-            instrument.release_all();
-        }
-        instrument.render(block);
         #[cfg(feature = "timed-test")]
         {
-            self.awaiting_note |= note_began;
+            self.awaiting_note |= note_began && rendered != Rendered::Busy;
             if self.awaiting_note && block.iter().any(|sample| *sample != 0) {
                 self.awaiting_note = false;
                 NOTE_SOUNDED.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -151,15 +143,25 @@ impl LocalVoice {
         }
     }
 
-    /// One metered value of the instrument (RULE-31, RULE-33).
+    /// One metered value of the instrument after its last block (RULE-31,
+    /// RULE-33).
     fn meter(&self, kind: u8, part: u8) -> u8 {
-        let meter = self.instrument.meter(part);
+        let meter = self.meters.get(usize::from(part)).copied().unwrap_or_default();
         match kind {
-            WATCH_ENVELOPE_STAGE => meter.stage.code(),
+            WATCH_ENVELOPE_STAGE => meter.stage,
             WATCH_ENVELOPE_LEVEL => meter.level,
             WATCH_VOICES => meter.voices,
             _ => 0,
         }
+    }
+}
+
+impl Drop for LocalVoice {
+    /// Its instrument is forgotten in the instrument process. A local
+    /// sound is dropped by the reader of the trusted core, after the
+    /// mixers' lock is let go, never on the audio thread.
+    fn drop(&mut self) {
+        self.link.end(self.local);
     }
 }
 
@@ -193,6 +195,13 @@ impl Locals {
     /// Whether any local sound is held.
     pub(super) fn any(&self) -> bool {
         self.voices.iter().any(Option::is_some)
+    }
+
+    /// Whether an open local sound's instrument process has failed for
+    /// good (DEC-7605): its sounds are then stopped and the view told, as
+    /// for an overrun (RULE-62).
+    pub(super) fn lost(&self) -> bool {
+        self.voices.iter().flatten().any(|local| !local.ended && local.lost())
     }
 
     /// Notes how long rendering one buffer took against the time it

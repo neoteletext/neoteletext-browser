@@ -8,7 +8,8 @@
 //! the trusted core's gate (`neoteletext::typing`), the decoder's engine
 //! with the evaluator on its presentation clock, the trusted core's check
 //! of every voice operation (`neoteletext::hearing`), and the sound
-//! helper's mixers with a local instrument, rendered by a device that asks
+//! helper's mixers with a local instrument, rendered over the link to the
+//! instrument process's work (DEC-7605, here on a thread), by a device that asks
 //! for a buffer of 480 frames every 10 milliseconds. Every message between
 //! them is written and read by the protocol crate, as on the pipes. What
 //! this does not time is what a process boundary adds to each hop (the
@@ -34,7 +35,7 @@ use protocol::decoder::{FromDecoder, ToDecoder, read_from_core, read_from_decode
 use protocol::interaction::{InputIntent, Intent};
 use protocol::rules::Reported;
 use protocol::sound::{FromSound, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
-use sound::audio::{Mixers, TOLD_QUEUE, Told};
+use sound::audio::{Deadlines, Link, Mixers, TOLD_QUEUE, Told};
 
 /// The test's own setting that holds each event for the tick after it
 /// arrives, as the decoder did before DEC-6580 item 1, for the figures
@@ -355,6 +356,12 @@ fn a_key_sounds_and_lights_its_level_within_the_budgets() {
     let (stop_device, device_stopped) = mpsc::channel();
     let mut mixers = Mixers::new(RATE);
     mixers.tell(tell);
+    // The local sound's instruments, on a thread here rather than in the
+    // instrument process the broker starts (DEC-7605): the link's round
+    // trip is in the figures. The shipped deadlines in an optimised build;
+    // an unoptimised one renders too slowly to be held to them.
+    let (requests, replies) = instruments::in_thread().unwrap();
+    mixers.attach(Link::new(requests, replies, if cfg!(debug_assertions) { Deadlines::PATIENT } else { Deadlines::SHIPPED }));
     let mixers = Arc::new(Mutex::new(mixers));
 
     let decoder_thread = {

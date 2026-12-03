@@ -486,20 +486,7 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
             let channel = channel(fields)?;
             let sound = sound(fields)?;
             let (family, variant, option, split) = (fields.u8()?, fields.u8()?, fields.u8()?, fields.u8()?);
-            // RULE-60: a family that plays notes, never the synth6581
-            // family or a bank.
-            if !Codec::is_family_code(family) {
-                return Err(ProtocolError::BadValue("local family"));
-            }
-            if variant > MAX_VARIANT {
-                return Err(ProtocolError::BadValue("local variant"));
-            }
-            if ![SYNTH8_KEYS_WHOLE, SYNTH8_KEYS_DUAL, SYNTH8_KEYS_SPLIT].contains(&option) {
-                return Err(ProtocolError::BadValue("local option"));
-            }
-            if split > MAX_MIDI_DATA {
-                return Err(ProtocolError::BadValue("local split"));
-            }
+            check_instrument(family, variant, option, split)?;
             let gain = gain(fields)?;
             let fade_ms = fade(fields)?;
             let duck_percent = fields.u8()?;
@@ -518,12 +505,40 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
         _ => {
             let channel = channel(fields)?;
             let (status, data1, data2) = (fields.u8()?, fields.u8()?, fields.u8()?);
-            if !MIDI_STATUS_KINDS.contains(&(status & MIDI_KIND_MASK)) || data1 > MAX_MIDI_DATA || data2 > MAX_MIDI_DATA {
-                return Err(ProtocolError::BadValue("midi message"));
-            }
+            check_midi(status, data1, data2)?;
             Audio::LocalMidi { channel, status, data1, data2 }
         }
     })
+}
+
+/// A local sound's instrument as its start names it (RULE-60): a family
+/// that plays notes, never the synth6581 family or a bank; a variant and
+/// an option within their ranges; synth8's split point a MIDI key. The
+/// trusted core's check of a decoder's start, and the instrument process's
+/// of the sound helper's (DEC-7605), are this one.
+pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -> Result<(), ProtocolError> {
+    if !Codec::is_family_code(family) {
+        return Err(ProtocolError::BadValue("local family"));
+    }
+    if variant > MAX_VARIANT {
+        return Err(ProtocolError::BadValue("local variant"));
+    }
+    if ![SYNTH8_KEYS_WHOLE, SYNTH8_KEYS_DUAL, SYNTH8_KEYS_SPLIT].contains(&option) {
+        return Err(ProtocolError::BadValue("local option"));
+    }
+    if split > MAX_MIDI_DATA {
+        return Err(ProtocolError::BadValue("local split"));
+    }
+    Ok(())
+}
+
+/// A rule's MIDI message (RULE-21): note off, note on, control change,
+/// program change or pitch bend, each data byte 0 to 127.
+pub(crate) fn check_midi(status: u8, data1: u8, data2: u8) -> Result<(), ProtocolError> {
+    if !MIDI_STATUS_KINDS.contains(&(status & MIDI_KIND_MASK)) || data1 > MAX_MIDI_DATA || data2 > MAX_MIDI_DATA {
+        return Err(ProtocolError::BadValue("midi message"));
+    }
+    Ok(())
 }
 
 /// One slot of a watch list, each field within its range (RULE-33 item

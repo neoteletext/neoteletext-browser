@@ -160,12 +160,13 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     if let Some((_, theirs)) = &errors {
         inherited.push(theirs.raw());
     }
-    // The interface's own channel to the broker (DEC-1551 item 3), or a
-    // network helper's connector channel (DEC-7502 item 1): two more
-    // pipes, their handle values named in its environment.
+    // The interface's own channel to the broker (DEC-1551 item 3), the
+    // sound helper's, on which it is handed its instrument process's pipes
+    // (DEC-7605), or a network helper's connector channel (DEC-7502 item
+    // 1): two more pipes, their handle values named in its environment.
     let mut environment = spawn.environment.to_vec();
-    let variable = if spawn.role == Role::Interface { CHANNEL_VARIABLE } else { CONNECTOR_VARIABLE };
-    let channel = if spawn.role == Role::Interface || spawn.role.is_connected_by_the_broker() {
+    let variable = if spawn.role.has_broker_channel() { CHANNEL_VARIABLE } else { CONNECTOR_VARIABLE };
+    let channel = if spawn.role.has_broker_channel() || spawn.role.is_connected_by_the_broker() {
         let (their_reader, our_writer) = pipe()?;
         let (our_reader, their_writer) = pipe()?;
         inherited.extend([their_reader.raw(), their_writer.raw()]);
@@ -200,7 +201,7 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
         start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access)
             .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?
     };
-    report.layers.push(String::from(if matches!(spawn.role, Role::Decoder | Role::Script | Role::Core) {
+    report.layers.push(String::from(if matches!(spawn.role, Role::Decoder | Role::Script | Role::Instruments | Role::Core) {
         "less privileged AppContainer"
     } else {
         "AppContainer"
@@ -270,7 +271,7 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let role = spawn.role;
     let mut process = Process::new(Some(stdin), Some(stdout), inner, report);
     if let Some((reader, writer)) = ends {
-        if role == Role::Interface {
+        if role.has_broker_channel() {
             process.broker_side = Some(Channel::new(reader, writer));
         } else {
             process.connector_side = Some(ConnectorEnd::new(reader, writer, process_number));

@@ -28,11 +28,11 @@ neoteletext-audio-mix.workspace = true
 # The audio profile's bounds alone: its number of audio channels names the
 # streams a channel's decoder may hold (`audio/names.rs`).
 neoteletext-audio.workspace = true
-# The instruments of a page's local sounds, rendered here just in time
-# (neoteletext-common's page-rules.md RULE-62, DEC-6525 item 12): every
-# family that plays notes. They are integer-only, never allocate and hold
-# no unsafe code.
-neoteletext-audio-instruments = { workspace = true, features = ["synth7", "synth106", "synthd", "synth53", "synth8", "synth80"] }
+# No instrument: a page's local sounds are parsed and rendered in the
+# instrument process (`neoteletext-instruments`, DEC-7605), confined as a
+# decoder is, and this helper, which holds the sound server's socket,
+# takes back only blocks of samples. scripts/check.sh refuses the
+# instruments in this crate's tree.
 # The rule table's codes for a watch list's slots (RULE-33), by name.
 neoteletext-rules.workspace = true
 # The operating system's audio output, our own stream (DEC-7168): an
@@ -41,6 +41,10 @@ neoteletext-rules.workspace = true
 # licence (decision 40). Only this helper links it, so a Linux without it
 # runs silent (decision 55).
 sound-output.workspace = true
+
+[dev-dependencies]
+# The instrument process's work on a thread, for the local sounds' tests.
+instruments.workspace = true
 
 [lints]
 workspace = true

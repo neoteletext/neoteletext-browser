@@ -36,6 +36,21 @@ fn a_decoder_can_do_nothing_but_compute() {
     }
 }
 
+/// DEC-7605 (TODO-7590): the sound helper's instrument process, which reads
+/// a page's bank images, setup blocks and MIDI messages, is confined
+/// exactly as a decoder is: every layer, and every refusal, the same. Fails
+/// before DEC-7605, when the probe knew no such role and those were parsed
+/// in the sound helper, which reaches the sound server.
+#[test]
+fn the_instrument_process_is_confined_as_a_decoder() {
+    let line = probe("instruments", &[]);
+    assert_eq!(line, probe("decoder", &[]));
+    for refused in ["file=refused", "program=refused", "tcp=refused", "write=refused"] {
+        assert!(line.contains(refused), "{line}");
+    }
+    assert!(!line.contains("sound=connected"), "no sound server: {line}");
+}
+
 /// `script-api.md` section 11.1 (DEC-7266, TODO-7292): a script host has
 /// exactly a decoder's confinement, so it can open no file, start no
 /// program, make no connection and reach no local socket, and beside it
@@ -490,7 +505,7 @@ fn a_helper_signals_only_itself() {
 }
 
 /// Every role the probe can stand for, by its name there.
-const EVERY_ROLE: [&str; 7] = ["decoder", "script", "network", "updater", "interface", "sound", "core"];
+const EVERY_ROLE: [&str; 8] = ["decoder", "script", "instruments", "network", "updater", "interface", "sound", "core"];
 
 /// The probe's name of `role`: a role added to `confine::Role` fails to
 /// compile here until it has an escape case (REQ-7505).
@@ -498,6 +513,7 @@ fn probe_name(role: confine::Role) -> &'static str {
     match role {
         confine::Role::Decoder => "decoder",
         confine::Role::Script => "script",
+        confine::Role::Instruments => "instruments",
         confine::Role::Network => "network",
         confine::Role::Updater => "updater",
         confine::Role::Interface => "interface",
@@ -531,6 +547,7 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
     let every = [
         confine::Role::Decoder,
         confine::Role::Script,
+        confine::Role::Instruments,
         confine::Role::Network,
         confine::Role::Updater,
         confine::Role::Interface,

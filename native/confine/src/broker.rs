@@ -27,6 +27,7 @@ pub(crate) use crate::windows::Channel;
 
 mod client;
 pub mod connect;
+mod linked;
 mod local_files;
 pub(crate) mod server;
 // A stand-in for tests of the trusted core (finding F-98), never shipped.
@@ -35,6 +36,7 @@ pub mod stand_in;
 mod wire;
 
 pub use client::{Broker, Helper};
+pub use linked::{InstrumentsLink, instruments_link};
 pub(crate) use local_files::CHANNEL_VARIABLE;
 
 /// The variable in which the process that starts a helper names its own
@@ -46,7 +48,7 @@ pub use local_files::{
     ChooseKind, Declaration, Declarer, MAX_DECLARATION, MAX_FILES_AT_ONCE, MAX_OPENING, Opening, decode_declaration, decode_opening, encode_declaration,
     encode_opening, read_opening, write_opening,
 };
-pub use server::{Core, Handlers, serve, start_core};
+pub use server::{Core, Handlers, INSTRUMENTS_PROGRAM, serve, start_core, start_instruments};
 pub use wire::{Exit, Reply, Request, decode_reply, decode_request, encode_reply, encode_request};
 pub(crate) use wire::{frame, header};
 

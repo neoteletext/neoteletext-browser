@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use crate::broker::connect::CONNECTOR_VARIABLE;
 use crate::broker::{CHANNEL_VARIABLE, PARENT_VARIABLE};
 use crate::relay::relay;
-use crate::{Process, Report, Role, Spawn};
+use crate::{Process, Report, Spawn};
 
 mod channel;
 mod connector;
@@ -90,11 +90,12 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
         command.env(name, value);
     }
     command.env(PARENT_VARIABLE, std::process::id().to_string());
-    // The interface's own channel to the broker (DEC-1551 item 3): its end
-    // kept across the start, its number named in its environment.
-    // A network helper's connector channel (DEC-7502 item 1) likewise: no
-    // role has both.
-    let variable = if spawn.role == Role::Interface {
+    // The interface's own channel to the broker (DEC-1551 item 3), and the
+    // sound helper's, on which it is handed its instrument process's pipes
+    // (DEC-7605): its end kept across the start, its number named in its
+    // environment. A network helper's connector channel (DEC-7502 item 1)
+    // likewise: no role has both.
+    let variable = if spawn.role.has_broker_channel() {
         Some(CHANNEL_VARIABLE)
     } else if spawn.role.is_connected_by_the_broker() {
         Some(CONNECTOR_VARIABLE)
@@ -119,7 +120,7 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     let mut process = Process::new(child.stdin.take(), child.stdout.take(), child, report);
     // Their end closes here: the helper holds its own.
     if let Some((ours, _theirs)) = channel {
-        if spawn.role == Role::Interface {
+        if spawn.role.has_broker_channel() {
             process.broker_side = Some(Channel::new(ours));
         } else {
             process.connector_side = Some(ConnectorEnd::new(ours));

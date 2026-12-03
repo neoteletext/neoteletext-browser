@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use confine::{Role, Spawn};
 
 /// Every role, with the folder it may write where it writes one.
-const EVERY_ROLE: [Role; 7] = [Role::Decoder, Role::Script, Role::Network, Role::Updater, Role::Interface, Role::Sound, Role::Core];
+const EVERY_ROLE: [Role; 8] = [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Updater, Role::Interface, Role::Sound, Role::Core];
 
 /// Whether `role` writes a folder of its own: a role added to
 /// `confine::Role` fails to compile here until it has an escape case.
 fn writes(role: Role) -> bool {
     match role {
         Role::Updater | Role::Core => true,
-        Role::Decoder | Role::Script | Role::Network | Role::Interface | Role::Sound => false,
+        Role::Decoder | Role::Script | Role::Instruments | Role::Network | Role::Interface | Role::Sound => false,
     }
 }
 

@@ -147,7 +147,8 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
         // sockets, a `sendto` elsewhere on a handed UDP socket and a
         // reconnect of it are refused (DEC-7502 item 8). The UDP rules of
         // REQ-6981 went with it: the broker connects the UDP socket.
-        Role::Decoder | Role::Script | Role::Network => profile.push_str("(deny network*)\n"),
+        // The instrument process is a decoder's confinement (DEC-7605).
+        Role::Decoder | Role::Script | Role::Instruments | Role::Network => profile.push_str("(deny network*)\n"),
         // Found by running the interface under candidate profiles (21
         // October 2026): it needs to read the system's folders and the
         // metadata of any path (the root's symbolic links), and the
@@ -287,7 +288,7 @@ mod tests {
     #[test]
     fn profiles_start_from_nothing_and_give_the_network_to_none() {
         let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-decoder");
-        for role in [Role::Decoder, Role::Script, Role::Network, Role::Interface, Role::Core, Role::Sound] {
+        for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Interface, Role::Core, Role::Sound] {
             let (profile, parameters) = profile(program, role, None).unwrap();
             assert!(profile.starts_with("(version 1)\n(deny default)\n(import \"system.sb\")\n"), "{role:?}");
             assert!(profile.contains("(allow process-exec (literal (param \"PROGRAM\")))"), "{role:?}");
@@ -365,7 +366,7 @@ mod tests {
         assert!(rules.contains("(allow file-read* (literal (param \"PROGRAM_FOLDER\")))"), "{rules}");
         assert_eq!(read(&parameters, "PROGRAM_FOLDER"), Some(PathBuf::from("/Users/someone/neoteletext-browser/native/target/release")));
         assert!(!rules.contains("BUNDLE"), "not a bundle: {rules}");
-        for role in [Role::Decoder, Role::Script, Role::Network, Role::Core, Role::Sound] {
+        for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Core, Role::Sound] {
             let (rules, _) = profile(bundled, role, None).unwrap();
             assert!(!rules.contains("BUNDLE") && !rules.contains("PROGRAM_FOLDER"), "{role:?}");
         }

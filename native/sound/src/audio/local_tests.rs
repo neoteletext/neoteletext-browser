@@ -1,16 +1,19 @@
 //! Tests of local sounds and metering in the sound helper, with a scripted
 //! device: the test renders the buffers the output device would ask for
 //! (neoteletext-common's `docs/page-rules.md` RULE-32, RULE-33, RULE-60,
-//! RULE-62; REQ-6535).
+//! RULE-62; REQ-6535). The instruments are the instrument process's work
+//! (DEC-7605) on a thread of the test's, over the link the helper uses.
 
+use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, sync_channel};
 
 use neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES;
 use protocol::audio::{Audio, LocalStart, Sound, WatchSlot};
+use protocol::instruments::{FromInstruments, ToInstruments, read_to_instruments, write_from_instruments};
 
 use super::local::{LOCAL_MIDI_QUEUE, LOCAL_OVERRUN_BUFFERS, Locals};
-use super::{Mixers, TOLD_QUEUE, Told, apply, render};
+use super::{Deadlines, Link, Mixers, TOLD_QUEUE, Told, apply, render};
 
 /// The output device's rate, the instruments' own.
 const RATE: u32 = 48_000;
@@ -35,10 +38,21 @@ const FAMILIES: [(&str, u8, u8); 9] = [
     ("synth80", 18, 0),
 ];
 
-fn mixers() -> (Mutex<Mixers>, Receiver<Told>) {
+/// Mixers with no instrument process.
+fn unlinked() -> (Mixers, Receiver<Told>) {
     let (tell, told) = sync_channel(TOLD_QUEUE);
     let mut mixers = Mixers::new(RATE);
     mixers.tell(tell);
+    (mixers, told)
+}
+
+/// Mixers whose local sounds the instruments render on a thread, over the
+/// link: patient, so that an unoptimised build on a loaded machine never
+/// turns a block into silence.
+fn mixers() -> (Mutex<Mixers>, Receiver<Told>) {
+    let (mut mixers, told) = unlinked();
+    let (requests, replies) = instruments::in_thread().unwrap();
+    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
     (Mutex::new(mixers), told)
 }
 
@@ -296,4 +310,64 @@ fn a_notes_samples_are_unbroken_across_a_change_of_buffer() {
     let (changed, unchanged) = (played(&changing), played(&steady));
     assert!(changed.iter().any(|&sample| sample != 0), "the note sounds");
     assert_eq!(changed, unchanged, "not a sample lost, repeated or moved across the changes");
+}
+
+/// DEC-7605 (TODO-7590): the sound helper renders no instrument itself. A
+/// local sound with no instrument process to render it is refused, as one
+/// of a family with no instrument is: it never opens, and nothing sounds,
+/// while the helper's other sounds play on. Fails on the code before
+/// DEC-7605, whose helper made and rendered the instrument in-process.
+#[test]
+fn a_local_sound_without_its_instrument_process_is_refused() {
+    let (mixers, _told) = unlinked();
+    let mixers = Mutex::new(mixers);
+    start(&mixers, FAMILIES[0].1, FAMILIES[0].2);
+    midi(&mixers, 0x90, 60, 127);
+    for _ in 0..4 {
+        assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0), "no instrument here renders the note");
+    }
+    let mixers = mixers.lock().unwrap();
+    assert_eq!(mixers.locals_open(), 0, "the local sound was refused");
+    assert_eq!(mixers.views_with_locals(), Vec::<u32>::new(), "no view holds a local sound");
+}
+
+/// DEC-7605: an instrument process that ends (or breaks a bound, or stops
+/// answering) fails the link for good. The view's local sounds are
+/// stopped and it is told once, as for an overrun (RULE-62); no request
+/// is written again, and every later buffer is silence at once.
+#[test]
+fn a_lost_instrument_process_stops_the_views_local_sounds_once() {
+    let (requests_read, requests) = std::io::pipe().unwrap();
+    let (replies, mut replies_written) = std::io::pipe().unwrap();
+    // An instrument process that makes the instrument, then ends at the
+    // first block asked of it.
+    let instruments = std::thread::spawn(move || {
+        let mut requests_read = std::io::BufReader::new(requests_read);
+        while let Ok(Some(request)) = read_to_instruments(&mut requests_read) {
+            match request {
+                ToInstruments::Start(start) => {
+                    write_from_instruments(&mut replies_written, &FromInstruments::Started { local: start.local, made: true }).unwrap();
+                    replies_written.flush().unwrap();
+                }
+                ToInstruments::Render(_) => return,
+                ToInstruments::End { .. } => {}
+            }
+        }
+    });
+    let (mut mixers, told) = unlinked();
+    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    let mixers = Mutex::new(mixers);
+    start(&mixers, FAMILIES[0].1, FAMILIES[0].2);
+    assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the instrument was made");
+    midi(&mixers, 0x90, 60, 127);
+    let started = std::time::Instant::now();
+    for _ in 0..8 {
+        assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0));
+    }
+    instruments.join().unwrap();
+    assert!(started.elapsed() < Deadlines::PATIENT.block, "no buffer waited for a block from a process that is gone");
+    let overruns: Vec<Told> = told.try_iter().filter(|told| matches!(told, Told::Overrun { .. })).collect();
+    assert_eq!(overruns, [Told::Overrun { channel: VIEW }], "the view is told once");
+    let mixers = mixers.lock().unwrap();
+    assert_eq!(mixers.locals_open(), 0, "its local sound ended");
 }

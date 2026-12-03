@@ -25,6 +25,9 @@ protocol.workspace = true
 decoder = { workspace = true, features = ["stepped-clock"] }
 # The sound helper's own mixer, which the WAV file is rendered by.
 sound = { path = "../sound", package = "neoteletext-sound" }
+# The instruments of a page's local sounds, on a thread of the runner's
+# own: the browser renders them in its instrument process (DEC-7605).
+instruments.workspace = true
 # The worker process is started confined, as the script host is.
 confine.workspace = true
 # The web client's connections are judged by the broker's own rule

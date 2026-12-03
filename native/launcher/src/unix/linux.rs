@@ -204,7 +204,7 @@ pub fn install_linux(own: &Path) -> Result<(), String> {
             Ok((profile, text)) => println!(
                 "\nThis system lets a program make a user namespace, which the browser's sandbox needs, only when an AppArmor profile allows it.\n\
                  An administrator must install the browser's profile once (it covers every later version). It allows user namespaces,\n\
-                 and nothing else, to any program at these four paths, which you can write:\n\n{text}\n    \
+                 and nothing else, to any program at these six paths, which you can write:\n\n{text}\n    \
                  sudo install -m 644 {} {APPARMOR_TARGET}\n    sudo apparmor_parser -r {APPARMOR_TARGET}\n\n\
                  Until then the browser refuses to start: it never runs with less of its sandbox.",
                 profile.display()
@@ -332,7 +332,7 @@ mod tests {
     }
 
     /// Decision 95 (finding F-23): the profile the launcher writes names
-    /// the five programs that make namespaces under the installation's
+    /// the six programs that make namespaces under the installation's
     /// real root, however it was reached.
     #[test]
     fn the_profile_names_the_real_root() {
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         assert!(
             text.contains(&format!(
-                "\"{}/versions/*/{{neoteletext,neoteletext-decoder,neoteletext-interface,neoteletext-sound,neoteletext-script-host}}\"",
+                "\"{}/versions/*/{{neoteletext,neoteletext-decoder,neoteletext-interface,neoteletext-sound,neoteletext-instruments,neoteletext-script-host}}\"",
                 real.display()
             )),
             "{text}"

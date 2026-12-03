@@ -9,7 +9,7 @@
 use std::sync::Mutex;
 
 use protocol::audio::Audio;
-use sound::audio::{Mixers, apply, render};
+use sound::audio::{Deadlines, Link, Mixers, apply, render};
 
 use crate::limits::{BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, SAMPLES_PER_TICK, WAV_HEADER_BYTES};
 
@@ -49,13 +49,16 @@ impl Speaker {
     /// A silent mixer.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            mixers: Mutex::new(Mixers::new(SAMPLE_RATE_HZ)),
-            scratch: vec![0; SCRATCH_FRAMES.saturating_mul(2)],
-            samples: Vec::new(),
-            peak: 0,
-            operations: 0,
+        let mut mixers = Mixers::new(SAMPLE_RATE_HZ);
+        // A page's local sounds, rendered by the instruments on a thread of
+        // the runner's own (DEC-7605). No device waits for a block here, so
+        // the link waits as long as one takes; without it a local sound is
+        // refused and the rest plays.
+        match instruments::in_thread() {
+            Ok((requests, replies)) => mixers.attach(Link::new(requests, replies, Deadlines::PATIENT)),
+            Err(error) => eprintln!("neoteletext-script-run: no instruments, so no local sounds: {error}"),
         }
+        Self { mixers: Mutex::new(mixers), scratch: vec![0; SCRATCH_FRAMES.saturating_mul(2)], samples: Vec::new(), peak: 0, operations: 0 }
     }
 
     /// A voice operation the decoder's engine gave: from the page's own

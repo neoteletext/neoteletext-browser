@@ -1487,6 +1487,7 @@ dependencies = [
  "neoteletext-formats",
  "neoteletext-icon",
  "neoteletext-input",
+ "neoteletext-instruments",
  "neoteletext-rules",
  "neoteletext-secret-store",
  "neoteletext-sound",
@@ -1656,6 +1657,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "neoteletext-instruments"
+version = "0.1.0"
+dependencies = [
+ "confine",
+ "neoteletext-audio",
+ "neoteletext-audio-instruments",
+ "protocol",
+]
+
+[[package]]
 name = "neoteletext-interface"
 version = "0.1.0"
 dependencies = [
@@ -1783,6 +1794,7 @@ dependencies = [
  "neoteletext-decoder",
  "neoteletext-fetcher",
  "neoteletext-image",
+ "neoteletext-instruments",
  "neoteletext-script",
  "neoteletext-sound",
  "neoteletext-web",
@@ -1828,8 +1840,8 @@ version = "0.1.0"
 dependencies = [
  "confine",
  "neoteletext-audio",
- "neoteletext-audio-instruments",
  "neoteletext-audio-mix",
+ "neoteletext-instruments",
  "neoteletext-rules",
  "protocol",
  "sound-output",

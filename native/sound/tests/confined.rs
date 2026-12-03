@@ -33,6 +33,11 @@ fn a_tone_plays_through_the_confined_sound_helper() {
     environment.push((OsString::from("NEOTELETEXT_AUDIO_TRACE"), OsString::from("1")));
     let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Sound, environment: &environment, writable: None }).unwrap();
     eprintln!("sound helper: {}", process.report);
+    // Its instrument process, as the broker starts it beside the helper
+    // (DEC-7605); if that program was not built, the helper is told so and
+    // plays without local sounds, which this tone does not need.
+    let instruments = program.with_file_name(format!("{}{}", confine::broker::INSTRUMENTS_PROGRAM, std::env::consts::EXE_SUFFIX));
+    let _instruments = confine::broker::start_instruments(&instruments, &confine::environment(Role::Instruments), &mut process);
     let mut input = process.stdin.take().unwrap();
     let mut output = BufReader::new(process.stdout.take().unwrap());
     // A triangle wave of about 889 Hz: 18 samples a period.

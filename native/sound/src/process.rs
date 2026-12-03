@@ -26,6 +26,23 @@ enum Wake {
     Told(audio::Told),
 }
 
+/// The instrument process's pipes, which the broker hands this helper on
+/// its own channel as it starts (DEC-7605): its local sounds are rendered
+/// there. Without them every other sound plays, and a local sound is
+/// refused.
+fn instruments_link() -> Option<Arc<audio::Link>> {
+    match confine::broker::instruments_link() {
+        Ok(link) => {
+            eprintln!("neoteletext-sound: the instrument process is confined: {}", link.report);
+            Some(audio::Link::new(link.requests, link.replies, audio::Deadlines::SHIPPED))
+        }
+        Err(error) => {
+            eprintln!("neoteletext-sound: no instrument process, so no local sounds: {error}");
+            None
+        }
+    }
+}
+
 /// Plays the voice operations the trusted core sends on standard input
 /// through the default output device, and tells it on standard output
 /// which channels sound, until it closes the pipe or says to stop.
@@ -33,7 +50,11 @@ enum Wake {
 /// # Errors
 /// No output device, a malformed message, or a pipe that fails.
 pub fn run() -> Result<(), String> {
+    let link = instruments_link();
     let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
+    if let Some(link) = link {
+        speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attach(link);
+    }
     let trace = std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some();
     let (wakes, woken) = mpsc::channel();
     // The trusted core's messages, read on a thread of their own.

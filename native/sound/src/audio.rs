@@ -35,9 +35,11 @@
 //! The settings' sound and volume (requirement 19.4) are each mixer's
 //! master: off silences every channel, and the volume scales them all.
 //!
-//! A page's local sounds (page-rules.md RULE-60, RULE-62) are instruments
-//! held here and rendered on the audio thread, as each mixer asks for its
-//! pulled voices' samples (`local.rs`); while one plays, the device runs,
+//! A page's local sounds (page-rules.md RULE-60, RULE-62) are rendered on
+//! the audio thread's word, as each mixer asks for its pulled voices'
+//! samples (`local.rs`), by instruments in the instrument process, confined
+//! as a decoder is, which hands back only blocks of samples (`link.rs`,
+//! DEC-7605); while one plays, the device runs,
 //! so that a note never waits for it to start. What a page's rules watch
 //! (RULE-32, RULE-33) is metered after each buffer and told the trusted
 //! core once half a tick of frames was rendered: each watched
@@ -60,6 +62,7 @@ use names::{Name, Names};
 pub mod buffer;
 mod device;
 mod limiter;
+mod link;
 mod local;
 #[cfg(test)]
 mod local_tests;
@@ -68,6 +71,7 @@ mod names;
 mod tests;
 
 pub use device::{Speaker, render};
+pub use link::{Deadlines, Link, MISSES_BEFORE_GIVING_UP};
 pub use local::{LOCAL_MIDI_QUEUE, LOCAL_OVERRUN_BUFFERS};
 
 /// The reports of the audio thread that wait for the helper's loop: a few
@@ -212,6 +216,10 @@ pub struct Mixers {
     /// back goes on into the next buffer when the device is opened again
     /// (RULE-97), and the audio thread takes no lock for it.
     limiter: Limiter,
+    /// The link to the instrument process that renders the local sounds
+    /// (DEC-7605); with none, a local sound is refused as one of a family
+    /// with no instrument is.
+    link: Option<Arc<Link>>,
 }
 
 impl Mixers {
@@ -232,7 +240,13 @@ impl Mixers {
             told: None,
             wake: None,
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
+            link: None,
         }
+    }
+
+    /// Gives the local sounds their instrument process (DEC-7605).
+    pub fn attach(&mut self, link: Arc<Link>) {
+        self.link = Some(link);
     }
 
     /// The frames by which what the device is given lags what the mixers
@@ -423,11 +437,16 @@ impl Mixers {
                 *heard &= *silent_frames < unheard_after;
             }
             let took_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            if locals.overran(took_us, fills_us) {
+            // A view whose instrument process failed is stopped and told
+            // as one that overran (DEC-7605), and its sounds end, so it is
+            // told once; one view a buffer, as only one is told.
+            let lost = overran.is_none() && locals.lost();
+            if locals.overran(took_us, fills_us) || lost {
                 // Stopped with all notes released, and reported (RULE-62).
                 for (voice, local) in locals.voices.iter_mut().enumerate() {
                     if let Some(local) = local {
                         local.release();
+                        local.ended |= lost;
                         mixer.stop(voice, neoteletext_audio::MIN_FADE_MS);
                     }
                 }
@@ -482,12 +501,15 @@ pub fn set_sound(mixers: &Mutex<Mixers>, sound: bool, volume: u8) {
 /// free is freed after the lock is let go (finding F-55).
 pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) {
     let operation = match audio {
-        // A local sound's instrument is made and given its setup before
-        // the lock is taken for it, with the banks given for it, which
-        // only this thread writes.
+        // A local sound's instrument is made and given its setup in the
+        // instrument process before the lock is taken for it, with the
+        // banks given for it, which only this thread writes.
         Audio::Local { channel: voice, start } => {
-            let banks = mixers.lock().unwrap_or_else(PoisonError::into_inner).take_banks(channel, voice);
-            let local = LocalVoice::new((0, 0), &start, banks);
+            let (banks, link) = {
+                let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
+                (locked.take_banks(channel, voice), locked.link.clone())
+            };
+            let local = link.and_then(|link| LocalVoice::new((0, 0), &link, &start, banks));
             Operation::Local { voice, start, ring: vec![0; Mixer::pulled_ring()], local }
         }
         other => Operation::prepare(other),
@@ -664,7 +686,7 @@ impl Channel {
                 // (RULE-62).
                 Audio::LocalMidi { channel: voice, status, data1, data2 } => {
                     if let Some(local) = locals.voices.get_mut(usize::from(voice)).and_then(Option::as_mut) {
-                        local.queue((status, data1, data2));
+                        local.queue([status, data1, data2]);
                     }
                 }
                 Audio::Samples { sound, first, pcm } => {

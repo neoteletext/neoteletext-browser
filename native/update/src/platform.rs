@@ -8,7 +8,7 @@ use std::fmt;
 /// The browser's programs, as each version has them: the broker and
 /// trusted core, its helpers, the updater, and the launcher of this
 /// release (installed only by a launcher release, section 7).
-pub const PROGRAMS: [&str; 10] = [
+pub const PROGRAMS: [&str; 11] = [
     "neoteletext",
     "neoteletext-chooser",
     "neoteletext-decoder",
@@ -16,6 +16,9 @@ pub const PROGRAMS: [&str; 10] = [
     "neoteletext-interface",
     "neoteletext-keyboard",
     "neoteletext-sound",
+    // The sound helper's instrument process, which renders a page's local
+    // sounds confined as a decoder is (DEC-7605).
+    "neoteletext-instruments",
     // The script host, which runs a channel's scripts confined (DEC-7266).
     "neoteletext-script-host",
     "neoteletext-updater",
@@ -43,10 +46,12 @@ pub const SIGNATURE_SUFFIX: &str = ".sig";
 pub const APPARMOR_PROFILE: &str = "neoteletext.apparmor";
 /// The programs whose sandbox makes a user namespace on Linux (`confine`'s
 /// roles that make a namespace: the broker and trusted core, the decoder,
-/// the interface, the sound helper and the script host), the only ones the `AppArmor`
-/// profile names (decision 95). The fetcher, the keyboard and the updater
-/// keep the network and make none.
-pub const NAMESPACE_PROGRAMS: [&str; 5] = ["neoteletext", "neoteletext-decoder", "neoteletext-interface", "neoteletext-sound", "neoteletext-script-host"];
+/// the interface, the sound helper, its instrument process (DEC-7605) and
+/// the script host), the only ones the `AppArmor` profile names (decision
+/// 95). The fetcher, the keyboard and the updater keep the network and
+/// make none.
+pub const NAMESPACE_PROGRAMS: [&str; 6] =
+    ["neoteletext", "neoteletext-decoder", "neoteletext-interface", "neoteletext-sound", "neoteletext-instruments", "neoteletext-script-host"];
 /// The bundle's icon file, in `Contents/Resources`, which its `Info.plist`
 /// names (`CFBundleIconFile`, decision 124).
 pub const MACOS_ICON: &str = "NeoTeletext.icns";
@@ -77,9 +82,9 @@ pub const APPARMOR_DEFAULT_ROOT: &str = "@{HOME}/.local/share/neoteletext";
 #[must_use]
 pub fn apparmor_profile(root: &str) -> String {
     format!(
-        "# NeoTeletext: four of its programs may make a user namespace, for the
+        "# NeoTeletext: six of its programs may make a user namespace, for the
 # namespaces of their sandbox (docs/sandboxing.md section 8).
-# It allows userns, and nothing else, to any program at these four paths,
+# It allows userns, and nothing else, to any program at these six paths,
 # which the user who installed NeoTeletext can write.
 # Installed by an administrator once; it covers every later version.
 abi <abi/4.0>,
@@ -277,14 +282,14 @@ impl fmt::Display for Platform {
 mod tests {
     use super::*;
 
-    /// Decision 95: the profile names the five programs that make
+    /// Decision 95: the profile names the six programs that make
     /// namespaces under the root given, and a root that would be a
     /// pattern is refused.
     #[test]
     fn the_apparmor_profile_names_the_namespace_programs_under_the_real_root() {
         let profile = apparmor_profile("/home/a b/.local/share/neoteletext");
         assert!(
-            profile.contains("\nprofile neoteletext \"/home/a b/.local/share/neoteletext/versions/*/{neoteletext,neoteletext-decoder,neoteletext-interface,neoteletext-sound,neoteletext-script-host}\" flags=(unconfined) {\n  userns,\n"),
+            profile.contains("\nprofile neoteletext \"/home/a b/.local/share/neoteletext/versions/*/{neoteletext,neoteletext-decoder,neoteletext-interface,neoteletext-sound,neoteletext-instruments,neoteletext-script-host}\" flags=(unconfined) {\n  userns,\n"),
             "{profile}"
         );
         for program in NAMESPACE_PROGRAMS {

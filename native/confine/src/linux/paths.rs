@@ -155,7 +155,7 @@ pub(super) fn families(role: Role) -> &'static [u64] {
     match role {
         // The fetcher program and the updater open no socket: the broker
         // hands them each one, connected (DEC-7502 item 8).
-        Role::Decoder | Role::Script | Role::Core | Role::Network | Role::Updater => &[],
+        Role::Decoder | Role::Script | Role::Instruments | Role::Core | Role::Network | Role::Updater => &[],
         // The Wayland display and the sound server are local-domain
         // sockets, reached in the helper's own `/run` and `/tmp`, which
         // hold only them (`runtime`).
@@ -166,7 +166,7 @@ pub(super) fn families(role: Role) -> &'static [u64] {
 /// The paths a role may read, of those that exist.
 pub(super) fn readable(role: Role) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = match role {
-        Role::Decoder | Role::Script | Role::Core | Role::Network | Role::Updater => Vec::new(),
+        Role::Decoder | Role::Script | Role::Instruments | Role::Core | Role::Network | Role::Updater => Vec::new(),
         Role::Sound => {
             let mut paths: Vec<PathBuf> = LIBRARIES.iter().chain(SOUND_PATHS).map(PathBuf::from).collect();
             if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute()) {

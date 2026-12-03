@@ -106,7 +106,42 @@ pub fn start_core(program: &Path, arguments: &[OsString], writable: &Path, envir
 struct Helpers {
     alive: BTreeMap<u32, Process>,
     next: u32,
+    /// The instrument process started beside each sound helper (DEC-7605),
+    /// by the sound helper's number: ended and waited for with it, and
+    /// never named to the core.
+    partners: BTreeMap<u32, u32>,
 }
+
+impl Helpers {
+    /// The next helper's number, never 0.
+    fn number(&mut self) -> u32 {
+        let id = self.next;
+        self.next = self.next.wrapping_add(1).max(1);
+        id
+    }
+
+    /// Whether `id` is a sound helper's instrument process, which the core
+    /// never named and may not end, wait for or measure: to the core it is
+    /// no helper.
+    fn is_partner(&self, id: u32) -> bool {
+        self.partners.values().any(|&partner| partner == id)
+    }
+
+    /// Ends the partner of helper `id`, if it has one, and waits for it.
+    fn end_partner(&mut self, id: u32) {
+        if let Some(partner) = self.partners.remove(&id)
+            && let Some(mut process) = self.alive.remove(&partner)
+        {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+}
+
+/// The sound helper's instrument program (DEC-7605), beside the broker's
+/// own: the broker starts it with the sound helper and never on the core's
+/// word, so the core cannot name it.
+pub const INSTRUMENTS_PROGRAM: &str = "neoteletext-instruments";
 
 /// Serves the core until it ends or breaks the channel; then ends every
 /// helper still alive, and returns how the core ended.
@@ -114,7 +149,7 @@ struct Helpers {
 /// # Errors
 /// When the core cannot be waited for.
 pub fn serve(mut core: Core, programs: &Path, handlers: &Handlers<'_>) -> io::Result<Exit> {
-    let mut helpers = Helpers { alive: BTreeMap::new(), next: 1 };
+    let mut helpers = Helpers { alive: BTreeMap::new(), next: 1, partners: BTreeMap::new() };
     while let Ok((kind, payload)) = core.channel.read_frame(MAX_REQUEST) {
         let request = match decode_request(kind, &payload) {
             Ok(request) => request,
@@ -141,46 +176,32 @@ fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Ha
         // The spawn request's local network flag decides no sandbox since
         // DEC-7502: the broker's own list decides every helper's reach.
         Request::Spawn { program, local_network: _, udp_port, arguments } => {
-            if helpers.alive.len() >= MAX_HELPERS {
-                Reply::Failed(String::from("too many helpers"))
-            } else {
-                match start_helper(programs, program, udp_port, &arguments, handlers) {
-                    Ok(mut process) => {
-                        let id = helpers.next;
-                        helpers.next = helpers.next.wrapping_add(1).max(1);
-                        let report = process.report.to_string();
-                        if let Some(channel) = process.broker_side.take() {
-                            hear_declarations(channel, Arc::clone(&handlers.declared));
-                        }
-                        let (Some(stdin), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
-                            return core.channel.write(&encode_reply(&Reply::Failed(String::from("a helper without its pipes")))?);
-                        };
-                        helpers.alive.insert(id, process);
-                        return send_spawned(core, id, &report, &stdin, &stdout);
-                    }
-                    Err(error) => Reply::Failed(format!("cannot start the {}: {error}", program.name())),
-                }
-            }
+            return answer_spawn(core, helpers, programs, handlers, program, udp_port, &arguments);
         }
-        Request::Kill(id) => match helpers.alive.get_mut(&id) {
-            Some(helper) => {
+        Request::Kill(id) if helpers.is_partner(id) => Reply::Done,
+        Request::Kill(id) => {
+            if let Some(helper) = helpers.alive.get_mut(&id) {
                 let _ = helper.kill();
-                Reply::Done
             }
-            None => Reply::Done,
-        },
+            helpers.end_partner(id);
+            Reply::Done
+        }
+        Request::ProcessorTime(id) | Request::Wait(id) if helpers.is_partner(id) => Reply::Failed(String::from("no such helper")),
         Request::ProcessorTime(id) => match helpers.alive.get(&id).map(Process::processor_time_us) {
             Some(Ok(microseconds)) => Reply::Spent(microseconds),
             Some(Err(error)) => Reply::Failed(error.to_string()),
             None => Reply::Failed(String::from("no such helper")),
         },
-        Request::Wait(id) => match helpers.alive.remove(&id) {
-            Some(mut helper) => match helper.wait() {
-                Ok(status) => Reply::Exited(Exit::from(status)),
-                Err(error) => Reply::Failed(error.to_string()),
-            },
-            None => Reply::Failed(String::from("no such helper")),
-        },
+        Request::Wait(id) => {
+            let waited = helpers.alive.remove(&id).map(|mut helper| helper.wait());
+            // A sound helper's instrument process goes with it (DEC-7605).
+            helpers.end_partner(id);
+            match waited {
+                Some(Ok(status)) => Reply::Exited(Exit::from(status)),
+                Some(Err(error)) => Reply::Failed(error.to_string()),
+                None => Reply::Failed(String::from("no such helper")),
+            }
+        }
         Request::Read(path) => match (handlers.read_source)(Path::new(&path)) {
             Ok(bytes) if bytes.len() <= MAX_REPLY => Reply::Source(bytes),
             Ok(_) => Reply::Failed(String::from("the channel is too large")),
@@ -239,6 +260,51 @@ fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Ha
     core.channel.write(&encode_reply(&reply)?)
 }
 
+/// Starts the helper the core asked for and writes the reply: its pipes,
+/// or why it did not start. The sound helper's instrument process is
+/// started beside it, on no word of the core's (DEC-7605).
+fn answer_spawn(
+    core: &mut Core,
+    helpers: &mut Helpers,
+    programs: &Path,
+    handlers: &Handlers<'_>,
+    program: Program,
+    udp_port: Option<u16>,
+    arguments: &[String],
+) -> io::Result<()> {
+    if helpers.alive.len() >= MAX_HELPERS {
+        return core.channel.write(&encode_reply(&Reply::Failed(String::from("too many helpers")))?);
+    }
+    let mut process = match start_helper(programs, program, udp_port, arguments, handlers) {
+        Ok(process) => process,
+        Err(error) => return core.channel.write(&encode_reply(&Reply::Failed(format!("cannot start the {}: {error}", program.name())))?),
+    };
+    let id = helpers.number();
+    let report = process.report.to_string();
+    // The sound helper's channel carries its instrument process's pipes
+    // (DEC-7605), and then nothing.
+    let partner = if program == Program::Sound {
+        let path = programs.join(format!("{INSTRUMENTS_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+        start_instruments(&path, &(handlers.environment)(Role::Instruments), &mut process)
+    } else {
+        None
+    };
+    if let Some(partner) = partner {
+        let partner_id = helpers.number();
+        helpers.alive.insert(partner_id, partner);
+        helpers.partners.insert(id, partner_id);
+    }
+    if let Some(channel) = process.broker_side.take() {
+        hear_declarations(channel, Arc::clone(&handlers.declared));
+    }
+    let (Some(stdin), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
+        helpers.end_partner(id);
+        return core.channel.write(&encode_reply(&Reply::Failed(String::from("a helper without its pipes")))?);
+    };
+    helpers.alive.insert(id, process);
+    send_spawned(core, id, &report, &stdin, &stdout)
+}
+
 /// Hears the interface's channel on a thread of its own (DEC-1551 item 3):
 /// each declaration is taken, then acknowledged, and the interface sends the
 /// core its intent only after that, so no read overtakes what allows it. A
@@ -282,6 +348,50 @@ fn start_helper(programs: &Path, program: Program, udp_port: Option<u16>, argume
         serve_connector(&mut process, program.name(), connections)?;
     }
     Ok(process)
+}
+
+/// Starts the sound helper's instrument process (DEC-7605), confined as
+/// [`Role::Instruments`], and hands its two pipes to the sound helper over
+/// the sound helper's own channel, which is then closed: the trusted core
+/// never sees them, so the instrument process's only peer is the sound
+/// helper, and it ends when the sound helper does. When it cannot be
+/// started, the sound helper is told why and plays without local sounds.
+/// The broker's start of a sound helper, and a test's that starts one
+/// itself, whose helper otherwise waits on its channel for ever.
+pub fn start_instruments(path: &Path, environment: &[(OsString, OsString)], sound: &mut Process) -> Option<Process> {
+    let mut channel = sound.broker_side.take()?;
+    let refuse = |channel: &mut Channel, reason: String| {
+        eprintln!("neoteletext: {reason}");
+        if let Ok(bytes) = encode_reply(&Reply::Failed(reason)) {
+            let _ = channel.write(&bytes);
+        }
+    };
+    let mut instruments = match start_confined(path, Role::Instruments, &[], environment, None) {
+        Ok(instruments) => instruments,
+        Err(error) => {
+            refuse(&mut channel, format!("cannot start the sound helper's instrument process: {error}"));
+            return None;
+        }
+    };
+    let (Some(stdin), Some(stdout)) = (instruments.stdin.take(), instruments.stdout.take()) else {
+        refuse(&mut channel, String::from("the sound helper's instrument process has no pipes"));
+        let _ = instruments.kill();
+        let _ = instruments.wait();
+        return None;
+    };
+    let handed =
+        encode_reply(&Reply::Spawned { id: 0, report: instruments.report.to_string() }).and_then(|bytes| channel.send_spawned(&bytes, &stdin, &stdout, sound));
+    // The broker's copies of the pipes close here: the sound helper holds
+    // the only ends.
+    drop((stdin, stdout));
+    if let Err(error) = handed {
+        eprintln!("neoteletext: cannot hand the sound helper its instrument process: {error}");
+        let _ = instruments.kill();
+        let _ = instruments.wait();
+        return None;
+    }
+    eprintln!("neoteletext: the sound helper's instrument process started confined: {}", instruments.report);
+    Some(instruments)
 }
 
 /// Starts the program at `path` confined as `role`, with `arguments` as the

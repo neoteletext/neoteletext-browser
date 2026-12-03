@@ -3,7 +3,7 @@
 # drawing back ends, the interface process and the trusted core.
 [workspace]
 resolver = "3"
-members = ["interface-core", "draw-raster", "draw-embedded", "protocol", "interface", "presenter", "core", "decoder", "fetcher", "site", "dock-menu", "web-opener", "keyboard", "confine", "sound", "sound-output", "update", "release-identity", "launcher", "os-install", "stub", "installer", "icon", "chooser", "dbus", "secret-store", "dialog", "script", "script-host", "script-run", "script-wpt"]
+members = ["interface-core", "draw-raster", "draw-embedded", "protocol", "interface", "presenter", "core", "decoder", "fetcher", "site", "dock-menu", "web-opener", "keyboard", "confine", "sound", "instruments", "sound-output", "update", "release-identity", "launcher", "os-install", "stub", "installer", "icon", "chooser", "dbus", "secret-store", "dialog", "script", "script-host", "script-run", "script-wpt"]
 # Built with a nightly compiler of its own (scripts/tools.sh).
 exclude = ["fuzz", "tuf"]
 
@@ -52,6 +52,9 @@ icon = { path = "icon", package = "neoteletext-icon" }
 # The launcher's logic, for the Windows installer.
 launcher = { path = "launcher", package = "neoteletext-launcher" }
 decoder = { path = "decoder", package = "neoteletext-decoder", default-features = false }
+# The sound helper's instrument process (DEC-7605): its library, for the
+# tests and the runner that render local sounds on a thread of their own.
+instruments = { path = "instruments", package = "neoteletext-instruments" }
 # The teletext engine, maintained in its own repository (design section
 # 4.0), pinned to one commit: of its public repository, or of the local one
 # while the commit is unpublished, as the head of its branch `painting` is

@@ -1,0 +1,427 @@
+//! The link between the sound helper and its instrument process (DEC-7605,
+//! TODO-7590). A page's local sounds (page-rules.md RULE-60, RULE-62) are
+//! parsed and rendered in a process confined as a decoder is, which holds
+//! no sound socket; the sound helper, which holds the sound server's
+//! socket, hands it each local sound's start (its family, bank images and
+//! setup block, bounded and otherwise unread) and, just in time for each
+//! block the mixer pulls, that block's rule MIDI messages, and takes back
+//! only fixed-format blocks: at most [`MAX_BLOCK_SAMPLES`] signed 16-bit
+//! samples at the pulled rate and one meter of each part, each field
+//! bounded here.
+//!
+//! The framing is the other pipes' (`framing.rs`), with a bound of its own
+//! for each direction, far below theirs. A render request is written on
+//! the sound helper's audio thread, which never allocates, so it is
+//! encoded into a buffer of fixed size ([`encode_render`]).
+
+use std::io::{self, Read, Write};
+
+use neoteletext_audio::MOST_BANKS;
+use neoteletext_rules::limits::MAX_PART;
+
+use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, check_instrument, check_midi};
+use crate::framing::HEADER_BYTES;
+use crate::{Fields, ProtocolError, write_frame};
+
+#[cfg(test)]
+mod tests;
+
+/// The most samples of one block (RULE-62: "blocks of 128 samples, 2.67
+/// milliseconds"): the mixer's `LOCAL_BLOCK_SAMPLES`, which the sound
+/// helper asserts this equals. A request asks for 1 to this many.
+pub const MAX_BLOCK_SAMPLES: usize = 128;
+/// The most MIDI messages waiting for one local sound's next block
+/// (RULE-62, REQ-6535 item 2: "a queue of 256"): all of them go with that
+/// block's request.
+pub const MAX_QUEUED_MIDI: usize = 256;
+/// The parts a meter is read for: 0 to the rule table's `MAX_PART`
+/// (RULE-33 item 1).
+pub const METER_PARTS: usize = MAX_PART as usize + 1;
+/// The highest envelope stage a meter gives (RULE-28: 0 idle, 1 attack,
+/// 2 decay, 3 sustain, 4 release); the instrument process asserts that the
+/// instruments' release stage has this code.
+pub const MAX_ENVELOPE_STAGE: u8 = 4;
+/// The bytes of one MIDI message: its status and two data bytes.
+const MIDI_BYTES: usize = 3;
+/// The bytes of one part's meter: its stage, level and voice count.
+const METER_BYTES: usize = 3;
+/// The bytes of one sample: signed 16-bit, little-endian, as the voice
+/// operations carry them (`audio.rs`).
+const SAMPLE_BYTES: usize = 2;
+
+const KIND_START: u8 = 1;
+const KIND_RENDER: u8 = 2;
+const KIND_END: u8 = 3;
+const KIND_STARTED: u8 = 4;
+const KIND_BLOCK: u8 = 5;
+
+/// A start's largest payload: its number, the instrument's four bytes, the
+/// bank count, every bank after its four-byte length, and the setup block.
+const MAX_START_PAYLOAD: usize = 4 + 4 + 1 + MOST_BANKS * (4 + MAX_BANK_IMAGE) + MAX_LOCAL_SETUP;
+/// A render request's fixed fields: the local sound's number, the
+/// sequence, the release flag, the samples asked for and the message count.
+const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 2 + 2;
+/// A render request's largest payload.
+const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_QUEUED_MIDI * MIDI_BYTES;
+/// The most bytes the sound helper may write in one message.
+const MAX_TO_INSTRUMENTS: usize = MAX_START_PAYLOAD;
+const _: () = assert!(MAX_TO_INSTRUMENTS >= MAX_RENDER_PAYLOAD && MAX_TO_INSTRUMENTS <= crate::MAX_PAYLOAD);
+/// A block's largest payload: the sequence, the count, the samples and the
+/// meters.
+const MAX_BLOCK_PAYLOAD: usize = 4 + 2 + MAX_BLOCK_SAMPLES * SAMPLE_BYTES + METER_PARTS * METER_BYTES;
+/// The most bytes the instrument process may write in one message: a
+/// block, which is longer than a start's answer.
+const MAX_FROM_INSTRUMENTS: usize = MAX_BLOCK_PAYLOAD;
+/// The most bytes of one render request, framed: the size of the buffer
+/// the audio thread encodes it into.
+pub const MAX_RENDER_BYTES: usize = HEADER_BYTES + MAX_RENDER_PAYLOAD;
+/// The buffer a render request is encoded into, on the audio thread.
+pub type RenderBytes = [u8; MAX_RENDER_BYTES];
+
+/// A local sound starts: its instrument is made and given its banks and
+/// setup in the instrument process (RULE-60).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The sound helper's number for this local sound, which names it in
+    /// every later message.
+    pub local: u32,
+    /// The family's codec code, 13 to 18.
+    pub family: u8,
+    /// The family's variant.
+    pub variant: u8,
+    /// The family's option byte: synth8's key mode, else 0.
+    pub option: u8,
+    /// synth8's split point, a MIDI key.
+    pub split: u8,
+    /// The bank images, bank index 0 first: at most `MOST_BANKS`, each 1
+    /// to [`MAX_BANK_IMAGE`] bytes.
+    pub banks: Vec<Vec<u8>>,
+    /// The setup block, at most [`MAX_LOCAL_SETUP`] bytes.
+    pub setup: Vec<u8>,
+}
+
+/// The next block of a local sound (RULE-62): its waiting MIDI messages,
+/// in arrival order, then every note released if `release`, then the
+/// block rendered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Render {
+    /// The local sound.
+    pub local: u32,
+    /// The request's number, which its block carries back, so that a block
+    /// that came too late is told from the one awaited.
+    pub sequence: u32,
+    /// Every note is released before the block: the sound was stopped,
+    /// replaced or paused (RULE-60).
+    pub release: bool,
+    /// The samples asked for, 1 to [`MAX_BLOCK_SAMPLES`].
+    pub samples: usize,
+    /// The rule MIDI messages waiting, at most [`MAX_QUEUED_MIDI`], each a
+    /// status and two data bytes as RULE-21 allows.
+    pub midi: Vec<[u8; 3]>,
+}
+
+/// From the sound helper to its instrument process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToInstruments {
+    /// A local sound starts.
+    Start(Start),
+    /// A local sound's next block.
+    Render(Render),
+    /// A local sound ended: its instrument is forgotten.
+    End {
+        /// The local sound.
+        local: u32,
+    },
+}
+
+/// One part's meter, as a page's rules read it (RULE-31).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartMeter {
+    /// The envelope's stage, 0 to [`MAX_ENVELOPE_STAGE`].
+    pub stage: u8,
+    /// The envelope's level, 0 to 255.
+    pub level: u8,
+    /// How many of the instrument's voices are not idle.
+    pub voices: u8,
+}
+
+/// A rendered block, fixed in size, so that it reaches the audio thread
+/// without an allocation: the samples asked for, then the meter of every
+/// part after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The request's number.
+    pub sequence: u32,
+    /// How many of `samples` are the block's, 1 to [`MAX_BLOCK_SAMPLES`].
+    pub count: usize,
+    /// The samples, at the pulled rate (48,000 a second).
+    pub samples: [i16; MAX_BLOCK_SAMPLES],
+    /// Each part's meter after the block.
+    pub meters: [PartMeter; METER_PARTS],
+}
+
+impl Block {
+    /// A block of `count` samples of silence, every part idle: what the
+    /// instrument process answers for a local sound it holds no instrument
+    /// for.
+    #[must_use]
+    pub fn silent(sequence: u32, count: usize) -> Self {
+        Self { sequence, count, samples: [0; MAX_BLOCK_SAMPLES], meters: [PartMeter::default(); METER_PARTS] }
+    }
+
+    /// The block's samples.
+    #[must_use]
+    pub fn samples(&self) -> &[i16] {
+        self.samples.get(..self.count).unwrap_or(&[])
+    }
+}
+
+/// From the instrument process to the sound helper: nothing but these two.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a block crosses to the sound helper's audio thread by value through a bounded channel; boxed, the audio thread would free it, and it neither allocates nor frees (REQ-6535)"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FromInstruments {
+    /// The answer to a start: whether the instrument was made.
+    Started {
+        /// The local sound.
+        local: u32,
+        /// Made and set up; false for a family, variant or option the
+        /// instruments do not have, or a table that is full.
+        made: bool,
+    },
+    /// The answer to a render request.
+    Block(Block),
+}
+
+/// Writes fields into a buffer of fixed size, failing rather than growing.
+struct Cursor<'a> {
+    bytes: &'a mut [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        let end = self.at.checked_add(bytes.len()).ok_or(ProtocolError::TooLong(usize::MAX))?;
+        self.bytes.get_mut(self.at..end).ok_or(ProtocolError::TooLong(end))?.copy_from_slice(bytes);
+        self.at = end;
+        Ok(())
+    }
+}
+
+/// Encodes a render request into `out`, framed, without allocating: for the
+/// sound helper's audio thread. Returns the bytes written.
+///
+/// # Errors
+/// When a field is out of its bounds: no samples or more than
+/// [`MAX_BLOCK_SAMPLES`], more than [`MAX_QUEUED_MIDI`] messages, or a
+/// message RULE-21 does not allow.
+pub fn encode_render(out: &mut RenderBytes, local: u32, sequence: u32, release: bool, samples: usize, midi: &[[u8; 3]]) -> Result<usize, ProtocolError> {
+    if samples == 0 || samples > MAX_BLOCK_SAMPLES {
+        return Err(ProtocolError::BadValue("block samples"));
+    }
+    if midi.len() > MAX_QUEUED_MIDI {
+        return Err(ProtocolError::BadValue("queued midi"));
+    }
+    for &[status, data1, data2] in midi {
+        check_midi(status, data1, data2)?;
+    }
+    let payload = midi.len().checked_mul(MIDI_BYTES).and_then(|bytes| bytes.checked_add(RENDER_FIXED_PAYLOAD)).ok_or(ProtocolError::TooLong(usize::MAX))?;
+    let length = u32::try_from(payload).map_err(|_| ProtocolError::TooLong(payload))?;
+    let samples = u16::try_from(samples).map_err(|_| ProtocolError::BadValue("block samples"))?;
+    let count = u16::try_from(midi.len()).map_err(|_| ProtocolError::BadValue("queued midi"))?;
+    let mut cursor = Cursor { bytes: out, at: 0 };
+    cursor.put(&[KIND_RENDER])?;
+    cursor.put(&length.to_be_bytes())?;
+    cursor.put(&local.to_be_bytes())?;
+    cursor.put(&sequence.to_be_bytes())?;
+    cursor.put(&[u8::from(release)])?;
+    cursor.put(&samples.to_be_bytes())?;
+    cursor.put(&count.to_be_bytes())?;
+    for message in midi {
+        cursor.put(message)?;
+    }
+    Ok(cursor.at)
+}
+
+/// Writes one message to the instrument process; not flushed.
+///
+/// # Errors
+/// When writing fails or the message breaks a bound.
+pub fn write_to_instruments(out: &mut dyn Write, message: &ToInstruments) -> Result<(), ProtocolError> {
+    let mut payload = Vec::new();
+    let kind = match message {
+        ToInstruments::Start(start) => {
+            check_instrument(start.family, start.variant, start.option, start.split)?;
+            if start.banks.len() > MOST_BANKS || start.banks.iter().any(|bank| bank.is_empty() || bank.len() > MAX_BANK_IMAGE) {
+                return Err(ProtocolError::BadValue("local banks"));
+            }
+            if start.setup.len() > MAX_LOCAL_SETUP {
+                return Err(ProtocolError::BadValue("local setup"));
+            }
+            payload.extend_from_slice(&start.local.to_be_bytes());
+            payload.extend_from_slice(&[start.family, start.variant, start.option, start.split]);
+            crate::push_count_u8(&mut payload, start.banks.len(), MOST_BANKS, "local banks")?;
+            for bank in &start.banks {
+                crate::push_bytes(&mut payload, bank)?;
+            }
+            payload.extend_from_slice(&start.setup);
+            KIND_START
+        }
+        ToInstruments::Render(render) => {
+            let mut bytes = [0_u8; MAX_RENDER_BYTES];
+            let written = encode_render(&mut bytes, render.local, render.sequence, render.release, render.samples, &render.midi)?;
+            out.write_all(bytes.get(..written).unwrap_or_default())?;
+            return Ok(());
+        }
+        ToInstruments::End { local } => {
+            payload.extend_from_slice(&local.to_be_bytes());
+            KIND_END
+        }
+    };
+    write_frame(out, kind, &payload)
+}
+
+/// Reads one message from the sound helper, or `None` at a clean end.
+///
+/// # Errors
+/// On input errors and any malformed or out-of-bounds message.
+pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>, ProtocolError> {
+    let Some((kind, payload)) = read_bounded(input, MAX_TO_INSTRUMENTS)? else { return Ok(None) };
+    let mut fields = Fields::new(&payload);
+    let message = match kind {
+        KIND_START => {
+            let local = fields.u32()?;
+            let (family, variant, option, split) = (fields.u8()?, fields.u8()?, fields.u8()?, fields.u8()?);
+            check_instrument(family, variant, option, split)?;
+            let count = fields.count_u8(MOST_BANKS, "local banks")?;
+            let mut banks = Vec::with_capacity(count);
+            for _ in 0..count {
+                let bank = fields.bytes(MAX_BANK_IMAGE, "bank image")?;
+                if bank.is_empty() {
+                    return Err(ProtocolError::BadValue("bank image"));
+                }
+                banks.push(bank.to_vec());
+            }
+            let setup = fields.rest();
+            if setup.len() > MAX_LOCAL_SETUP {
+                return Err(ProtocolError::BadValue("local setup"));
+            }
+            ToInstruments::Start(Start { local, family, variant, option, split, banks, setup: setup.to_vec() })
+        }
+        KIND_RENDER => {
+            let local = fields.u32()?;
+            let sequence = fields.u32()?;
+            let release = fields.flag("release")?;
+            let samples = usize::from(fields.u16()?);
+            if samples == 0 || samples > MAX_BLOCK_SAMPLES {
+                return Err(ProtocolError::BadValue("block samples"));
+            }
+            let count = fields.count_u16(MAX_QUEUED_MIDI, "queued midi")?;
+            let mut midi = Vec::with_capacity(count);
+            for _ in 0..count {
+                let message: [u8; MIDI_BYTES] = fields.array()?;
+                let [status, data1, data2] = message;
+                check_midi(status, data1, data2)?;
+                midi.push(message);
+            }
+            ToInstruments::Render(Render { local, sequence, release, samples, midi })
+        }
+        KIND_END => ToInstruments::End { local: fields.u32()? },
+        other => return Err(ProtocolError::UnknownKind(other)),
+    };
+    fields.end()?;
+    Ok(Some(message))
+}
+
+/// Writes one message to the sound helper; not flushed.
+///
+/// # Errors
+/// When writing fails or the message breaks a bound.
+pub fn write_from_instruments(out: &mut dyn Write, message: &FromInstruments) -> Result<(), ProtocolError> {
+    let mut payload = Vec::new();
+    let kind = match message {
+        FromInstruments::Started { local, made } => {
+            payload.extend_from_slice(&local.to_be_bytes());
+            payload.push(u8::from(*made));
+            KIND_STARTED
+        }
+        FromInstruments::Block(block) => {
+            if block.count == 0 || block.count > MAX_BLOCK_SAMPLES {
+                return Err(ProtocolError::BadValue("block samples"));
+            }
+            if block.meters.iter().any(|meter| meter.stage > MAX_ENVELOPE_STAGE) {
+                return Err(ProtocolError::BadValue("envelope stage"));
+            }
+            payload.extend_from_slice(&block.sequence.to_be_bytes());
+            payload.extend_from_slice(&u16::try_from(block.count).map_err(|_| ProtocolError::BadValue("block samples"))?.to_be_bytes());
+            for sample in block.samples() {
+                payload.extend_from_slice(&sample.to_le_bytes());
+            }
+            for meter in &block.meters {
+                payload.extend_from_slice(&[meter.stage, meter.level, meter.voices]);
+            }
+            KIND_BLOCK
+        }
+    };
+    write_frame(out, kind, &payload)
+}
+
+/// Reads one message from the instrument process, which is untrusted, or
+/// `None` at a clean end: a block is exactly its count of samples and a
+/// meter of every part, each stage within its range.
+///
+/// # Errors
+/// On input errors and any malformed or out-of-bounds message.
+pub fn read_from_instruments(input: &mut dyn Read) -> Result<Option<FromInstruments>, ProtocolError> {
+    let Some((kind, payload)) = read_bounded(input, MAX_FROM_INSTRUMENTS)? else { return Ok(None) };
+    let mut fields = Fields::new(&payload);
+    let message = match kind {
+        KIND_STARTED => FromInstruments::Started { local: fields.u32()?, made: fields.flag("made")? },
+        KIND_BLOCK => {
+            let sequence = fields.u32()?;
+            let count = usize::from(fields.u16()?);
+            if count == 0 || count > MAX_BLOCK_SAMPLES {
+                return Err(ProtocolError::BadValue("block samples"));
+            }
+            let mut block = Block::silent(sequence, count);
+            for sample in block.samples.iter_mut().take(count) {
+                *sample = i16::from_le_bytes(fields.array()?);
+            }
+            for meter in &mut block.meters {
+                let [stage, level, voices]: [u8; METER_BYTES] = fields.array()?;
+                if stage > MAX_ENVELOPE_STAGE {
+                    return Err(ProtocolError::BadValue("envelope stage"));
+                }
+                *meter = PartMeter { stage, level, voices };
+            }
+            FromInstruments::Block(block)
+        }
+        other => return Err(ProtocolError::UnknownKind(other)),
+    };
+    fields.end()?;
+    Ok(Some(message))
+}
+
+/// One frame whose payload is at most `max` bytes, held to it before
+/// anything is allocated; `None` at a clean end.
+fn read_bounded(input: &mut dyn Read, max: usize) -> Result<Option<(u8, Vec<u8>)>, ProtocolError> {
+    let mut header = [0_u8; HEADER_BYTES];
+    match input.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let [kind, length @ ..] = header;
+    let length = usize::try_from(u32::from_be_bytes(length)).map_err(|_| ProtocolError::TooLong(usize::MAX))?;
+    if length > max {
+        return Err(ProtocolError::TooLong(length));
+    }
+    let mut payload = Vec::with_capacity(length);
+    input.take(u64::try_from(length).map_err(|_| ProtocolError::TooLong(length))?).read_to_end(&mut payload)?;
+    if payload.len() != length {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
+    Ok(Some((kind, payload)))
+}

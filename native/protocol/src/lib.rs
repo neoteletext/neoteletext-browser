@@ -34,6 +34,7 @@ pub mod fetcher;
 mod fields;
 pub mod frame;
 mod framing;
+pub mod instruments;
 #[cfg(feature = "interaction")]
 pub mod interaction;
 mod interface;
