@@ -23,7 +23,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::files;
-use crate::manifest::{MAX_FILE_BYTES, MAX_MANIFEST, Manifest};
+use crate::manifest::{MAX_FILE_BYTES, MAX_MANIFEST, MAX_RELEASE_BYTES, Manifest};
 use crate::mark;
 use crate::platform::{BUNDLE, Family, MANIFEST, MANIFEST_SIGNATURE, MARKED_PROGRAM, MAX_FILES, Platform, SIGNATURE_SUFFIX};
 use crate::signature::{self, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
@@ -117,16 +117,64 @@ pub fn complete(folder: &Path, platform: Platform) -> Result<Manifest, String> {
 /// is no larger than the release (finding F-50). The copy is then for
 /// [`accept`] to check.
 ///
+/// Nothing is written before the manifest is known to be worth copying
+/// from (TODO-7596, finding P06-3 of the review of 3 December 2026): a
+/// manifest may name every file of the platform at the largest length, and
+/// a confined updater can stage such files sparse at no cost, so a copy
+/// made first wrote gigabytes for each candidate before the signature
+/// refused it. Where the manifest is signed (`Platform::signs_manifest`),
+/// its signature by `signer`'s release key is checked first, over the very
+/// bytes then parsed and copied, so there is nothing the updater can change
+/// between the check and the copy. Where it is not (macOS, whose bundle
+/// signature can only be checked on the copy), the lengths it names may
+/// total no more than [`MAX_RELEASE_BYTES`].
+///
+/// A copy that fails part way is removed before this returns, so a refusal
+/// leaves nothing under `to`.
+///
 /// # Errors
-/// When the manifest is refused, a file cannot be read or is longer than
-/// the manifest says, or the copy cannot be written.
-pub fn copy_release(from: &Path, to: &Path, platform: Platform) -> Result<(), String> {
+/// When the manifest is refused, is not signed by the release key, or
+/// names more than a release holds; when a file cannot be read or is longer
+/// than the manifest says; or when the copy cannot be written.
+pub fn copy_release(from: &Path, to: &Path, platform: Platform, signer: &dyn Signer) -> Result<(), String> {
     files::refuse_link(from).map_err(|error| error.to_string())?;
     let manifest_bytes = files::read_regular(&from.join(MANIFEST), max_manifest()).map_err(|error| format!("the manifest: {error}"))?;
     let manifest = Manifest::parse(&manifest_bytes).map_err(|refused| format!("the manifest: {refused}"))?;
     if manifest.platform != platform {
         return Err(format!("a release for {}, not {platform}", manifest.platform));
     }
+    let manifest_signature = if platform.signs_manifest() {
+        let key = signer.release_key().ok_or(NO_RELEASE_KEY)?;
+        let signature =
+            files::read_regular(&from.join(MANIFEST_SIGNATURE), SIGNATURE_BYTES as u64).map_err(|error| format!("{MANIFEST_SIGNATURE}: {error}"))?;
+        if !signature::verify(key, &manifest_bytes, &signature) {
+            return Err(format!("{MANIFEST} is not signed by the release key"));
+        }
+        Some(signature)
+    } else {
+        let total = manifest.total_bytes();
+        if total > MAX_RELEASE_BYTES {
+            return Err(format!("the manifest names {total} bytes of files, more than the {MAX_RELEASE_BYTES} a release may hold"));
+        }
+        None
+    };
+    std::fs::create_dir(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    let copied = copy_named(from, to, platform, &manifest, &manifest_bytes, manifest_signature.as_deref());
+    if copied.is_err() {
+        // Made by this call, so removing it removes nothing older. One that
+        // cannot be removed is left for the launcher's tidying, as before.
+        let _ = files::remove_tree(to);
+    }
+    copied
+}
+
+/// Why a build without a pinned release key accepts nothing.
+const NO_RELEASE_KEY: &str = "this build carries no release key, so it accepts no version";
+
+/// The body of [`copy_release`], once `to` is made: writes the manifest
+/// already read, its signature already checked if it has one, and each
+/// file the manifest names.
+fn copy_named(from: &Path, to: &Path, platform: Platform, manifest: &Manifest, manifest_bytes: &[u8], manifest_signature: Option<&[u8]>) -> Result<(), String> {
     let written = |path: &str, bytes: &[u8], executable: bool| -> Result<(), String> {
         let target = to.join(path);
         if let Some(folder) = target.parent() {
@@ -134,12 +182,9 @@ pub fn copy_release(from: &Path, to: &Path, platform: Platform) -> Result<(), St
         }
         files::write_synced(&target, bytes, executable).map_err(|error| format!("{}: {error}", target.display()))
     };
-    std::fs::create_dir(to).map_err(|error| format!("{}: {error}", to.display()))?;
-    written(MANIFEST, &manifest_bytes, false)?;
-    if platform.signs_manifest() {
-        let signature =
-            files::read_regular(&from.join(MANIFEST_SIGNATURE), SIGNATURE_BYTES as u64).map_err(|error| format!("{MANIFEST_SIGNATURE}: {error}"))?;
-        written(MANIFEST_SIGNATURE, &signature, false)?;
+    written(MANIFEST, manifest_bytes, false)?;
+    if let Some(signature) = manifest_signature {
+        written(MANIFEST_SIGNATURE, signature, false)?;
     }
     for entry in &manifest.files {
         let bytes = files::read_regular(&from.join(&entry.path), entry.length).map_err(|error| format!("{}: {error}", entry.path))?;
@@ -173,7 +218,7 @@ fn max_manifest() -> u64 {
 pub fn accept(folder: &Path, platform: Platform, signer: &dyn Signer) -> Result<Version, String> {
     let manifest = complete(folder, platform)?;
     if platform.signs_manifest() {
-        let key = signer.release_key().ok_or("this build carries no release key, so it accepts no version")?;
+        let key = signer.release_key().ok_or(NO_RELEASE_KEY)?;
         signed_by(folder, MANIFEST, MANIFEST_SIGNATURE, key)?;
     }
     signer.check(folder, &manifest)?;
@@ -213,7 +258,7 @@ impl Signer for LinuxSigner {
     }
 
     fn check(&self, folder: &Path, manifest: &Manifest) -> Result<(), String> {
-        let key = self.key.as_ref().ok_or("this build carries no release key, so it accepts no version")?;
+        let key = self.key.as_ref().ok_or(NO_RELEASE_KEY)?;
         for entry in manifest.files.iter().filter(|entry| !entry.path.ends_with(SIGNATURE_SUFFIX)) {
             signed_by(folder, &entry.path, &format!("{}{SIGNATURE_SUFFIX}", entry.path), key)?;
         }
@@ -426,7 +471,7 @@ pub(crate) mod tests {
         fs::write(staged.join("more/extra"), b"not the release's").unwrap();
         let copy = root.join("copy").join("0.3.0");
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        copy_release(&staged, &copy, Platform::LinuxX86_64).unwrap();
+        copy_release(&staged, &copy, Platform::LinuxX86_64, &signer).unwrap();
         assert!(!copy.join("extra").exists() && !copy.join("more").exists(), "nothing but the release is copied");
         assert_eq!(accept(&copy, Platform::LinuxX86_64, &signer), Ok(version), "the copy is the release");
         assert!(files::is_executable(&fs::metadata(copy.join("neoteletext")).unwrap()) || cfg!(not(unix)), "a program by the platform's list");
@@ -436,7 +481,7 @@ pub(crate) mod tests {
             linux_version(&staged, version, &pair);
             change(&staged);
             let copy = root.join(name).join("copy");
-            let result = copy_release(&staged, &copy, Platform::LinuxX86_64);
+            let result = copy_release(&staged, &copy, Platform::LinuxX86_64, &signer);
             assert!(result.is_err(), "{name}: {result:?}");
             result.unwrap_err()
         };

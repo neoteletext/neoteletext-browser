@@ -113,6 +113,15 @@ pub fn read_bounded(path: &Path, max: usize) -> io::Result<Vec<u8>> {
 /// another process changes cannot turn the read into one of something
 /// else, and no more than `max` bytes are ever read (finding F-50).
 ///
+/// The open never waits either (`O_NONBLOCK`): without it, opening a FIFO
+/// for reading blocks until some process opens it for writing, so a FIFO a
+/// compromised updater left as a staged `manifest` held the launcher, and
+/// the installation's lock, for ever, before the check that refuses it
+/// could run (TODO-7592, finding P06-1 of the review of 3 December 2026).
+/// With the flag the open of a FIFO, a socket or a device returns at once
+/// and the check on the descriptor refuses it. Windows keeps no FIFO in
+/// the file system, so there is nothing to add there.
+///
 /// # Errors
 /// When it cannot be opened or read, is not a plain file, or is longer
 /// than `max`.
@@ -122,7 +131,7 @@ pub fn read_regular(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(NO_FOLLOW);
+        options.custom_flags(NO_FOLLOW | NON_BLOCKING);
     }
     #[cfg(windows)]
     {
@@ -150,6 +159,13 @@ pub fn read_regular(path: &Path, max: u64) -> io::Result<Vec<u8>> {
 /// `open`), as `rustix` names it, in the type `OpenOptionsExt` takes.
 #[cfg(unix)]
 const NO_FOLLOW: i32 = i32::from_ne_bytes(rustix::fs::OFlags::NOFOLLOW.bits().to_ne_bytes());
+
+/// `open`'s flag that keeps the open of a FIFO or a device from waiting
+/// for its other end (POSIX.1-2017 `open`, `O_NONBLOCK`), as `rustix`
+/// names it, in the type `OpenOptionsExt` takes. It changes nothing in the
+/// read of a plain file, which never waits for another process.
+#[cfg(unix)]
+const NON_BLOCKING: i32 = i32::from_ne_bytes(rustix::fs::OFlags::NONBLOCK.bits().to_ne_bytes());
 
 /// `CreateFileW`'s flag that opens a reparse point (a link or a junction)
 /// itself rather than what it names: `FILE_FLAG_OPEN_REPARSE_POINT`,
@@ -224,15 +240,31 @@ pub fn is_executable(metadata: &fs::Metadata) -> bool {
 }
 
 /// Removes a folder and everything in it, if it is there; links inside it
-/// are removed, never followed.
+/// are removed, never followed. A name that is not a folder (a plain file,
+/// a FIFO, a socket, a link) is removed too: the folders this tidies are
+/// ones a confined updater may have written, and a name it made that could
+/// not be removed would be met again at every start (TODO-7592, finding
+/// P06-1 of the review of 3 December 2026).
 ///
 /// # Errors
 /// When something in it cannot be removed (on Windows, a program still
 /// running: section 3.1 step 7 leaves it for next time).
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
+    let refused = match fs::remove_dir_all(path) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => error,
+    };
+    // `remove_dir_all` refuses a name that is not a folder. The name is
+    // examined itself, never what a link at it names, and `remove_file`
+    // removes a link, not its target.
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_dir() => match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
+        Ok(_) | Err(_) => Err(refused),
     }
 }
 

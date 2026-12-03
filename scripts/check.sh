@@ -194,6 +194,8 @@ readonly FILE_ALLOWANCES=(
     native/update/src/accept.rs
     native/update/src/files.rs
     native/update/src/profile.rs
+    native/update/tests/copy.rs
+    native/update/tests/files.rs
 )
 # DEC-7470 item 3 (REQ-7485, TODO-7498): nothing resolves a name or opens
 # an outgoing socket but the fetcher's gateway (native/fetcher/src/

@@ -239,10 +239,16 @@ fn install_version(source: &Path, layout: &Layout, signer: &dyn update::accept::
     std::fs::create_dir_all(layout.versions()).map_err(|error| io_text(&layout.versions(), &error))?;
     let copying = layout.versions().join(format!("{version}{COPYING_SUFFIX}"));
     files::remove_tree(&copying).map_err(|error| io_text(&copying, &error))?;
-    update::accept::copy_release(folder, &copying, platform).map_err(|why| format!("the release is refused: {why}"))?;
-    let accepted = update::accept::accept(&copying, platform, signer).map_err(|why| format!("the release is refused: {why}"))?;
-    if accepted != *version {
-        return Err(format!("the release is refused: {} holds {accepted}", folder.display()));
+    update::accept::copy_release(folder, &copying, platform, signer).map_err(|why| format!("the release is refused: {why}"))?;
+    let accepted = update::accept::accept(&copying, platform, signer)
+        .map_err(|why| format!("the release is refused: {why}"))
+        .and_then(|accepted| if accepted == *version { Ok(()) } else { Err(format!("the release is refused: {} holds {accepted}", folder.display())) });
+    if let Err(why) = accepted {
+        // Nothing tidies an installation that was never made, so a refused
+        // copy is removed here (TODO-7596, finding P06-3 of the review of
+        // 3 December 2026).
+        let _ = files::remove_tree(&copying);
+        return Err(why);
     }
     let installed = layout.version(*version);
     files::remove_tree(&installed).map_err(|error| io_text(&installed, &error))?;

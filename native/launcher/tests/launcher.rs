@@ -845,3 +845,116 @@ fn a_launcher_release_exchanges_the_launcher_folder() {
     fixture.run(HEALTH_DEADLINE);
     assert!(!fixture.layout.root.join("bin.old").exists(), "forgotten once the new launcher started a healthy version");
 }
+
+/// How long a start that copies nothing is given to choose what it runs:
+/// far longer than it takes (it reads a few small files), and short enough
+/// that a start that waits for ever fails its test promptly.
+#[cfg(unix)]
+const CHOSEN_WITHIN: Duration = Duration::from_secs(20);
+
+/// Makes a FIFO at `path` with the system's `mkfifo`, as a compromised
+/// updater could in its staging folder with `mknod`.
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success(), "mkfifo {}", path.display());
+}
+
+/// TODO-7592 (finding P06-1 of the security review of 3 December 2026): a
+/// FIFO the confined updater left as a staged version's `manifest` is
+/// refused without waiting, and its folder is removed in the same start,
+/// so no later start meets it. Before the fix the launcher's open of the
+/// FIFO waited for a writer that never came, at every start, holding the
+/// installation's lock; the bounded wait turns that into a failure.
+#[cfg(unix)]
+#[test]
+fn a_fifo_staged_as_the_manifest_is_refused_and_removed_without_waiting() {
+    let fixture = Fixture::new("fifo-manifest");
+    fixture.install(OLD, "healthy");
+    let staged = fixture.layout.staged(NEW);
+    fs::create_dir_all(&staged).unwrap();
+    let fifo = staged.join(MANIFEST);
+    make_fifo(&fifo);
+    // The launcher is made in the thread: its signer is not one to send.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let folder = fixture.folder.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fixture::at(folder).launcher(HEALTH_DEADLINE).prepare());
+    });
+    let Ok(chosen) = receiver.recv_timeout(CHOSEN_WITHIN) else {
+        // Opened for reading and writing, a FIFO has its writer, which
+        // frees the thread still waiting in its open.
+        let _writer = fs::OpenOptions::new().read(true).write(true).open(&fifo);
+        panic!("the launcher still waited on a FIFO named {MANIFEST} after {CHOSEN_WITHIN:?}");
+    };
+    assert_eq!(chosen, Ok(Chosen::Run(OLD)), "the current version runs");
+    assert!(fs::symlink_metadata(&staged).is_err(), "refused and removed");
+    assert!(!fixture.state().is_bad(NEW), "a refusal is not a failed trial");
+    fixture.stage(NEW, "healthy", true);
+    assert_eq!(fixture.launcher(HEALTH_DEADLINE).prepare().unwrap(), Chosen::Trial(NEW), "a genuine release of that version is then accepted");
+}
+
+/// TODO-7592 (finding P06-1's recovery): a name under `staging/` that
+/// looks like a version and is not a folder (a plain file, or a FIFO) is
+/// refused and removed as a folder is. Before the fix the removal failed
+/// on anything but a folder, so as many such names as one start examines,
+/// each newer than a genuine staged release, were met again at every start
+/// and the genuine release was never reached.
+#[test]
+fn a_staged_name_that_is_not_a_folder_is_removed_and_cannot_hold_back_updates() {
+    use launcher::MAX_CANDIDATES_PER_START;
+    let fixture = Fixture::new("not-a-folder");
+    fixture.install(OLD, "healthy");
+    fixture.stage(NEW, "healthy", true);
+    let junk: Vec<Version> = (0..MAX_CANDIDATES_PER_START).map(|at| Version::new(0, 3, u16::try_from(at).unwrap())).collect();
+    for version in &junk {
+        fs::write(fixture.layout.staged(*version), b"not a folder").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let first = fixture.layout.staged(junk[0]);
+        fs::remove_file(&first).unwrap();
+        make_fifo(&first);
+    }
+    assert_eq!(fixture.launcher(HEALTH_DEADLINE).prepare().unwrap(), Chosen::Run(OLD), "the genuine one waits behind the newer names");
+    for version in &junk {
+        assert!(fs::symlink_metadata(fixture.layout.staged(*version)).is_err(), "{version}: examined, refused and removed");
+    }
+    assert_eq!(fixture.launcher(HEALTH_DEADLINE).prepare().unwrap(), Chosen::Trial(NEW), "the next start reaches the genuine release");
+}
+
+/// TODO-7596 (finding P06-3 of the security review of 3 December 2026):
+/// where the manifest is signed, a staged version whose `manifest.sig` is
+/// not the release key's is refused before any file is copied. The
+/// launcher runs in a process of its own with the fault point that ends it
+/// once a copy is complete: before the fix it copied every file the
+/// manifest named and ended there, leaving the copy; now it never reaches
+/// the point, and it starts the current version.
+#[cfg(debug_assertions)]
+#[test]
+fn a_manifest_not_signed_is_refused_before_anything_is_copied() {
+    if !platform().signs_manifest() {
+        // macOS: the bundle's signature can only be checked on the copy;
+        // the bound on what is copied is tested in `update`'s `copy` tests.
+        return;
+    }
+    let fixture = Fixture::new("manifest-not-signed");
+    fixture.install(OLD, "healthy");
+    fixture.stage(NEW, "healthy", true);
+    fs::write(fixture.layout.staged(NEW).join(MANIFEST_SIGNATURE), [0_u8; 64]).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fault_child", "--nocapture", "--test-threads=1"])
+        .env(CHILD, &fixture.folder)
+        .env(update::fault::VARIABLE, "accept-copied")
+        .status()
+        .unwrap();
+    assert_ne!(status.code(), Some(update::fault::EXIT_CODE), "the launcher copied the version before it checked the manifest's signature");
+    assert!(status.success(), "the launcher refused the version and ran the current one");
+    let copies: Vec<PathBuf> =
+        fs::read_dir(fixture.layout.versions()).unwrap().map(|entry| entry.unwrap().path()).filter(|path| *path != fixture.layout.version(OLD)).collect();
+    assert_eq!(copies, Vec::<PathBuf>::new(), "nothing is copied into versions/");
+    assert!(!fixture.layout.staged(NEW).exists(), "refused and removed");
+    let state = fixture.state();
+    assert_eq!((state.current, state.trial), (OLD, None));
+    assert!(!state.is_bad(NEW), "a refusal is not a failed trial");
+    assert!(!fixture.log().contains(&NEW.to_string()), "never started");
+}

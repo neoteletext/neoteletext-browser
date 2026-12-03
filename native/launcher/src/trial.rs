@@ -189,16 +189,20 @@ impl Launcher {
     /// every file an `AppContainer` writes, and the mitigation that refuses
     /// low integrity programs would refuse its helpers (measured end to
     /// end: "Access is denied"). A copy cut short is never what the state
-    /// names, and is made again or tidied.
+    /// names, and is made again or tidied; a copy refused is removed here.
     fn copy_and_accept(&self, staged: &Path, copy: &Path, version: Version) -> Result<(), String> {
         files::remove_tree(copy).map_err(|error| io_text(copy, &error))?;
-        update::accept::copy_release(staged, copy, self.platform)?;
+        update::accept::copy_release(staged, copy, self.platform, self.signer.as_ref())?;
         fault::point("accept-copied");
-        let copied = update::accept::accept(copy, self.platform, self.signer.as_ref())?;
-        if copied != version {
-            return Err(format!("the copy of {version} says {copied}"));
+        let accepted = update::accept::accept(copy, self.platform, self.signer.as_ref())
+            .and_then(|copied| if copied == version { Ok(()) } else { Err(format!("the copy of {version} says {copied}")) });
+        if accepted.is_err() {
+            // A refused copy goes at once, not at the tidying: a start
+            // that fails before it tidies would leave it (TODO-7596,
+            // finding P06-3 of the review of 3 December 2026).
+            let _ = files::remove_tree(copy);
         }
-        Ok(())
+        accepted
     }
 
     /// A trial's broker said it started (decision 93): its starts that

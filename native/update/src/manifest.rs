@@ -26,6 +26,17 @@ const HEADER: &str = "neoteletext-release 1";
 /// megabytes each (`installation-and-updates.md` section 2: 11.3 MB for
 /// all five), so 64 MiB is far beyond any and still bounds what is held.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest a whole release may be where nothing but this bound stands
+/// between a staged manifest and the launcher's copy of what it names: on
+/// macOS the manifest carries no signature of its own (the bundle's code
+/// signature is checked on the copy), so a compromised updater could name
+/// every file at [`MAX_FILE_BYTES`], stage them sparse, and have the
+/// launcher write gigabytes before it refuses them (TODO-7596, finding
+/// P06-3 of the review of 3 December 2026). Four files of the largest
+/// length, 256 MiB: over twenty times the 11.3 MB measured for the whole
+/// browser (`installation-and-updates.md` section 2), so a release has
+/// room to grow, and a refused candidate costs a start no more than this.
+pub const MAX_RELEASE_BYTES: u64 = 4 * MAX_FILE_BYTES;
 /// The longest path a release names: the longest of `platform`'s is under
 /// 60 bytes.
 const MAX_PATH: usize = 200;
@@ -134,6 +145,12 @@ impl Manifest {
             let _ = writeln!(text, "file {} {} {}", file.path, file.length, hex(&file.sha256));
         }
         text
+    }
+
+    /// The lengths of every file the manifest names, added together.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().fold(0, |total, entry| total.saturating_add(entry.length))
     }
 
     /// The entry for `path`.
