@@ -10,7 +10,7 @@
 //! SYSTEM alone grants no `AppContainer` anything: the access check of a
 //! container's token passes only when the list also grants its package
 //! identifier, a capability or `ALL APPLICATION PACKAGES` (Microsoft,
-//! "AppContainer isolation", the sections "Credential isolation" and
+//! "`AppContainer` isolation", the sections "Credential isolation" and
 //! "Process isolation"; "How DACLs control access to an object").
 
 #![expect(unsafe_code, reason = "the Win32 calls that build a security descriptor and read a token's user (requirement 10.12, decision 52)")]

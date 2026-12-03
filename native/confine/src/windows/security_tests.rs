@@ -1,10 +1,13 @@
 //! The Windows sandbox's tests from the security review of 3 December 2026,
-//! group C (TODO-7589, TODO-7600), with the by-hand checks C1, C3 and C6
-//! of its report on the macOS and Windows sandboxes as tests to run. They
-//! use only what the code before the fixes already had, so this file and
-//! its one `mod` line copy onto that code, where each regression test
+//! group C (TODO-7589, TODO-7600), with the by-hand checks C1 and C6 of its
+//! report on the macOS and Windows sandboxes as tests to run; those that
+//! need the window system, with check C3, are `tests/windows_desktop.rs`.
+//! They use only what the code before the fixes already had, so this file
+//! and its one `mod` line copy onto that code, where each regression test
 //! fails. Each starts a copy of this test program, confined as a helper
-//! is, as its probe (`security_probe`).
+//! is, as its probe (`security_probe`). Nothing here may import the window
+//! system's libraries: a probe in a role without the window system could
+//! not start (`STATUS_DLL_INIT_FAILED`).
 
 #![expect(unsafe_code, reason = "the Win32 calls a compromised helper would make, tried as a helper (requirement 10.12, decision 52)")]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
@@ -15,17 +18,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Lines, Read as _};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{
-    BOOL, ERROR_ACCESS_DENIED, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, LPARAM, LocalFree, PSID,
-};
-use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
-};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, PSID};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
@@ -43,9 +40,6 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessId, GetProcessMitigationPolicy, OpenProcess, OpenProcessToken, OpenThread,
     PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, EnumWindows, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, SM_CXSCREEN, SM_CYSCREEN, WS_OVERLAPPEDWINDOW,
-};
 
 use super::handles::{Owned, pipe, sid_text, wide};
 use super::*;
@@ -57,8 +51,9 @@ const ALL_ROLES: [Role; 7] = [Role::Decoder, Role::Script, Role::Network, Role::
 /// The roles that run several processes at once, one for each channel,
 /// tab or jar (DEC-6990, DEC-7266).
 const MANY_AT_ONCE: [Role; 3] = [Role::Decoder, Role::Script, Role::Network];
-/// The roles that load no library of another's, which get strict Control
-/// Flow Guard (finding P04-4): all but the interface and the sound helper.
+/// The roles that load no library of another's, which get user shadow
+/// stacks where available (finding P04-4): all but the interface and the
+/// sound helper.
 const OWN_LIBRARIES_ONLY: [Role; 5] = [Role::Decoder, Role::Script, Role::Network, Role::Core, Role::Updater];
 
 /// What a copy of this test program does as a probe: one of the `MODE_`
@@ -70,12 +65,6 @@ const MODE_WAIT: &str = "wait";
 /// Opens the process and the thread `TARGET_PROCESS` and `TARGET_THREAD`
 /// name, as a compromised helper would its sibling.
 const MODE_OPEN: &str = "open";
-/// Lists the desktop's top-level windows and says whether it read the
-/// title `TITLE` names.
-const MODE_TITLES: &str = "titles";
-/// Check C3: prints every other process's window title it can read and
-/// what it captured of the screen.
-const MODE_DESKTOP: &str = "desktop";
 /// Check C6: makes a mount point in `FOLDER` aimed at `TARGET`.
 const MODE_JUNCTION: &str = "junction";
 /// Check C6: writes a file in `TARGET`.
@@ -84,8 +73,6 @@ const MODE_WRITE: &str = "write";
 const TARGET_PROCESS: &str = "NEOTELETEXT_SECURITY_TARGET_PROCESS";
 /// The thread a probe opens.
 const TARGET_THREAD: &str = "NEOTELETEXT_SECURITY_TARGET_THREAD";
-/// The window title a probe looks for.
-const TITLE: &str = "NEOTELETEXT_SECURITY_TITLE";
 /// The folder a probe may write, its role's grant.
 const FOLDER: &str = "NEOTELETEXT_SECURITY_FOLDER";
 /// A folder outside every grant, standing for the user's documents.
@@ -102,9 +89,6 @@ const USER_SHADOW_STACK_ENABLED: u32 = 1;
 /// aligned for it: a `TOKEN_USER` and the longest SID (68 bytes,
 /// `SECURITY_MAX_SID_SIZE` in `winnt.h`), with room to spare.
 const TOKEN_USER_WORDS: usize = 32;
-/// The most UTF-16 units of a window title read: titles longer are cut,
-/// which changes no answer here.
-const TITLE_UNITS: usize = 512;
 /// Bytes in one UTF-16 unit of a path in a reparse buffer.
 const UNIT_BYTES: u16 = 2;
 /// The mount point buffer's four 16-bit fields before its path buffer
@@ -113,15 +97,6 @@ const MOUNT_POINT_FIELDS_BYTES: u16 = 8;
 /// The namespace prefix of a mount point's substitute name (Microsoft,
 /// "Reparse Point Tags", `IO_REPARSE_TAG_MOUNT_POINT`).
 const NT_PREFIX: &str = r"\??\";
-/// Bytes of a pixel captured as 32-bit colour.
-const PIXEL_BYTES: usize = 4;
-/// The bits per pixel of the capture.
-const PIXEL_BITS: u16 = 32;
-/// The colour bytes of such a pixel, blue, green and red; the fourth is
-/// unused (Microsoft, `BITMAPINFOHEADER`, `biBitCount` 32).
-const COLOUR_BYTES: usize = 3;
-/// The test window's width and height: any, as it is never shown.
-const WINDOW_SIZE: i32 = 100;
 /// The squatter serves one connection.
 const SQUATTER_INSTANCES: u32 = 1;
 /// The most bytes a squatter records of what reaches it.
@@ -142,18 +117,7 @@ fn security_probe() {
     match mode.to_string_lossy().as_ref() {
         MODE_WAIT => wait(),
         MODE_OPEN => open_sibling(),
-        MODE_TITLES => {
-            let wanted = std::env::var(TITLE).unwrap_or_default();
-            let titles = foreign_titles();
-            println!("LISTED {}", titles.len());
-            println!("TITLE {}", if titles.contains(&wanted) { "read" } else { "unread" });
-        }
-        MODE_DESKTOP => {
-            for title in foreign_titles() {
-                println!("FOREIGN {title}");
-            }
-            println!("CAPTURE {}", capture_screen());
-        }
+
         MODE_JUNCTION => {
             let folder = PathBuf::from(std::env::var_os(FOLDER).unwrap());
             let target = PathBuf::from(std::env::var_os(TARGET).unwrap());
@@ -180,7 +144,7 @@ fn wait() {
     });
     println!("THREAD {}", receiver.recv().unwrap());
     println!("READY");
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    let _ = io::stdin().read_to_end(&mut Vec::new());
 }
 
 /// What opening a process or thread gave: granted, denied, or another
@@ -205,91 +169,6 @@ fn open_sibling() {
         // SAFETY: as above, for a thread.
         println!("THREAD {}", opened(unsafe { OpenThread(THREAD_SET_CONTEXT, 0, thread) }));
     }
-}
-
-/// Collects into the `Vec<String>` `titles` names the title of each
-/// top-level window of another process that can be read.
-unsafe extern "system" fn each_window(window: HWND, titles: LPARAM) -> BOOL {
-    let mut process = 0_u32;
-    // SAFETY: the window is the one EnumWindows names; the number is written to a live local.
-    unsafe { GetWindowThreadProcessId(window, &raw mut process) };
-    // SAFETY: GetCurrentProcessId takes nothing.
-    if process == unsafe { GetCurrentProcessId() } {
-        return 1;
-    }
-    let mut title = vec![0_u16; TITLE_UNITS];
-    // SAFETY: the buffer is a live vector of the length given.
-    let read = unsafe { GetWindowTextW(window, title.as_mut_ptr(), i32::try_from(title.len()).unwrap()) };
-    if let Ok(read) = usize::try_from(read)
-        && read > 0
-    {
-        title.truncate(read);
-        // SAFETY: `titles` is the address `foreign_titles` passed, of its vector, which
-        // outlives the enumeration and is used by nothing else meanwhile.
-        let titles = unsafe { &mut *ptr::with_exposed_provenance_mut::<Vec<String>>(titles.cast_unsigned()) };
-        titles.push(String::from_utf16_lossy(&title));
-    }
-    1
-}
-
-/// The titles of other processes' top-level windows this process can read.
-fn foreign_titles() -> Vec<String> {
-    let mut titles: Vec<String> = Vec::new();
-    let address = (&raw mut titles).expose_provenance().cast_signed();
-    // SAFETY: the callback reads only the vector whose address it is given, alive to the
-    // end of the call.
-    unsafe { EnumWindows(Some(each_window), address) };
-    titles
-}
-
-/// Captures the primary screen into memory, as a compromised interface
-/// would, and says how many of its pixels are not black.
-fn capture_screen() -> String {
-    // SAFETY: the metrics take constants.
-    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    // SAFETY: the screen's device context, released below.
-    let screen = unsafe { GetDC(0) };
-    if screen == 0 {
-        return String::from("no-screen");
-    }
-    // SAFETY: a memory context and bitmap compatible with the screen's, each deleted below.
-    let (memory, bitmap) = unsafe { (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, width, height)) };
-    // SAFETY: the bitmap made above, put into the memory context made above.
-    let previous = unsafe { SelectObject(memory, bitmap) };
-    // SAFETY: both contexts are live; the rectangle is the screen's.
-    let copied = unsafe { BitBlt(memory, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT) } != 0;
-    let pixels = usize::try_from(width).unwrap().checked_mul(usize::try_from(height).unwrap()).unwrap();
-    let mut colours = vec![0_u8; pixels.checked_mul(PIXEL_BYTES).unwrap()];
-    // SAFETY: an all-zero BITMAPINFO is a valid value of a plain C struct.
-    let mut format: BITMAPINFO = unsafe { std::mem::zeroed() };
-    format.bmiHeader = BITMAPINFOHEADER {
-        biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).unwrap(),
-        biWidth: width,
-        // Negative: rows from the top.
-        biHeight: height.checked_neg().unwrap(),
-        biPlanes: 1,
-        biBitCount: PIXEL_BITS,
-        biCompression: BI_RGB,
-        biSizeImage: 0,
-        biXPelsPerMeter: 0,
-        biYPelsPerMeter: 0,
-        biClrUsed: 0,
-        biClrImportant: 0,
-    };
-    // SAFETY: the bitmap is no longer selected once the old object is put back; the buffer
-    // holds every row of 32-bit pixels asked for.
-    let rows = unsafe {
-        SelectObject(memory, previous);
-        GetDIBits(memory, bitmap, 0, u32::try_from(height).unwrap(), colours.as_mut_ptr().cast(), &raw mut format, DIB_RGB_COLORS)
-    };
-    // SAFETY: each made above, freed once.
-    unsafe {
-        DeleteObject(bitmap);
-        DeleteDC(memory);
-        ReleaseDC(0, screen);
-    }
-    let lit = colours.chunks_exact(PIXEL_BYTES).filter(|pixel| pixel.iter().take(COLOUR_BYTES).any(|&value| value != 0)).count();
-    format!("copied={copied} rows={rows} lit={lit} of {pixels}")
 }
 
 /// A mount point's reparse buffer aimed at `target` (`ntifs.h`,
@@ -363,8 +242,10 @@ fn said(lines: &mut Lines<BufReader<File>>, prefix: &str) -> Option<String> {
 /// A waiting probe of `role`: the process, its later thread's number,
 /// and its output.
 fn waiting(role: Role) -> (Process, u32, Lines<BufReader<File>>) {
-    let (process, mut lines) = probe(role, MODE_WAIT, &[], None);
-    let thread = said(&mut lines, "THREAD ").and_then(|thread| thread.parse().ok()).unwrap_or_else(|| panic!("{role:?}: no thread"));
+    let (mut process, mut lines) = probe(role, MODE_WAIT, &[], None);
+    let Some(thread) = said(&mut lines, "THREAD ").and_then(|thread| thread.parse().ok()) else {
+        panic!("{role:?}: no thread; the probe ended {:?}", process.wait());
+    };
     assert!(said(&mut lines, "READY").is_some(), "{role:?}: not ready");
     (process, thread, lines)
 }
@@ -539,61 +420,6 @@ fn a_helper_runs_with_shadow_stacks_where_available() {
         end(&mut process);
     }
     assert!(wrong.is_empty(), "{wrong:?} (shadow stacks available: {shadow_stacks})");
-}
-
-/// A top-level window of this test's own with `title`, destroyed when
-/// dropped. It is never shown: listing windows finds hidden ones too.
-struct Window(HWND);
-
-impl Window {
-    fn new(title: &str) -> Self {
-        // SAFETY: the class is a system one; the names are live, NUL-terminated wide
-        // strings; no parent, menu, instance or creation data.
-        let window = unsafe {
-            CreateWindowExW(0, wide("STATIC").as_ptr(), wide(title).as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, WINDOW_SIZE, WINDOW_SIZE, 0, 0, 0, ptr::null())
-        };
-        assert_ne!(window, 0, "{}", io::Error::last_os_error());
-        Self(window)
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        // SAFETY: the window this value made, on this thread, destroyed once.
-        unsafe { DestroyWindow(self.0) };
-    }
-}
-
-/// Finding P04-3 (TODO-7600 section 1): the interface cannot read the
-/// title of another process's window. Before, its job left
-/// `JOB_OBJECT_UILIMIT_HANDLES` off, and `GetWindowTextW` gave it every
-/// title on the desktop.
-#[test]
-fn the_interface_reads_no_title_of_another_window() {
-    // SAFETY: GetCurrentProcessId takes nothing.
-    let title = format!("NeoTeletext window title test {}", unsafe { GetCurrentProcessId() });
-    let _window = Window::new(&title);
-    let (mut process, mut lines) = probe(Role::Interface, MODE_TITLES, &[(TITLE, OsString::from(&title))], None);
-    let listed = said(&mut lines, "LISTED ").unwrap_or_default();
-    let read = said(&mut lines, "TITLE ").unwrap_or_default();
-    let _ = process.wait();
-    assert_eq!(read, "unread", "the interface read another process's window title ({listed} titles read)");
-}
-
-/// Check C3 by hand: what the interface reads of the desktop, every
-/// other window's title it can read and whether it captures the screen,
-/// beside what this test, unconfined, captures. Run in the desktop
-/// session with other programs' windows open (Notepad, Edge); compare
-/// with a run on the code before the job's handle limit.
-#[test]
-#[ignore = "by hand: check C3, in a desktop session of the Windows virtual machine with other programs' windows open"]
-fn by_hand_c3_what_the_interface_sees_of_the_desktop() {
-    let (mut process, lines) = probe(Role::Interface, MODE_DESKTOP, &[], None);
-    for line in lines.map_while(Result::ok).filter(|line| line.starts_with("FOREIGN ") || line.starts_with("CAPTURE ")) {
-        println!("interface: {line}");
-    }
-    let _ = process.wait();
-    println!("unconfined: CAPTURE {}", capture_screen());
 }
 
 /// Finding P07-2 (TODO-7600 section 4): neither end of a pipe a helper is

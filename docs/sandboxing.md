@@ -499,11 +499,14 @@ In `confine/src/windows/security_tests.rs`, a file of its own so that it copies 
 - `no_helper_opens_a_later_thread_of_another`: in the decoder, script host and network roles, a probe opens a thread its sibling started after it ran, to set its context, and must be refused.
 - `a_helper_process_access_list_names_this_user_and_system_alone`: each role's process allows the user and SYSTEM, and no one else; it prints each list (the review's check C1, step 3).
 - `a_helper_runs_with_shadow_stacks_where_available`: read from the broker's side with `GetProcessMitigationPolicy`.
-- `the_interface_reads_no_title_of_another_window`: the test makes a window with a known title, and the interface's probe must not read it.
 - `no_pipe_end_is_inheritable_when_made`.
 - `the_single_instance_pipe_allows_this_user_and_system_alone`.
 - `a_role_cannot_carry_its_grant_through_a_mount_point`: the trusted core's and the updater's probes try to make a mount point in their folder aimed at a folder outside, and after a second grant to write there (the review's check C6).
-- By hand: `by_hand_c3_what_the_interface_sees_of_the_desktop` (check C3: every other window title the interface reads, and what it captures of the screen, beside an unconfined capture), and `a_pipe_another_account_serves_is_refused` with `squatter` run first as a second local account.
+
+In `confine/tests/windows_desktop.rs`, a test program of its own because it imports the window system's libraries (`user32.dll`, `gdi32.dll`): a program that imports them cannot start in a role whose window system calls are disabled (`STATUS_DLL_INIT_FAILED`, measured 3 December 2026), and `security_tests.rs` starts its own program in every role. Its tests need the desktop session's window station, so they are ignored over `ssh` and run through `desktop-run.ps1` (DEVELOPMENT.md section 12.1):
+- `the_interface_reads_no_title_of_another_window`: the test makes a window with a known title, and the interface's probe must not read it.
+- `by_hand_c3_what_the_interface_sees_of_the_desktop`: the review's check C3, by hand: every other window title the interface reads, and what it captures of the screen, beside an unconfined capture.
+- By hand, in `security_tests.rs`: `a_pipe_another_account_serves_is_refused`, with `squatter` run first as a second local account.
 
 
 ## 15. Memory limits for the decoder and the web client (TODO-7601)
