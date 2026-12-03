@@ -188,6 +188,7 @@ readonly FILE_ALLOWANCES=(
     native/tuf/release/src/package.rs
     native/tuf/release/src/repo.rs
     native/tuf/release/src/test_identity.rs
+    native/tuf/release/tests/identity.rs
     native/tuf/release/tests/timestamp_rotation.rs
     native/tuf/release/tests/updates.rs
     native/tuf/updater/src/bin/updater-drive.rs
@@ -588,6 +589,21 @@ check_public_suffix_list() {
     step "the public suffix list and its licence have their recorded SHA-256 (TODO-7341)"
     (cd native/fetcher/data/public-suffix && sha256sum --check --quiet SHA256SUMS) || fail "the public suffix list is not the bytes native/fetcher/data/public-suffix/SHA256SUMS records"
 }
+# The interface's two fonts, which its text drawing parses, are the bytes
+# recorded with their provenance (the security review of 3 December 2026,
+# finding P14-3, TODO-7602; native/draw-raster/fonts/NOTICE.txt).
+check_interface_fonts() {
+    step "the interface's fonts and their licences have their recorded SHA-256 (TODO-7602)"
+    (cd native/draw-raster/fonts && sha256sum --check --quiet SHA256SUMS) || fail "the interface's fonts are not the bytes native/draw-raster/fonts/SHA256SUMS records"
+}
+# The script engine's C and its streams library are watched for security
+# releases, which RustSec does not cover: the recorded check is at most a
+# month old and names the versions built (the security review of
+# 3 December 2026, finding P02-4, TODO-7277 item 4).
+check_script_engine_upstream() {
+    step "the script engine's upstream projects were checked for security releases within the month (TODO-7277)"
+    native/script/qjs/upstream-check.sh
+}
 # The compiler the module is built with is wasi-sdk's for x86_64 Linux, so
 # the rebuild runs on Linux: here when this machine is Linux, and always
 # on the Linux host with its other steps (linux_steps).
@@ -619,6 +635,7 @@ check_compiles() {
     check_network_allowances
     check_script_engine_committed
     check_public_suffix_list
+    check_interface_fonts
     step "native: Clippy, warnings as errors"
     (cd native && cargo clippy --quiet --workspace --all-targets -- -D warnings)
     # The updater's workspace (native/tuf: the updater and the release
@@ -909,6 +926,7 @@ full_steps() {
     (cd native/tuf && cargo machete)
     check_release_identity
     check_script_engine_rebuilds
+    check_script_engine_upstream
     step "native/tuf: release tests"
     (cd native/tuf && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
     check_fuzz

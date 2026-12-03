@@ -32,7 +32,7 @@ changes=$(git status --porcelain --untracked-files=no) || { echo "build-macos: t
 [[ -z "$changes" ]] || { echo "build-macos: the tree has changes; a release is built from a commit" >&2; exit 1; }
 programs=(neoteletext neoteletext-chooser neoteletext-decoder neoteletext-fetcher neoteletext-interface neoteletext-keyboard neoteletext-sound neoteletext-instruments neoteletext-script-host neoteletext-launcher)
 mkdir -p "$out"
-cargo build --quiet --manifest-path native/tuf/Cargo.toml --release -p neoteletext-release
+cargo build --quiet --release --locked --manifest-path native/tuf/Cargo.toml -p neoteletext-release
 release_tool="native/tuf/target/release/neoteletext-release"
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
     arguments=()

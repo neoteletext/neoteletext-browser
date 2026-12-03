@@ -318,26 +318,62 @@ pub fn sign_file(path: &Path, key: &Source) -> Result<(), String> {
     std::fs::write(files::with_suffix(path, SIGNATURE_SUFFIX), signature).map_err(|error| error.to_string())
 }
 
-/// The identity the release's launcher in `folder` was built with, by its
-/// identity mark (finding F-24).
+/// The updater's program in a version.
+const UPDATER_PROGRAM: &str = "neoteletext-updater";
+
+/// The programs of a version that have the release identity built in, and
+/// so carry its identity mark: the launcher (the pinned signers), the
+/// broker and trusted core (the update host, and whether updates are
+/// keyed) and the updater (the update host's TLS root and The Update
+/// Framework's root). The security review of 3 December 2026 (finding
+/// P14-2, TODO-7602) found the mark read from the launcher alone, so that
+/// a version pairing a production launcher with an updater that trusts
+/// the test keys passed `check`.
+const IDENTITY_PROGRAMS: [&str; 3] = [update::platform::LAUNCHER_PROGRAM, update::platform::MARKED_PROGRAM, UPDATER_PROGRAM];
+
+/// The identity `program` of the release in `folder` was built with, by
+/// its identity mark (finding F-24).
 ///
 /// # Errors
-/// When the launcher cannot be read or carries no one identity mark.
-pub fn launcher_identity(folder: &Path, platform: Platform) -> Result<&'static str, String> {
-    let launcher = folder.join(platform.program_path(update::platform::LAUNCHER_PROGRAM));
-    let bytes = files::read_bounded(&launcher, usize::try_from(update::manifest::MAX_FILE_BYTES).unwrap_or(usize::MAX))
-        .map_err(|error| format!("{}: {error}", launcher.display()))?;
-    update::mark::find_identity(&bytes).map_err(|refused| format!("{}: {refused}", launcher.display()))
+/// When the program cannot be read or carries no one identity mark.
+fn program_identity(folder: &Path, platform: Platform, program: &str) -> Result<&'static str, String> {
+    let file = folder.join(platform.program_path(program));
+    let bytes = files::read_bounded(&file, usize::try_from(update::manifest::MAX_FILE_BYTES).unwrap_or(usize::MAX))
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    update::mark::find_identity(&bytes).map_err(|refused| format!("{}: {refused}", file.display()))
+}
+
+/// The one identity every program of [`IDENTITY_PROGRAMS`] in `folder` was
+/// built with (findings F-24 and P14-2).
+///
+/// # Errors
+/// When one of them cannot be read or carries no one identity mark, or
+/// when they were not all built with the same identity.
+pub fn release_identity_of(folder: &Path, platform: Platform) -> Result<&'static str, String> {
+    let [first, rest @ ..] = IDENTITY_PROGRAMS;
+    let identity = program_identity(folder, platform, first)?;
+    for program in rest {
+        let other = program_identity(folder, platform, program)?;
+        if other != identity {
+            return Err(format!(
+                "the release's programs were built with different identities: {first} with the {identity} identity and {program} with the {other} identity; build every program in one run of the release script"
+            ));
+        }
+    }
+    Ok(identity)
 }
 
 /// A production release's keys are hardware keys (`command:`): a key in a
-/// file, a test's, is refused for one (finding F-24).
+/// file, a test's, is refused for one (finding F-24). One program built
+/// with the production identity is enough to refuse it, so that a folder
+/// of mixed identities (finding P14-2) is never signed with a test's key.
 ///
 /// # Errors
-/// When `folder`'s launcher was built with the production identity and
+/// When a program of `folder` was built with the production identity and
 /// `key` is a file.
 pub fn refuse_file_key_for_production(folder: &Path, platform: Platform, key: &Source) -> Result<(), String> {
-    if matches!(key, Source::File(_)) && launcher_identity(folder, platform).is_ok_and(|identity| identity == update::mark::PRODUCTION) {
+    let production = |program: &&str| program_identity(folder, platform, program).is_ok_and(|identity| identity == update::mark::PRODUCTION);
+    if matches!(key, Source::File(_)) && IDENTITY_PROGRAMS.iter().any(production) {
         return Err(String::from("a production release is signed with its hardware key (command:), never a key in a file"));
     }
     Ok(())
@@ -358,10 +394,10 @@ pub fn check(folder: &Path, platform: Platform, last_launcher: Option<&Path>, la
             return Err(String::from("the launcher differs from the last launcher release's; a launcher release says so (--launcher-release)"));
         }
     }
-    let identity = launcher_identity(folder, platform)?;
+    let identity = release_identity_of(folder, platform)?;
     if identity != update::mark::PRODUCTION && !test_identity {
         return Err(String::from(
-            "the release's launcher was built with a test identity, which trusts test keys; build it without NEOTELETEXT_RELEASE_IDENTITY, or say --test-identity for a test",
+            "the release's programs were built with a test identity, which trusts test keys; build them without NEOTELETEXT_RELEASE_IDENTITY, or say --test-identity for a test",
         ));
     }
     let keys = release_identity::keys();

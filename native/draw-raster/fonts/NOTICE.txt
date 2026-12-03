@@ -1,0 +1,35 @@
+What the two fonts are, and under what licence
+
+Roboto.ttf and OpenSans.ttf are the interface's own typefaces for the
+browser's text (the strip, the panels, the menus), compiled into the
+interface by ../src. Neither draws a page: pages are drawn in the
+engine's Noto Teletext.
+
+Roboto.ttf: Roboto Regular, "Version 3.015; 2026" by its own name table
+(name 5), from the Roboto project, https://github.com/googlefonts/roboto-classic
+(Copyright 2011 The Roboto Project Authors). 488,584 bytes; SHA-256
+d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134.
+
+OpenSans.ttf: Open Sans Regular, "Version 3.003" by its own name table
+(name 5, unique name "3.003;GOOG;OpenSans-Regular"), from the Open Sans
+project, https://github.com/googlefonts/opensans (Copyright 2020 The
+Open Sans Project Authors). 532,636 bytes; SHA-256
+36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878.
+
+Both were added on 16 October 2026 (commit 390cb072), when the address
+of the release file each was taken from was not written down; the
+versions above are what the files say of themselves. Before either is
+replaced, the new file is taken from its project's tagged release, and
+its address, version and SHA-256 are written here.
+
+SIL Open Font License 1.1: Roboto-OFL.txt and OpenSans-OFL.txt, beside
+this file, shipped with each font as the licence asks (docs/licensing.md
+section 2).
+
+The commit gate holds the four files to the SHA-256 values in SHA256SUMS
+(scripts/check.sh, check_interface_fonts; the security review of
+3 December 2026, finding P14-3, rdm TODO-7602), as it holds the public
+suffix list and the streams library, so that a font changed in the
+repository, which the interface parses, is noticed. A font is never
+edited here: a new one replaces the file whole, with SHA256SUMS and this
+notice in the same commit.

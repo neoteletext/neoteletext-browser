@@ -5,8 +5,13 @@
 # distribution since 2018, and lays out the version. Everything it takes
 # is pinned (finding F-73): the image by its digest, each package by its
 # version, rustup-init by its version and SHA-256, and the engine by the
-# commit the workspace names, fetched from its published repository. It
-# refuses a tree with changes: a release is
+# commit the workspace names. That commit, and the ReGIS and NAPLPS
+# renderers' with it, are named today through `git` sources on the owner's
+# local repositories (file:///Users/andrewstuart/devel/...), which the
+# container does not mount, so the build cannot fetch them there until the
+# pins move to the published repositories at the same commits (the
+# security review of 3 December 2026, finding P14-1, rdm TODO-7602; the
+# engine's TODO-7012). It refuses a tree with changes: a release is
 # built from a commit. Not yet run end to end.
 #   scripts/release/build-linux.sh [--test] <version> <out>
 set -euo pipefail

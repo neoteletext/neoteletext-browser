@@ -53,6 +53,11 @@ use neoteletext::source;
 const VERSION: &str = env!("NEOTELETEXT_VERSION");
 /// Alone on the command line, it prints the version and nothing starts.
 const VERSION_FLAG: &str = "--version";
+/// The identity this program was built with, in its bytes, where the
+/// release tool's `check` reads it and requires it to be the launcher's
+/// and the updater's (findings F-24 and P14-2, TODO-7602): the broker and
+/// the trusted core have the update host and its keying built in.
+static IDENTITY_MARK: &str = release_identity::IDENTITY_MARK;
 
 /// The trusted core: confined first (decision 56), then the browser.
 fn core() -> Result<(), String> {
@@ -76,6 +81,8 @@ fn version_asked(arguments: impl IntoIterator<Item = OsString>) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Read, so the linker keeps the mark.
+    let _ = std::hint::black_box(IDENTITY_MARK);
     let step = if version_asked(std::env::args_os().skip(1)) {
         broker::print_version()
     } else if std::env::args().nth(1).as_deref() == Some(broker::CORE_FLAG) {

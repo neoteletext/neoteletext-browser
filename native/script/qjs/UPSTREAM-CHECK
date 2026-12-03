@@ -1,0 +1,32 @@
+# The last check of the script engine's upstream projects for security
+# releases and advisories: the C compiled into nt-quickjs.wasm and the
+# JavaScript bundled into the prelude, which run every channel's script
+# and which RustSec, and so `cargo deny`, does not cover (rdm TODO-7277
+# item 4; the security review of 3 December 2026, finding P02-4).
+# upstream-check.sh, beside this file, is run by the full gate: it fails
+# when the date below is older than its limit, or when a version below is
+# not the one build.sh or the streams library's fetch.py pins. A check
+# that finds a security release is followed by a rebuild through build.sh
+# from the new pinned archives, a new nt-quickjs.wasm.sha256 and a
+# decision recording the move; the date and versions here change in the
+# same commit.
+#
+# Where each project publishes its fixes:
+#   quickjs-ng: https://github.com/quickjs-ng/quickjs/releases and
+#     https://github.com/quickjs-ng/quickjs/security/advisories
+#   wasi-sdk and the wasi-libc it is made with:
+#     https://github.com/WebAssembly/wasi-sdk/releases and
+#     https://github.com/WebAssembly/wasi-libc
+#   web-streams-polyfill: https://github.com/MattiasBuelens/web-streams-polyfill/releases
+#
+# 3 December 2026: each pin below is its project's newest release.
+# quickjs-ng 0.18.0 (1 November 2026) is newer than every one of the ten
+# advisories its repository publishes (the newest of 31 July 2026), whose
+# fixes are in the change lists of 0.16.0 to 0.18.0; wasi-sdk-34 (25
+# August 2026) and web-streams-polyfill 4.5.1 name no security fix
+# since.
+checked 2026-12-03
+quickjs-ng 0.18.0
+wasi-sdk 34.0
+wasi-libc wasi-sdk-34
+web-streams-polyfill 4.5.1
