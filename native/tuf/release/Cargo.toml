@@ -45,6 +45,9 @@ rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", 
 
 [dev-dependencies]
 neoteletext-updater = { path = "../updater" }
+# The broker's connector served in the test's process, for the updater's
+# client the tests call (DEC-7502).
+confine = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

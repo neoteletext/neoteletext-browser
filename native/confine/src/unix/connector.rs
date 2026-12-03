@@ -106,7 +106,7 @@ impl Received {
 
 impl ClientEnd {
     /// The helper's end of a pair a test made.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new(stream: UnixStream) -> Self {
         Self { stream }
     }

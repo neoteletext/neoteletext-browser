@@ -14,6 +14,8 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test")]
 
+mod connector;
+
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -160,6 +162,7 @@ fn an_older_timestamp_is_refused_after_the_timestamp_key_is_rotated() {
     let tls_root = std::fs::read(identity.join("tls-root.der")).unwrap();
     let staging = folder.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
+    connector::serve();
     let client = Config {
         https: Https::new("localhost", port, Some(&tls_root), None).unwrap().allowing_this_computer(),
         host: String::from("localhost"),

@@ -69,6 +69,30 @@ pub fn connector() -> Result<&'static Connector, Failed> {
     CONNECTOR.get_or_init(Connector::from_parent).as_ref().map_err(|why| Failed::NoChannel(why.clone()))
 }
 
+/// Gives this process a connector served by a thread of its own by
+/// `grant`, as the broker serves a helper's, in place of one inherited:
+/// for the tests of a library that connects through [`connector`] in the
+/// test's own process, which no broker started (the release tool's tests
+/// of the updater's client). Another call, or a connector already taken,
+/// leaves the first.
+///
+/// Only with the `test-support` feature, which only tests turn on: no
+/// shipped program holds it.
+///
+/// # Errors
+/// When the channel cannot be made.
+#[cfg(all(unix, feature = "test-support"))]
+pub fn serve_this_process(grant: super::Grant) -> io::Result<()> {
+    if CONNECTOR.get().is_some() {
+        return Ok(());
+    }
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+    super::server::serve(crate::unix::ConnectorEnd::new(theirs), "test", grant);
+    let connector = Connector::over(ClientEnd::new(ours)).map_err(|error| error.to_string());
+    let _ = CONNECTOR.set(connector);
+    Ok(())
+}
+
 impl Connector {
     fn from_parent() -> Result<Self, String> {
         let value = std::env::var(CONNECTOR_VARIABLE).map_err(|_| String::from("this process was started with no connector channel"))?;

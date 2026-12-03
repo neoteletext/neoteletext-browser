@@ -20,6 +20,8 @@ use super::wire::Fields;
 mod client;
 mod server;
 
+#[cfg(all(unix, feature = "test-support"))]
+pub use client::serve_this_process;
 pub use client::{Connector, Failed, connector};
 pub(super) use server::proxy_address;
 pub use server::{

@@ -12,6 +12,8 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "a test")]
 
+mod connector;
+
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -156,6 +158,7 @@ impl Fixture {
 
     /// The updater's client, with its own staging folder.
     fn client(&self, staging: &str) -> Config {
+        connector::serve();
         let tls_root = std::fs::read(self.identity.join("tls-root.der")).unwrap();
         let staging = self.folder.join(staging);
         std::fs::create_dir_all(&staging).unwrap();
@@ -464,6 +467,7 @@ fn fault_child() {
     let identity = folder.join("identity");
     let tls_root = std::fs::read(identity.join("tls-root.der")).unwrap();
     let port: u16 = port.parse().unwrap();
+    connector::serve();
     let client = Config {
         https: Https::new("localhost", port, Some(&tls_root), None).unwrap().allowing_this_computer(),
         host: String::from("localhost"),
