@@ -75,13 +75,14 @@ fn busy_timers_are_held_to_the_step_and_stopped_by_the_second() {
         }
         let stopped_at = stopped_at.unwrap_or_else(|| panic!("the container used {total:?} in a second of ticks and was not stopped"));
         assert!(log.iter().any(|line| line.starts_with("SECOND_TIME_BUDGET: ")), "{log:?}");
-        // The second's window also holds the context's opening, which joins
-        // it at the first step's tick (finding P09-3): the steps alone may
-        // fall short of the budget by what the opening took.
+        // The second's window also holds what the context's opening was
+        // charged, which joins it at the first step's tick (finding P09-3)
+        // and is at most the opening's whole time: so the steps and the
+        // whole opening together passed the budget, and the steps alone ran
+        // over it by no more than one step and the callback then running.
         let opened: Duration = container.costs().opens.iter().sum();
-        let window = total + opened;
         assert!(
-            window > SECOND_TIME_BUDGET && window <= SECOND_TIME_BUDGET + STEP_TIME_BUDGET + CALLBACK_TIME_LIMIT,
+            total + opened > SECOND_TIME_BUDGET && total <= SECOND_TIME_BUDGET + STEP_TIME_BUDGET + CALLBACK_TIME_LIMIT,
             "stopped at tick {stopped_at} after {total:?} of steps and {opened:?} of opening"
         );
         // The tick event itself could not start while the timers used the
