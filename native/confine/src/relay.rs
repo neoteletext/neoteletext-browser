@@ -1,28 +1,32 @@
-//! A helper's standard error, relayed by the broker (decision 100 item 1,
-//! finding F-22). A helper starts detached from any console, so it has no
-//! console to type into; what it reports on its standard error comes to
-//! the broker through a pipe and goes on to the broker's own, a line at a
-//! time, with its control characters removed, so a helper cannot write a
-//! terminal's escape sequences either, some of which have the terminal
-//! answer into its own input.
+//! A helper's standard error, relayed by its parent, on every desktop
+//! (decision 100 item 1 and finding F-22 on Windows; finding P03-4 of the 3
+//! December 2026 review, TODO-7597 section 1, on Linux and macOS). No
+//! confined process holds the console or terminal the browser was started
+//! from: on Windows a helper starts detached from any console, and on
+//! Linux and macOS its standard error is a pipe, never the inherited
+//! terminal, which it could otherwise make itself the foreground of
+//! (`TIOCSPGRP`) and read what the user types next. What it reports on its
+//! standard error comes to its parent through the pipe and goes on to the
+//! parent's own, a line at a time, with its control characters removed, so
+//! a helper cannot write a terminal's escape sequences either, some of
+//! which have the terminal answer into its own input.
 
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read as _, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 
 /// The longest line passed on whole; a longer one goes on in pieces of
 /// this length. Far longer than any line a helper reports.
-pub(super) const MAX_LINE: usize = 4096;
+const MAX_LINE: usize = 4096;
 /// A relay's stack: it holds one line and a buffer, not the default 2 MB
 /// for each of up to `broker::MAX_HELPERS` helpers.
 const RELAY_STACK: usize = 64 * 1024;
 
-/// Copies `pipe`, the broker's end of a helper's standard error, to the
-/// broker's standard error on a thread of its own, which ends when the
+/// Copies `pipe`, the parent's end of a helper's standard error, to the
+/// parent's standard error on a thread of its own, which ends when the
 /// helper and every copy of its end are gone.
 ///
 /// # Errors
 /// When the thread cannot be started.
-pub(super) fn relay(pipe: File) -> io::Result<()> {
+pub(crate) fn relay(pipe: impl Read + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()
         .name(String::from("helper standard error"))
         .stack_size(RELAY_STACK)
@@ -33,7 +37,7 @@ pub(super) fn relay(pipe: File) -> io::Result<()> {
 /// Passes `from`'s lines on to `to`, each cleaned and whole in one write,
 /// until `from` ends. A write that fails loses that line only: the helper
 /// is never held up by a full pipe.
-pub(super) fn pass_on(mut from: impl BufRead, to: &mut impl Write) {
+fn pass_on(mut from: impl BufRead, to: &mut impl Write) {
     let mut line = Vec::new();
     loop {
         line.clear();

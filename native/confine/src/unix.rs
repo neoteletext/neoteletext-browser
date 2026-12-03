@@ -9,10 +9,11 @@
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use crate::broker::connect::CONNECTOR_VARIABLE;
 use crate::broker::{CHANNEL_VARIABLE, PARENT_VARIABLE};
+use crate::relay::relay;
 use crate::{Process, Report, Role, Spawn};
 
 mod channel;
@@ -30,7 +31,7 @@ mod usage;
 
 pub(crate) use channel::Channel;
 pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 pub(crate) use descriptors::inheritable_copy;
 #[cfg(test)]
 pub(crate) use descriptors::open_descriptors;
@@ -62,8 +63,26 @@ fn command(spawn: &Spawn<'_>) -> io::Result<Command> {
     Ok(command)
 }
 
+/// Has this process pass on what `child` writes to its standard error,
+/// which is a pipe and never this process's own (finding P03-4 of the 3
+/// December 2026 review, TODO-7597 section 1): started from a terminal, a
+/// helper that inherited standard error held the user's terminal, could
+/// make itself its foreground (`TIOCSPGRP`, which no filter of terminal
+/// requests can be trusted to list whole) and read what the user typed
+/// next. A child that cannot be relayed is ended, not left with a pipe
+/// nobody reads.
+fn relay_standard_error(child: &mut Child) -> io::Result<()> {
+    let Some(pipe) = child.stderr.take() else { return Ok(()) };
+    if let Err(error) = relay(pipe) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Starts a helper, confined as its role says, with its pipes; standard
-/// error is the trusted core's own.
+/// error is a pipe this process relays to its own ([`relay_standard_error`]).
 pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     let mut command = command(spawn)?;
     command.env_clear();
@@ -91,7 +110,8 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
         None => None,
     };
     hold_only(&mut command, channel.as_ref().map(|(_, theirs)| theirs.as_raw_fd()));
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    relay_standard_error(&mut child)?;
     #[cfg(target_os = "macos")]
     let report = Report { layers: vec![String::from("sandbox-exec")] };
     #[cfg(not(target_os = "macos"))]
@@ -109,7 +129,8 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
 }
 
 /// Starts the trusted core confined, its standard input the broker's
-/// socket to it.
+/// socket to it, and its standard error a pipe the broker relays, as a
+/// helper's is.
 pub(crate) fn start_core(spawn: &Spawn<'_>) -> io::Result<(Process, Channel)> {
     let (ours, theirs) = UnixStream::pair()?;
     let mut command = command(spawn)?;
@@ -119,7 +140,8 @@ pub(crate) fn start_core(spawn: &Spawn<'_>) -> io::Result<(Process, Channel)> {
     }
     command.env(PARENT_VARIABLE, std::process::id().to_string());
     hold_only(&mut command, None);
-    let child = command.stdin(Stdio::from(OwnedFd::from(theirs))).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn()?;
+    let mut child = command.stdin(Stdio::from(OwnedFd::from(theirs))).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    relay_standard_error(&mut child)?;
     #[cfg(target_os = "macos")]
     let report = Report { layers: vec![String::from("sandbox-exec")] };
     #[cfg(not(target_os = "macos"))]

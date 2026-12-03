@@ -47,6 +47,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod process;
+#[cfg(any(unix, windows))]
+mod relay;
 mod role;
 mod spawn;
 mod time;

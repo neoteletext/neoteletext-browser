@@ -78,16 +78,27 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
         libc::SYS_setdomainname,
         libc::SYS_open_by_handle_at,
         libc::SYS_fanotify_init,
+        // Special files (finding P06-1, TODO-7592 step 3): no role makes a
+        // FIFO, a socket node or a device, and a FIFO left where the
+        // launcher reads blocked its every start. The C library's `mkfifo`
+        // and `mkfifoat` are `mknodat`.
+        libc::SYS_mknodat,
+        // Advice on another process's memory, named by a descriptor a
+        // filter cannot follow to its process (finding P03-1): no helper
+        // has a use for it, so it is refused whole, as the other calls by
+        // such a descriptor are (`signals`).
+        libc::SYS_process_madvise,
     ];
     for &syscall in denied {
         rules.insert(number(syscall), always());
     }
     #[cfg(target_arch = "x86_64")]
-    for syscall in [libc::SYS_fork, libc::SYS_vfork, libc::SYS_iopl, libc::SYS_ioperm] {
+    for syscall in [libc::SYS_fork, libc::SYS_vfork, libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_mknod] {
         rules.insert(number(syscall), always());
     }
     rules.insert(number(libc::SYS_ioctl), terminal()?);
     signals(&mut rules)?;
+    other_processes(&mut rules)?;
     // A new process, but not a new thread: clone without CLONE_THREAD.
     let thread_flag = u64::try_from(libc::CLONE_THREAD).map_err(|_| "CLONE_THREAD")?;
     let not_a_thread =
@@ -184,6 +195,66 @@ fn signals(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), String> {
     Ok(())
 }
 
+/// `PRIO_PROCESS` (`getpriority(2)`): the `which` of `setpriority` that
+/// names one process, the only one a helper may use.
+#[allow(clippy::cast_lossless, reason = "PRIO_PROCESS is a c_uint with glibc and a c_int with musl, and `u64::from` is no constant function")]
+const WHICH_PRIORITY_OF_A_PROCESS: u64 = libc::PRIO_PROCESS as u64;
+/// `IOPRIO_WHO_PROCESS` (`include/uapi/linux/ioprio.h`, `ioprio_set(2)`):
+/// the `which` of `ioprio_set` that names one process or thread. The `libc`
+/// crate does not define it.
+const WHICH_IO_PRIORITY_OF_A_PROCESS: u64 = 1;
+/// The argument that names the process in the calls [`other_processes`]
+/// restricts by one argument: the first of each (`prlimit(2)`,
+/// `sched_setaffinity(2)`, `sched_setparam(2)`, `sched_setscheduler(2)`,
+/// `sched_setattr(2)`, `migrate_pages(2)`, `move_pages(2)`,
+/// `get_robust_list(2)`).
+const PROCESS_ARGUMENT: u8 = 0;
+/// The argument of `setpriority(2)` and `ioprio_set(2)` that says what
+/// kind of thing is named: a process, a process group or a user.
+const WHICH_ARGUMENT: u8 = 0;
+/// The argument of the same two calls that says which one.
+const WHO_ARGUMENT: u8 = 1;
+/// The process number that means "the caller" in every call
+/// [`other_processes`] restricts.
+const THE_CALLER: u64 = 0;
+
+/// Limits, scheduling and memory placement only of the helper itself
+/// (finding P03-1 of the 3 December 2026 review, TODO-7588; decision 94's
+/// purpose): the kernel lets a process set the resource limits, the
+/// priority, the scheduling and the memory placement of any process of the
+/// same user, so without this a compromised helper had the broker or the
+/// user's editor killed by giving it a processor-time limit of one second
+/// (`prlimit64`), or slowed everything the user runs (`setpriority` with
+/// `PRIO_USER`). Each call that names a process by its number may name only
+/// the caller (0) or this process, its number read now, before the filter,
+/// as [`signals`] reads it. `setpriority` and `ioprio_set` name a kind
+/// first, a process, a process group or a user, so they are refused for
+/// every kind but a process. A thread of the helper named by its own
+/// number, which is not the process's, is refused too: every caller in the
+/// browser names the calling thread as 0 (`scheduling`).
+fn other_processes(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), String> {
+    let own = u64::from(std::process::id());
+    let another = |argument: u8| rule(&[(argument, SeccompCmpOp::Ne, THE_CALLER), (argument, SeccompCmpOp::Ne, own)]);
+    for syscall in [
+        libc::SYS_prlimit64,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setattr,
+        libc::SYS_migrate_pages,
+        libc::SYS_move_pages,
+        libc::SYS_get_robust_list,
+    ] {
+        rules.insert(number(syscall), vec![another(PROCESS_ARGUMENT)?]);
+    }
+    // The rules of one call are alternatives: another kind than a process,
+    // or another process.
+    for (syscall, a_process) in [(libc::SYS_setpriority, WHICH_PRIORITY_OF_A_PROCESS), (libc::SYS_ioprio_set, WHICH_IO_PRIORITY_OF_A_PROCESS)] {
+        rules.insert(number(syscall), vec![rule(&[(WHICH_ARGUMENT, SeccompCmpOp::Ne, a_process)])?, another(WHO_ARGUMENT)?]);
+    }
+    Ok(())
+}
+
 /// One rule: every condition, each on a 32-bit argument, must hold.
 fn rule(conditions: &[(u8, SeccompCmpOp, u64)]) -> Result<SeccompRule, String> {
     let conditions = conditions
@@ -194,10 +265,13 @@ fn rule(conditions: &[(u8, SeccompCmpOp, u64)]) -> Result<SeccompRule, String> {
     SeccompRule::new(conditions).map_err(|error| error.to_string())
 }
 
-/// No typing into a terminal (finding F-22): a helper started from a
-/// terminal shares it as standard error, and `TIOCSTI` queues input for
-/// the user's shell, as `TIOCLINUX` does on a virtual console. Landlock's
-/// device rule does not cover a descriptor opened before it.
+/// No typing into a terminal (finding F-22): `TIOCSTI` queues input for
+/// the user's shell, as `TIOCLINUX` does on a virtual console. A helper the
+/// broker starts holds no terminal at all, its standard error being a pipe
+/// the broker relays (finding P03-4, TODO-7597 section 1), which is what
+/// keeps it from the terminal's other requests; this stays for a process
+/// that was handed a terminal all the same, since Landlock's device rule
+/// does not cover a descriptor opened before it.
 fn terminal() -> Result<Vec<SeccompRule>, String> {
     [libc::TIOCSTI, libc::TIOCLINUX]
         .into_iter()

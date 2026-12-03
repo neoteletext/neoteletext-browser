@@ -59,8 +59,9 @@ pub fn apply(role: Role, writable: Option<&Path>) -> Result<Report, String> {
 }
 
 /// Starts a helper, confined as its role says, with its pipes; standard
-/// error is its parent's own, on Windows through a pipe the parent relays
-/// (decision 100 item 1).
+/// error is a pipe its parent relays to its own, on every desktop, so no
+/// helper holds the console or terminal the browser was started from
+/// (decision 100 item 1; TODO-7597 section 1).
 ///
 /// # Errors
 /// When the helper cannot be started, confined.

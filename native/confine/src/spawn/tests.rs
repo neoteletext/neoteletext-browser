@@ -353,15 +353,19 @@ fn a_helper_holds_only_its_own_descriptors_while_others_are_made() {
     assert!(wrong.is_empty(), "{} of {STARTS} helpers held other descriptors than their own {own}: {wrong:?}", wrong.len());
 }
 
-/// REQ-673 and REQ-674 (TODO-1994): a descriptor its parent holds without
-/// close-on-exec, as a system library may leave one, does not reach a
-/// helper on macOS. Before, every helper was given it.
-#[cfg(target_os = "macos")]
+/// REQ-673 and REQ-674 (TODO-1994), and finding P03-6 of the 3 December
+/// 2026 review (TODO-7597 section 3): a descriptor its parent holds without
+/// close-on-exec, as a system library may leave one or as whatever started
+/// the browser may have handed it one, does not reach a helper, on macOS
+/// or on Linux. Before, every helper was given it: on macOS until
+/// DEC-2345, and on Linux until this test ran there too.
+#[cfg(unix)]
 #[test]
 fn a_descriptor_left_inheritable_does_not_reach_a_helper() {
     /// The number the parent's descriptor is given or exceeds: far above
     /// the few a new helper opens itself, and below the 256 descriptors
-    /// macOS allows a process by default (`launchctl limit maxfiles`).
+    /// macOS allows a process by default (`launchctl limit maxfiles`) and
+    /// the 1024 Linux does (`RLIMIT_NOFILE`'s usual soft limit).
     const HIGH: i32 = 100;
 
     let (reader, _writer) = io::pipe().unwrap();

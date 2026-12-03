@@ -24,9 +24,10 @@ const LIBRARIES: &[&str] = &["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/etc/l
 
 /// What the interface reads of the system, besides [`LIBRARIES`], each
 /// seen opened by the confined interface drawing a window with its text,
-/// its cursor and typed and pasted input on X11 (a private Xvfb), and
-/// drawing its window on Wayland (a private headless GNOME Shell, which
-/// gave it no keyboard or pointer), traced (`strace -f`) on Ubuntu 26.04
+/// its cursor and typed and pasted input on X11 (a private Xvfb, before
+/// DEC-7604 ended X11's support), and drawing its window on Wayland (a
+/// private headless GNOME Shell, which gave it no keyboard or pointer),
+/// traced (`strace -f`) on Ubuntu 26.04
 /// on 23 November 2026 (DEC-7471 item 6, REQ-7508):
 /// - `/etc/fonts`, `/usr/share/fontconfig`, `/usr/share/fonts`,
 ///   `/usr/local/share/fonts` and `/var/cache/fontconfig`: fontconfig's
@@ -35,11 +36,9 @@ const LIBRARIES: &[&str] = &["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/etc/l
 /// - `/usr/share/poppler`: font files under `/usr/share/fonts` are links
 ///   into it (Debian's `poppler-data`), found by following every link in
 ///   the folders above;
-/// - `/usr/share/X11`: the X locale's compose tables and `locale.alias`
-///   (libX11's input method), and the keyboard data (`xkb`), with
-///   `/usr/share/xkeyboard-config-2`, where Ubuntu's `xkb` link leads, and
-///   `/etc/X11/rgb.txt`, where its `rgb.txt` link leads;
-/// - `/var/cache/libx11`: libX11's cache of compose tables, looked for;
+/// - `/usr/share/X11`: the keyboard data (`xkb`) and the compose tables
+///   `xkbcommon` reads on Wayland too, with `/usr/share/xkeyboard-config-2`,
+///   where Ubuntu's `xkb` link leads;
 /// - `/usr/share/icons` and `/usr/share/pixmaps`: the cursor theme
 ///   (libXcursor's search path);
 /// - `/dev/null` and `/dev/urandom`: kept, as any library may open them,
@@ -47,14 +46,17 @@ const LIBRARIES: &[&str] = &["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/etc/l
 /// - `/sys/devices/system/cpu`: the processors online, read by the C
 ///   library's `sysconf` and the standard library's
 ///   `available_parallelism`; not seen read (unsure);
-/// - `/run` and `/tmp`: its own, holding only its display's sockets
-///   (decision 86, `runtime`);
+/// - `/run` and `/tmp`: its own, holding only its Wayland display's
+///   socket (decision 86, `runtime`);
 /// - `/proc`: its own process namespace's, which shows only itself
 ///   (`processes`); `/proc/self/exe` was the one file seen read.
 ///
 /// No longer allowed (each was the whole folder before): `/opt`,
 /// `/var/lib`, the rest of `/etc`, `/usr` and `/dev`, and the rest of
-/// `/sys`; none was opened.
+/// `/sys`; none was opened. Nor what only an X11 client reads, as X11 is
+/// not supported (DEC-7604 item 3): `/etc/X11/rgb.txt`, libX11's cache
+/// `/var/cache/libx11`, the X authority file (`~/.Xauthority`, or the one
+/// `XAUTHORITY` names), and the X server's socket.
 const INTERFACE_PATHS: &[&str] = &[
     "/etc/fonts",
     "/usr/share/fontconfig",
@@ -64,8 +66,6 @@ const INTERFACE_PATHS: &[&str] = &[
     "/usr/share/poppler",
     "/usr/share/X11",
     "/usr/share/xkeyboard-config-2",
-    "/etc/X11/rgb.txt",
-    "/var/cache/libx11",
     "/usr/share/icons",
     "/usr/share/pixmaps",
     "/dev/null",
@@ -76,8 +76,9 @@ const INTERFACE_PATHS: &[&str] = &[
     "/proc",
 ];
 /// What the interface may read under the user's home: fonts and their
-/// configuration, and the display's authority file.
-const INTERFACE_HOME_PATHS: &[&str] = &[".fonts", ".local/share/fonts", ".config/fontconfig", ".cache/fontconfig", ".Xauthority", ".config/gtk-3.0", ".icons"];
+/// configuration, and the cursor theme. Never an X authority file
+/// (DEC-7604 item 3).
+const INTERFACE_HOME_PATHS: &[&str] = &[".fonts", ".local/share/fonts", ".config/fontconfig", ".cache/fontconfig", ".config/gtk-3.0", ".icons"];
 /// The sound devices, for ALSA's direct output.
 pub(super) const SOUND_DEVICES: &str = "/dev/snd";
 /// What the sound helper reads of the system, besides [`LIBRARIES`], each
@@ -155,9 +156,9 @@ pub(super) fn families(role: Role) -> &'static [u64] {
         // The fetcher program and the updater open no socket: the broker
         // hands them each one, connected (DEC-7502 item 8).
         Role::Decoder | Role::Script | Role::Core | Role::Network | Role::Updater => &[],
-        // The display, the sound server and the input method are
-        // local-domain sockets, reached in the helper's own `/run` and
-        // `/tmp`, which hold only them (`runtime`).
+        // The Wayland display and the sound server are local-domain
+        // sockets, reached in the helper's own `/run` and `/tmp`, which
+        // hold only them (`runtime`).
         Role::Interface | Role::Sound => &[libc::AF_UNIX as u64],
     }
 }
@@ -183,9 +184,6 @@ pub(super) fn readable(role: Role) -> Vec<PathBuf> {
             }
             if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute()) {
                 paths.push(runtime);
-            }
-            if let Some(authority) = std::env::var_os("XAUTHORITY").map(PathBuf::from).filter(|path| path.is_absolute()) {
-                paths.push(authority);
             }
             paths
         }

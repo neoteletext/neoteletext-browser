@@ -112,12 +112,14 @@ fn a_helper_without_its_namespace_does_not_run() {
     assert!(line.starts_with("PROBE refused: cannot make an empty network namespace"), "{line}");
 }
 
-/// Decision 58: Landlock is enforced whole. A file to read (here the
-/// display's authority file) was given a directory's rights, which left
-/// the interface's ruleset enforced only in part.
+/// Decision 58: Landlock is enforced whole. A file to read (the display's
+/// authority file, when the interface was given one before DEC-7604; now
+/// `/dev/null` and `/dev/urandom`, among its paths) was given a
+/// directory's rights, which left the interface's ruleset enforced only in
+/// part.
 #[test]
 fn a_file_to_read_keeps_landlock_whole() {
-    let line = probe("interface", &[("XAUTHORITY", "/etc/hostname")]);
+    let line = probe("interface", &[]);
     assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
 }
 
@@ -246,19 +248,36 @@ fn the_interface_reaches_its_display_and_no_bus() {
     }
 }
 
-/// DEC-6659 item 24: the interface makes POSIX shared memory in a
-/// `/dev/shm` of its own, empty and seen by no other process, so that its
-/// presenter shares its image with the X server rather than send the whole
-/// window through the X socket at every frame; no other role makes any.
-/// Before, the interface was refused too.
+/// DEC-7604 item 3: X11 is not supported, so the interface no longer has
+/// the `/dev/shm` of its own in which its presenter made the image it
+/// shared with the X server (DEC-6659 item 24), and no role makes POSIX
+/// shared memory; on Wayland the image is a sealed memory file, which
+/// needs no folder. On the code before, the interface made it there.
 #[test]
-fn only_the_interface_makes_shared_memory_and_in_its_own_folder() {
-    let line = probe("interface", &[]);
-    assert!(line.contains("shared-memory=made;"), "{line}");
-    for role in ["decoder", "network", "sound", "updater"] {
+fn no_role_makes_shared_memory() {
+    let mut made = Vec::new();
+    for role in EVERY_ROLE {
         let line = probe(role, &[]);
-        assert!(line.contains("shared-memory=refused;"), "{role}: {line}");
+        if !line.contains("shared-memory=refused;") {
+            made.push(format!("{role}: {line}"));
+        }
     }
+    assert!(made.is_empty(), "{}", made.join("\n"));
+}
+
+/// DEC-7604 item 3: the interface reads no X authority file, even one the
+/// environment names: with it, it could connect to an X server, Xwayland
+/// included, as a trusted client, which may type into and read every other
+/// client. On the code before, Landlock let it read the file `XAUTHORITY`
+/// named.
+#[test]
+fn the_interface_reads_no_x_authority_file() {
+    let authority = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-x-authority-{}", std::process::id()));
+    std::fs::write(&authority, b"an X authority").unwrap();
+    let line = probe("interface", &[("XAUTHORITY", authority.to_str().unwrap())]);
+    let _ = std::fs::remove_file(&authority);
+    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.contains("x-authority=refused;"), "{line}");
 }
 
 /// Decision 86: the sound helper reaches its sound server and no bus.
@@ -480,4 +499,103 @@ fn no_role_reads_or_lists_another_process_in_proc() {
     let _ = other.kill();
     let _ = other.wait();
     assert!(seen.is_empty(), "another process seen: {}", seen.join("\n"));
+}
+
+/// The nice value and the processor-time limit of the process `pid`: the
+/// nineteenth field of `/proc/<pid>/stat` (`proc_pid_stat(5)`) and the
+/// "Max cpu time" line of `/proc/<pid>/limits` (`proc_pid_limits(5)`).
+fn priority_and_limit(pid: u32) -> (String, String) {
+    /// The nice value's place among the fields after the command's closing
+    /// parenthesis, which begin with the state, the third field.
+    const NICE_AFTER_COMMAND: usize = 19 - 3;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let nice = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(NICE_AFTER_COMMAND)).unwrap().to_owned();
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let processor_time = limits.lines().find(|line| line.starts_with("Max cpu time")).unwrap().to_owned();
+    (nice, processor_time)
+}
+
+/// The value of the probe line's field `name`, up to its `;`.
+fn field<'a>(line: &'a str, name: &str) -> &'a str {
+    line.split_once(name).and_then(|(_, rest)| rest.split_once(';')).map_or("missing", |(found, _)| found)
+}
+
+/// Finding P03-1 of the 3 December 2026 review (TODO-7588), decision 94's
+/// purpose: no role can give another process of the user's a
+/// processor-time limit (`prlimit64`, with which the kernel kills it after
+/// one second of work), a lower priority by its number or by its process
+/// group (`setpriority`, as `PRIO_USER` would every process of the
+/// user's), other processors (`sched_setaffinity`) or another I/O priority
+/// (`ioprio_set`); each is refused, or the process is not there to name in
+/// the interface's and the sound helper's own process namespace. A helper
+/// still reads its own limit and sets its own priority, as the C library
+/// does by process 0. The other process is a `sleep` leading a process
+/// group of its own, so that the code before changed nothing of the test's
+/// but it. On the code before, the decoder, script host, fetcher, updater
+/// and trusted core set all five, and the sleeper's priority and limit
+/// changed.
+#[test]
+fn a_helper_cannot_limit_or_reprioritise_another_process() {
+    use std::os::unix::process::CommandExt as _;
+    let mut sibling = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    let pid = sibling.id();
+    let before = priority_and_limit(pid);
+    let mut reached = Vec::new();
+    for role in EVERY_ROLE {
+        let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_SIBLING", &pid.to_string())]);
+        let other = field(&line, "reach-other=");
+        let own = field(&line, "reach-own=");
+        let untouched = ["limit", "nice", "group", "affinity", "io"]
+            .iter()
+            .all(|call| [format!("{call}:refused"), format!("{call}:absent")].iter().any(|kept| other.split(' ').any(|entry| entry == kept)));
+        if !untouched || own != "limit:allowed nice:allowed" {
+            reached.push(format!("{role}: reach-other={other}; reach-own={own}"));
+        }
+    }
+    let after = priority_and_limit(pid);
+    let _ = sibling.kill();
+    let _ = sibling.wait();
+    assert!(reached.is_empty(), "{}", reached.join("\n"));
+    assert_eq!(after, before, "the other process's priority or processor-time limit changed");
+}
+
+/// Finding P03-4 of the 3 December 2026 review (TODO-7597 section 1): a
+/// helper the broker starts from a terminal holds no terminal, since its
+/// standard error is a pipe the broker relays, so it cannot make itself the
+/// terminal's foreground (`TIOCSPGRP`, with `SIGTTOU` blocked) and read
+/// what the user types next. The probe stands for a broker whose
+/// controlling terminal and standard error are a pseudo-terminal of its
+/// own, and starts each role's helper as the broker does. On the code
+/// before, every helper's standard error was the terminal, and the helper
+/// took the foreground.
+#[test]
+fn no_helper_holds_the_terminal_it_was_started_from() {
+    let mut held = Vec::new();
+    for role in EVERY_ROLE {
+        let line = probe("terminal-broker", &[("NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE", role)]);
+        if !line.starts_with("PROBE terminals=none;") || line.contains("foreground=taken") {
+            held.push(format!("{role}: {line}"));
+        }
+    }
+    assert!(held.is_empty(), "{}", held.join("\n"));
+}
+
+/// Finding P06-1 of the 3 December 2026 review (TODO-7592 step 3): no role
+/// makes a FIFO or a socket node, even in the folder it writes, where a
+/// compromised updater left a FIFO named `manifest` that blocked the
+/// launcher's every start; the updater and the trusted core still write
+/// their folders. On the code before, both made each.
+#[test]
+fn no_role_makes_a_special_file() {
+    let mut made = Vec::new();
+    for role in ["updater", "core"] {
+        let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-special-{role}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_WRITABLE", folder.to_str().unwrap())]);
+        let _ = std::fs::remove_dir_all(&folder);
+        if field(&line, "special=") != "fifo:refused socket:refused" || !line.contains("own-folder=wrote;") {
+            made.push(format!("{role}: {line}"));
+        }
+    }
+    assert!(made.is_empty(), "{}", made.join("\n"));
 }

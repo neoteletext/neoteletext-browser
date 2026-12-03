@@ -71,15 +71,26 @@ fn control_length(bytes: usize) -> io::Result<libc::socklen_t> {
 /// leave a descriptor without the flag at all. So in the child, between
 /// fork and exec, every descriptor but those is made close-on-exec, as
 /// `POSIX_SPAWN_CLOEXEC_DEFAULT` would, which the standard library's
-/// `Command` does not offer. Linux makes the standard library's descriptors
-/// close-on-exec atomically, so there only `kept` is changed, and a helper
-/// without one is started as the standard library starts it.
+/// `Command` does not offer.
+///
+/// Linux makes the standard library's descriptors close-on-exec atomically,
+/// but that says nothing of a descriptor this process was itself started
+/// with, or one a library opened, without the flag: a terminal, a
+/// development environment or a session manager may leave a file, a socket
+/// or a bus connection open in the browser, and every helper then held it,
+/// beyond everything Landlock and the namespaces allow, since neither
+/// applies to a descriptor already open (finding P03-6 of the 3 December
+/// 2026 review, TODO-7597 section 3). So on Linux too, in the child, every
+/// descriptor from the first that is not a standard one is made
+/// close-on-exec, in one call (`close_range(2)` with `CLOSE_RANGE_CLOEXEC`,
+/// Linux 5.11, below the kernel Landlock 5 needs), and then `kept` alone is
+/// cleared of the flag.
 pub fn hold_only(command: &mut std::process::Command, kept: Option<RawFd>) {
     use std::os::unix::process::CommandExt as _;
+    /// The first descriptor that is not standard input, output or error.
+    const FIRST_NOT_STANDARD: RawFd = 3;
     #[cfg(target_os = "macos")]
     {
-        /// The first descriptor that is not standard input, output or error.
-        const FIRST_NOT_STANDARD: RawFd = 3;
         // Every descriptor is numbered below the size of the descriptor
         // table, which macOS gives clamped to the system's own limit; read
         // here, in the parent, so the child calls only `fcntl`.
@@ -105,11 +116,31 @@ pub fn hold_only(command: &mut std::process::Command, kept: Option<RawFd>) {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    if let Some(descriptor) = kept {
-        // SAFETY: `fcntl` is async-signal-safe, and the closure touches nothing but the
-        // descriptor's flag, in the child between fork and exec.
+    {
+        /// The last descriptor `close_range(2)` can name: every one from
+        /// the first to the end of the table.
+        const LAST: libc::c_uint = libc::c_uint::MAX;
+        // SAFETY: `close_range` and `fcntl` are system calls that take
+        // integers only and are async-signal-safe, and the closure touches
+        // nothing but descriptors' flags, in the child between fork and
+        // exec; `kept` is an integer copied into it. With
+        // `CLOSE_RANGE_CLOEXEC` no descriptor is closed here, so the
+        // standard library's own pipe to its parent still reports a
+        // program that could not be started.
         unsafe {
-            command.pre_exec(move || if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+            command.pre_exec(move || {
+                #[expect(clippy::disallowed_methods, reason = "system call: close_range, which opens no file (TODO-7597 section 3)")]
+                let marked = libc::syscall(libc::SYS_close_range, FIRST_NOT_STANDARD, LAST, libc::CLOSE_RANGE_CLOEXEC);
+                if marked == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(descriptor) = kept
+                    && libc::fcntl(descriptor, libc::F_SETFD, 0) == -1
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
     }
 }
@@ -128,7 +159,7 @@ pub fn open_descriptors() -> Vec<RawFd> {
 /// A copy of `descriptor` numbered `number` or above that is not
 /// close-on-exec, as a library that opens a file without the flag leaves
 /// one: what a test's parent holds that no helper must be given.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 pub fn inheritable_copy(descriptor: &impl std::os::fd::AsRawFd, number: RawFd) -> io::Result<OwnedFd> {
     // SAFETY: `fcntl` with F_DUPFD makes a new descriptor, without the
     // close-on-exec flag, and touches no memory.

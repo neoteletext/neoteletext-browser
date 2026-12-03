@@ -203,3 +203,170 @@ pub fn send_message_to(socket: &impl std::os::fd::AsRawFd, to: std::net::SocketA
     // all alive for the call.
     checked(unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) } as libc::c_long).map(drop)
 }
+
+/// The processor time a compromised helper would give another process as
+/// its limit, in seconds: the review's probe killed a busy process of the
+/// user's with it (finding P03-1 of the 3 December 2026 review, TODO-7588).
+const ONE_SECOND: libc::rlim64_t = 1;
+/// `IOPRIO_WHO_PROCESS` (`include/uapi/linux/ioprio.h`, `ioprio_set(2)`),
+/// which the `libc` crate does not define.
+const IO_PRIORITY_OF_A_PROCESS: libc::c_long = 1;
+
+/// A process number as the kernel's `pid_t`.
+fn process_number(pid: u32) -> io::Result<libc::pid_t> {
+    libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Gives the process `pid` a processor-time limit of one second
+/// (`prlimit(2)`), as a compromised helper would to have the kernel kill
+/// the broker or the user's editor.
+///
+/// # Errors
+/// As `prlimit(2)`.
+pub fn limit_processor_time(pid: u32) -> io::Result<()> {
+    let limit = libc::rlimit64 { rlim_cur: ONE_SECOND, rlim_max: ONE_SECOND };
+    // SAFETY: prlimit64 reads the one live rlimit64 it is given and writes
+    // nothing, the old limit's pointer being null.
+    checked(libc::c_long::from(unsafe { libc::prlimit64(process_number(pid)?, libc::RLIMIT_CPU, &raw const limit, std::ptr::null_mut()) })).map(drop)
+}
+
+/// Reads this process's own processor-time limit by `prlimit(2)` with
+/// process 0, as the C library's `getrlimit` does: what a helper may still
+/// do.
+///
+/// # Errors
+/// As `prlimit(2)`.
+pub fn read_own_limit() -> io::Result<()> {
+    let mut limit = libc::rlimit64 { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: prlimit64 writes the one live rlimit64 it is given and reads
+    // nothing, the new limit's pointer being null.
+    checked(libc::c_long::from(unsafe { libc::prlimit64(0, libc::RLIMIT_CPU, std::ptr::null(), &raw mut limit) })).map(drop)
+}
+
+/// The lowest priority there is (`setpriority(2)`: nice values run from
+/// -20 to 19).
+const LOWEST_PRIORITY: libc::c_int = 19;
+
+/// Gives the process `pid` the lowest priority (`setpriority(2)` with
+/// `PRIO_PROCESS`).
+///
+/// # Errors
+/// As `setpriority(2)`.
+pub fn renice_process(pid: u32) -> io::Result<()> {
+    // SAFETY: setpriority takes integers only.
+    checked(libc::c_long::from(unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, LOWEST_PRIORITY) })).map(drop)
+}
+
+/// Gives every process of the process group `group` the lowest priority
+/// (`setpriority(2)` with `PRIO_PGRP`), as `PRIO_USER` would every process
+/// of the user's.
+///
+/// # Errors
+/// As `setpriority(2)`.
+pub fn renice_group(group: u32) -> io::Result<()> {
+    // SAFETY: setpriority takes integers only.
+    checked(libc::c_long::from(unsafe { libc::setpriority(libc::PRIO_PGRP, group, LOWEST_PRIORITY) })).map(drop)
+}
+
+/// Sets this process's own priority to what it is (`setpriority(2)` with
+/// `PRIO_PROCESS` and process 0): what a helper may still do.
+///
+/// # Errors
+/// As `getpriority(2)` and `setpriority(2)`.
+pub fn renice_own() -> io::Result<()> {
+    // SAFETY: getpriority takes integers only. Its result may be -1 as a
+    // nice value, so an error is told by setpriority, which follows.
+    let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    // SAFETY: setpriority takes integers only.
+    checked(libc::c_long::from(unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice) })).map(drop)
+}
+
+/// Sets the processors the process `pid` may run on to those it may run
+/// on already (`sched_setaffinity(2)`), which changes nothing but says
+/// whether the helper may.
+///
+/// # Errors
+/// As `sched_getaffinity(2)` and `sched_setaffinity(2)`.
+pub fn pin_process(pid: u32) -> io::Result<()> {
+    let pid = process_number(pid)?;
+    // SAFETY: a zeroed cpu_set_t is an empty set of processors.
+    let mut processors: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: sched_getaffinity writes at most the size given into the
+    // live set.
+    checked(libc::c_long::from(unsafe { libc::sched_getaffinity(pid, size_of::<libc::cpu_set_t>(), &raw mut processors) }))?;
+    // SAFETY: sched_setaffinity reads at most the size given from the
+    // live set.
+    checked(libc::c_long::from(unsafe { libc::sched_setaffinity(pid, size_of::<libc::cpu_set_t>(), &raw const processors) })).map(drop)
+}
+
+/// Sets the I/O priority of the process `pid` to what it is
+/// (`ioprio_set(2)`), which changes nothing but says whether the helper
+/// may.
+///
+/// # Errors
+/// As `ioprio_get(2)` and `ioprio_set(2)`.
+pub fn io_priority(pid: u32) -> io::Result<()> {
+    let pid = libc::c_long::from(pid);
+    // SAFETY: ioprio_get takes integers only.
+    let priority = checked(unsafe { libc::syscall(libc::SYS_ioprio_get, IO_PRIORITY_OF_A_PROCESS, pid) })?;
+    // SAFETY: ioprio_set takes integers only.
+    checked(unsafe { libc::syscall(libc::SYS_ioprio_set, IO_PRIORITY_OF_A_PROCESS, pid, priority) }).map(drop)
+}
+
+/// Makes `terminal` this process's standard error (`dup2(2)`), as a
+/// broker started from a terminal has it.
+///
+/// # Errors
+/// As `dup2(2)`.
+pub fn standard_error_to(terminal: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: dup2 takes two descriptors; the first is alive for the call,
+    // and the second is standard error, which it replaces.
+    checked(libc::c_long::from(unsafe { libc::dup2(terminal.as_raw_fd(), libc::STDERR_FILENO) })).map(drop)
+}
+
+/// Makes a new process group of this process and that group the
+/// foreground of the terminal `descriptor` refers to (`setpgid(2)`,
+/// `TIOCSPGRP`), as a helper holding the user's terminal would, to read
+/// what the user types next (finding P03-4 of the 3 December 2026
+/// review). `SIGTTOU`, which the kernel sends a background process that
+/// asks, is blocked first, as such a helper would block it.
+///
+/// # Errors
+/// As `sigprocmask(2)` and `ioctl(2)`; ENOTTY when `descriptor` is no
+/// terminal.
+pub fn take_foreground(descriptor: RawFd) -> io::Result<()> {
+    // SAFETY: a zeroed sigset_t is valid storage for sigemptyset.
+    let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: sigemptyset and sigaddset write the live set.
+    unsafe {
+        libc::sigemptyset(&raw mut blocked);
+        libc::sigaddset(&raw mut blocked, libc::SIGTTOU);
+    }
+    // SAFETY: sigprocmask reads the live set; the old mask is not asked for.
+    checked(libc::c_long::from(unsafe { libc::sigprocmask(libc::SIG_BLOCK, &raw const blocked, std::ptr::null_mut()) }))?;
+    // A session leader may not make a group of its own; the group it
+    // leads serves as well.
+    // SAFETY: setpgid takes integers only.
+    let _ = unsafe { libc::setpgid(0, 0) };
+    // SAFETY: getpgrp takes no arguments.
+    let group = unsafe { libc::getpgrp() };
+    // SAFETY: TIOCSPGRP reads one pid_t from the pointer, which is to a
+    // live local.
+    checked(libc::c_long::from(unsafe { libc::ioctl(descriptor, libc::TIOCSPGRP, &raw const group) })).map(drop)
+}
+
+/// Makes a special file of `kind` (`S_IFIFO` or `S_IFSOCK`) at `path`
+/// (`mknodat(2)`, which the C library's `mkfifo` is), as a compromised
+/// updater left a FIFO named `manifest` in its staging folder (finding
+/// P06-1 of the 3 December 2026 review).
+///
+/// # Errors
+/// As `mknodat(2)`.
+pub fn make_node(path: &std::path::Path, kind: libc::mode_t) -> io::Result<()> {
+    /// The node's permissions: its owner's alone.
+    const OWNER_ONLY: libc::mode_t = 0o600;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: mknodat reads the NUL-terminated name, alive for the call.
+    checked(libc::c_long::from(unsafe { libc::mknodat(libc::AT_FDCWD, name.as_ptr(), kind | OWNER_ONLY, 0) })).map(drop)
+}

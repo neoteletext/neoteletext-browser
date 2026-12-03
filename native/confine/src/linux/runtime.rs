@@ -5,9 +5,11 @@
 //! starts any program unconfined, the system bus or an agent's socket. In
 //! the mount namespace the helper made with its user namespace, `/run`,
 //! `/tmp` and the runtime folder are covered by empty private folders, and
-//! only the sockets the role needs are mounted back into them. The
-//! interface also has an empty `/dev/shm` of its own, for the image it
-//! shares with the X server.
+//! only the sockets the role needs are mounted back into them. For the
+//! interface that is its Wayland display's socket alone: the X server's
+//! socket and the X authority file are never mounted back, so it cannot
+//! reach an X server, Xwayland included, where any client may type into
+//! and read every other (DEC-7604 item 3).
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -27,7 +29,8 @@ use crate::Role;
 
 /// The folders covered, besides the runtime folder: where the system's and
 /// the session's sockets live (the session bus, the system bus, agents'
-/// sockets, the X server's).
+/// sockets, and the X server's under `/tmp/.X11-unix`, which stay covered:
+/// DEC-7604).
 const COVERED: [&str; 2] = ["/run", "/tmp"];
 /// Each private folder's size: it holds only the folders and empty files
 /// the sockets are mounted on, and the helper writes nothing there.
@@ -39,9 +42,6 @@ const PRIVATE_MODE: u32 = 0o700;
 /// The Wayland display when `WAYLAND_DISPLAY` is not set, as
 /// `wl_display_connect` defaults to it (libwayland's `wayland-client.c`).
 const WAYLAND_DEFAULT: &str = "wayland-0";
-/// Where the X server's local sockets are, `X` and the display's number
-/// (Xlib's and xcb's `/tmp/.X11-unix/X<n>`).
-const X11_SOCKETS: &str = "/tmp/.X11-unix";
 /// `PipeWire`'s socket in its runtime folder (`PW_DEFAULT_REMOTE`).
 const PIPEWIRE_SOCKET: &str = "pipewire-0";
 /// `PulseAudio`'s socket in the runtime folder, and in `PULSE_RUNTIME_PATH`.
@@ -50,34 +50,15 @@ const PULSE_SOCKET: &str = "native";
 const PULSE_FOLDER: &str = "pulse";
 /// The prefix of a local socket in `PULSE_SERVER` (`pulse-client.conf(5)`).
 const PULSE_LOCAL: &str = "unix:";
-/// Where POSIX shared memory is made (`shm_open(3)`): `presenter`, the
-/// interface's presenter, makes the image it shares with the X server
-/// there (`MIT-SHM`), and with none it sends the whole window through the
-/// X socket at every frame (DEC-6659 item 24).
-pub(super) const SHARED_MEMORY: &str = "/dev/shm";
-/// The longest X display number read from `DISPLAY`.
-const MAX_DISPLAY_DIGITS: usize = 5;
 
 /// An absolute path from the environment variable `name`.
 fn absolute(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
-/// The X server's local socket for `DISPLAY`, `:n` or `unix:n`, with or
-/// without a screen (`X(7)`); a display on another host has none.
-fn x11_socket(display: &str) -> Option<PathBuf> {
-    let (host, rest) = display.rsplit_once(':')?;
-    if !(host.is_empty() || host == "unix") {
-        return None;
-    }
-    let number = rest.split('.').next()?;
-    if number.is_empty() || number.len() > MAX_DISPLAY_DIGITS || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some(Path::new(X11_SOCKETS).join(format!("X{number}")))
-}
-
-/// The sockets and files `role` needs from the covered folders.
+/// The sockets `role` needs from the covered folders. The interface's is
+/// its Wayland display's, never the X server's named by `DISPLAY` nor the
+/// authority file named by `XAUTHORITY` (DEC-7604 item 3).
 fn needed(role: Role) -> Vec<PathBuf> {
     let runtime = absolute("XDG_RUNTIME_DIR");
     let mut paths = Vec::new();
@@ -89,9 +70,6 @@ fn needed(role: Role) -> Vec<PathBuf> {
             } else if let Some(runtime) = &runtime {
                 paths.push(runtime.join(wayland));
             }
-            paths.extend(std::env::var("DISPLAY").ok().and_then(|display| x11_socket(&display)));
-            // GNOME's Xwayland keeps its authority file in the runtime folder.
-            paths.extend(absolute("XAUTHORITY"));
         }
         Role::Sound => {
             if let Some(folder) = absolute("PIPEWIRE_RUNTIME_DIR").or_else(|| runtime.clone()) {
@@ -199,17 +177,6 @@ pub(super) fn private_runtime(role: Role) -> Result<(), String> {
         mount("tmpfs", folder, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, Some(&options))
             .map_err(|error| format!("cannot cover {}: {error}", folder.display()))?;
     }
-    // The interface's own empty shared memory folder, which nothing else
-    // sees: the X server is handed the image's descriptor over its socket,
-    // never its name. Its size is the kernel's default for a tmpfs, half
-    // the machine's memory: it holds only what the interface could take as
-    // its own memory anyway, and a smaller cap would end the interface
-    // with a bus error on a large window rather than refuse.
-    if role == Role::Interface && Path::new(SHARED_MEMORY).is_dir() {
-        let options = format!("nr_inodes={PRIVATE_ENTRIES},mode={PRIVATE_MODE:o}");
-        mount("tmpfs", Path::new(SHARED_MEMORY), "tmpfs", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, Some(&options))
-            .map_err(|error| format!("cannot cover {SHARED_MEMORY}: {error}"))?;
-    }
     for (path, tree) in &captured {
         if let Some(parent) = path.parent() {
             DirBuilder::new().recursive(true).mode(PRIVATE_MODE).create(parent).map_err(|error| format!("cannot make {}: {error}", parent.display()))?;
@@ -218,22 +185,4 @@ pub(super) fn private_runtime(role: Role) -> Result<(), String> {
         place(tree, path).map_err(|error| format!("cannot put back {}: {error}", path.display()))?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "a test")]
-mod tests {
-    use super::*;
-
-    /// `X(7)`: a local display's socket, with or without its screen; none
-    /// for a display on another host or a malformed one.
-    #[test]
-    fn a_local_display_names_its_socket() {
-        assert_eq!(x11_socket(":0").unwrap(), Path::new("/tmp/.X11-unix/X0"));
-        assert_eq!(x11_socket(":99.0").unwrap(), Path::new("/tmp/.X11-unix/X99"));
-        assert_eq!(x11_socket("unix:1").unwrap(), Path::new("/tmp/.X11-unix/X1"));
-        for elsewhere in ["host:0", "", ":", ":x", ":123456", ":0/../../etc"] {
-            assert_eq!(x11_socket(elsewhere), None, "{elsewhere}");
-        }
-    }
 }

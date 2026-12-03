@@ -27,7 +27,7 @@
 //! Only the pipe handles are inherited, by the handle list; the
 //! environment is the one the trusted core chose, and nothing else. A
 //! helper starts detached from any console, its standard error a pipe
-//! the broker relays (`relay`), so it cannot type into the console the
+//! the broker relays (`crate::relay`), so it cannot type into the console the
 //! browser was started from (decision 100 item 1, finding F-22).
 
 #![expect(unsafe_code, reason = "the Win32 calls that create a confined process (requirement 10.12, decision 52)")]
@@ -58,7 +58,6 @@ pub use foreign_window::pointer_in_window;
 pub(crate) mod instance;
 mod job;
 mod process;
-mod relay;
 mod time;
 
 pub(crate) use channel::Channel;
@@ -66,13 +65,13 @@ pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
 pub use process::Inner;
 pub(crate) use time::{local_offset, processor_time};
 
+use crate::relay::relay;
 use acl::grant;
 use attributes::start;
 use container::container;
 use handles::{ContainerSid, Owned, Sid, keep_ours, last_error, pipe};
 pub(crate) use handles::{final_path_of, identity_of, links_of};
 use job::job;
-use relay::relay;
 
 /// Grants `ALL APPLICATION PACKAGES` read and run on `folder` and
 /// everything in it, as Program Files grants it, so the containers can

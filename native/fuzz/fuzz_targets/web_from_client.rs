@@ -36,6 +36,13 @@ fuzz_target!(|data: &[u8]| {
                 assert!(write_answer(&mut Vec::new(), &message).is_err(), "never a script host's");
                 assert_eq!(expected.next().map(|(_, message)| message), Some(message));
             }
+            // A record of a local address reached or refused, for the
+            // developer log: the trusted core's, never a script host's.
+            FromClientFrame::LocalAccess { tab, record } => {
+                let message = FromWebClient::LocalAccess(record);
+                assert!(write_answer(&mut Vec::new(), &message).is_err(), "never a script host's");
+                assert_eq!(expected.next(), Some((tab, message)));
+            }
             FromClientFrame::Answer { tab, frame } => {
                 let mut bytes = frame.as_slice();
                 // A payload that is no message: the whole reader stopped

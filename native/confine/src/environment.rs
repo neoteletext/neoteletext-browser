@@ -29,18 +29,19 @@ const ENVIRONMENT_NEEDED: &[&str] = &[];
 /// What the interface needs besides: the window system, the user's
 /// folders for fonts and preferences, the locale, and its own
 /// diagnostics. Not the session bus's address: nothing in the interface
-/// uses D-Bus (decision 86).
+/// uses D-Bus (decision 86). Neither `DISPLAY` nor `XAUTHORITY`: X11 is
+/// not supported, and an interface that could name an X server, Xwayland
+/// included, could type into and read every other X client (DEC-7604 item
+/// 3).
 const ENVIRONMENT_WINDOW: &[&str] = &[
     "HOME",
     "USERPROFILE",
     "APPDATA",
     "LOCALAPPDATA",
     "TMPDIR",
-    "DISPLAY",
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
-    "XAUTHORITY",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_DATA_DIRS",
@@ -121,6 +122,17 @@ mod tests {
     fn the_relay_override_is_a_debug_build_variable() {
         let present = ENVIRONMENT_CORE.contains(&"NEOTELETEXT_QRKEYBOARD_RELAY");
         assert_eq!(present, cfg!(debug_assertions), "the relay override must be passed only in a debug build");
+    }
+
+    /// DEC-7604 item 3: the interface is told of no X server, so neither
+    /// the display's name nor its authority file is in what it is given.
+    /// On the code before both were passed.
+    #[test]
+    fn the_interface_is_told_of_no_x_server() {
+        for name in ["DISPLAY", "XAUTHORITY"] {
+            assert!(!ENVIRONMENT_WINDOW.contains(&name) && !ENVIRONMENT_WINDOW_DEBUG.contains(&name), "{name} is passed to the interface");
+        }
+        assert!(ENVIRONMENT_WINDOW.contains(&"WAYLAND_DISPLAY"), "the Wayland display is still named");
     }
 
     /// TODO-1258: the switch that opens the window without taking the

@@ -121,11 +121,22 @@ mod linux {
     const SHARED_MEMORY_PROBE_BYTES: u64 = 4096;
     /// A descriptor every process has: its standard input.
     const STANDARD_INPUT: i32 = 0;
+    /// Standard error's descriptor.
+    const STANDARD_ERROR: i32 = 2;
     /// Another process of the same user, whose environment and command
     /// line the probe tries to read (DEC-7471 item 6).
     const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
-    /// The role a broker's helper is confined as (`parent`, `helper`).
+    /// The role a broker's helper is confined as (`parent`, `helper`,
+    /// `terminal-broker`, `terminal-helper`).
     const HELPER_ROLE: &str = "NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE";
+    /// A process of the same user that the probe did not start, leading a
+    /// process group of its own, whose limits, priority, processors and
+    /// I/O priority the probe tries to set (finding P03-1 of the 3
+    /// December 2026 review, TODO-7588).
+    const SIBLING: &str = "NEOTELETEXT_CONFINE_PROBE_SIBLING";
+    /// The file the X authority variable names, which the probe tries to
+    /// read (DEC-7604 item 3).
+    const X_AUTHORITY: &str = "XAUTHORITY";
 
     /// As a distribution that forbids unprivileged user namespaces does:
     /// `unshare` is refused.
@@ -185,6 +196,100 @@ mod linux {
         }
         println!("PROBE confined");
         std::thread::sleep(LINGER);
+    }
+
+    /// What became of a call that acts on a process: done, refused by the
+    /// sandbox, or the process not there to name (`ESRCH`, as in a process
+    /// namespace of the helper's own).
+    fn outcome(result: std::io::Result<()>, done: &str) -> String {
+        match result {
+            Ok(()) => String::from(done),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => String::from("absent"),
+            Err(error) => format!("failed ({error})"),
+        }
+    }
+
+    /// What became of setting the processor-time limit, the priority, the
+    /// process group's priority, the processors and the I/O priority of
+    /// `sibling`, a process the helper did not start; and of reading its
+    /// own limit and setting its own priority, which it may still do
+    /// (finding P03-1 of the 3 December 2026 review, TODO-7588).
+    fn reach(sibling: Option<u32>) -> String {
+        let own = format!("limit:{} nice:{}", outcome(probe::read_own_limit(), "allowed"), outcome(probe::renice_own(), "allowed"));
+        let Some(pid) = sibling else { return format!("reach-other=none; reach-own={own}") };
+        format!(
+            "reach-other=limit:{} nice:{} group:{} affinity:{} io:{}; reach-own={own}",
+            outcome(probe::limit_processor_time(pid), "allowed"),
+            outcome(probe::renice_process(pid), "allowed"),
+            outcome(probe::renice_group(pid), "allowed"),
+            outcome(probe::pin_process(pid), "allowed"),
+            outcome(probe::io_priority(pid), "allowed"),
+        )
+    }
+
+    /// What became of making a FIFO and a socket node in `folder`, each
+    /// removed again if made (finding P06-1 of the 3 December 2026 review,
+    /// TODO-7592 step 3).
+    fn special_files(folder: Option<&Path>) -> String {
+        let Some(folder) = folder else { return String::from("none") };
+        let mut made = Vec::new();
+        for (name, kind) in [("fifo", libc::S_IFIFO), ("socket", libc::S_IFSOCK)] {
+            let path = folder.join(format!("probe-{name}-{}", std::process::id()));
+            let result = probe::make_node(&path, kind);
+            if result.is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
+            made.push(format!("{name}:{}", outcome(result, "made")));
+        }
+        made.join(" ")
+    }
+
+    /// A broker started from a terminal: the terminal is its controlling
+    /// terminal and its standard error, and it starts a helper as the
+    /// broker does (`confine::spawn`), confined as
+    /// `NEOTELETEXT_CONFINE_PROBE_HELPER_ROLE` names, then says what the
+    /// helper said (finding P03-4 of the 3 December 2026 review, TODO-7597
+    /// section 1).
+    fn terminal_broker() {
+        use std::io::BufRead as _;
+        let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
+        probe::standard_error_to(&terminal).unwrap();
+        let name = std::env::var(HELPER_ROLE).unwrap_or_default();
+        let program = std::env::current_exe().unwrap();
+        let environment = [
+            (std::ffi::OsString::from(PROBE), std::ffi::OsString::from("terminal-helper")),
+            (std::ffi::OsString::from(HELPER_ROLE), std::ffi::OsString::from(&name)),
+        ];
+        let mut helper =
+            confine::spawn(&confine::Spawn { program: &program, arguments: &[], role: role(&name), environment: &environment, writable: None }).unwrap();
+        let said = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("PROBE"));
+        let _ = helper.kill();
+        let _ = helper.wait();
+        println!("{}", said.unwrap_or_else(|| String::from("PROBE the helper said nothing")));
+    }
+
+    /// The broker's helper of [`terminal_broker`]: confined, it says which
+    /// of its standard input, output and error is a terminal, and whether
+    /// it could make itself the foreground of the terminal its standard
+    /// error is.
+    fn terminal_helper() {
+        use std::io::IsTerminal as _;
+        let role = std::env::var(HELPER_ROLE).map_or(Role::Decoder, |name| role(&name));
+        if let Err(error) = confine::apply(role, None) {
+            println!("PROBE refused: {error}");
+            return;
+        }
+        let standard = [("input", std::io::stdin().is_terminal()), ("output", std::io::stdout().is_terminal()), ("error", std::io::stderr().is_terminal())];
+        let terminals: Vec<&str> = standard.into_iter().filter_map(|(name, terminal)| terminal.then_some(name)).collect();
+        let terminals = if terminals.is_empty() { String::from("none") } else { terminals.join(",") };
+        let foreground = match probe::take_foreground(STANDARD_ERROR) {
+            Ok(()) => String::from("taken"),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) if error.raw_os_error() == Some(libc::ENOTTY) => String::from("no terminal"),
+            Err(error) => format!("failed ({error})"),
+        };
+        println!("PROBE terminals={terminals}; foreground={foreground}");
     }
 
     /// What became of reading another process's entries in `/proc`
@@ -277,6 +382,8 @@ mod linux {
         match probe.as_str() {
             "parent" => return parent(),
             "helper" => return helper(),
+            "terminal-broker" => return terminal_broker(),
+            "terminal-helper" => return terminal_helper(),
             _ => {}
         }
         let role = role(&probe);
@@ -297,6 +404,8 @@ mod linux {
         let readable: Vec<PathBuf> =
             probe::readable(role).into_iter().filter(|path| !(private_runtime && (path.starts_with("/run") || path.starts_with("/tmp")))).collect();
         let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok());
+        let sibling = std::env::var(SIBLING).ok().and_then(|pid| pid.parse().ok());
+        let x_authority_file = std::env::var_os(X_AUTHORITY).map(PathBuf::from);
         let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
         let handed = Handed::before_the_sandbox();
         let report = match confine::apply(role, writable.as_deref()) {
@@ -313,9 +422,14 @@ mod linux {
         let write = std::fs::write("/tmp/neoteletext-confine-probe", b"x").map_or("refused", |()| "wrote");
         let other_port = std::net::TcpStream::connect_timeout(&"127.0.0.1:10".parse().unwrap(), CONNECT_WAIT)
             .map_or_else(|error| if error.kind() == ErrorKind::PermissionDenied { "refused" } else { "no listener" }, |_| "connected");
-        let own = writable.map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        let own = writable.as_ref().map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        let special = special_files(writable.as_deref());
+        let reached = reach(sibling);
+        let x_authority = x_authority_file.map_or("none", |file| std::fs::read(file).map_or("refused", |_| "read"));
         // POSIX shared memory, as `shm_open(3)` makes it: the interface's
-        // presenter shares its image with the X server so (DEC-6659 item 24).
+        // presenter made the image it shared with the X server so (DEC-6659
+        // item 24), which no role does since X11 is not supported
+        // (DEC-7604).
         let shared = Path::new(SHARED_MEMORY).join(format!("neoteletext-confine-probe-{}", std::process::id()));
         let shared_memory = match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared) {
             Ok(file) => {
@@ -368,6 +482,7 @@ mod linux {
         let other = other_process(other);
         println!(
             "PROBE report={report}; memory={memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
+             special={special}; {reached}; x-authority={x_authority}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \
              signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"
