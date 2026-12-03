@@ -28,6 +28,7 @@ use super::limits::{DECODED_RATIO_FLOOR, MAX_COOKIES_PER_JAR, MAX_DECODED_BODY, 
 use super::local::{Access, is_as_declared, known_local, local_access, space_of};
 use super::policy::{ChannelPolicy, Relation};
 use super::pool::Pool;
+use super::rate::PartitionRates;
 use super::referrer::{policy_of, referer};
 use super::rules::is_forbidden_response_header;
 use super::socket::{Told, accepted, handshake_request, read_frames};
@@ -180,7 +181,14 @@ fn engine(channel: &str, suffixes: Suffixes, space: AddressSpace) -> Option<Engi
     let policy = ChannelPolicy::new(channel)?;
     let jar = if policy.is_file_page() { Jar::unkept(suffixes) } else { Jar::new(suffixes) };
     let settings = Settings::new(None, None, rustls::RootCertStore::empty());
-    Some(Engine { policy, pool: Pool::new(settings), jar: RefCell::new(jar), preflights: RefCell::new(PreflightCache::default()), space })
+    Some(Engine {
+        policy,
+        pool: Pool::new(settings),
+        jar: RefCell::new(jar),
+        preflights: RefCell::new(PreflightCache::default()),
+        space,
+        rates: PartitionRates::new(Instant::now()),
+    })
 }
 
 /// A script's request of `kind` for `url` from a page of `channel`.
@@ -306,6 +314,8 @@ impl Told for Kept {
     async fn room(&self, _count: usize) {}
 
     async fn jar(&self) {}
+
+    async fn sending(&self, _count: usize) {}
 }
 
 /// What `socket::Reading::take` tells a script of `bytes` read as a

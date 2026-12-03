@@ -198,6 +198,51 @@ pub const MAX_SOCKET_OPENS_PER_STEP: u32 = 2;
 pub const MAX_SOCKET_OPENS_PER_MINUTE: u32 = 16;
 const _: () = assert!(MAX_REQUESTS_PER_STEP <= MAX_REQUESTS_PER_SECOND && MAX_REQUESTS_IN_FLIGHT <= MAX_REQUESTS_QUEUED);
 
+// The rates a whole partition's scripts are held to, every tab of its
+// channel together (DEC-7282 item 8, "budgets across tabs"; the browser's
+// TODO-7273, finding P02-3 of the security review of 3 December 2026).
+// The web client holds them alone, as a second's or a minute's worth
+// saved up and as much again each second or minute, counted when a
+// request starts and never given back when it is aborted (DEC-7369 item
+// 8). A channel open in two tabs, the viewer comparing two of its pages,
+// runs each at the rates of one tab; past that its tabs share them, so a
+// channel opened in many tabs no longer multiplies its rate by their
+// number. Over any of them a request fails as the one network error, its
+// reason naming the limit.
+
+/// The requests a partition's scripts may start in any second, aborted
+/// or not: two tabs' worth of [`MAX_REQUESTS_PER_SECOND`].
+pub const MAX_PARTITION_REQUESTS_PER_SECOND: u32 = 2 * MAX_REQUESTS_PER_SECOND;
+/// The new connections a partition's requests may open in any second: two
+/// for each request it may start, since a request's preflight, its
+/// redirects to other hosts and its one retry on a kept connection found
+/// closed each open one, and a channel's requests mostly share the
+/// connections already open.
+pub const MAX_PARTITION_CONNECTIONS_PER_SECOND: u32 = 2 * MAX_PARTITION_REQUESTS_PER_SECOND;
+/// The event streams and WebSocket connections a partition's scripts may open in any
+/// minute, closed or not: two tabs' worth of
+/// [`MAX_SOCKET_OPENS_PER_MINUTE`] for the sockets and as many again for
+/// the event streams. An event stream's own reconnections are not counted:
+/// they wait at least a second each (the web client's `MIN_RETRY`).
+pub const MAX_PARTITION_STREAM_OPENS_PER_MINUTE: u32 = 2 * (MAX_SOCKET_OPENS_PER_MINUTE + MAX_SOCKET_OPENS_PER_MINUTE);
+/// The bytes of request bodies and WebSocket messages a partition's
+/// scripts may send in any second: two of the largest body, so that the
+/// largest body is always sent whole from a full allowance, and a script
+/// that sends without pause is held to 32 MiB a second.
+pub const MAX_PARTITION_BYTES_SENT_PER_SECOND: usize = 2 * MAX_REQUEST_BODY_BYTES;
+/// The requests the scripts of the whole browser may start in any second,
+/// every partition's together (DEC-7282 item 8). It is held as shares:
+/// each web client holds [`MAX_PARTITION_REQUESTS_PER_SECOND`], and the
+/// trusted core runs at most [`MAX_WEB_CLIENTS`] of them at once, so all
+/// of them together never pass it. The same holds for the partition's
+/// other rates, each times [`MAX_WEB_CLIENTS`].
+pub const MAX_BROWSER_REQUESTS_PER_SECOND: usize = MAX_PARTITION_REQUESTS_PER_SECOND as usize * MAX_WEB_CLIENTS;
+// A partition lets through whatever one tab may do, and the largest body
+// and message are each sent whole from a full allowance.
+const _: () = assert!(MAX_PARTITION_REQUESTS_PER_SECOND >= MAX_REQUESTS_PER_SECOND);
+const _: () = assert!(MAX_PARTITION_STREAM_OPENS_PER_MINUTE >= MAX_SOCKET_OPENS_PER_MINUTE);
+const _: () = assert!(MAX_PARTITION_BYTES_SENT_PER_SECOND >= MAX_REQUEST_BODY_BYTES && MAX_PARTITION_BYTES_SENT_PER_SECOND >= MAX_WS_MESSAGE_BYTES);
+
 /// The longest payload of a `Start` as a script host writes it: the
 /// trusted core puts the token before it, and the whole is one payload.
 const MAX_HOST_START_BYTES: usize = MAX_PAYLOAD - PARTITION_TOKEN_BYTES;
@@ -386,6 +431,11 @@ coded! {
         /// this computer or the local network, or a local name was asked
         /// through the proxy: refused, and never asked about
         /// (neoteletext-common's DEC-7315, the browser's TODO-7316 item 7).
+        /// Also an answer from the wrong address space: one the script
+        /// declared (`targetAddressSpace`), judged before anything is
+        /// written, or `localhost` or a name under it that the resolver
+        /// answered with an address elsewhere (finding P09-2 of the
+        /// security review of 3 December 2026).
         LocalRefused = 4,
         /// A page loaded securely asked for an address that is not.
         MixedContent = 5,
@@ -452,6 +502,25 @@ coded! {
         /// a local name without `--allow-local-ips`, or one that is no DNS
         /// name or that the system would read as an address.
         LocalName = 29,
+        /// A channel that is not a secure context, served over plain
+        /// `http` from beyond this computer, asked an address outside
+        /// itself: its scripts reach only their own channel (rule P8 of
+        /// the script API, DEC-7282 item 3, departure D27; finding P09-1
+        /// of the security review of 3 December 2026).
+        OutsideChannel = 30,
+        /// The channel's requests, in all its tabs together, were started
+        /// faster than [`MAX_PARTITION_REQUESTS_PER_SECOND`].
+        PartitionRate = 31,
+        /// The channel's requests opened new connections faster than
+        /// [`MAX_PARTITION_CONNECTIONS_PER_SECOND`].
+        ConnectionRate = 32,
+        /// The channel's event streams and WebSocket connections, in all its tabs
+        /// together, were opened faster than
+        /// [`MAX_PARTITION_STREAM_OPENS_PER_MINUTE`].
+        StreamRate = 33,
+        /// The channel's requests sent their bodies faster than
+        /// [`MAX_PARTITION_BYTES_SENT_PER_SECOND`].
+        SendRate = 34,
     }
 }
 

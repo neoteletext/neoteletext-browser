@@ -99,6 +99,58 @@ const fn outcome_of(access: Access) -> LocalOutcome {
 /// A resolver a test puts in the operating system's place.
 pub(crate) type Names = Rc<dyn Fn(&str, u16) -> Vec<SocketAddr>>;
 
+/// The kind of connection a TLS configuration is for. Each kind has a
+/// configuration, and so a store of sessions, of its own (finding P08-2 of
+/// the security review of 3 December 2026): rustls keeps resumable
+/// sessions in the configuration, keyed by the server's name alone, so a
+/// session given to a request with credentials would otherwise resume a
+/// connection for a request without, and a server could tell the two are
+/// one viewer's. The split follows the pool's own key, which keeps the two
+/// kinds of connection apart as the Fetch standard's connection pool key
+/// asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TlsUse {
+    /// A request with credentials, offering HTTP/2 and HTTP/1.1.
+    Credentialed,
+    /// A request without credentials, offering HTTP/2 and HTTP/1.1.
+    Uncredentialed,
+    /// A WebSocket, offering HTTP/1.1 alone, whose upgrade is HTTP/1.1's;
+    /// it always carries credentials (the Fetch standard's credentials
+    /// mode `include`).
+    Socket,
+}
+
+/// The TLS configurations of a web client, one for each [`TlsUse`], each
+/// with its own new store of sessions.
+struct Tls {
+    credentialed: Arc<rustls::ClientConfig>,
+    uncredentialed: Arc<rustls::ClientConfig>,
+    socket: Arc<rustls::ClientConfig>,
+}
+
+impl Tls {
+    /// The configurations of a web client that trusts `roots`: the
+    /// engine's (resumption, no early data, ring), made anew for each, so
+    /// that each has a store of sessions no other shares.
+    fn new(roots: &rustls::RootCertStore) -> Self {
+        let made = |protocols: &[&[u8]]| {
+            let mut config = neoteletext_transport::client_config(roots.clone());
+            config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+            Arc::new(config)
+        };
+        Self { credentialed: made(&[ALPN_HTTP2, ALPN_HTTP1]), uncredentialed: made(&[ALPN_HTTP2, ALPN_HTTP1]), socket: made(&[ALPN_HTTP1]) }
+    }
+
+    /// The configuration for `tls_use`.
+    fn of(&self, tls_use: TlsUse) -> Arc<rustls::ClientConfig> {
+        Arc::clone(match tls_use {
+            TlsUse::Credentialed => &self.credentialed,
+            TlsUse::Uncredentialed => &self.uncredentialed,
+            TlsUse::Socket => &self.socket,
+        })
+    }
+}
+
 /// What every connection is opened with.
 pub(crate) struct Settings {
     /// The local access the browser was started with
@@ -116,13 +168,20 @@ pub(crate) struct Settings {
     /// server out there. No build but a test's has it.
     #[cfg(test)]
     pub(crate) taken_as_public: Vec<IpAddr>,
+    /// In a test, a channel on plain `http` whose scripts rule P8 does not
+    /// hold to their channel (`ChannelPolicy::unheld`): the tests of the
+    /// Fetch standard's other rules stand a channel at `http://site.test`
+    /// for the `https` channel those rules serve. A test of rule P8 sets it
+    /// false. No build but a test's has it.
+    #[cfg(test)]
+    pub(crate) plain_channel_unheld: bool,
     /// The proxy every connection goes through, if one.
     pub(crate) proxy: Option<Proxy>,
-    /// TLS as every connection has it, offering HTTP/2 and HTTP/1.1.
-    pub(crate) tls: Arc<rustls::ClientConfig>,
-    /// The same, offering HTTP/1.1 alone: for a WebSocket, whose upgrade
-    /// is HTTP/1.1's.
-    pub(crate) tls_http1: Arc<rustls::ClientConfig>,
+    /// The roots TLS trusts.
+    roots: rustls::RootCertStore,
+    /// TLS as connections have it, one configuration for each kind of
+    /// connection; made anew when the jar is forgotten.
+    tls: RefCell<Tls>,
     /// A test's resolver.
     pub(crate) names: Option<Names>,
     /// The one deadline over a connection's opening: [`OPEN_DEADLINE`],
@@ -136,20 +195,18 @@ pub(crate) struct Settings {
 impl Settings {
     /// The settings of a web client that trusts `roots`.
     pub(crate) fn new(local: Option<LocalAccess>, proxy: Option<Proxy>, roots: rustls::RootCertStore) -> Self {
-        // The engine's configuration: resumption, no early data, ring.
-        let mut tls = neoteletext_transport::client_config(roots);
-        tls.alpn_protocols = vec![ALPN_HTTP2.to_vec(), ALPN_HTTP1.to_vec()];
-        let mut tls_http1 = tls.clone();
-        tls_http1.alpn_protocols = vec![ALPN_HTTP1.to_vec()];
+        let tls = RefCell::new(Tls::new(&roots));
         Self {
             local,
             log: LocalLog::default(),
             gateway: std::cell::OnceCell::new(),
             #[cfg(test)]
             taken_as_public: Vec::new(),
+            #[cfg(test)]
+            plain_channel_unheld: false,
             proxy,
-            tls: Arc::new(tls),
-            tls_http1: Arc::new(tls_http1),
+            roots,
+            tls,
             names: None,
             open_deadline: OPEN_DEADLINE,
             head_timeout: HEAD_TIMEOUT,
@@ -187,6 +244,19 @@ impl Settings {
             self.log.record(&ip.to_canonical().to_string(), port, outcome_of(access));
         }
         failure(access)
+    }
+
+    /// The TLS configuration for a connection of the kind `tls_use`.
+    fn tls(&self, tls_use: TlsUse) -> Arc<rustls::ClientConfig> {
+        self.tls.borrow().of(tls_use)
+    }
+
+    /// Forgets every TLS session kept to resume a connection: each
+    /// configuration is made anew, with a new, empty store (finding P08-2
+    /// of the security review of 3 December 2026). A connection already
+    /// open keeps the configuration it was made with until it ends.
+    pub(crate) fn forget_sessions(&self) {
+        *self.tls.borrow_mut() = Tls::new(&self.roots);
     }
 
     /// What the one rule gives the page `page` asking `ip`, unlogged.
@@ -318,17 +388,29 @@ async fn lookup(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, por
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
-    if let Some(names) = &settings.names {
-        return Ok(names(host, port));
+    let answer = if let Some(names) = &settings.names {
+        names(host, port)
+    } else {
+        let slot = Arc::clone(resolving).try_acquire_owned().map_err(|_| Reason::Timeout)?;
+        let asked = host.to_owned();
+        let lookup = tokio::task::spawn_blocking(move || {
+            let addresses = crate::gateway::system_lookup(&asked, port);
+            drop(slot);
+            addresses
+        });
+        lookup.await.map_err(|_| Reason::Connection)?.map_err(|_| Reason::Connection)?
+    };
+    // `localhost` and the names under it are this computer's by their
+    // name, which is how the trusted core gives such a channel the
+    // loopback address space and this process counts it a secure context:
+    // an answer that leads anywhere else is refused whole, before any of
+    // it is judged or reached (finding P09-2 of the security review of 3
+    // December 2026; the engine's `judge_answer`, TODO-7587).
+    if neoteletext_local_access::judge_answer(host, answer.iter().map(SocketAddr::ip)).is_err() {
+        settings.log.record(host, port, LocalOutcome::Refused);
+        return Err(Reason::LocalRefused);
     }
-    let slot = Arc::clone(resolving).try_acquire_owned().map_err(|_| Reason::Timeout)?;
-    let host = host.to_owned();
-    let lookup = tokio::task::spawn_blocking(move || {
-        let addresses = crate::gateway::system_lookup(&host, port);
-        drop(slot);
-        addresses
-    });
-    lookup.await.map_err(|_| Reason::Connection)?.map_err(|_| Reason::Connection)
+    Ok(answer)
 }
 
 /// Asks the proxy at the other end of `socket` for a tunnel to the checked
@@ -437,9 +519,8 @@ async fn reach(settings: &Settings, resolving: &Arc<Semaphore>, host: &str, port
     Err(Reason::Connection)
 }
 
-/// Opens a connection to `host` and `port`, with TLS when `secure`, for a
-/// page `page`, all within the one deadline; with `http1_alone`, HTTP/2
-/// is not offered in the TLS handshake.
+/// Opens a connection to `host` and `port`, with TLS when `secure` as
+/// `tls_use` has it, for a page `page`, all within the one deadline.
 pub(crate) async fn open(
     settings: &Settings,
     resolving: &Arc<Semaphore>,
@@ -447,7 +528,7 @@ pub(crate) async fn open(
     host: &str,
     port: u16,
     page: Asker,
-    http1_alone: bool,
+    tls_use: TlsUse,
 ) -> Result<Opened, Reason> {
     let opening = async {
         let (socket, peer) = reach(settings, resolving, host, port, page).await?;
@@ -456,14 +537,11 @@ pub(crate) async fn open(
             return Ok(Opened { stream: Stream::Plain(socket), http2: false, peer });
         }
         let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| Reason::Address)?;
-        let stream = tokio_rustls::TlsConnector::from(Arc::clone(if http1_alone { &settings.tls_http1 } else { &settings.tls }))
-            .connect(name, socket)
-            .await
-            .map_err(|error| {
-                // A certificate refused, or any other fault of TLS itself, is
-                // a hard stop told apart from a socket that failed.
-                if error.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>) { Reason::Certificate } else { Reason::Connection }
-            })?;
+        let stream = tokio_rustls::TlsConnector::from(settings.tls(tls_use)).connect(name, socket).await.map_err(|error| {
+            // A certificate refused, or any other fault of TLS itself, is
+            // a hard stop told apart from a socket that failed.
+            if error.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>) { Reason::Certificate } else { Reason::Connection }
+        })?;
         let http2 = stream.get_ref().1.alpn_protocol() == Some(ALPN_HTTP2);
         Ok(Opened { stream: Stream::Tls(Box::new(stream)), http2, peer })
     };

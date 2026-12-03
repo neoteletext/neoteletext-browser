@@ -181,17 +181,12 @@ impl Drop for Resolving {
     }
 }
 
-/// The addresses `host` resolves to, if it resolves by `until`. The
-/// operating system's resolver cannot be interrupted, so it runs on a
-/// thread of its own, which ends when the resolver gives up, by its own
-/// limits; the connection does not wait for it, and at most
-/// [`MAX_RESOLVING`] such threads run at once.
-pub(super) fn resolve(host: &str, port: u16, until: Instant, resolving: &Arc<AtomicUsize>) -> Resolution {
-    resolve_with(host, port, until, resolving, crate::gateway::system_lookup)
-}
-
-/// [`resolve`], with `lookup` as the resolver.
-fn resolve_with(
+/// The addresses `lookup`, the system's resolver or a test's, gives `host`,
+/// if it gives them by `until`. The operating system's resolver cannot be
+/// interrupted, so it runs on a thread of its own, which ends when the
+/// resolver gives up, by its own limits; the connection does not wait for
+/// it, and at most [`MAX_RESOLVING`] such threads run at once.
+pub(super) fn resolve_with(
     host: &str,
     port: u16,
     until: Instant,

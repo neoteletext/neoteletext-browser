@@ -18,14 +18,18 @@ use std::time::Instant;
 
 use hyper::body::{Body as _, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::{http1, http2};
-use protocol::web::{Header, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_RESPONSE_HEADERS, MAX_STATUS_TEXT_BYTES, Reason};
+use protocol::web::{
+    AddressSpace, Header, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_PARTITION_CONNECTIONS_PER_SECOND, MAX_RESPONSE_HEADERS, MAX_STATUS_TEXT_BYTES,
+    Reason,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use url::Url;
 
-use super::connect::{Opened, Settings, open, resolving};
+use super::connect::{Opened, Settings, TlsUse, open, resolving};
 use super::limits::{IDLE_CONNECTION, MAX_IDLE_PER_PLACE, MAX_POOLED_PLACES, MAX_RESPONSE_HEAD};
-use super::local::Asker;
+use super::local::{Asker, is_as_declared};
+use super::rate::{Bucket, SECOND};
 
 /// The most read for hyper at once: one TLS record's plaintext, 2^14
 /// bytes (RFC 8446 section 5.1).
@@ -114,6 +118,9 @@ pub(crate) struct Outgoing<'a> {
     /// with them or for requests without, never both (the Fetch
     /// standard's connection pool key).
     pub(crate) credentials: bool,
+    /// The address space the script declared the address to be in
+    /// (`targetAddressSpace`), if it declared one.
+    pub(crate) declared: Option<AddressSpace>,
 }
 
 /// Where connections are kept for.
@@ -285,17 +292,34 @@ pub(crate) struct Pool {
     resolving: Arc<Semaphore>,
     idle: RefCell<HashMap<Place, Vec<Idle>>>,
     shared: RefCell<HashMap<Place, Shared>>,
+    /// The new connections the partition may still open
+    /// (`MAX_PARTITION_CONNECTIONS_PER_SECOND`, TODO-7273).
+    openings: Bucket,
 }
 
 impl Pool {
     pub(crate) fn new(settings: Settings) -> Rc<Self> {
-        Rc::new(Self { settings, resolving: resolving(), idle: RefCell::default(), shared: RefCell::default() })
+        Rc::new(Self {
+            settings,
+            resolving: resolving(),
+            idle: RefCell::default(),
+            shared: RefCell::default(),
+            openings: Bucket::rate(u64::from(MAX_PARTITION_CONNECTIONS_PER_SECOND), SECOND, Instant::now()),
+        })
+    }
+
+    /// Counts a new connection against the partition's rate, before it is
+    /// opened (TODO-7273).
+    fn may_open(&self) -> Result<(), Reason> {
+        if self.openings.try_take(1, Instant::now()) { Ok(()) } else { Err(Reason::ConnectionRate) }
     }
 
     /// A connection of its own to `host` and `port`, never kept and never
-    /// shared, speaking HTTP/1.1: a WebSocket's.
+    /// shared, speaking HTTP/1.1: a WebSocket's, which always carries
+    /// credentials.
     pub(crate) async fn open_alone(&self, secure: bool, host: &str, port: u16, page: Asker) -> Result<Opened, Reason> {
-        open(&self.settings, &self.resolving, secure, host, port, page, true).await
+        self.may_open()?;
+        open(&self.settings, &self.resolving, secure, host, port, page, TlsUse::Socket).await
     }
 
     /// The longest wait for an answer's head.
@@ -303,10 +327,14 @@ impl Pool {
         self.settings.head_timeout
     }
 
-    /// Lets every kept connection go: none is used again.
+    /// Lets every kept connection go, and every TLS session that could
+    /// resume one: none is used again (finding P08-2 of the security
+    /// review of 3 December 2026), so a server cannot know the viewer who
+    /// forgot it by a session it gave before.
     pub(crate) fn forget(&self) {
         self.idle.borrow_mut().clear();
         self.shared.borrow_mut().clear();
+        self.settings.forget_sessions();
     }
 
     /// Keeps an HTTP/1.1 connection whose answer was read whole.
@@ -364,7 +392,11 @@ impl Pool {
 
     /// A new connection to `place`.
     async fn opened(&self, place: &Place, page: Asker) -> Result<Connection, Reason> {
-        let opened = open(&self.settings, &self.resolving, place.secure, &place.host, place.port, page, false).await?;
+        self.may_open()?;
+        // A session given to a request with credentials never resumes one
+        // without, nor the other way (finding P08-2).
+        let tls = if place.credentials { TlsUse::Credentialed } else { TlsUse::Uncredentialed };
+        let opened = open(&self.settings, &self.resolving, place.secure, &place.host, place.port, page, tls).await?;
         let peer = opened.peer;
         if opened.http2 {
             let mut builder = http2::Builder::new(Spawner);
@@ -411,6 +443,18 @@ impl Pool {
                 Some(connection) => (connection, true),
                 None => (self.opened(&place, outgoing.page).await?, false),
             };
+            // The address the script declared the space of is in that
+            // space, or nothing is written to it: judged on the connection
+            // the request is to go on, kept or new, before a byte of the
+            // request is sent, as a WebSocket's opening judges it before
+            // its handshake (TODO-7316 item 10, DEC-7401 item 6; finding
+            // P08-3 of the security review of 3 December 2026, where a
+            // request declared local went out in clear to a public host
+            // before it was refused).
+            let (Connection::Http1(_, peer) | Connection::Http2(_, peer)) = &connection;
+            if !is_as_declared(*peer, outgoing.declared) {
+                return Err(Reason::LocalRefused);
+            }
             let exchange = async {
                 match connection {
                     Connection::Http2(mut sender, peer) => {

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use neoteletext_local_access::{AllowList, HostCheck, decide, judge_host};
+use neoteletext_local_access::{AllowList, HostCheck, decide, judge_answer, judge_host};
 use neoteletext_web::bytes::Writer;
 use neoteletext_web::consts::{CONNECTION_CLOSE, DEFAULT_CONNECT_TIMEOUT_US, DEFAULT_HEADER_LIMIT, IDENTITY, STATUS_NOT_FOUND, STATUS_OK, header};
 use neoteletext_web::http::{BodyDecoder, HeadCollector, Method, parse_head, write_header, write_request_line};
@@ -164,7 +164,15 @@ impl Https {
         let addresses: Vec<SocketAddr> = match judge_host(&self.host, self.local.as_ref()) {
             HostCheck::Refused(why) => return Err(format!("{}: refused before any lookup ({why:?})", self.host)),
             HostCheck::Address(address) => vec![SocketAddr::new(address, self.port)],
-            HostCheck::Resolve => lookup(&self.host, self.port)?,
+            HostCheck::Resolve => {
+                let answer = lookup(&self.host, self.port)?;
+                // `localhost` and the names under it lead nowhere but this
+                // computer, or their answer is refused whole (finding
+                // P09-2 of the security review of 3 December 2026).
+                judge_answer(&self.host, answer.iter().map(SocketAddr::ip))
+                    .map_err(|why| format!("{}: a name of this computer that resolved to an address elsewhere ({why:?})", self.host))?;
+                answer
+            }
         };
         if let Some(local) = addresses.iter().find(|address| !self.reachable(address.ip())) {
             return Err(format!("{} resolves to {}, on this computer or the local network", self.host, local.ip()));

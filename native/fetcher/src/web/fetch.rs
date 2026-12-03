@@ -26,6 +26,7 @@ use super::limits::{DECODED_RATIO_FLOOR, MAX_DECODED_BODY, MAX_DECOMPRESSED_RATI
 use super::local::{Asker, is_as_declared, known_local, space_of};
 use super::policy::ChannelPolicy;
 use super::pool::{Answer, Body, Outgoing, Pool};
+use super::rate::PartitionRates;
 use super::referrer::{DEFAULT_POLICY, policy_of, referer};
 use super::rules::{is_bad_port, is_forbidden_method, is_forbidden_request_header, is_forbidden_response_header};
 use protocol::web::AddressSpace;
@@ -66,6 +67,9 @@ pub(crate) struct Engine {
     /// The address space its channel was loaded from, as the trusted core
     /// told the process at its start.
     pub(crate) space: AddressSpace,
+    /// The rates its requests are held to, every tab's together
+    /// (TODO-7273).
+    pub(crate) rates: PartitionRates,
 }
 
 impl Engine {
@@ -421,9 +425,24 @@ impl<'a> Request<'a> {
         if let Some(cookie) = cookie {
             set(&mut headers, "cookie", cookie);
         }
+        // A body counts against the partition's bytes a second each time
+        // it is sent, a redirect's sending it again included (TODO-7273).
+        if let Some(body) = &self.body
+            && !engine.rates.bytes_sent.try_take(u64::try_from(body.len()).unwrap_or(u64::MAX), Instant::now())
+        {
+            return Err(Reason::SendRate);
+        }
         let answer = engine
             .pool
-            .send(&Outgoing { method: &self.method, url: &self.url, headers: &headers, body: self.body.clone(), page: self.asker(), credentials })
+            .send(&Outgoing {
+                method: &self.method,
+                url: &self.url,
+                headers: &headers,
+                body: self.body.clone(),
+                page: self.asker(),
+                credentials,
+                declared: self.start.target_space,
+            })
             .await?;
         self.lands(answer.peer)?;
         if self.redirects == 0 {
@@ -457,8 +476,18 @@ impl<'a> Request<'a> {
         // A preflight carries the origin whatever its method, and never
         // credentials.
         set(&mut headers, "origin", origin.clone());
-        let answer =
-            engine.pool.send(&Outgoing { method: "OPTIONS", url: &self.url, headers: &headers, body: None, page: self.asker(), credentials: false }).await?;
+        let answer = engine
+            .pool
+            .send(&Outgoing {
+                method: "OPTIONS",
+                url: &self.url,
+                headers: &headers,
+                body: None,
+                page: self.asker(),
+                credentials: false,
+                declared: self.start.target_space,
+            })
+            .await?;
         self.lands(answer.peer)?;
         let allowed = (cors::cors_check(&answer.headers, &origin, with_credentials) && (200..300).contains(&answer.status))
             .then(|| Allowed::read(&answer.headers, with_credentials, Instant::now()))
@@ -670,6 +699,13 @@ pub(crate) async fn fetch(engine: &Engine, start: &Start, body: Option<Bytes>) -
     loop {
         if !is_web(&request.url) {
             return Err(Reason::Address);
+        }
+        // Rule P8, before anything else of the address is judged: a
+        // channel that is not a secure context asks nothing outside
+        // itself, on its first address or after any redirect (DEC-7282
+        // item 3; finding P09-1).
+        if !engine.policy.reaches(&request.url) {
+            return Err(Reason::OutsideChannel);
         }
         request.determine_referrer();
         if request.url.port_or_known_default().is_none_or(is_bad_port) {

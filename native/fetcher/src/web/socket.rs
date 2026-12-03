@@ -97,6 +97,9 @@ pub(crate) trait Told {
     /// Has the jar written out for the trusted core, if the handshake's
     /// answer changed it.
     async fn jar(&self);
+    /// Waits until the partition may send `count` bytes more of a message
+    /// (its bytes a second, TODO-7273).
+    async fn sending(&self, count: usize);
 }
 
 /// How an open socket ended: the event the script is told.
@@ -216,6 +219,12 @@ fn target(engine: &Engine, start: &Start) -> Result<Target, Reason> {
     // The handshake is an HTTP request to the same place.
     url.set_scheme(if secure { "https" } else { "http" }).map_err(|()| Reason::Address)?;
     url.set_fragment(None);
+    // Rule P8 before anything else of the address: a channel that is not
+    // a secure context opens no socket outside itself (DEC-7282 item 3;
+    // finding P09-1).
+    if !engine.policy.reaches(&url) {
+        return Err(Reason::OutsideChannel);
+    }
     let port = url.port_or_known_default().ok_or(Reason::Address)?;
     if is_bad_port(port) {
         return Err(Reason::BadPort);
@@ -452,6 +461,10 @@ pub(crate) async fn run(
                         return Ok(closed(id, CLOSE_TOO_BIG, b"", false));
                     }
                     if last {
+                        // Held to the partition's bytes a second: the
+                        // message waits, and what the script hands over
+                        // meanwhile is bounded by `MAX_QUEUED_BYTES`.
+                        told.sending(sending.len()).await;
                         let opcode = if binary { OPCODE_BINARY } else { OPCODE_TEXT };
                         if send_frame(&mut out, opcode, &sending).await.is_err() || out.flush().await.is_err() {
                             return Ok(closed(id, CLOSE_ABNORMAL, b"", false));

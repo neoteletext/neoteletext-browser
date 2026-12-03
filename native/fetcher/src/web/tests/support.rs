@@ -125,6 +125,9 @@ pub(super) struct Server {
     pub(super) port: u16,
     asked: Record,
     connections: Arc<AtomicUsize>,
+    /// Over TLS, how each connection's handshake went, in turn: full or
+    /// resumed.
+    handshakes: Arc<Mutex<Vec<rustls::HandshakeKind>>>,
 }
 
 impl Server {
@@ -158,6 +161,11 @@ impl Server {
     /// How many connections were made to it.
     pub(super) fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Over TLS, how each connection's handshake went so far, in turn.
+    pub(super) fn handshakes(&self) -> Vec<rustls::HandshakeKind> {
+        self.handshakes.lock().unwrap().clone()
     }
 
     /// An address of it, `scheme://host:port/path`.
@@ -235,7 +243,8 @@ fn serve_with(tls: Option<Vec<Vec<u8>>>, handler: Handler) -> Server {
     let port = listener.local_addr().unwrap().port();
     let asked: Record = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
     let connections = Arc::new(AtomicUsize::new(0));
-    let (noted, counted) = (Arc::clone(&asked), Arc::clone(&connections));
+    let handshakes = Arc::new(Mutex::new(Vec::new()));
+    let (noted, counted, shaken) = (Arc::clone(&asked), Arc::clone(&connections), Arc::clone(&handshakes));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap();
         let acceptor = tls.map(|protocols| {
@@ -249,7 +258,7 @@ fn serve_with(tls: Option<Vec<Vec<u8>>>, handler: Handler) -> Server {
             loop {
                 let Ok((socket, _)) = listener.accept().await else { continue };
                 counted.fetch_add(1, Ordering::SeqCst);
-                let (handler, noted, acceptor) = (Arc::clone(&handler), Arc::clone(&noted), acceptor.clone());
+                let (handler, noted, acceptor, shaken) = (Arc::clone(&handler), Arc::clone(&noted), acceptor.clone(), Arc::clone(&shaken));
                 tokio::task::spawn_local(async move {
                     let service = hyper::service::service_fn(move |request| answer(request, Arc::clone(&handler), Arc::clone(&noted)));
                     match acceptor {
@@ -258,6 +267,9 @@ fn serve_with(tls: Option<Vec<Vec<u8>>>, handler: Handler) -> Server {
                         }
                         Some(acceptor) => {
                             let Ok(stream) = acceptor.accept(socket).await else { return };
+                            if let Some(kind) = stream.get_ref().1.handshake_kind() {
+                                shaken.lock().unwrap().push(kind);
+                            }
                             if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
                                 let _ = hyper::server::conn::http2::Builder::new(Spawner).serve_connection(Io(stream), service).await;
                             } else {
@@ -269,7 +281,7 @@ fn serve_with(tls: Option<Vec<Vec<u8>>>, handler: Handler) -> Server {
             }
         });
     });
-    Server { port, asked, connections }
+    Server { port, asked, connections, handshakes }
 }
 
 /// A server over plain HTTP/1.1.
@@ -408,6 +420,10 @@ impl Client {
             // absence or its list says so.
             let mut settings = Settings::new(Some(protocol::local_access::LocalAccess::parse(["all"]).unwrap()), None, test_roots());
             settings.names = Some(Rc::new(|_: &str, port: u16| vec![SocketAddr::new(HERE, port)]));
+            // A channel at `http://site.test` stands for the `https`
+            // channel the Fetch standard's rules serve, so rule P8 does not
+            // hold it; a test of rule P8 sets this false.
+            settings.plain_channel_unheld = true;
             let mut setup = Setup { settings, suffixes: true, space: AddressSpace::Loopback };
             change(&mut setup);
             let suffixes = setup.suffixes.then(|| Rc::new("// ===BEGIN ICANN DOMAINS===\ntest\nco.test\n".parse::<publicsuffix::List>().unwrap()));

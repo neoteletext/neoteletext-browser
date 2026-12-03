@@ -16,7 +16,9 @@
 //!   script's `WebSocket`;
 //! - `local`: this computer and the local network, as DEC-7315 allows
 //!   them (DEC-7315);
-//! - `limits`: every bound.
+//! - `limits`: every bound;
+//! - `rate`: the rates a tab's and a whole partition's requests are held
+//!   to.
 
 mod client;
 mod coding;
@@ -30,6 +32,7 @@ mod limits;
 pub(crate) mod local;
 pub(crate) mod policy;
 mod pool;
+mod rate;
 mod referrer;
 mod rules;
 mod socket;

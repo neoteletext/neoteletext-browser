@@ -10,6 +10,12 @@
 //! isolate by origin and by site: many channels share one origin
 //! (`https://host/home/`, `https://host/demosite/`), and each is its own
 //! security principal.
+//!
+//! A channel that is not a secure context, served over plain `http` from
+//! beyond this computer, reaches only itself (rule P8 of the script API,
+//! DEC-7282 item 3 as DEC-7315 words it, departure D27): a network
+//! attacker who rewrites such a channel's script gains no requests to other
+//! origins and no cookies but the channel's own ([`ChannelPolicy::reaches`]).
 
 use url::Url;
 
@@ -53,6 +59,17 @@ impl Channel {
 /// case.
 const PATH_PARAMETER: u8 = b';';
 const ENCODED_ESCAPES: [&[u8; 3]; 3] = [b"%25", b"%00", b"%3B"];
+
+/// Where a partition's scripts' requests, event streams and sockets may go
+/// (rule P8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Wherever the other rules allow: the channel is a secure context.
+    Anywhere,
+    /// Only addresses inside the channel ([`Relation::InChannel`]): the
+    /// channel is not a secure context.
+    OwnChannel,
+}
 
 /// How an address stands to a channel (rule P1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +120,12 @@ fn same_channel(channel: &Channel, url: &Url) -> bool {
 pub(crate) struct ChannelPolicy {
     /// The channel.
     channel: Channel,
+    /// In a test, a channel on plain `http` that rule P8 does not hold:
+    /// the tests of the Fetch standard's other rules stand a channel at
+    /// `http://site.test`, every test server being plain, for the `https`
+    /// channel those rules serve. No build but a test's has it.
+    #[cfg(test)]
+    unheld: bool,
 }
 
 impl ChannelPolicy {
@@ -112,10 +135,26 @@ impl ChannelPolicy {
     /// neither.
     pub(crate) fn new(channel: &str) -> Option<Self> {
         if channel == protocol::web::FILE_PAGE_IDENTITY {
-            return Some(Self { channel: Channel { folder: None } });
+            return Some(Self {
+                channel: Channel { folder: None },
+                #[cfg(test)]
+                unheld: false,
+            });
         }
         let channel = Channel::read(channel);
-        channel.folder().is_some().then_some(Self { channel })
+        channel.folder().is_some().then_some(Self {
+            channel,
+            #[cfg(test)]
+            unheld: false,
+        })
+    }
+
+    /// In a test, the same policy with rule P8 not held, for the tests of
+    /// the Fetch standard's other rules on a channel at `http://site.test`.
+    #[cfg(test)]
+    pub(crate) fn unheld(mut self) -> Self {
+        self.unheld = true;
+        self
     }
 
     /// The channel's folder, whose origin is its scripts' origin; none
@@ -141,6 +180,33 @@ impl ChannelPolicy {
     /// computer by name or address, or from disk.
     pub(crate) fn is_secure_context(&self) -> bool {
         self.folder().is_none_or(|folder| folder.scheme() == "https" || crate::web::fetch::is_loopback(folder))
+    }
+
+    /// Where the partition's scripts' requests, event streams and sockets
+    /// may go (rule P8): anywhere the other rules allow from a secure
+    /// context, and from a channel that is not one, only inside the
+    /// channel. The Secure Contexts standard's potentially trustworthy
+    /// origins ([`Self::is_secure_context`]) are the secure ones; a channel
+    /// on plain `http` beyond this computer may be rewritten on the
+    /// network, so its scripts are kept to their own channel (DEC-7282
+    /// item 3, DEC-7315; finding P09-1 of the security review of 3
+    /// December 2026).
+    pub(crate) fn network_reach(&self) -> Reach {
+        #[cfg(test)]
+        if self.unheld {
+            return Reach::Anywhere;
+        }
+        if self.is_secure_context() { Reach::Anywhere } else { Reach::OwnChannel }
+    }
+
+    /// Whether the partition's scripts may ask `url` at all, by rule P8: on
+    /// the first address and again on every redirect, before anything
+    /// else of the request is judged.
+    pub(crate) fn reaches(&self, url: &Url) -> bool {
+        match self.network_reach() {
+            Reach::Anywhere => true,
+            Reach::OwnChannel => self.relation(url) == Relation::InChannel,
+        }
     }
 
     /// How `url` stands to the channel (rule P1).
@@ -257,6 +323,28 @@ mod tests {
         assert_eq!(channel.origin(), "https://localhost");
         assert!(ChannelPolicy::new("http://localhost:8080/a/").unwrap().is_secure_context());
         assert!(!ChannelPolicy::new("http://host.example/a/").unwrap().is_secure_context());
+    }
+
+    /// Rule P8 (finding P09-1 of the security review of 3 December 2026):
+    /// a channel on plain `http` beyond this computer reaches only itself;
+    /// one that is a secure context, over `https`, on this computer by
+    /// name or address, or a page from disk, reaches what the other rules
+    /// allow.
+    #[test]
+    fn a_channel_that_is_no_secure_context_reaches_only_itself() {
+        let plain = ChannelPolicy::new("http://host.example/a/").unwrap();
+        assert_eq!(plain.network_reach(), Reach::OwnChannel);
+        assert!(plain.reaches(&Url::parse("http://host.example/a/x").unwrap()));
+        for url in ["https://other.example/", "http://host.example/b/x", "https://host.example/a/x", "http://localhost/a/"] {
+            assert!(!plain.reaches(&Url::parse(url).unwrap()), "{url}");
+        }
+        let secure_contexts =
+            ["https://host.example/a/", "http://localhost:8080/a/", "http://x.localhost/a/", "http://127.0.0.1/a/", protocol::web::FILE_PAGE_IDENTITY];
+        for secure in secure_contexts {
+            let policy = ChannelPolicy::new(secure).unwrap();
+            assert_eq!(policy.network_reach(), Reach::Anywhere, "{secure}");
+            assert!(policy.reaches(&Url::parse("https://other.example/").unwrap()), "{secure}");
+        }
     }
 
     /// Rules P1 and P2: an address is inside the channel, of its origin

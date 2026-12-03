@@ -35,6 +35,7 @@ use super::limits::{
 };
 use super::policy::ChannelPolicy;
 use super::pool::Pool;
+use super::rate::{Bucket, PartitionRates, SECOND};
 use super::socket::{self, Command, Told};
 use super::sse::EventStream;
 
@@ -102,14 +103,9 @@ struct Tab {
     /// The bytes of its request bodies held, at most
     /// [`MAX_BODY_BYTES_PER_TAB`].
     body_bytes: Cell<usize>,
-    /// Starts it may still make, in thousandths, and when that was last
-    /// added to.
-    starts: Cell<u64>,
-    refilled: Cell<Instant>,
+    /// The starts it may still make.
+    starts: Bucket,
 }
-
-/// A start's worth of [`Tab::starts`].
-const START: u64 = 1000;
 
 /// A request counted as waiting until it is dropped.
 struct Waiting<'a>(&'a Tab);
@@ -127,21 +123,14 @@ impl Tab {
             waiting: Cell::new(0),
             uploads: Cell::new(0),
             body_bytes: Cell::new(0),
-            starts: Cell::new(u64::from(START_BURST).saturating_mul(START)),
-            refilled: Cell::new(Instant::now()),
+            starts: Bucket::new(u64::from(START_BURST), u64::from(STARTS_PER_SECOND), SECOND, Instant::now()),
         }
     }
 
     /// Whether the tab may start a request now: [`STARTS_PER_SECOND`] a
     /// second after a burst of [`START_BURST`].
     fn admits(&self, now: Instant) -> bool {
-        let since = u64::try_from(now.saturating_duration_since(self.refilled.get()).as_millis()).unwrap_or(u64::MAX);
-        // A thousandth of a start each millisecond, for each start a second.
-        let starts = self.starts.get().saturating_add(since.saturating_mul(u64::from(STARTS_PER_SECOND))).min(u64::from(START_BURST).saturating_mul(START));
-        self.refilled.set(now);
-        let left = starts.checked_sub(START);
-        self.starts.set(left.unwrap_or(starts));
-        left.is_some()
+        self.starts.try_take(1, now)
     }
 
     /// Waits for one of the tab's [`MAX_REQUESTS_PER_TAB`] places.
@@ -258,6 +247,10 @@ impl Told for Teller<'_> {
     async fn jar(&self) {
         self.shared.send_jar().await;
     }
+
+    async fn sending(&self, count: usize) {
+        self.shared.engine.rates.bytes_sent.take(u64::try_from(count).unwrap_or(u64::MAX)).await;
+    }
 }
 
 /// What the loop and every request's task share.
@@ -367,6 +360,9 @@ fn is_futile(reason: Reason) -> bool {
             | Reason::LocalPermission
             | Reason::DevicePermission
             | Reason::LocalRefused
+            // The partition opened connections too fast: a later try may
+            // find room (TODO-7273).
+            | Reason::ConnectionRate
     )
 }
 
@@ -544,7 +540,8 @@ fn stated(body: BodySource) -> usize {
 }
 
 /// Starts the request `start` of the tab `tab`, or refuses it: its tab
-/// past its rate, or a body more than the tab may have arriving.
+/// or its partition past its rate, or a body more than the tab may have
+/// arriving.
 async fn start_request(shared: &Rc<Shared>, tab: u32, start: Box<Start>) {
     let key = (tab, start.id);
     // A number is its script host's choice, so one in use twice is
@@ -553,18 +550,31 @@ async fn start_request(shared: &Rc<Shared>, tab: u32, start: Box<Start>) {
     if shared.live.borrow().contains_key(&key) {
         return;
     }
+    // The tab's rate, then the whole partition's, every tab of the
+    // channel together (TODO-7273, DEC-7282 item 8): counted when
+    // a request starts and never given back (DEC-7369 item 8). A
+    // body arriving is counted against its tab before any of it is
+    // held (P08-1): a tab with as many as its script host may have
+    // under way is busy.
+    let now = Instant::now();
+    let rates = &shared.engine.rates;
     let counts = tab_of(shared, tab);
-    let admitted = counts.admits(Instant::now());
+    let refused = if !counts.admits(now) || (start.body != BodySource::None && counts.uploads.get() >= MAX_UPLOADS_PER_TAB) {
+        Some(Reason::Busy)
+    } else if start.kind != RequestKind::Fetch && !rates.stream_opens.try_take(1, now) {
+        Some(Reason::StreamRate)
+    } else if !rates.starts.try_take(1, now) {
+        Some(Reason::PartitionRate)
+    } else {
+        None
+    };
     let room = Room::new();
     shared.live.borrow_mut().insert(
         key,
         Live { context: start.context, room, task: None, upload: None, keepalive: start.keepalive && start.kind == RequestKind::Fetch, socket: None },
     );
-    // A body arriving is counted against its tab before any of it
-    // is held (P08-1): a tab with as many as its script host may
-    // have under way is busy.
-    if !admitted || (start.body != BodySource::None && counts.uploads.get() >= MAX_UPLOADS_PER_TAB) {
-        refuse(shared, key, failure(start.id, Reason::Busy)).await;
+    if let Some(reason) = refused {
+        refuse(shared, key, failure(start.id, reason)).await;
     } else if start.body == BodySource::None {
         spawn(shared, key, start, None);
     } else if let Some(live) = shared.live.borrow_mut().get_mut(&key) {
@@ -644,8 +654,8 @@ async fn handle(shared: &Rc<Shared>, kept: &mut [Vec<u8>; 2], tab: u32, message:
         }
         ToWebClient::ForgetJar => {
             // The jar and every state kept with it: the remembered
-            // preflights, and the connections, which a server could know
-            // the viewer by.
+            // preflights, and the connections and TLS sessions, which a
+            // server could know the viewer by (`Pool::forget`).
             shared.engine.jar.borrow_mut().forget();
             *shared.engine.preflights.borrow_mut() = PreflightCache::default();
             shared.engine.pool.forget();
@@ -728,6 +738,8 @@ pub(crate) fn run_with(
     output: Box<dyn Write + Send>,
 ) -> Result<(), String> {
     let policy = ChannelPolicy::new(partition.channel).ok_or_else(|| format!("{}: not a channel identity", partition.channel))?;
+    #[cfg(test)]
+    let policy = if settings.plain_channel_unheld { policy.unheld() } else { policy };
     // The gateway is made now: the proxy's name is resolved at the start
     // (DEC-637 version 4 item 3).
     drop(settings.gateway());
@@ -774,6 +786,7 @@ pub(crate) fn run_with(
             jar: RefCell::new(jar),
             preflights: RefCell::new(PreflightCache::default()),
             space: partition.space,
+            rates: PartitionRates::new(Instant::now()),
         },
         live: RefCell::default(),
         tabs: RefCell::default(),

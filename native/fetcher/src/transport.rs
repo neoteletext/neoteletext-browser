@@ -65,7 +65,7 @@ mod shared;
 mod writer;
 
 use cancel::Cancel;
-use opening::{Resolution, resolve};
+use opening::{Resolution, resolve_with};
 use shared::StreamLink;
 pub(crate) use shared::{PushRequest, Shared, SharedConnection};
 use writer::Outgoing;
@@ -225,6 +225,17 @@ impl Within<'_> {
     /// The addresses `host` and `port` may be connected to, each judged
     /// and recorded, the answer refused whole if any is refused.
     pub(crate) fn destinations(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ReachError> {
+        self.destinations_from(host, port, crate::gateway::system_lookup)
+    }
+
+    /// [`Self::destinations`], with `lookup` as the resolver: the system's,
+    /// or a test's in its place.
+    fn destinations_from(
+        &self,
+        host: &str,
+        port: u16,
+        lookup: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    ) -> Result<Vec<SocketAddr>, ReachError> {
         let destinations = match self.reach.judge(host, port) {
             Judged::Address(ip) => vec![SocketAddr::new(ip, port)],
             Judged::Refused => {
@@ -235,8 +246,20 @@ impl Within<'_> {
                 return Err(refused(host, LocalRefusal::Name(why)));
             }
             Judged::Busy => return Err(unresolved(host, std::io::ErrorKind::QuotaExceeded)),
-            Judged::Resolve => match resolve(host, port, self.until, self.resolving) {
-                Resolution::Addresses(targets) => targets,
+            Judged::Resolve => match resolve_with(host, port, self.until, self.resolving, lookup) {
+                Resolution::Addresses(targets) => {
+                    // `localhost` and the names under it are this
+                    // computer's by their name, which is how the trusted
+                    // core gives such a channel the loopback address space:
+                    // an answer that leads anywhere else is refused whole
+                    // (finding P09-2 of the security review of 3 December
+                    // 2026; the engine's `judge_answer`, TODO-7587).
+                    if let Err(why) = neoteletext_local_access::judge_answer(host, targets.iter().map(SocketAddr::ip)) {
+                        self.reach.record(protocol::clean(host, protocol::local_access::MAX_TARGET_BYTES), port, LocalOutcome::Refused);
+                        return Err(refused(host, LocalRefusal::Name(why)));
+                    }
+                    targets
+                }
                 Resolution::Failed => return Err(unresolved(host, std::io::ErrorKind::NotFound)),
                 Resolution::TimedOut => return Err(unresolved(host, std::io::ErrorKind::TimedOut)),
             },
@@ -553,3 +576,6 @@ struct Opener {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod localhost_answers;
