@@ -13,6 +13,7 @@ use neoteletext_input::keys;
 use super::invaders::Invaders;
 use super::pages::{index, typing_fields};
 use super::sounds::{AUDIO_CHANNELS, AUDIO_SERVICE, BELL_HANDLE, CLICK_HANDLE, FIRST_HANDLE, PIANO};
+use super::synthesizer;
 use super::tti::{ALPHA_CYAN, ALPHA_MAGENTA, ALPHA_WHITE, ALPHA_YELLOW, Page, Row, USED};
 use super::{PAGES, Session, Settings};
 use crate::podcast::{self, Player};
@@ -49,6 +50,7 @@ impl Session {
             podcast: settings.podcast.map(|episode| (episode, Player::new())),
             shown: None,
             tables_sent: Vec::new(),
+            local_sent: false,
         }
     }
 
@@ -64,10 +66,11 @@ impl Session {
     }
 
     /// The open page's rule table, the first time the page is pushed on
-    /// this connection (page-rules.md RULE-41): the table that sends every
-    /// kind of input, which a server gives a channel whose pages have none
-    /// of their own (RULE-53), built by the engine's one function. Without
-    /// a table a receiver sends a page no input at all (RULE-50).
+    /// this connection (page-rules.md RULE-41): the synthesizer page's own,
+    /// and for every other page the table that sends every kind of input,
+    /// which a server gives a channel whose pages have none of their own
+    /// (RULE-53), built by the engine's one function. Without a table a
+    /// receiver sends a page no input at all (RULE-50).
     fn rules(&mut self) -> Vec<u8> {
         /// Every table of this channel is its first.
         const GENERATION: u16 = 1;
@@ -82,7 +85,13 @@ impl Session {
         let Some(page) = neoteletext_core::types::PageAddress::from_mpp(self.page) else { return bytes };
         // A table is 110 KB: kept off the stack.
         let mut table = Box::new(neoteletext_rules::Table::new(self.page, SUBCODE));
-        neoteletext_rules::default_send_all(false, self.page, SUBCODE, &mut table);
+        if self.page == synthesizer::PAGE {
+            if synthesizer::fill(&mut table, SUBCODE).is_none() {
+                return bytes;
+            }
+        } else {
+            neoteletext_rules::default_send_all(false, self.page, SUBCODE, &mut table);
+        }
         let mut image = vec![0_u8; neoteletext_rules::limits::MAX_TABLE_BYTES];
         let Ok(length) = neoteletext_rules::encode(&table, neoteletext_web::records::body_check, &mut image) else { return bytes };
         let mut record_id = self.record_id;
@@ -116,6 +125,7 @@ impl Session {
             0x500 => self.links(),
             0x600 => self.phone_page(),
             0x700 => self.podcast_page(),
+            synthesizer::PAGE => synthesizer::page(),
             other => {
                 let mut page = Page::new(other, "No such page");
                 page.row(4, Row::new().code(ALPHA_WHITE).text("*100# goes back to the index."));
@@ -243,6 +253,13 @@ impl Session {
             self.start_phone();
         }
         pushes.push(self.page_push());
+        // The synthesizer's local sound, after the page whose sound it is,
+        // each time the page opens (page-rules.md RULE-111).
+        if self.page != synthesizer::PAGE {
+            self.local_sent = false;
+        } else if !self.local_sent {
+            pushes.extend(self.local_sound());
+        }
         pushes
     }
 

@@ -16,8 +16,10 @@ links = ["protocol/links", "interface-core/links", "dep:web-opener", "decoder/li
 interaction = ["protocol/interaction", "interface-core/interaction", "dep:unicode-normalization"]
 # The phone keyboard (`interaction.md` section 9): its process, its panel.
 phone-keyboard = ["interaction", "protocol/phone-keyboard", "interface-core/phone-keyboard"]
-# The timed test's settings variable passed to the helpers it times
-# (page-rules.md RULE-66), only in the build `scripts/timed-test.sh` makes.
+# The timed test's marks, and its settings variable passed to the helpers
+# it times (page-rules.md RULE-66), only in the builds the timed test
+# between the real processes makes (tests/timed_processes.rs) and
+# `scripts/timed-test.sh` made.
 timed-test = ["confine/timed-test", "protocol/timed-test"]
 
 [dependencies]
@@ -84,6 +86,13 @@ instruments.workspace = true
 # The stand-in broker the hostile-interface harness starts the core
 # against (finding F-98).
 confine = { workspace = true, features = ["test-support"] }
+
+# The timed test between the real processes' stand-in for the interface
+# (tests/timed_processes.rs, page-rules.md RULE-66): built with the
+# feature `timed-test` alone, never shipped.
+[[example]]
+name = "timed_interface"
+required-features = ["timed-test", "interaction"]
 
 # The icon of the program on Windows, and of its windows (decision 124).
 [build-dependencies]

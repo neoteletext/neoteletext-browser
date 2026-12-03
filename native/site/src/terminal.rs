@@ -19,7 +19,9 @@
 //!   screen: the page draws a qrkeyboard QR in mosaics, and the phone's
 //!   keys type into it;
 //! - 700, with `--podcast`, an episode from a WAVE file streamed as live
-//!   sound: Space plays and pauses, the arrows skip, Enter starts again.
+//!   sound: Space plays and pauses, the arrows skip, Enter starts again;
+//! - 800, a synthesizer the page's own rule table plays in the browser:
+//!   A plays middle C on a local sound, and no key goes to the channel.
 
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -33,6 +35,7 @@ mod phone;
 mod server;
 mod session;
 mod sounds;
+mod synthesizer;
 mod tti;
 
 pub use sounds::AUDIO_SERVICE;
@@ -48,7 +51,7 @@ pub const CHANNEL: &str = "terminal";
 pub const DEFAULT_PORT: u16 = 8071;
 
 /// The pages, in the contents file's order, with their titles.
-const PAGES: [(u16, &str); 7] = [
+const PAGES: [(u16, &str); 8] = [
     (0x100, "Index"),
     (0x200, "Type into a page"),
     (0x300, "Invaders: a game"),
@@ -56,6 +59,7 @@ const PAGES: [(u16, &str); 7] = [
     (0x500, "Links and clicks"),
     (0x600, "Your phone as keyboard"),
     (0x700, "Podcast: play and skip"),
+    (synthesizer::PAGE, "Synthesizer: A plays a note"),
 ];
 
 /// What the channel was started with, which every session shares.
@@ -100,6 +104,10 @@ struct Session {
     /// The pages whose rule table this connection was sent (page-rules.md
     /// RULE-41).
     tables_sent: Vec<u16>,
+    /// The synthesizer page's local sound was sent since that page was
+    /// last opened: it belongs to the page, and ends when the page closes
+    /// (page-rules.md RULE-111).
+    local_sent: bool,
 }
 
 /// Serves the terminal channel at `http://127.0.0.1:<port>/terminal/`,

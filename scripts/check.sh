@@ -123,6 +123,7 @@ readonly FILE_ALLOWANCES=(
     native/core/tests/confined_core.rs
     native/core/tests/process_list.rs
     native/core/tests/script_read_grant.rs
+    native/core/tests/timed_processes.rs
     native/core/tests/window_on_screen.rs
     native/core/tests/x11_not_supported.rs
     native/dbus/tests/session_bus.rs

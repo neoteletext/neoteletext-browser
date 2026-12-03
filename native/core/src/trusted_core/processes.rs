@@ -843,7 +843,7 @@ fn read_decoder_output(input: &mut dyn Read) -> Result<Option<DecoderOutput>, Pr
     let message = protocol::script::relay::read_decoder_output(input);
     match &message {
         Ok(Some(DecoderOutput::Core(FromDecoder::Regis { .. }))) => {
-            protocol::timed_test::mark("core", "regis-arrived", std::time::Instant::now(), format_args!(""))
+            protocol::timed_test::mark("core", "regis-arrived", std::time::Instant::now(), format_args!(""));
         }
         Ok(Some(DecoderOutput::Core(FromDecoder::Audio(protocol::audio::Audio::LocalMidi { .. })))) => {
             protocol::timed_test::mark("core", "local-midi-arrived", std::time::Instant::now(), format_args!(""));
@@ -854,13 +854,18 @@ fn read_decoder_output(input: &mut dyn Read) -> Result<Option<DecoderOutput>, Pr
 }
 
 /// The timed test's hops: when the reader of the interface's pipe read an
-/// input event.
+/// input event, the moment a key enters the trusted core, with a key's
+/// action, so that a press is told from its release.
 #[cfg(feature = "timed-test")]
 fn timed_read_from_interface(input: &mut dyn Read) -> Result<Option<protocol::ToCore>, ProtocolError> {
     let message = read_from_interface(input);
     #[cfg(feature = "interaction")]
-    if let Ok(Some(protocol::ToCore::Input(_))) = &message {
-        protocol::timed_test::mark("core", "input-arrived", std::time::Instant::now(), format_args!(""));
+    if let Ok(Some(protocol::ToCore::Input(intent))) = &message {
+        let now = std::time::Instant::now();
+        match &intent.intent {
+            protocol::interaction::Intent::Key { action, .. } => protocol::timed_test::mark("core", "input-arrived", now, format_args!("{action:?}")),
+            _ => protocol::timed_test::mark("core", "input-arrived", now, format_args!("")),
+        }
     }
     message
 }

@@ -6,6 +6,7 @@ use neoteletext_audio::encode::{Command, Sound, packets};
 
 use super::super::Session;
 use super::super::sounds::{AUDIO_CHANNELS, AUDIO_SERVICE, NOTE_BLOCK, NOTE_FADE_MS, NOTE_GAIN, NOTE_RATE, library};
+use super::super::synthesizer;
 use super::Push;
 use crate::podcast::{Episode, Player};
 
@@ -48,6 +49,18 @@ impl Session {
         let (packets, next) = packets(AUDIO_SERVICE, self.record_id, &[command.record()]);
         self.record_id = next;
         Push::Packets(packets.iter().flat_map(|packet| packet.bytes).collect())
+    }
+
+    /// The synthesizer page's local sound and its play, with its audio
+    /// channel's next sequence number; nothing if it cannot be made.
+    pub(super) fn local_sound(&mut self) -> Option<Push> {
+        let sequence = self.audio_sequence.get_mut(synthesizer::voice())?;
+        let next_sequence = sequence.wrapping_add(1);
+        let (bytes, next) = synthesizer::local_sound(self.record_id, next_sequence)?;
+        *sequence = next_sequence;
+        self.record_id = next;
+        self.local_sent = true;
+        Some(Push::Packets(bytes))
     }
 
     /// Does `action` to this viewer's podcast: what it sends, pushed.

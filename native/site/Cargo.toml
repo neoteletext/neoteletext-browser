@@ -17,6 +17,9 @@ neoteletext-input.workspace = true
 # gives each of its pages (neoteletext-common's page-rules.md RULE-53).
 neoteletext-rules.workspace = true
 neoteletext-audio = { workspace = true, features = ["encode"] }
+# The synthesizer page's local sound: synth7's bank of its plain voice
+# (page 800, which the browser's timed test between its processes plays).
+neoteletext-audio-instruments = { workspace = true, features = ["synth7"] }
 neoteletext-web.workspace = true
 neoteletext-core.workspace = true
 # The engine's page encoder: the channel pushes each page as T42 packets
