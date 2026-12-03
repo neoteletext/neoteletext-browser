@@ -251,9 +251,16 @@ fn lay_area(dots: &mut [u8], area: protocol::decoder::PageArea, indices: &[u8]) 
 }
 
 /// RULE-66's hops (page-rules.md): when the trusted core's thread took a
-/// repaint or a `LocalMidi`, whose flush is then marked.
+/// repaint or a `LocalMidi`, whose flush is then marked; and a rule's
+/// report, the moment RULE-65's level reaches the trusted core, with its
+/// rule and whether it is a firing.
 #[cfg(feature = "timed-test")]
 fn timed_marks(message: &FromDecoder) {
+    if let FromDecoder::Report(report) = message {
+        let fired = if matches!(report.what, protocol::rules::Reported::Fired) { "fired" } else { "other" };
+        protocol::timed_test::mark("core", "report-read", std::time::Instant::now(), format_args!("{} {fired}", report.rule));
+        return;
+    }
     let now = std::time::Instant::now();
     match message {
         FromDecoder::Regis { picture, .. } => {

@@ -33,3 +33,17 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = 'package(neoteletext-script) & (binary(budget) | binary(budget_openings))'
 threads-required = "num-test-threads"
+
+# The timed test between the real processes times a key to its sound and
+# to its level's report against RULE-64 and RULE-65 through the broker,
+# the trusted core, the decoder, the sound helper and its instrument
+# process (core/tests/timed_processes.rs, DEC-7605). Alone on chunko on 3
+# December 2026 the 19-in-20 figures were 12.8 and 26.4 ms in release and
+# 14.0 and 28.1 ms in debug, against 17 and 45; what the whole suite
+# beside it would add is the scheduler's delay, as with the rules latency
+# test. It also builds the timed programs, which for a moment stand where
+# Cargo puts the ordinary ones that other tests start. So it runs with no
+# other test beside it.
+[[profile.default.overrides]]
+filter = 'package(neoteletext) & binary(timed_processes)'
+threads-required = "num-test-threads"

@@ -37,12 +37,13 @@ use protocol::rules::Reported;
 use protocol::sound::{FromSound, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
 use sound::audio::{Deadlines, Link, Mixers, TOLD_QUEUE, Told};
 
+mod latency_rules;
+use latency_rules::{KEYS, LEVEL_MEDIAN, LEVEL_MOST, SOUND_MEDIAN, SOUND_MOST};
+
 /// The test's own setting that holds each event for the tick after it
 /// arrives, as the decoder did before DEC-6580 item 1, for the figures
 /// before (RULE-66); nothing shipped reads it.
 const EVENTS_AT_THE_TICK: &str = "NEOTELETEXT_TEST_EVENTS_AT_THE_TICK";
-/// The keys timed (RULE-66: at least 200).
-const KEYS: usize = 200;
 /// The output device: 48,000 frames a second, a buffer of 10 milliseconds.
 const RATE: u32 = 48_000;
 const BUFFER_FRAMES: usize = 480;
@@ -59,18 +60,11 @@ const VOICE: u8 = 0;
 const LEVEL_RULE: u8 = 2;
 /// The level a meter's lowest segment lights at (RULE-93: −36 decibels).
 const LEVEL: i32 = 4;
-/// RULE-64: at most 17 milliseconds from the key to the first sample, and
-/// 9 or less in the median, on a device buffer of 480 frames, 10
-/// milliseconds; before DEC-6580, with the events held for the tick, 34
-/// and 20.
-const SOUND_MOST: Duration = Duration::from_millis(17);
-const SOUND_MEDIAN: Duration = Duration::from_millis(9);
+/// RULE-64 before DEC-6580, with the events held for the tick: 34
+/// milliseconds at most from the key to the first sample, and 20 in the
+/// median (the bounds after it are in `latency_rules`).
 const SOUND_MOST_AT_THE_TICK: Duration = Duration::from_millis(34);
 const SOUND_MEDIAN_AT_THE_TICK: Duration = Duration::from_millis(20);
-/// RULE-65: a meter segment lights at most 45 milliseconds after the key,
-/// 30 in the median.
-const LEVEL_MOST: Duration = Duration::from_millis(45);
-const LEVEL_MEDIAN: Duration = Duration::from_millis(30);
 /// After a note ends: three reports of the meter and three ticks.
 const SETTLE: Duration = Duration::from_millis(60);
 /// How long anything may take before the test gives up.
