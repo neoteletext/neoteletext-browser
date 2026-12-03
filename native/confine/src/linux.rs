@@ -5,10 +5,11 @@
 //! 2. For every helper, an empty network namespace:
 //!    nothing to connect to at all, the network processes using only the
 //!    sockets the broker hands them (DEC-7502); and for the interface and the sound helper, which
-//!    open local sockets, their own `/run` and `/tmp` holding only the
-//!    sockets they need (decision 86), and a process namespace of their
-//!    own with its own `/proc`, which shows no other process (DEC-7471
-//!    item 6).
+//!    open local sockets, a process namespace of their own with its own
+//!    `/proc`, which shows no other process (DEC-7471 item 6), and then a
+//!    root of their own, empty but for the paths they are permitted and
+//!    the sockets they need, so that no other socket is there to connect
+//!    to (DEC-7610; before it, decision 86 covered only `/run` and `/tmp`).
 //! 3. Landlock, all of what [`landlock::LANDLOCK_ABI`] can say: the directories the
 //!    helper may read (none for a decoder) and no TCP for one with no
 //!    network.
@@ -55,18 +56,23 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
     let own_processes = processes::has_own_processes(role);
     namespace::network_namespace(own_processes).map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
     report.layers.push(String::from("network namespace"));
-    if matches!(role, Role::Interface | Role::Sound) {
-        runtime::private_runtime(role).map_err(|error| format!("cannot make its own /run and /tmp: {error}"))?;
-        report.layers.push(String::from("private /run and /tmp"));
-    }
     // After the namespaces, whose change of credentials could otherwise
     // clear it.
     namespace::end_with_parent().map_err(|error| format!("cannot end with its parent: {error}"))?;
-    // After its own /run and /tmp, which the child shares, and before
-    // Landlock, which forbids mounting (DEC-7471 item 6).
+    // Before Landlock, which forbids mounting (DEC-7471 item 6).
     if own_processes {
         processes::own_processes().map_err(|error| format!("cannot make its own process namespace: {error}"))?;
         report.layers.push(String::from("process namespace"));
+    }
+    // After its own `/proc`, which the new root takes as it is, so that no
+    // `/proc` of the host's is in it; and before Landlock, which forbids
+    // mounting and whose rules are made on the new root's paths (DEC-7610).
+    if runtime::has_own_root(role) {
+        if !own_processes {
+            return Err(String::from("its own root needs its own process namespace, whose /proc it holds"));
+        }
+        runtime::own_root(role).map_err(|error| format!("cannot make its own root: {error}"))?;
+        report.layers.push(String::from("own root"));
     }
     landlock::landlock(role, writable).map_err(|error| format!("cannot apply Landlock: {error}"))?;
     report.layers.push(String::from("Landlock"));

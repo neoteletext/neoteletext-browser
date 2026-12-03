@@ -120,7 +120,7 @@ fn a_helper_without_its_namespace_does_not_run() {
 #[test]
 fn a_file_to_read_keeps_landlock_whole() {
     let line = probe("interface", &[]);
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
 }
 
 /// The longest path a local socket may be bound at: `sun_path` of
@@ -165,32 +165,37 @@ fn short_base() -> std::path::PathBuf {
 ///
 /// What a helper is confined to is unchanged by where the folder is: the
 /// helper is told the folder as `XDG_RUNTIME_DIR`, Landlock is told that
-/// folder to read, and its private `/run` and `/tmp` cover the folder, by
-/// itself when it lies elsewhere and with `/run` when it lies under it, as
+/// folder to read, and its own root holds the folder empty, by itself when
+/// it lies elsewhere and within its empty `/run` when it lies under it, as
 /// a session's own does, with only its role's socket put back
-/// (`confine/src/linux/runtime.rs`, `paths.rs`).
+/// (`confine/src/linux/runtime.rs`, `paths.rs`, DEC-7610).
 struct Runtime {
     folder: std::path::PathBuf,
     /// Held, never read: the sockets listen for as long as it lives.
     listeners: Vec<std::os::unix::net::UnixListener>,
 }
 
+/// A new folder in `base`, for its owner alone, named by this process's
+/// number and a count.
+fn new_folder(base: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt as _;
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    (0..FOLDER_NAMES_TRIED)
+        .find_map(|_| {
+            let count = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let folder = base.join(format!("nt-probe-{}-{count}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+                Ok(()) => Some(folder),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => panic!("cannot make a folder {}: {error}", folder.display()),
+            }
+        })
+        .unwrap_or_else(|| panic!("every name tried for a folder in {} is taken", base.display()))
+}
+
 impl Runtime {
     fn new() -> Self {
-        use std::os::unix::fs::DirBuilderExt as _;
-        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let base = short_base();
-        let folder = (0..FOLDER_NAMES_TRIED)
-            .find_map(|_| {
-                let count = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let folder = base.join(format!("nt-probe-{}-{count}", std::process::id()));
-                match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
-                    Ok(()) => Some(folder),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(error) => panic!("cannot make a runtime folder {}: {error}", folder.display()),
-                }
-            })
-            .unwrap_or_else(|| panic!("every name tried for a runtime folder in {} is taken", base.display()));
+        let folder = new_folder(&short_base());
         // Held from here, so that the folder goes whatever follows.
         let mut runtime = Self { folder, listeners: Vec::new() };
         let longest = RUNTIME_SOCKETS.iter().map(|socket| runtime.folder.join(socket).as_os_str().len()).max().unwrap();
@@ -242,9 +247,70 @@ fn a_network_helper_reaches_no_local_socket() {
 fn the_interface_reaches_its_display_and_no_bus() {
     let runtime = Runtime::new();
     let line = runtime.probe("interface");
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in ["display=connected", "bus=absent", "sound=absent", "user-bus=absent", "system-bus=absent"] {
         assert!(line.contains(expected), "{expected}: {line}");
+    }
+}
+
+/// A folder of the test's own in the user's home folder, outside every path
+/// a role is permitted, holding one listening local socket, as an SSH
+/// connection-sharing socket under `~/.ssh` or `gpg-agent`'s under
+/// `~/.gnupg` would be. The listener lives as long as the value, and the
+/// folder is removed with it, on every path out of the test.
+struct HomeSocket {
+    folder: std::path::PathBuf,
+    socket: std::path::PathBuf,
+    /// Held, never read: the socket listens for as long as it lives.
+    listener: Option<std::os::unix::net::UnixListener>,
+}
+
+impl HomeSocket {
+    fn new() -> Self {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|home| home.is_absolute() && home.is_dir()).expect("a home folder in HOME");
+        // Decision 86 covered these for the interface and the sound helper
+        // already: a socket there was hidden from them on the code before.
+        assert!(
+            !home.starts_with("/run") && !home.starts_with("/tmp"),
+            "the home folder {} lies in /run or /tmp, where no socket was reachable before: run the test with HOME elsewhere",
+            home.display()
+        );
+        let folder = new_folder(&home);
+        let socket = folder.join("s");
+        // Held from here, so that the folder goes whatever follows.
+        let mut held = Self { folder, socket, listener: None };
+        assert!(
+            held.socket.as_os_str().len() <= MOST_SOCKET_PATH,
+            "the socket {} would have a path longer than a local socket's {MOST_SOCKET_PATH} bytes: run the test with a shorter HOME",
+            held.socket.display()
+        );
+        held.listener = Some(std::os::unix::net::UnixListener::bind(&held.socket).unwrap());
+        held
+    }
+}
+
+impl Drop for HomeSocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// DEC-7610 (finding P03-5 of the security review of 3 December 2026):
+/// the interface and the sound helper each start in a root of their own,
+/// empty but for the paths and sockets they are permitted, so a local
+/// socket anywhere else, here one in a folder of the home folder that no
+/// list names, is not there for them to connect to, while the test itself
+/// connects to it. Landlock does not govern `connect` to a path, so on the
+/// code before (70c0025c), which covered only `/run`, `/tmp` and the
+/// runtime folder, both connected.
+#[test]
+fn the_interface_and_the_sound_helper_find_no_socket_outside_their_paths() {
+    let home = HomeSocket::new();
+    std::os::unix::net::UnixStream::connect(&home.socket).expect("the socket takes a connection from outside the sandbox");
+    for role in ["interface", "sound"] {
+        let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_SOCKET", home.socket.to_str().unwrap())]);
+        assert!(line.contains("elsewhere-socket=absent;"), "{role}: {line}");
+        assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{role}: {line}");
     }
 }
 
@@ -276,7 +342,7 @@ fn the_interface_reads_no_x_authority_file() {
     std::fs::write(&authority, b"an X authority").unwrap();
     let line = probe("interface", &[("XAUTHORITY", authority.to_str().unwrap())]);
     let _ = std::fs::remove_file(&authority);
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     assert!(line.contains("x-authority=refused;"), "{line}");
 }
 
@@ -285,7 +351,7 @@ fn the_interface_reads_no_x_authority_file() {
 fn the_sound_helper_reaches_its_server_and_no_bus() {
     let runtime = Runtime::new();
     let line = runtime.probe("sound");
-    assert!(line.starts_with("PROBE report=network namespace, private /run and /tmp, process namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in ["sound=connected", "bus=absent", "display=absent", "user-bus=absent", "system-bus=absent"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }

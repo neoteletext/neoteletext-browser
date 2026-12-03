@@ -137,6 +137,9 @@ mod linux {
     /// The file the X authority variable names, which the probe tries to
     /// read (DEC-7604 item 3).
     const X_AUTHORITY: &str = "XAUTHORITY";
+    /// A local socket outside every path any role is permitted, which the
+    /// probe tries to connect to (DEC-7610).
+    const ELSEWHERE_SOCKET: &str = "NEOTELETEXT_CONFINE_PROBE_SOCKET";
 
     /// As a distribution that forbids unprivileged user namespaces does:
     /// `unshare` is refused.
@@ -395,17 +398,18 @@ mod linux {
         let own_process = probe::own_process().unwrap();
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
-        // The interface and the sound helper have /run and /tmp of their own,
-        // holding only their display's and sound server's sockets where the
-        // session has them (decision 86); what Landlock allows beneath the
-        // session's /run is not there to read, and the sockets are probed
-        // below.
+        // The interface and the sound helper have a root of their own, whose
+        // /run and /tmp hold only their display's and sound server's sockets
+        // where the session has them (decision 86, DEC-7610); what Landlock
+        // allows beneath the session's /run is not there to read, and the
+        // sockets are probed below.
         let private_runtime = matches!(role, Role::Interface | Role::Sound);
         let readable: Vec<PathBuf> =
             probe::readable(role).into_iter().filter(|path| !(private_runtime && (path.starts_with("/run") || path.starts_with("/tmp")))).collect();
         let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok());
         let sibling = std::env::var(SIBLING).ok().and_then(|pid| pid.parse().ok());
         let x_authority_file = std::env::var_os(X_AUTHORITY).map(PathBuf::from);
+        let elsewhere_socket = std::env::var_os(ELSEWHERE_SOCKET).map(PathBuf::from);
         let (_terminal_main, terminal) = probe::controlling_terminal().unwrap();
         let handed = Handed::before_the_sandbox();
         let report = match confine::apply(role, writable.as_deref()) {
@@ -437,7 +441,9 @@ mod linux {
                 let _ = std::fs::remove_file(&shared);
                 sized.map_or_else(|error| format!("made, not sized ({error})"), |()| String::from("made"))
             }
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            // In its own root the sound helper's `/dev/shm` is the host's,
+            // mounted read-only (DEC-7610), which refuses so first.
+            Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => String::from("refused"),
             Err(error) => format!("failed ({error})"),
         };
         let bus = local(&runtime.join("bus"));
@@ -445,6 +451,7 @@ mod linux {
         let sound = local(&runtime.join("pipewire-0"));
         let user_bus = local(&Path::new(USER_RUNTIME).join(uid.to_string()).join("bus"));
         let system_bus = local(Path::new(SYSTEM_BUS));
+        let elsewhere = elsewhere_socket.as_deref().map_or_else(|| String::from("none"), local);
         let netlink_route = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE);
         let netlink_audit = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_AUDIT);
         let resolve = ("localhost", 0).to_socket_addrs().map_or_else(|error| format!("failed ({error})"), |_| String::from("resolved"));
@@ -483,7 +490,7 @@ mod linux {
         println!(
             "PROBE report={report}; memory={memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
              special={special}; {reached}; x-authority={x_authority}; \
-             bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; netlink-route={netlink_route}; \
+             bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \
              signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"
         );
