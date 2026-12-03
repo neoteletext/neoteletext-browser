@@ -1822,6 +1822,7 @@ name = "neoteletext-site"
 version = "0.1.0"
 dependencies = [
  "neoteletext-audio",
+ "neoteletext-audio-instruments",
  "neoteletext-core",
  "neoteletext-decoder",
  "neoteletext-formats",
