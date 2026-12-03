@@ -4,10 +4,11 @@
 //!
 //! - **macOS:** the trusted core starts each helper under a `sandbox-exec`
 //!   profile that starts from "deny everything" (`macos`).
-//! - **Windows:** the trusted core starts each helper in a job object,
-//!   with the process mitigation policies, and in an `AppContainer`, or
-//!   for the interface, which needs the desktop, with a restricted token
-//!   at low integrity (`windows`).
+//! - **Windows:** the broker starts each helper in a job object, with the
+//!   process mitigation policies, and in an `AppContainer` with no
+//!   capabilities, the interface in a container of its own (decision 90,
+//!   DEC-983), the network processes given their sockets by the broker
+//!   (DEC-7502 items 6 and 8) (`windows`).
 //! - **Linux:** each helper confines itself first thing: an empty network
 //!   namespace for those without the network, Landlock and a seccomp
 //!   system-call filter (`linux`).

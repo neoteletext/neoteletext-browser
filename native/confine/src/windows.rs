@@ -10,18 +10,19 @@
 //!   low-integrity images, no dynamic code (Rust needs none), no child
 //!   processes; and for a helper with no window, the Win32k system-call
 //!   filter, so it cannot reach the window system at all.
-//! - **An `AppContainer`** for every process: the decoder and the trusted
-//!   core in a less privileged one with no capabilities, the interface
-//!   and the sound helper with none (decision 90: the interface's window
-//!   and desktop are reached from a container, and it reaches no network
-//!   and none of the user's files), the fetcher and keyboard with the
-//!   internet client capability (and the private network one when the
-//!   user allowed local addresses). A container's token is at low
-//!   integrity, so it writes nothing of the user's either. The program's
-//!   folder must grant read to `ALL APPLICATION PACKAGES`, which an
-//!   installation under Program Files does and the installer sets
-//!   elsewhere; when the `AppContainer` cannot be made or started, the
-//!   process is not started at all (decision 58: security is never
+//! - **An `AppContainer`** with no capabilities for every process: the
+//!   decoder and the trusted core in a less privileged one, the interface
+//!   and the sound helper in their own (decision 90: the interface's
+//!   window and desktop are reached from a container, and it reaches no
+//!   network and none of the user's files), and the network processes
+//!   (the fetcher program, the keyboard and the updater) with no network
+//!   capability either: they use the sockets the broker connects and
+//!   duplicates into them (DEC-7502 items 6 and 8). A container's token
+//!   is at low integrity, so it writes nothing of the user's either. The
+//!   program's folder must grant read to `ALL APPLICATION PACKAGES`,
+//!   which an installation under Program Files does and the installer
+//!   sets elsewhere; when the `AppContainer` cannot be made or started,
+//!   the process is not started at all (decision 58: security is never
 //!   downgraded).
 //!
 //! - **An access list** on the new process and its first thread that
