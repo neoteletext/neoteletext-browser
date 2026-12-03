@@ -122,7 +122,7 @@ impl Tab {
             confine::spawn(&confine::Spawn { program, arguments: &arguments, role: confine::Role::Network, environment: &environment, writable: None })
                 .unwrap();
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-        let grant = fetcher::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
+        let grant = protocol::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
         confine::broker::connect::serve_connector(&mut fetcher, "fetcher", grant).unwrap();
         let input: Input = Arc::new(Mutex::new(Some(BufWriter::new(fetcher.stdin.take().unwrap()))));
         let output = fetcher.stdout.take().unwrap();

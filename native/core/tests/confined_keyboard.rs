@@ -52,7 +52,7 @@ fn the_keyboard_reaches_its_relay_confined() {
     let mut process =
         confine::spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
     // Its connections as the broker makes them, with no local access.
-    confine::broker::connect::serve_connector(&mut process, "phone keyboard", fetcher::broker_rules::keyboard_grant(&[], None).unwrap()).unwrap();
+    confine::broker::connect::serve_connector(&mut process, "phone keyboard", protocol::broker_rules::keyboard_grant(&[], None).unwrap()).unwrap();
     eprintln!("started: {}", process.report);
     let mut output = BufReader::new(process.stdout.take().unwrap());
     let started = Instant::now();

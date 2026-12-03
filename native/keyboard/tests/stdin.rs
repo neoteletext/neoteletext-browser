@@ -36,7 +36,7 @@ fn closing_its_input_ends_it_while_the_relay_never_answers() {
     let mut child =
         confine::spawn(&confine::Spawn { program, arguments: &given, role: confine::Role::Network, environment: &environment, writable: None }).unwrap();
     let here = protocol::local_access::LocalAccess::parse([address.ip().to_string().as_str()]).unwrap();
-    confine::broker::connect::serve_connector(&mut child, "phone keyboard", fetcher::broker_rules::keyboard_grant(&arguments, Some(&here)).unwrap()).unwrap();
+    confine::broker::connect::serve_connector(&mut child, "phone keyboard", protocol::broker_rules::keyboard_grant(&arguments, Some(&here)).unwrap()).unwrap();
     let (said, heard) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut connection, _)) = relay.accept() else { return };

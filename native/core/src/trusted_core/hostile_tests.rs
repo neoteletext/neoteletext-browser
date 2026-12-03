@@ -36,6 +36,11 @@
 //! confined, against two reference channels on this computer that log every
 //! request, and compares what each channel heard with a quiet run's.
 //!
+//! `helpers` turns the harness round: the core against hostile helpers, a
+//! decoder, a fetcher, the sound helper and the phone keyboard, whose
+//! messages must never end it (finding P13-2 of the review of 3 December
+//! 2026).
+//!
 //! The interface's process is not replaced here: the broker starts it, and
 //! a way to start another would be a way into a release build. The core is
 //! the same code either way; its pipe is the only difference.
@@ -45,6 +50,10 @@
 use std::io::Write;
 use std::sync::mpsc;
 
+// The core against hostile helpers rather than a hostile interface
+// (finding P13-2 of the review of 3 December 2026, TODO-7603).
+#[cfg(unix)]
+mod helpers;
 #[cfg(unix)]
 mod real_helpers;
 // The reference channel and its programs' build, shared with the tests in

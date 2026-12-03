@@ -23,6 +23,13 @@ impl Core {
     /// (renderer parity PAR-30): every drawing or object its pick record
     /// names, with its rectangle, in reading order, and whether it is a
     /// link. The interface never sees the pick record itself.
+    ///
+    /// At most `MAX_PICK_ORIGINS` are told, the first in reading order,
+    /// which is all the interface's reader takes: the decoder's reader
+    /// holds a record to naming no more, and this holds whatever reaches
+    /// here, so that no decoder's record can make a message the core
+    /// cannot send, which would end the browser (finding P13-1 of the
+    /// review of 3 December 2026, TODO-7603 section 1 step 2).
     pub(super) fn send_picture_targets(&mut self, key: PageKey) -> Result<(), String> {
         let targets: Vec<PictureTarget> = self
             .regis
@@ -30,6 +37,7 @@ impl Core {
             .map(|(sub, found)| {
                 found
                     .into_iter()
+                    .take(protocol::regis::MAX_PICK_ORIGINS)
                     .map(|(number, x, y, width, height)| PictureTarget { number, x, y, width, height, link: self.is_picture_link(key, sub, number) })
                     .collect()
             })

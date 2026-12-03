@@ -65,7 +65,7 @@ fn a_confined_web_client_fetches_through_its_pipes() {
     // The broker's connections for it (DEC-7502), as a broker started with
     // `--allow-local 127.0.0.1` makes them: it has no network of its own.
     let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-    let grant = fetcher::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
+    let grant = protocol::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
     confine::broker::connect::serve_connector(&mut process, "fetcher", grant).unwrap();
     let mut input = process.stdin.take().unwrap();
     let mut output = BufReader::new(process.stdout.take().unwrap());

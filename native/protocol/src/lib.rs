@@ -25,6 +25,8 @@
 
 pub mod audio;
 mod bounds;
+#[cfg(feature = "broker-rules")]
+pub mod broker_rules;
 mod coded;
 pub mod console;
 mod controls;

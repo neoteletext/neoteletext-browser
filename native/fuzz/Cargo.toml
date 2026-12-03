@@ -44,6 +44,11 @@ neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-render
 # The engine's page limits, which the targets of a channel's pages hold
 # to (the engine's REQ-329).
 neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "a87751517df3b3d3ec2a916b0949d7232bca1176", default-features = false }
+# The engine's ReGIS and NAPLPS stream records, as the decoder's pages
+# read them, for the targets of a channel's pictures (finding P15-1 of
+# the security review of 3 December 2026, TODO-7603 section 3). A crate
+# the decoder already links; the same source as the engine's other crates.
+neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "a87751517df3b3d3ec2a916b0949d7232bca1176", default-features = false }
 
 [workspace]
 members = ["."]
@@ -709,6 +714,34 @@ bench = false
 [[bin]]
 name = "runner_live_answer"
 path = "fuzz_targets/runner_live_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "regis_decoder_pages"
+path = "fuzz_targets/regis_decoder_pages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "naplps_decoder_pages"
+path = "fuzz_targets/naplps_decoder_pages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture_font_file"
+path = "fuzz_targets/picture_font_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus_connection"
+path = "fuzz_targets/dbus_connection.rs"
 test = false
 doc = false
 bench = false

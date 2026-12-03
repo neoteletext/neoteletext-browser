@@ -18,7 +18,11 @@
 //!   further callback of the step starts, and the rest waits for the next
 //!   step (lost releases alone are never held back);
 //! - [`SECOND_TIME_BUDGET`] over any [`TICKS_PER_SECOND`] consecutive
-//!   ticks: passing it stops the container for good.
+//!   ticks: passing it stops the container for good. A context's top level
+//!   and the handling of its `close` run outside any step, and their time
+//!   joins the window at the next step's tick, so that opening one page
+//!   after another counts as a step's work does (finding P09-3 of the
+//!   security review of 3 December 2026, TODO-7595 section 2).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -152,6 +156,11 @@ pub struct Container {
     second: VecDeque<(u64, Duration)>,
     /// The script time the step running has used.
     step_used: Duration,
+    /// The script time used outside a step since the last one: each
+    /// context's top level and each handling of `close`, which no step's
+    /// own budget holds but the second's window does, at the next step's
+    /// tick (finding P09-3).
+    unstepped: Duration,
     /// Tick events that could not start, for each context's next one.
     missed: [u32; 2],
     told_sound_allowed: bool,
@@ -257,6 +266,7 @@ impl Container {
             queue: VecDeque::new(),
             second: VecDeque::new(),
             step_used: Duration::ZERO,
+            unstepped: Duration::ZERO,
             missed: [0; 2],
             told_sound_allowed: false,
             costs,
@@ -383,6 +393,7 @@ impl Container {
         match result {
             Ok(entry) => {
                 self.after_entry(context, &entry);
+                self.unstep(&entry);
                 Ok(())
             }
             Err(stop) => {
@@ -401,8 +412,11 @@ impl Container {
             return;
         }
         if self.machine.stopped().is_none() {
-            // Not a step's callback: the close has its own limit.
-            let _ = self.deliver(context, EventKind::CLOSE, [0; 4], Given::None, self.time.close);
+            // Not a step's callback: the close has its own limit, and its
+            // time counts in the second's window, not the step's budget.
+            if let Ok(Some(entry)) = self.deliver(context, EventKind::CLOSE, [0; 4], Given::None, self.time.close) {
+                self.unstep(&entry);
+            }
         }
         if self.machine.stopped().is_none()
             && let Err(stop) = self.machine.close_context(context, crate::clock::after(self.time.close))
@@ -431,6 +445,15 @@ impl Container {
     /// What the scripts asked of the network since the last call.
     pub fn take_requests(&mut self) -> Vec<ToWebClient> {
         self.machine.host().web().take_requests()
+    }
+
+    /// Moves an entry run outside any step, which [`Self::after_entry`]
+    /// added to the step's time, to the time owed the second's window: a
+    /// step sets its own time to zero when it begins, which before this
+    /// dropped every opening's and close's time uncounted (finding P09-3).
+    fn unstep(&mut self, entry: &Entry) {
+        self.step_used = self.step_used.saturating_sub(entry.elapsed);
+        self.unstepped = self.unstepped.saturating_add(entry.elapsed);
     }
 
     /// Whether the step has time left for another callback to start.
@@ -836,11 +859,13 @@ impl Container {
         self.step_used = self.step_used.saturating_add(crate::clock::since(began));
         self.costs.last_step = self.step_used;
         self.costs.longest_step = self.costs.longest_step.max(self.step_used);
-        // The budget over a second: this tick's time joins the window.
+        // The budget over a second: this tick's time joins the window,
+        // with what the scripts used outside a step since the last one.
         let tick = step.tick;
+        let used_now = self.step_used.saturating_add(std::mem::take(&mut self.unstepped));
         match self.second.back_mut() {
-            Some((at, used)) if *at == tick => *used = used.saturating_add(self.step_used),
-            _ => self.second.push_back((tick, self.step_used)),
+            Some((at, used)) if *at == tick => *used = used.saturating_add(used_now),
+            _ => self.second.push_back((tick, used_now)),
         }
         while self.second.front().is_some_and(|(at, _)| at.saturating_add(TICKS_PER_SECOND) <= tick) {
             self.second.pop_front();

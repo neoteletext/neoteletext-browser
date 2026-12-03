@@ -28,7 +28,9 @@ neoteletext-core.workspace = true
 # The level of a channel's log line from a LOG record.
 neoteletext-formats.workspace = true
 embedded-io.workspace = true
-protocol.workspace = true
+# With `broker-rules`: this program's reader of its own arguments, which
+# the broker reads a helper's grant with (DEC-7502 item 3, TODO-7598).
+protocol = { workspace = true, features = ["broker-rules"] }
 # The one local access rule (DEC-7470, the engine's REQ-7487): the decision
 # both of this program's paths ask.
 neoteletext-local-access.workspace = true

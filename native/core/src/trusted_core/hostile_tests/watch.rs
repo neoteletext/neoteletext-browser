@@ -230,21 +230,45 @@ impl Watch {
                     }
                     sent.decoders += 1;
                 }
-                Program::Fetcher => {
-                    let mut input = bytes.as_slice();
-                    loop {
-                        match read_to_fetcher_for(&mut input) {
-                            Ok(Some(_)) => sent.messages += 1,
-                            Ok(None) => break,
-                            Err(error) => panic!("the core sent the fetcher {helper:?} what its reader refuses: {error}"),
-                        }
-                    }
-                }
+                Program::Fetcher => sent.messages += fetcher_messages(&helper, &bytes),
                 Program::Interface | Program::Keyboard | Program::Sound | Program::Updater | Program::ScriptHost => {}
             }
         }
         assert!(self.unmapped < self.channels.len(), "the channels of {} helpers could not be told, of {}", self.unmapped, self.channels.len());
         sent
+    }
+
+    /// Once the core has gone: how many messages it wrote to its decoders
+    /// and fetchers, each read by the helper's own reader, which must
+    /// accept it. Whose bytes a decoder was given is not looked at: this
+    /// is for the hostile helpers' round (finding P13-2 of the review of 3
+    /// December 2026, TODO-7603 section 2), where the bytes are the
+    /// harness's own and no channel is told of each helper.
+    pub(super) fn finish_read(self) -> usize {
+        let mut messages = 0_usize;
+        for Written { helper, bytes, cut } in self.stand_in.finish(FINISH_DEADLINE).unwrap() {
+            assert!(!cut, "the core wrote more than the stand-in keeps to {helper:?}");
+            match helper.program {
+                Program::Decoder => messages += decoder_messages(&helper, &bytes).len(),
+                Program::Fetcher => messages += fetcher_messages(&helper, &bytes),
+                Program::Interface | Program::Keyboard | Program::Sound | Program::Updater | Program::ScriptHost => {}
+            }
+        }
+        messages
+    }
+}
+
+/// How many messages the core wrote to the fetcher `helper`, each read by
+/// the fetcher's own reader.
+fn fetcher_messages(helper: &Started, bytes: &[u8]) -> usize {
+    let mut input = bytes;
+    let mut messages = 0_usize;
+    loop {
+        match read_to_fetcher_for(&mut input) {
+            Ok(Some(_)) => messages += 1,
+            Ok(None) => return messages,
+            Err(error) => panic!("the core sent the fetcher {helper:?} what its reader refuses: {error}"),
+        }
     }
 }
 

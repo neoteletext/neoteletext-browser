@@ -347,6 +347,55 @@ mod tests {
         }
     }
 
+    /// DEC-7502 item 3 with TODO-7598: the broker judges a web client's
+    /// connections by the channel identity it was started with, read by
+    /// `protocol::broker_rules::channel_is_secure`, which has no general
+    /// URL parser. Wherever both readers take an identity they agree on
+    /// whether its pages are a secure context, and the broker's reader
+    /// takes nothing this one refuses.
+    #[test]
+    fn the_broker_s_reading_of_an_identity_agrees_with_the_web_client_s() {
+        for identity in [
+            protocol::web::FILE_PAGE_IDENTITY,
+            "https://host.example/home/",
+            "https://host.example/",
+            "https://HOST.example:8443/Home/a/",
+            "http://host.example/home/",
+            "http://localhost/a/",
+            "http://LOCALHOST:8080/a/",
+            "http://sub.localhost/a/",
+            "http://localhost./a/",
+            "http://notlocalhost/a/",
+            "http://127.0.0.1/a/",
+            "http://127.9.9.9:81/a/",
+            "http://[::1]/a/",
+            "http://[::ffff:127.0.0.1]/a/",
+            "http://192.168.1.10/a/",
+            "https://192.168.1.10/a/",
+            "https://host.example/home/../",
+            "",
+            "https://host.example/home",
+            "ftp://host.example/home/",
+            "ws://host.example/home/",
+            "https://user@host.example/home/",
+            "https://host.example/home/?q",
+            "https://host.example/home/#f",
+            "http://0x7f.1/a/",
+            "http://2130706433/a/",
+            "http://127.1/a/",
+            "data:text/plain,/",
+            "file:///home/",
+            "home/",
+        ] {
+            let broker = protocol::broker_rules::channel_is_secure(identity);
+            let client = ChannelPolicy::new(identity).map(|policy| policy.is_secure_context());
+            if let Some(secure) = broker {
+                assert_eq!(client, Some(secure), "{identity}");
+            }
+        }
+        assert_eq!(protocol::broker_rules::channel_is_secure("http://0x7f.1/a/"), None, "what a general parser repairs into this computer's address");
+    }
+
     /// Rules P1 and P2: an address is inside the channel, of its origin
     /// and outside it, or of another origin; only the first is
     /// same-origin.

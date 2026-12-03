@@ -27,6 +27,8 @@ use kinds::{
 use kinds::{KIND_INPUT, KIND_MEASURE_ROUND_TRIP, KIND_ROUND_TRIP, KIND_SEND};
 use neoteletext_core::limits::{MAX_SUBPAGES, is_sub_code};
 
+#[cfg(feature = "broker-rules")]
+pub mod arguments;
 mod kinds;
 mod state;
 /// `version`, when it is a push protocol version the engine speaks; the

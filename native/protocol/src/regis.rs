@@ -206,14 +206,28 @@ impl RegisPick {
     /// in `language` and the origins of its drawings. Nothing is picked
     /// anywhere if `record` is empty (no detectable drawing wrote a pixel),
     /// is not a whole picture, or needs more runs or origins than are sent.
+    ///
+    /// A pixel whose drawing has no origin picks nothing, as the ReGIS
+    /// renderer's own `Picture::pick` reports nothing there: the reader
+    /// refuses a run that names such a drawing (finding P13-1 of the
+    /// review of 3 December 2026, TODO-7603), so an honest decoder never
+    /// sends one, whatever a repaint left in the renderer's record.
     #[must_use]
     pub fn of(record: &[u16], origins: impl Iterator<Item = (u16, i32, i32)>, language: PictureLanguage) -> Self {
         let origins: Vec<PickOrigin> = origins.take(MAX_PICK_ORIGINS.saturating_add(1)).map(|(drawing, x, y)| PickOrigin { drawing, x, y }).collect();
         if record.len() != language.pixels() || origins.len() > MAX_PICK_ORIGINS {
             return Self::default();
         }
+        let named = named_drawings(&origins);
         let mut runs: Vec<(u16, u16)> = Vec::new();
-        for &drawing in record {
+        // The last drawing read from the record and what it is sent as, so
+        // that the origins are searched once a change, not once a pixel.
+        let mut before = (0_u16, 0_u16);
+        for &read in record {
+            if read != before.0 {
+                before = (read, if named.contains(&read) { read } else { 0 });
+            }
+            let drawing = before.1;
             if let Some((last, length)) = runs.last_mut()
                 && *last == drawing
                 && usize::from(*length) < MAX_RUN
@@ -380,13 +394,29 @@ pub(crate) fn read_pick(fields: &mut Fields<'_>, language: PictureLanguage) -> R
     Ok(pick)
 }
 
+/// The drawings a pick record's origins name.
+fn named_drawings(origins: &[PickOrigin]) -> std::collections::BTreeSet<u16> {
+    origins.iter().map(|origin| origin.drawing).collect()
+}
+
 /// What both ends hold a pick record of a picture drawn in `language` to.
+///
+/// Every run names no drawing or one of the origins, so the drawings a
+/// record names are at most [`MAX_PICK_ORIGINS`], the bound
+/// [`push_targets`] holds the targets made from them to. Without it a
+/// decoder's record of 12,000 runs could name 12,000 drawings, which the
+/// trusted core could not tell the interface of (finding P13-1 of the
+/// review of 3 December 2026, TODO-7603; DEC-6344 item 9).
 fn check_pick(pick: &RegisPick, language: PictureLanguage) -> Result<(), ProtocolError> {
     if pick.origins.len() > MAX_PICK_ORIGINS || pick.runs.len() > MAX_PICK_RUNS {
         return Err(ProtocolError::BadValue("regis pick record size"));
     }
     if pick.origins.iter().any(|origin| origin.drawing == 0) {
         return Err(ProtocolError::BadValue("regis pick origin of no drawing"));
+    }
+    let named = named_drawings(&pick.origins);
+    if pick.runs.iter().any(|(drawing, _)| *drawing != 0 && !named.contains(drawing)) {
+        return Err(ProtocolError::BadValue("regis pick run of a drawing with no origin"));
     }
     let covered = pick.runs.iter().fold(0_usize, |sum, (_, length)| sum.saturating_add(usize::from(*length)));
     let whole = covered == language.pixels() && pick.runs.iter().all(|(_, length)| *length != 0);

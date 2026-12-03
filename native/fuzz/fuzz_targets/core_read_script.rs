@@ -15,8 +15,9 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use confine::FileIdentity;
 use libfuzzer_sys::fuzz_target;
-use neoteletext::source::{Places, read_script};
+use neoteletext::source::{Opened, Places, read_script};
 
 /// The bytes of the folder's one ordinary script and of its page file.
 const SCRIPT: &[u8] = b"/*! nt {\"api\":1} */\n";
@@ -31,6 +32,10 @@ struct Made {
     folder: PathBuf,
     refused_page: PathBuf,
     places: Places,
+    /// The identity each of the three took when it was granted, which the
+    /// broker holds a script's read to (finding P05-2 of the security
+    /// review of 3 December 2026).
+    granted: [FileIdentity; 3],
 }
 
 /// The folders, made under the fuzz crate's own ignored `target`.
@@ -56,7 +61,10 @@ fn made() -> &'static Made {
         write(refused.join("boat.js"), SECRET);
         let canonical = |path: PathBuf| path.canonicalize().expect("a canonical path");
         let places = Places::new(None, vec![canonical(refused.clone())]);
-        Made { page: canonical(folder.join("100.tti")), folder: canonical(folder), refused_page: canonical(refused.join("100.tti")), places }
+        let (page, folder, refused_page) = (canonical(folder.join("100.tti")), canonical(folder), canonical(refused.join("100.tti")));
+        let granted = |path: &Path| Opened::open(path).ok().and_then(|opened| opened.identity()).expect("a granted file's identity");
+        let granted = [granted(&page), granted(&folder), granted(&refused_page)];
+        Made { page, folder, refused_page, places, granted }
     })
 }
 
@@ -64,12 +72,12 @@ fuzz_target!(init: { made(); }, |data: &[u8]| {
     let Some((&choice, name)) = data.split_first() else { return };
     let Ok(name) = std::str::from_utf8(name) else { return };
     let made = made();
-    let given = match choice % 3 {
-        0 => &made.page,
-        1 => &made.folder,
-        _ => &made.refused_page,
+    let (given, granted) = match choice % 3 {
+        0 => (&made.page, made.granted[0]),
+        1 => (&made.folder, made.granted[1]),
+        _ => (&made.refused_page, made.granted[2]),
     };
-    let Ok(bytes) = read_script(given, name, &made.places) else { return };
+    let Ok(bytes) = read_script(given, name, &made.places, granted) else { return };
     assert!(choice % 3 != 2, "{name:?} was read in a refused place");
     assert!(bytes == SCRIPT || bytes == PAGE, "{name:?} beside {} read {} bytes that are not the folder's own", given.display(), bytes.len());
 });

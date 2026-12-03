@@ -300,17 +300,19 @@ fn judge_given(path: &Path, access: &Mutex<Access>, places: &source::Places) -> 
 /// when that file's grant stands, which it does once the file was given
 /// and read (the script API's specification section 12.7): from the
 /// file's own folder and nowhere else, by `source::read_script`'s rules,
-/// the grant judged by where the file opened lies (DEC-7471 item 2).
+/// the grant judged by where the file opened lies (DEC-7471 item 2), and
+/// held, as a channel's read is, to the file or folder it was taken of
+/// (REQ-1698 item 1; finding P05-2 of the review of 3 December 2026).
 fn read_script_given(path: &Path, name: &str, access: &Mutex<Access>, places: &source::Places, log: &Mutex<FileLog>) -> Result<Vec<u8>, String> {
     let judged = (|| {
         let canonical = path.canonicalize().map_err(|_| (Refusal::Missing, path.to_path_buf()))?;
         let given = source::Opened::open(&canonical).map_err(|refusal| (refusal, canonical.clone()))?.path().to_path_buf();
-        if !matches!(lock(access).admit(&given, Instant::now(), grants::now()), Admission::Granted(_)) {
+        let Admission::Granted(granted) = lock(access).admit(&given, Instant::now(), grants::now()) else {
             return Err((Refusal::NotGiven, given));
-        }
+        };
         let folder = if given.is_dir() { given.clone() } else { given.parent().map_or_else(|| given.clone(), Path::to_path_buf) };
         let script = folder.join(name);
-        source::read_script(&given, name, places).map(|bytes| (bytes, Allowed::Grant, script.clone())).map_err(|refusal| (refusal, script))
+        source::read_script(&given, name, places, granted).map(|bytes| (bytes, Allowed::Grant, script.clone())).map_err(|refusal| (refusal, script))
     })();
     logged(log, Use::Script, judged)
 }
@@ -781,7 +783,7 @@ fn updater_grant(arguments: &[String]) -> Result<UpdaterGrant, String> {
 /// allowing, which no core or helper can widen; the updater to its pinned
 /// host alone.
 fn connections(program: Program, arguments: &[String], udp_port: Option<u16>, access: Option<&LocalAccess>) -> Result<confine::broker::connect::Grant, String> {
-    fetcher::broker_rules::grant(program, arguments, udp_port, access, (release_identity::HOST, release_identity::PORT))
+    protocol::broker_rules::grant(program, arguments, udp_port, access, (release_identity::HOST, release_identity::PORT))
 }
 
 /// The least time between two web pages the broker opens for the core:

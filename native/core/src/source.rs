@@ -414,6 +414,11 @@ fn read_opened(opened: Opened, room: u64) -> Result<(Vec<u8>, FileIdentity), Ref
 /// (the script API's specification's `MAX_SCRIPT_BYTES`, the engine's).
 const MAX_SCRIPT_FILE_BYTES: u64 = neoteletext_core::consts::MAX_SCRIPT_BYTES as u64;
 
+/// What every script file opens with, at its first byte: its manifest's
+/// opening (the script API's specification section 3.1), without which the
+/// decoder's manifest reader refuses the script whole.
+pub const SCRIPT_OPENING: &[u8] = b"/*! nt";
+
 /// The script `name` of the page file or folder at `given`, a canonical
 /// path that was given to the browser (the script API's specification
 /// section 12.7; DEC-7315 version 2): the file of that name directly in
@@ -424,13 +429,27 @@ const MAX_SCRIPT_FILE_BYTES: u64 = neoteletext_core::consts::MAX_SCRIPT_BYTES as
 /// link (as no file the broker reads is), in no refused place, and at
 /// most a script's length.
 ///
+/// What opens at `given` must be the file or folder `granted` names, the
+/// identity its grant took when it was read (REQ-1698 item 1, REQ-3286),
+/// as for a channel's read: a stick mounted later at a grant's path, or a
+/// folder deleted and made again, is not what was given. And what is read
+/// must be a script, opening with [`SCRIPT_OPENING`]: the broker reads the
+/// trusted core nothing but teletext, a bookmarks file or a script
+/// (decision 88), so a compromised core cannot read any other `.js` file
+/// through a grant (finding P05-2 of the security review of 3 December
+/// 2026, TODO-7595 section 1).
+///
 /// # Errors
-/// Why it was not read.
-pub fn read_script(given: &Path, name: &str, places: &Places) -> Result<Vec<u8>, Refusal> {
+/// Why it was not read: [`Refusal::NotTheSameFile`] when what opens at
+/// `given` is not the file or folder granted.
+pub fn read_script(given: &Path, name: &str, places: &Places, granted: FileIdentity) -> Result<Vec<u8>, Refusal> {
     let parsed = neoteletext_core::types::ScriptName::parse(name.as_bytes()).ok_or(Refusal::NotAScript)?;
     let name = core::str::from_utf8(parsed.as_bytes()).map_err(|_| Refusal::NotAScript)?;
-    // Judged by what opens at the path given.
+    // Judged by what opens at the path given, which must be what was granted.
     let opened = Opened::open(given)?;
+    if opened.identity() != Some(granted) {
+        return Err(Refusal::NotTheSameFile);
+    }
     let folder = if opened.is_folder() { given } else { given.parent().ok_or(Refusal::NotAScript)? };
     let path = folder.join(name);
     // The name is one component: what it makes lies in the folder itself.
@@ -448,7 +467,13 @@ pub fn read_script(given: &Path, name: &str, places: &Places) -> Result<Vec<u8>,
     // One byte past the bound is read, so that a file that grew since it
     // was measured is refused and not cut.
     let (bytes, _) = read_opened(script, MAX_SCRIPT_FILE_BYTES.saturating_add(1))?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_SCRIPT_FILE_BYTES { Err(Refusal::TooLarge) } else { Ok(bytes) }
+    if bytes.is_empty() || bytes.len() as u64 > MAX_SCRIPT_FILE_BYTES {
+        return Err(Refusal::TooLarge);
+    }
+    if !bytes.starts_with(SCRIPT_OPENING) {
+        return Err(Refusal::NotAScript);
+    }
+    Ok(bytes)
 }
 
 impl Source {
@@ -805,11 +830,17 @@ mod tests {
         fs::write(folder.join("sub").join("inner.js"), b"inner").unwrap();
         fs::write(folder.join("empty.js"), b"").unwrap();
         fs::write(folder.join("long.js"), vec![b' '; neoteletext_core::consts::MAX_SCRIPT_BYTES + 1]).unwrap();
-        fs::write(folder.join("most.js"), vec![b' '; neoteletext_core::consts::MAX_SCRIPT_BYTES]).unwrap();
+        let mut most = SCRIPT_OPENING.to_vec();
+        most.resize(neoteletext_core::consts::MAX_SCRIPT_BYTES, b' ');
+        fs::write(folder.join("most.js"), most).unwrap();
         fs::create_dir(folder.join("folder.js")).unwrap();
         std::os::unix::fs::symlink(root.join("outside.js"), folder.join("link.js")).unwrap();
         fs::hard_link(root.join("outside.js"), folder.join("hard.js")).unwrap();
         let places = Places::new(None, Vec::new());
+        let granted = |path: &Path| Opened::open(path).unwrap().identity().unwrap();
+        let (page_granted, folder_granted) = (granted(&page), granted(&folder));
+        let read_script =
+            |given: &Path, name: &str, places: &Places| read_script(given, name, places, if given == folder.as_path() { folder_granted } else { page_granted });
         assert_eq!(read_script(&page, "own.js", &places).unwrap(), b"/*! nt {\"api\":1} */");
         assert_eq!(read_script(&folder, "own.js", &places).unwrap().len(), 19, "a folder that was given is its own folder");
         assert_eq!(read_script(&page, "most.js", &places).unwrap().len(), neoteletext_core::consts::MAX_SCRIPT_BYTES);

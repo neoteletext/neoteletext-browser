@@ -43,6 +43,39 @@ pub fn space_of(ip: IpAddr) -> AddressSpace {
 }
 
 pub use neoteletext_local_access::list::Summary;
+pub use neoteletext_local_access::{Access, Asker, HostCheck, NameRefusal};
+
+/// The one rule's word for a page of the space `space`, secure or not.
+#[must_use]
+pub const fn asker(space: AddressSpace, secure: bool) -> Asker {
+    let space = match space {
+        AddressSpace::Public => neoteletext_local_access::AddressSpace::Public,
+        AddressSpace::Local => neoteletext_local_access::AddressSpace::Local,
+        AddressSpace::Loopback => neoteletext_local_access::AddressSpace::Loopback,
+    };
+    Asker { space, secure }
+}
+
+/// What `host` is before any lookup, by the one rule
+/// (`neoteletext_local_access::judge_host`, REQ-7478), under the local
+/// access `flag`: the one place the fetcher's two paths and the broker ask
+/// it.
+#[must_use]
+pub fn judge_host(host: &str, flag: Option<&LocalAccess>) -> HostCheck {
+    neoteletext_local_access::judge_host(host, flag.map(LocalAccess::list))
+}
+
+/// The one decision (the engine's `neoteletext_local_access::decide`,
+/// REQ-7475): whether `target` may be reached, by the page `asker` or,
+/// with none, by the browser's own fetch of a channel's files, when the
+/// browser was started with the local access `flag`. A request to the
+/// page's own origin is judged as any other, stricter than the behaviour
+/// followed, so that a name pointed at the local network after its page
+/// was loaded is not that page's to ask.
+#[must_use]
+pub fn decide(flag: Option<&LocalAccess>, asker: Option<Asker>, target: IpAddr) -> Access {
+    neoteletext_local_access::decide(flag.map(LocalAccess::list), asker, target)
+}
 
 /// The local access the browser was started with: present only when
 /// [`FLAG`] was given, and never empty. The list and its reading are the

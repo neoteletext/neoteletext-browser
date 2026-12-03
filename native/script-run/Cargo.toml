@@ -19,8 +19,10 @@ path = "src/main.rs"
 # The script library: the same one the browser's script host links, behind
 # the same `ScriptLink` (script-api.md section 1 principle 6).
 neoteletext-script = { path = "../script" }
-# The messages a link carries, and the web client's.
-protocol.workspace = true
+# The messages a link carries, and the web client's; with `broker-rules`,
+# the broker's rule its web client's connections are judged by (DEC-7502,
+# TODO-7598).
+protocol = { workspace = true, features = ["broker-rules"] }
 # The decoder's own engine: pages are read, drawn and snapshotted by it.
 decoder = { workspace = true, features = ["stepped-clock"] }
 # The sound helper's own mixer, which the WAV file is rendered by.
@@ -30,9 +32,6 @@ sound = { path = "../sound", package = "neoteletext-sound" }
 instruments.workspace = true
 # The worker process is started confined, as the script host is.
 confine.workspace = true
-# The web client's connections are judged by the broker's own rule
-# (DEC-7502), which the runner serves as the broker does.
-fetcher = { path = "../fetcher", package = "neoteletext-fetcher" }
 # The engine's packet and record writers, and its channel file reader and
 # bounded JSON reader.
 neoteletext-core.workspace = true

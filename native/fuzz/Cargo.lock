@@ -1032,7 +1032,6 @@ dependencies = [
  "neoteletext-audio",
  "neoteletext-core",
  "neoteletext-dbus",
- "neoteletext-fetcher",
  "neoteletext-formats",
  "neoteletext-icon",
  "neoteletext-input",
@@ -1161,6 +1160,7 @@ dependencies = [
  "neoteletext-script",
  "neoteletext-script-host",
  "neoteletext-script-run",
+ "neoteletext-web",
  "protocol",
  "update",
  "web-opener",
@@ -1284,7 +1284,6 @@ dependencies = [
  "confine",
  "neoteletext-core",
  "neoteletext-decoder",
- "neoteletext-fetcher",
  "neoteletext-image",
  "neoteletext-instruments",
  "neoteletext-script",
@@ -1560,12 +1559,14 @@ dependencies = [
 name = "protocol"
 version = "0.1.0"
 dependencies = [
+ "confine",
  "interface-core",
  "neoteletext-audio",
  "neoteletext-core",
  "neoteletext-input",
  "neoteletext-local-access",
  "neoteletext-rules",
+ "neoteletext-web",
  "unicode-normalization",
 ]
 

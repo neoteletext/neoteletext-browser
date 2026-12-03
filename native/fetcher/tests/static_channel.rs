@@ -128,7 +128,7 @@ impl Fetcher {
         // The broker's connections for it (DEC-7502), as a broker started with
         // `--allow-local 127.0.0.1` makes them: it has no network of its own.
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
-        let grant = fetcher::broker_rules::fetcher_grant(&given, None, allowed).unwrap();
+        let grant = protocol::broker_rules::fetcher_grant(&given, None, allowed).unwrap();
         confine::broker::connect::serve_connector(&mut process, "fetcher", grant).unwrap();
         let output: Box<dyn Read> = Box::new(process.stdout.take().unwrap());
         let output = BufReader::new(output);

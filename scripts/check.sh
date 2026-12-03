@@ -122,6 +122,7 @@ readonly FILE_ALLOWANCES=(
     native/core/src/viewer_keys/tests.rs
     native/core/tests/confined_core.rs
     native/core/tests/process_list.rs
+    native/core/tests/script_read_grant.rs
     native/core/tests/window_on_screen.rs
     native/core/tests/x11_not_supported.rs
     native/dbus/tests/session_bus.rs
@@ -349,6 +350,16 @@ $outside"
 # opens no socket with it; the crate has no dependency, no allocation
 # beyond the list, and no network access (DEC-2355 version 4).
 readonly CORE_ENGINE_CRATES="neoteletext-audio neoteletext-core neoteletext-formats neoteletext-input neoteletext-local-access neoteletext-opus neoteletext-rules neoteletext-web"
+# DEC-2355 and requirement 3.2 (REQ-668), finding P01-1 of the security
+# review of 3 December 2026 (TODO-7598): the trusted core's and broker's
+# program links nothing that makes, encrypts or speaks over a network
+# connection. The engine-crate list above cannot see these, since none is
+# an engine crate: each is a crate the fetcher, the web client or the
+# updater reaches the network with (HTTP/1 and HTTP/2, the async runtime
+# under them, TLS and its certificate checks, QUIC, cookies and the
+# public suffix list, a general HTTP client) or, last, the general URL
+# parser the broker would otherwise run on the core's spawn arguments.
+readonly CORE_NETWORK_CRATES='cookie_store|h2|h3|hyper|hyper-util|publicsuffix|quinn|quinn-proto|reqwest|rustls|rustls-webpki|tokio|tokio-rustls|tungstenite|ureq|url|webpki-roots'
 # Requirement 1.3 (REQ-661): no crate in any program's tree executes or
 # interprets code from outside. Each is a crate a program could run a
 # script, a WebAssembly module or a web page with. One is allowed in one
@@ -388,6 +399,8 @@ check_dependency_trees() {
     # process, confined as a decoder is, alone links them.
     found="$(tree_names -p neoteletext-sound | grep -x 'neoteletext-audio-instruments' || true)"
     [[ -z "$found" ]] || fail "the sound helper links the instruments, which only its instrument process may (DEC-7605)"
+    found="$(tree_names -p neoteletext | grep -xE "$CORE_NETWORK_CRATES" | tr '\n' ' ' | sed 's/ $//' || true)"
+    [[ -z "$found" ]] || fail "the trusted core's tree holds a network crate, which DEC-2355 keeps out of the broker's program: $found"
     local -a outside=(--workspace)
     for crate in "${SCRIPT_PACKAGES[@]}"; do outside+=(--exclude "$crate"); done
     found="$( (tree_names "${outside[@]}"; cd native/tuf && cargo tree --quiet --locked --workspace -e normal,build --target all --prefix none -f '{p}' | sed 's/ .*//') | sort -u | grep -xE "$INTERPRETER_CRATES" || true)"
@@ -744,6 +757,10 @@ linux_steps() {
 fuzz_options() {
     case "$1" in
         dbus_message) echo "-max_len=131072" ;;
+        # The built-in fonts that seed it are 9 to 19 KB, past libFuzzer's
+        # default of 4,096 (finding P15-1 of the review of 3 December 2026,
+        # TODO-7603 section 3 step 4).
+        picture_font_file) echo "-max_len=32768" ;;
         # A whole script, and a memory image of a page.
         script_js | script_imports) echo "-max_len=65536" ;;
         # A web client's answers, the longest of which is a piece of a body.

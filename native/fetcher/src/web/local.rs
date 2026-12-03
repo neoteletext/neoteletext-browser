@@ -19,25 +19,11 @@
 
 use std::net::IpAddr;
 
-pub(crate) use neoteletext_local_access::{Access, Asker, HostCheck, NameRefusal};
-use protocol::local_access::{LocalAccess, space_of as rule_space_of};
+// The page's word, the name check and the one decision are the protocol
+// crate's, where the broker reads them too (DEC-7502 item 3, TODO-7598):
+// one function each, for both programs.
+pub(crate) use protocol::local_access::{Access, Asker, HostCheck, asker, decide as local_access, judge_host, space_of};
 use protocol::web::{AddressSpace, Reason};
-
-/// The address space of `ip` by the one rule (REQ-7479): embedded IPv4
-/// unwrapped, and the engine's wider ranges local.
-pub(crate) fn space_of(ip: IpAddr) -> AddressSpace {
-    rule_space_of(ip)
-}
-
-/// The one rule's word for a page of the space `space`, secure or not.
-pub(crate) const fn asker(space: AddressSpace, secure: bool) -> Asker {
-    let space = match space {
-        AddressSpace::Public => neoteletext_local_access::AddressSpace::Public,
-        AddressSpace::Local => neoteletext_local_access::AddressSpace::Local,
-        AddressSpace::Loopback => neoteletext_local_access::AddressSpace::Loopback,
-    };
-    Asker { space, secure }
-}
 
 /// The failure a request given `access` ends with, if it may not be made.
 pub(crate) const fn failure(access: Access) -> Option<Reason> {
@@ -49,24 +35,6 @@ pub(crate) const fn failure(access: Access) -> Option<Reason> {
         Access::NeedsThisDevice => Some(Reason::DevicePermission),
         Access::Refused => Some(Reason::LocalRefused),
     }
-}
-
-/// What `host` is before any lookup, by the one rule
-/// (`neoteletext_local_access::judge_host`, REQ-7478), under the local
-/// access `flag`: the one place both of the fetcher's paths ask it.
-pub(crate) fn judge_host(host: &str, flag: Option<&LocalAccess>) -> HostCheck {
-    neoteletext_local_access::judge_host(host, flag.map(LocalAccess::list))
-}
-
-/// The one decision (the engine's `neoteletext_local_access::decide`,
-/// REQ-7475): whether `target` may be reached, by the page `asker` or,
-/// with none, by the browser's own fetch of a channel's files, when the
-/// browser was started with the local access `flag`. A request to the
-/// page's own origin is judged as any other, stricter than the behaviour
-/// followed, so that a name pointed at the local network after its page
-/// was loaded is not that page's to ask.
-pub(crate) fn local_access(flag: Option<&LocalAccess>, asker: Option<Asker>, target: IpAddr) -> Access {
-    neoteletext_local_access::decide(flag.map(LocalAccess::list), asker, target)
 }
 
 /// Whether an address is known to be of the local network before its
@@ -104,6 +72,7 @@ pub(crate) fn is_as_declared(peer: Option<IpAddr>, declared: Option<AddressSpace
 mod tests {
     use super::*;
     use neoteletext_transport::web_address;
+    use protocol::local_access::LocalAccess;
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()

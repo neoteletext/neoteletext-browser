@@ -1,9 +1,17 @@
 //! The arguments the trusted core starts the fetcher with: the channel,
 //! the local access allowed, and the proxy.
+//!
+//! The reader is here, not in the fetcher's own crate, because the broker
+//! reads a fetcher's grant from the same arguments with the same reader
+//! (DEC-7502 item 3, [`crate::broker_rules`]), and the broker's program
+//! links none of the fetcher's network stack (DEC-2355; finding P01-1 of
+//! the review of 3 December 2026, TODO-7598). Nothing here opens a
+//! connection or depends on a crate that does.
 
 use neoteletext_web::proxy::Proxy;
-use protocol::local_access::{FLAG as LOCAL_FLAG, LocalAccess};
-use protocol::web::{AddressSpace, PARTITION_TOKEN_BYTES};
+
+use crate::local_access::{FLAG as LOCAL_FLAG, LocalAccess};
+use crate::web::{AddressSpace, PARTITION_TOKEN_BYTES};
 
 /// What the trusted core started the fetcher with.
 pub struct Arguments {

@@ -313,6 +313,6 @@ pub(super) fn real_connections() -> confine::broker::stand_in::Connections {
     const UPDATE_HOST: (&str, u16) = ("update.invalid", 443);
     Box::new(|program, arguments, udp_port| {
         let here = protocol::local_access::LocalAccess::parse(["127.0.0.1"])?;
-        fetcher::broker_rules::grant(program, arguments, udp_port, Some(&here), UPDATE_HOST)
+        protocol::broker_rules::grant(program, arguments, udp_port, Some(&here), UPDATE_HOST)
     })
 }

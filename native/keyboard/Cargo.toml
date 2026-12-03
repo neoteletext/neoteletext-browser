@@ -24,5 +24,10 @@ neoteletext-web = { workspace = true, optional = true, features = ["std"] }
 # connection is made: this process has no network of its own.
 fetcher = { path = "../fetcher", package = "neoteletext-fetcher", optional = true }
 
+[dev-dependencies]
+# The broker's grant for this process's connections, which the tests serve
+# as the broker does (DEC-7502, TODO-7598).
+protocol = { workspace = true, features = ["broker-rules"] }
+
 [lints]
 workspace = true

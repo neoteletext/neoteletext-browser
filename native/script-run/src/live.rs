@@ -98,7 +98,7 @@ impl Live {
         // allowing this computer for a local channel makes them.
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
         let allowed = if local { Some(protocol::local_access::LocalAccess::parse(["127.0.0.1"]).map_err(fail)?) } else { None };
-        let grant = fetcher::broker_rules::fetcher_grant(&given, None, allowed.as_ref()).map_err(fail)?;
+        let grant = protocol::broker_rules::fetcher_grant(&given, None, allowed.as_ref()).map_err(fail)?;
         confine::broker::connect::serve_connector(&mut process, "web client", grant).map_err(|error| fail(error.to_string()))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else { return Err(fail("it has no pipes".into())) };
         let (give, answers) = channel();
