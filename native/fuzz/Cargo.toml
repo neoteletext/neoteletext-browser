@@ -39,16 +39,16 @@ script-run = { path = "../script-run", package = "neoteletext-script-run" }
 # The sound helper's instrument process's work (DEC-7605), which reads a
 # page's bank images, setup blocks and MIDI messages.
 instruments = { path = "../instruments", package = "neoteletext-instruments" }
-neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "6c561c0337631b436b490d59bbedd3e14bfb3838" }
-neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "6c561c0337631b436b490d59bbedd3e14bfb3838" }
+neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "933b0c03e05fa310826148902383a7fc02601e50" }
+neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "933b0c03e05fa310826148902383a7fc02601e50" }
 # The engine's page limits, which the targets of a channel's pages hold
 # to (the engine's REQ-329).
-neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "6c561c0337631b436b490d59bbedd3e14bfb3838", default-features = false }
+neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "933b0c03e05fa310826148902383a7fc02601e50", default-features = false }
 # The engine's ReGIS and NAPLPS stream records, as the decoder's pages
 # read them, for the targets of a channel's pictures (finding P15-1 of
 # the security review of 3 December 2026, TODO-7603 section 3). A crate
 # the decoder already links; the same source as the engine's other crates.
-neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "6c561c0337631b436b490d59bbedd3e14bfb3838", default-features = false }
+neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "933b0c03e05fa310826148902383a7fc02601e50", default-features = false }
 
 [workspace]
 members = ["."]
