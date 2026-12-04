@@ -27,7 +27,7 @@ const VOICE: u8 = 0;
 const SOUND: Sound = Sound { handle: 1, generation: 1 };
 
 /// The families that have a local sound, by codec code and variant.
-const FAMILIES: [(&str, u8, u8); 9] = [
+const FAMILIES: [(&str, u8, u8); 10] = [
     ("synth7", 13, 0),
     ("synth106", 14, 0),
     ("synth60", 14, 1),
@@ -37,6 +37,7 @@ const FAMILIES: [(&str, u8, u8); 9] = [
     ("synth51", 16, 2),
     ("synth8", 17, 0),
     ("synth80", 18, 0),
+    ("synth303", 20, 0),
 ];
 
 /// Mixers with no instrument process.

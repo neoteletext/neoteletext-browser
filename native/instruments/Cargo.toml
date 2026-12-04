@@ -27,7 +27,7 @@ neoteletext-audio.workspace = true
 # of the sound helper by DEC-7605): every family that plays notes. They are
 # integer-only, never allocate and hold no unsafe code; everything they
 # read comes from a page's channel.
-neoteletext-audio-instruments = { workspace = true, features = ["synth7", "synth106", "synthd", "synth53", "synth8", "synth80"] }
+neoteletext-audio-instruments = { workspace = true, features = ["synth7", "synth106", "synthd", "synth53", "synth8", "synth80", "synth303"] }
 
 [lints]
 workspace = true
