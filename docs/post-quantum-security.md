@@ -8,6 +8,8 @@ NeoTeletext's programs replace ring with aws-lc-rs.
 - **TLS:** it gains hybrid post-quantum key exchange (X25519MLKEM768, RFC 10024).
 - **Update signatures:** they are to gain ML-DSA, by the owner's ruling (`post-quantum.md` section 4).
 
+NeoTeletext has not been released, so no viewer is exposed today: the threats below apply from the first release, and the change is made before it.
+
 The change answers a threat that is partly hypothetical and partly undisclosed:
 - **Quantum computers:** a future quantum computer would break the elliptic-curve and RSA algorithms in use, so traffic recorded today could be decrypted then.
 - **The December 2026 disclosures:** frontier AI companies disclosed discoveries affecting "some cryptographic systems currently in use". The US agencies judge these not an immediate and widespread threat, and have not named the algorithm.
@@ -17,7 +19,7 @@ The change answers a threat that is partly hypothetical and partly undisclosed:
 | Threat | How | What protects against it, after the change |
 |---|---|---|
 | **Recorded now, decrypted later** | An adversary records a viewer's TLS traffic to a channel (what was read, posted or sent) and decrypts it once quantum computers or a classical advance allow | Hybrid X25519MLKEM768 key exchange: the session keys depend on both X25519 and ML-KEM-768, so recorded traffic stays secret while either holds. A test in every program proves the handshake really negotiates the hybrid group, since a client can support it and still not choose it. |
-| **A forged update** | An adversary who can forge the release key's Ed25519 signature serves a malicious update to every installed browser | Update signatures and metadata with ML-DSA-87, alone or beside Ed25519, from the first key ceremony. A forgery then needs ML-DSA broken (or both, in the hybrid). Doing this before the first ceremony means no installed browser ever trusts an Ed25519-only root that would have to be replaced. **This is the highest-value item:** it is the one key that protects code on every viewer's machine for years. |
+| **A forged update** | An adversary who can forge the release key's Ed25519 signature serves a malicious update to every browser released | Update signatures and metadata with ML-DSA-87, alone or beside Ed25519, from the first key ceremony. A forgery then needs ML-DSA broken (or both, in the hybrid). Doing this before the first ceremony and the first release means no released browser ever trusts an Ed25519-only root that would have to be replaced. **This is the highest-value item:** it is the one key that protects code on every viewer's machine for years. |
 | **A downgrade of the key exchange** | An active attacker strips the hybrid group from the handshake so that only X25519 is negotiated | TLS 1.3 signs the whole handshake transcript, so a removed group is detected; the client offers X25519MLKEM768 first. A server that does not support it negotiates classically, which is no worse than today. |
 | **A forged viewer-state proof** | An adversary able to forge Ed25519 impersonates a returning viewer to a channel | Low value (a channel's memory of a viewer), and the proofs leave with the push protocol at the cutover. If kept, ML-DSA. |
 | **Keystrokes from the phone keyboard recorded and decrypted later** | An adversary records a pairing's traffic and later breaks P-256 | The keystrokes are short-lived and seldom secret beyond their moment, but a password typed through the phone would be exposed. The move to hybrid key agreement waits on the owner's ruling, because it changes qrkeyboard's protocol. Until then, the risk is recorded here. |
@@ -41,8 +43,8 @@ The change answers a threat that is partly hypothetical and partly undisclosed:
 
 ## 5. Remaining risk
 
-- **Before the move:** medium for recorded TLS traffic, low for the rest. Recorded traffic is exposed if X25519 or P-256 falls. Update signatures are Ed25519-only, but no root has been made yet.
-- **After the move:** low.
+- **Today:** none to viewers, since nothing is released. Were it released as it stands, the risk would be medium for recorded TLS traffic (exposed if X25519 or P-256 falls) and low for the rest; no update root has been made yet.
+- **After the move, at the first release:** low.
   - The hybrid key exchange protects recorded traffic while either algorithm holds.
   - The update roots are post-quantum from their first ceremony.
   - The residual risks are the phone keyboard's pairing until the owner rules, and certificates, which stay classical until public certificate authorities issue post-quantum ones.

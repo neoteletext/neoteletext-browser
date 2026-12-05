@@ -8,7 +8,7 @@
 | **Measurements** | `tmp/aws-lc-rs-2026-12/FINDINGS.md` (an ignored scratch folder), with its probe program. |
 | **Security analysis** | `post-quantum-security.md`. |
 
-This document explains what NeoTeletext uses cryptography for, what the advisory of December 2026 changes, and what each use moves to. The rules are in rdm and `DEVELOPMENT.md`; this document links to them and does not restate them as rules.
+NeoTeletext has not been released: no browser is installed anywhere, no release key or update root exists yet, and no viewer's traffic has crossed the network. Every choice here can therefore be made before the first release, with nothing to migrate. This document explains what NeoTeletext uses cryptography for, what the advisory of December 2026 changes, and what each use moves to. The rules are in rdm and `DEVELOPMENT.md`; this document links to them and does not restate them as rules.
 
 ## 1. What happened
 
@@ -38,7 +38,7 @@ The inventory the advisory asks for, read from the code on 6 December 2026: the 
 |---|---|---|---|
 | TLS to channels, pages, scripts and sounds | The browser's fetcher (`native/fetcher`), through the engine's `neoteletext-transport`; HTTP/3 through quinn-proto | rustls 0.23.46 with ring's provider: X25519 or P-256 key exchange, ECDSA or RSA certificates | What a viewer reads, posts or is sent (guestbooks, polls, remembered preferences) stays private for as long as it matters. Recorded traffic could be decrypted later. |
 | TLS to the update host | The updater (`native/update`, `native/tuf`) | rustls with aws-lc-rs on this branch, through `tough`; ring's provider on the branch `own-tuf` (DEC-7188) | Low secrecy: updates are public. Authenticity rests on the signatures, below. |
-| **Update signatures (Linux)** | Each release file's detached signature, checked by the launcher (`native/update/src/signature.rs`); made by the release tool (`native/tuf/release`) | **Ed25519** | **Years.** The release public key is built into every installed browser. A forged signature would install code on every viewer's machine. |
+| **Update signatures (Linux)** | Each release file's detached signature, checked by the launcher (`native/update/src/signature.rs`); made by the release tool (`native/tuf/release`) | **Ed25519** | **Years, from the first release.** The release public key will be built into every browser released. A forged signature would then install code on every viewer's machine. |
 | **Update metadata (The Update Framework)** | `native/tuf`: root, targets, snapshot and timestamp roles | **Ed25519** | **Years for the root keys**, which the first key ceremony makes (TODO-1404, not yet held). |
 | Windows and macOS platform signing | Authenticode and Apple's code signing | The certificate authorities' algorithms (RSA or ECDSA) | Set by Microsoft and Apple. NeoTeletext follows them. |
 | Viewer-state proofs | The trusted core signs a channel's challenge (`native/core/src/viewer_keys.rs`, the engine's `neoteletext_web::viewer_state`) | Ed25519 | Weeks to months: a proof that a returning viewer is the same viewer. This is part of the push protocol, which the cutover to request and response removes (DEC-7246 item 7, DEC-7644). |
@@ -63,7 +63,7 @@ ring leaves every program as it moves (TODO-7821). The configuration that keeps 
 |---|---|---|---|
 | TLS in the fetcher, transport and HTTP/3 | rustls 0.23.48 on aws-lc-rs, X25519MLKEM768 preferred, with a test that the handshake negotiates it | First: the engine's transport, then the browser's pin | Nothing |
 | TLS in the updater | The same | With the updater's move | The `own-tuf` branch (TODO-7189, TODO-7190) |
-| **Update signatures and update metadata** | **ML-DSA-87, alone or together with Ed25519 (a hybrid that holds while either holds), from the first key ceremony** | **Before the first key ceremony (TODO-1404).** Roots made now with Ed25519 alone would have to be replaced later in every installed browser. | **The owner's ruling** |
+| **Update signatures and update metadata** | **ML-DSA-87, alone or together with Ed25519 (a hybrid that holds while either holds), from the first key ceremony** | **Before the first key ceremony (TODO-1404) and the first release.** Nothing is released, so the first roots can be post-quantum from the start; roots made with Ed25519 alone would later have to be replaced in every browser released. | **The owner's ruling** |
 | Viewer-state proofs | Retired with the push protocol at the cutover. If kept, ML-DSA-44 or ML-DSA-65 on aws-lc-rs. | With the cutover | The cutover (DEC-7644) |
 | Phone keyboard pairing | Hybrid key agreement (X25519 with ML-KEM-768) inside the pairing, keeping the PIN's SPAKE2 for authentication | After the owner rules | **The owner's ruling.** It changes the protocol shared with qrkeyboard.com, whose phone page needs ML-KEM in the phone's browser or in its own code. |
 | Server TLS (Caddy) | Confirm X25519MLKEM768 is offered | At the cutover | The deployment (TODO-7667 item 4) |
