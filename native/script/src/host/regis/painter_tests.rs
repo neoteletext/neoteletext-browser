@@ -714,3 +714,6 @@ fn a_program_is_refused_whole_and_bounded() {
     assert_range(&refused(&fill), "MAX_FILL_VERTICES");
     assert!(contents(&[P::MOVE_TO.number(), 0, 0]).len() <= REGIS_MAX_CONTENTS_BYTES);
 }
+
+/// The raw escape (section 6.3, "Raw ReGIS"; REQ-7711).
+mod raw_escape;

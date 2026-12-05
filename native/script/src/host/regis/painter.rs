@@ -78,6 +78,9 @@ const PATTERN_BITS: i32 = 1;
 /// built-in alphabet (2/1 to 7/14).
 const FIRST_SHADING_CODE: i32 = 0x21;
 const LAST_SHADING_CODE: i32 = 0x7E;
+/// The resynchronisation command (the manual's chapter 1), written before
+/// a raw fragment.
+const RESYNCHRONISATION: u8 = b';';
 /// The end of a macrograph's definition (the manual's chapter 9), which
 /// no body may hold.
 const DEFINITION_END: &[u8] = b"@;";
@@ -155,6 +158,9 @@ pub(in crate::host) struct Setting<'a> {
     /// Whether the program is a macrograph's body, which runs wherever it
     /// is called, and not a drawing's contents.
     pub(in crate::host) macrograph: bool,
+    /// Whether a macrograph's letter is one the context that gave the
+    /// program defined: what a raw fragment may call.
+    pub(in crate::host) owns: &'a dyn Fn(u8) -> bool,
 }
 
 /// The renderer's own interpreter, asked where the position is after
@@ -777,6 +783,36 @@ impl<'a> Encoder<'a> {
                 }
             }
             RegisPaint::TEXT => self.text(words)?,
+            RegisPaint::RAW => {
+                // A raw fragment (section 6.3, "Raw ReGIS"; REQ-7711): read
+                // by the renderer's own reader, then written after a `;`
+                // that puts the receiver's interpreter where the reader
+                // started, at command level with no command in force.
+                let text = words.string(REGIS_MAX_CONTENTS_BYTES, "REGIS_MAX_CONTENTS_BYTES")?;
+                if self.setting.macrograph {
+                    return Err(type_error("raw: a macrograph's body holds no raw ReGIS, since it runs wherever it is called"));
+                }
+                if self.filling {
+                    return Err(type_error("raw: raw ReGIS is written outside a fill"));
+                }
+                let fragment = super::raw::check(&text, self.setting.owns)?;
+                let start = self.out.len();
+                self.out.push(RESYNCHRONISATION);
+                self.out.extend_from_slice(&fragment.bytes);
+                self.calls |= fragment.calls;
+                // Where the fragment leaves the position is the renderer's
+                // to say, as after text, arcs and calls. A string that ends
+                // the fragment is drawn only when the byte after it comes
+                // (the lexer waits to see whether a quote is doubled); the
+                // receiver has the next call's key letter or `D(E)`, so the
+                // pen is given a `;` after the fragment.
+                let mut ended = self.out.get(start..).unwrap_or_default().to_vec();
+                ended.push(RESYNCHRONISATION);
+                if let Some(from) = self.at {
+                    let (x, y) = self.pen.after(from, &ended);
+                    self.at = Some((coordinate(x)?, coordinate(y)?));
+                }
+            }
             RegisPaint::CALL => {
                 let handle = words.next()?;
                 let letter = (self.setting.letter)(handle)?;
