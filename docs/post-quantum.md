@@ -65,7 +65,7 @@ ring leaves every program as it moves (TODO-7821). The configuration that keeps 
 | TLS in the updater | The same | With the updater's move | The `own-tuf` branch (TODO-7189, TODO-7190) |
 | **Update signatures and update metadata** | **Ed25519 and ML-DSA-87 together, both required, from the first key ceremony (DEC-7823)** | **Before the first key ceremony (TODO-1404) and the first release.** Nothing is released, so the first roots can be post-quantum from the start; roots made with Ed25519 alone would later have to be replaced in every browser released. | Decided (DEC-7823) |
 | Viewer-state proofs | Retired with the push protocol at the cutover. If kept, ML-DSA-44 or ML-DSA-65 on aws-lc-rs. | With the cutover | The cutover (DEC-7644) |
-| Phone keyboard pairing | Hybrid key agreement (X25519 with ML-KEM-768) inside the pairing, keeping the PIN's SPAKE2 for authentication | After the owner rules | **The owner's ruling.** It changes the protocol shared with qrkeyboard.com, whose phone page needs ML-KEM in the phone's browser or in its own code. |
+| Phone keyboard pairing | Hybrid key agreement (X25519 with ML-KEM-768) inside the pairing, keeping the PIN's SPAKE2 for authentication | With qrkeyboard's protocol change | The owner asked for qrkeyboard to be fixed (6 December 2026). It changes the protocol shared with qrkeyboard.com, whose phone page needs ML-KEM in the phone's browser or in its own code. |
 | Server TLS (Caddy) | Confirm X25519MLKEM768 is offered | At the cutover | The deployment (TODO-7667 item 4) |
 | Certificates | Post-quantum or hybrid certificates once public certificate authorities issue them | Later | The certificate authorities |
 
