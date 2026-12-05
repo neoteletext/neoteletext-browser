@@ -52,10 +52,12 @@ fn the_instrument_process_is_confined_as_a_decoder() {
 }
 
 /// `script-api.md` section 11.1 (DEC-7266, TODO-7292): a script host has
-/// exactly a decoder's confinement, so it can open no file, start no
-/// program, make no connection and reach no local socket, and beside it
-/// the kernel's limit on its memory; it can still start a thread, which
-/// its watchdog is. A decoder's limit is higher (TODO-7601).
+/// a decoder's confinement, so it can open no file, start no program,
+/// make no connection and reach no local socket, and beside it the
+/// kernel's limit on its memory; it can still start a thread, which its
+/// watchdog is. A decoder's limit is higher (TODO-7601), and a script
+/// host can make no memory executable
+/// (`a_script_host_can_make_no_memory_executable`).
 #[test]
 fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     let line = probe("script", &[]);
@@ -79,6 +81,39 @@ fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     }
     let decoder = probe("decoder", &[]);
     assert!(decoder.contains("memory=reserved") && decoder.contains("thread=ran"), "{decoder}");
+}
+
+/// The ways to executable memory the probe tries, as it names them.
+const EXECUTABLE_MEMORY: [&str; 8] =
+    ["anonymous", "anonymous-writable", "protect", "protect-keyed", "memory-file", "read-implies-exec", "shared-memory", "own-code"];
+
+/// What the probe's line says became of the way to executable memory
+/// named `name`.
+fn executable(line: &str, name: &str) -> String {
+    let attempts = line.split("executable-memory=").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_else(|| panic!("no executable memory in {line}"));
+    let prefix = format!("{name}:");
+    attempts.split(' ').find_map(|attempt| attempt.strip_prefix(prefix.as_str())).unwrap_or_else(|| panic!("no {name} in {line}")).to_owned()
+}
+
+/// DEC-7699 item 1 (TODO-7703): a script host can make no memory
+/// executable, by any of the ways the probe knows, from its confinement
+/// on, which is the first thing it does: the code it runs is in its own
+/// program. It can still make a memory file, which wasmtime's copy-on-write
+/// images need, and ask for its persona. In another role, here a
+/// decoder's, every one of those ways succeeds, so the probe shows what
+/// it claims to. On the code before, the script host's filter refused
+/// none of them.
+#[test]
+fn a_script_host_can_make_no_memory_executable() {
+    let script = probe("script", &[]);
+    let decoder = probe("decoder", &[]);
+    for name in EXECUTABLE_MEMORY {
+        assert_eq!(executable(&script, name), "refused", "{name}: {script}");
+        assert_eq!(executable(&decoder, name), "allowed", "{name}, in a decoder: {decoder}");
+    }
+    for line in [&script, &decoder] {
+        assert!(line.contains("memory-file=made") && line.contains("persona-query=allowed"), "{line}");
+    }
 }
 
 /// TODO-7601 (security review of 3 December 2026, P10-2 and P08-1): a

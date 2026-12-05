@@ -57,11 +57,13 @@ pub enum Role {
     /// ([`DECODER_PICTURE_MEMORY_BYTES`] started with
     /// [`PICTURE_ARGUMENT`]).
     Decoder,
-    /// A script host (`script-api.md` section 11.1, DEC-7266): exactly a
+    /// A script host (`script-api.md` section 11.1, DEC-7266): a
     /// decoder's confinement, its pipes and nothing else, and the
-    /// operating system's limit of [`SCRIPT_MEMORY_BYTES`] on its memory.
-    /// A role of its own, so that the two differ only by a recorded
-    /// decision.
+    /// operating system's limit of [`SCRIPT_MEMORY_BYTES`] on its memory;
+    /// and beyond a decoder's, no memory made executable from its start,
+    /// since the script engine's compiled code is in its own program
+    /// (DEC-7699 item 1, TODO-7703). A role of its own, so that the two
+    /// differ only by a recorded decision.
     Script,
     /// The fetcher program (a channel's fetcher, a partition's web client,
     /// a snapshot fetch) and the phone keyboard: no network of its own on any platform, only the
