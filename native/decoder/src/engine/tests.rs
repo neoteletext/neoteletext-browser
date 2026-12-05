@@ -779,6 +779,44 @@ fn a_stored_synth6581_sound_streams_in_order_and_ends() {
     assert_eq!(last_samples, sounds.len() - 2, "the stream ends after its last samples");
 }
 
+/// REQ-6415 and the engine's DEC-7154: a stored synth303 sound (codec 20)
+/// naming a bank for family 20 is rendered by the engine's synth303 in
+/// the decoder process as it plays, and given to the sound helper as a
+/// stream, as every other family's is; a decoder built without the
+/// feature `synth303` ignores the codec and streams nothing.
+#[test]
+fn a_stored_synth303_sound_streams_from_its_bank() {
+    use neoteletext_audio::encode::{Command, Sound as Writer, packets};
+    use neoteletext_audio_instruments::midi::status;
+    use neoteletext_audio_instruments::synth303::Patch;
+    /// The bank's handle, the sound's, and the key: A2, 110 Hz (S303-5), struck accented (S303-3).
+    const BANK: u8 = 2;
+    const SOUND: u8 = 3;
+    const KEY: u8 = 45;
+    const ACCENTED: u8 = 127;
+    let bank = Writer::bank(BANK, 1, neoteletext_audio::Codec::Synth303, &Patch::DEFAULT.to_bytes()).unwrap();
+    let blocks = vec![vec![0, status::NOTE_ON, KEY, ACCENTED], Vec::new(), Vec::new()];
+    let mut stored = Writer::events(SOUND, 1, neoteletext_audio::Codec::Synth303, &blocks).unwrap();
+    stored.banks = vec![BANK];
+    let play =
+        Command { channel: 1, sequence: 1, operation: 1, handle: SOUND, generation: 1, gain: 100, fade_ms: 0, flags: 0, duck: 0, page: None, music: None };
+    let mut records = vec![bank.object_record().unwrap()];
+    records.extend(bank.data_records());
+    records.push(stored.object_record().unwrap());
+    records.extend(stored.data_records());
+    records.push(play.record());
+    let mut engine = Engine::new();
+    engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+    engine.finish();
+    let sounds = engine.take_sounds();
+    let sound = Sound { handle: SOUND, generation: 1 };
+    assert_eq!(sounds.first(), Some(&Audio::Stream { channel: 1, sound, rate_hz: 48_000 }), "{sounds:?}");
+    let pcm: Vec<i16> =
+        sounds.iter().flat_map(|audio| if let Audio::StreamSamples { channel: 1, pcm, .. } = audio { pcm.clone() } else { Vec::new() }).collect();
+    assert!(pcm.iter().any(|sample| sample.unsigned_abs() > 500), "synth303 sounds");
+    assert_eq!(sounds.last(), Some(&Audio::EndStream { channel: 1, sound }), "{:?}", sounds.last());
+}
+
 /// Decision 114: an Opus sound (the engine's codec 2, decision E.124) is
 /// decoded in the decoder process and given to the sound helper as samples
 /// at 48 kHz, stored and live alike.

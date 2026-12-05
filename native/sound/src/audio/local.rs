@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use neoteletext_audio::CHANNELS;
-use neoteletext_audio_mix::{Mixer, Pull, SoundKey, meter_level};
+use neoteletext_audio_mix::{Mixer, Pull, SoundKey, Taps, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
 use protocol::audio::{LocalStart, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::instruments::{MAX_QUEUED_MIDI, METER_PARTS, PartMeter};
@@ -246,7 +246,9 @@ impl Locals {
 }
 
 impl Pull for Locals {
-    fn pull(&mut self, voice: usize, key: SoundKey, block: &mut [i16]) {
+    // A local sound's instrument makes its own sound, so it reads no other
+    // voice's taps, and takes none (the engine's DEC-7022 item 1).
+    fn pull(&mut self, voice: usize, key: SoundKey, _taps: &Taps<'_>, block: &mut [i16]) {
         match self.voices.get_mut(voice).and_then(Option::as_mut).filter(|local| local.key == key && !self.paused) {
             Some(local) => local.render(block),
             None => block.fill(0),
