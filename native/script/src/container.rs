@@ -507,8 +507,16 @@ impl Container {
         let cut_by_second = left.is_some_and(|left| left < limit);
         let limit = left.map_or(limit, |left| left.min(limit));
         self.machine.host().begin_callback(context, Some(kind), numbers[0]);
+        let began = crate::clock::now();
         let result = self.machine.event(context, kind.number(), numbers, payload, crate::clock::after(limit));
         self.machine.host().end_callback();
+        if result.is_err() {
+            // A callback that was stopped used its time as one that
+            // returned does: the step's, the second's and the longest's.
+            let ran = crate::clock::since(began);
+            self.step_used = self.step_used.saturating_add(ran);
+            self.costs.longest_callback = self.costs.longest_callback.max(ran);
+        }
         match result {
             Ok(entry) => {
                 self.after_entry(context, &entry);
