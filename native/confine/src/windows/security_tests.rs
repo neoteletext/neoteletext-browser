@@ -22,7 +22,9 @@ use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, PSID};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_DYNAMIC_CODE_BLOCKED, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, PSID,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
@@ -33,12 +35,15 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+};
 use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
 use windows_sys::Win32::System::SystemInformation::{IsUserCetAvailableInEnvironment, USER_CET_ENVIRONMENT_WIN32_PROCESS};
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessId, GetProcessMitigationPolicy, OpenProcess, OpenProcessToken, OpenThread,
-    PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
+    PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessDynamicCodePolicy, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
 };
 
 use super::handles::{Owned, pipe, sid_text, wide};
@@ -69,6 +74,10 @@ const MODE_OPEN: &str = "open";
 const MODE_JUNCTION: &str = "junction";
 /// Check C6: writes a file in `TARGET`.
 const MODE_WRITE: &str = "write";
+/// Makes memory executable both ways a compromised script host would
+/// (DEC-7699 item 1, TODO-7703), says what became of each, then waits for
+/// its input to close, so its policy can be read meanwhile.
+const MODE_DYNAMIC_CODE: &str = "dynamic-code";
 /// The process a probe opens.
 const TARGET_PROCESS: &str = "NEOTELETEXT_SECURITY_TARGET_PROCESS";
 /// The thread a probe opens.
@@ -85,6 +94,11 @@ const WRITTEN: &str = "written-by-a-container.txt";
 /// `PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY`'s `EnableUserShadowStack`,
 /// its first bit field (`winnt.h`).
 const USER_SHADOW_STACK_ENABLED: u32 = 1;
+/// `PROCESS_MITIGATION_DYNAMIC_CODE_POLICY`'s `ProhibitDynamicCode`, its
+/// first bit field (`winnt.h`): Arbitrary Code Guard.
+const PROHIBIT_DYNAMIC_CODE: u32 = 1;
+/// The memory a dynamic-code probe asks for: one page.
+const DYNAMIC_CODE_PROBE_BYTES: usize = 4096;
 /// Room for what `GetTokenInformation(TokenUser)` writes, in 64-bit words,
 /// aligned for it: a `TOKEN_USER` and the longest SID (68 bytes,
 /// `SECURITY_MAX_SID_SIZE` in `winnt.h`), with room to spare.
@@ -126,6 +140,12 @@ fn security_probe() {
         MODE_WRITE => {
             let target = PathBuf::from(std::env::var_os(TARGET).unwrap());
             println!("WRITE {}", std::fs::write(target.join(WRITTEN), b"x").map_or("refused", |()| "wrote"));
+        }
+        MODE_DYNAMIC_CODE => {
+            println!("ALLOCATE {}", allocate_executable());
+            println!("PROTECT {}", protect_executable());
+            println!("READY");
+            let _ = io::stdin().read_to_end(&mut Vec::new());
         }
         other => panic!("no probe mode {other}"),
     }
@@ -169,6 +189,46 @@ fn open_sibling() {
         // SAFETY: as above, for a thread.
         println!("THREAD {}", opened(unsafe { OpenThread(THREAD_SET_CONTEXT, 0, thread) }));
     }
+}
+
+/// What a call that makes memory executable came to: `allowed`, or the
+/// system error it failed with.
+fn dynamic_code(succeeded: bool) -> String {
+    if succeeded {
+        return String::from("allowed");
+    }
+    // SAFETY: reads this thread's last error, and touches no memory.
+    format!("refused {}", unsafe { GetLastError() })
+}
+
+/// Asks for a page that is executable and writable at once
+/// (`VirtualAlloc` with `PAGE_EXECUTE_READWRITE`), and frees it.
+fn allocate_executable() -> String {
+    // SAFETY: a new allocation at an address the system chooses; freed below.
+    let page = unsafe { VirtualAlloc(ptr::null(), DYNAMIC_CODE_PROBE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+    let result = dynamic_code(!page.is_null());
+    if !page.is_null() {
+        // SAFETY: the allocation just made, released whole (size 0), which nothing refers to.
+        unsafe { VirtualFree(page, 0, MEM_RELEASE) };
+    }
+    result
+}
+
+/// Makes a page that was written executable (`VirtualProtect` to
+/// `PAGE_EXECUTE_READ`), and frees it.
+fn protect_executable() -> String {
+    // SAFETY: a new allocation at an address the system chooses; freed below.
+    let page = unsafe { VirtualAlloc(ptr::null(), DYNAMIC_CODE_PROBE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+    if page.is_null() {
+        return format!("failed {}", io::Error::last_os_error());
+    }
+    let mut old = 0;
+    // SAFETY: the page is the allocation just made, alive for the call; the old
+    // protection is written to a live local.
+    let result = dynamic_code(unsafe { VirtualProtect(page, DYNAMIC_CODE_PROBE_BYTES, PAGE_EXECUTE_READ, &raw mut old) } != 0);
+    // SAFETY: the allocation just made, released whole (size 0), which nothing refers to.
+    unsafe { VirtualFree(page, 0, MEM_RELEASE) };
+    result
 }
 
 /// A mount point's reparse buffer aimed at `target` (`ntifs.h`,
@@ -420,6 +480,29 @@ fn a_helper_runs_with_shadow_stacks_where_available() {
         end(&mut process);
     }
     assert!(wrong.is_empty(), "{wrong:?} (shadow stacks available: {shadow_stacks})");
+}
+
+/// DEC-7699 item 1 (TODO-7703): a script host runs under Arbitrary Code
+/// Guard from its creation, as the broker reads it back from the process
+/// handle it holds, and inside it neither a page allocated executable and
+/// writable nor a written page made executable is allowed, each refused
+/// with `ERROR_DYNAMIC_CODE_BLOCKED`. The script engine's compiled code is
+/// in the script-host program's own image, so it needs neither.
+#[test]
+fn a_script_host_can_make_no_code_from_its_creation() {
+    let (mut process, mut lines) = probe(Role::Script, MODE_DYNAMIC_CODE, &[], None);
+    let allocated = said(&mut lines, "ALLOCATE ").unwrap_or_default();
+    let protected = said(&mut lines, "PROTECT ").unwrap_or_default();
+    assert!(said(&mut lines, "READY").is_some(), "the probe did not finish: {:?}", process.wait());
+    let mut flags = 0_u32;
+    // SAFETY: the process handle is the test's own, open with full access; the policy is
+    // one 32-bit field, written to a live local of that size.
+    let read = unsafe { GetProcessMitigationPolicy(process.raw_process(), ProcessDynamicCodePolicy, (&raw mut flags).cast(), size_of::<u32>()) };
+    let read = if read == 0 { Err(io::Error::last_os_error()) } else { Ok(flags) };
+    end(&mut process);
+    assert_eq!(read.unwrap() & PROHIBIT_DYNAMIC_CODE, PROHIBIT_DYNAMIC_CODE, "no Arbitrary Code Guard");
+    let blocked = format!("refused {ERROR_DYNAMIC_CODE_BLOCKED}");
+    assert_eq!((allocated.as_str(), protected.as_str()), (blocked.as_str(), blocked.as_str()));
 }
 
 /// Finding P07-2 (TODO-7600 section 4): neither end of a pipe a helper is
