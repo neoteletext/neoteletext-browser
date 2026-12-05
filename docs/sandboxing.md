@@ -379,6 +379,7 @@ The allowed sites, the audit of every file access in the browser:
 | `launcher/src/windows.rs` | The launcher's installation on Windows |
 | `protocol/src/timed_test.rs` | The timed test's reading of its scheduling in /proc |
 | `release-identity/build.rs` | A build script |
+| `script-code/build.rs` | A build script: the script engine's module and its recorded SHA-256, read to compile them into the program |
 | `script-run/src/files.rs` | The standalone runner, a developer's tool that reads a channel folder |
 | `script-run/src/live.rs` | The standalone runner, a developer's tool that reads a channel folder |
 | `script-run/src/main.rs` | The standalone runner, a developer's tool that reads a channel folder |

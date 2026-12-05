@@ -153,6 +153,8 @@ readonly FILE_ALLOWANCES=(
     native/launcher/tests/x11_not_supported.rs
     native/protocol/src/timed_test.rs
     native/release-identity/build.rs
+    native/script-code/build.rs
+    native/script-code/tests/image.rs
     native/script-host/tests/deadline.rs
     native/script-host/tests/process.rs
     native/script-run/src/files.rs
