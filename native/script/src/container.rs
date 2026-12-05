@@ -44,6 +44,8 @@ use crate::watchdog::Watchdog;
 
 /// The log levels the container itself writes at: a warning, an error.
 const LEVEL_WARN: u8 = protocol::script::batch::LOG_WARN;
+/// What the log says when the scripts pass the second's budget.
+const SECOND_BUDGET_PASSED: &str = "SECOND_TIME_BUDGET: the scripts used more time in a second than they may";
 const LEVEL_ERROR: u8 = protocol::script::batch::LOG_ERROR;
 /// The bits of a pointer event's first whole number that hold the action.
 const POINTER_ACTION_MASK: i32 = 0x0F;
@@ -117,10 +119,6 @@ pub struct Costs {
     pub longest_step: Duration,
     /// The longest any one callback has run.
     pub longest_callback: Duration,
-    /// The longest any one slice of fuel has taken to spend.
-    pub longest_slice: Duration,
-    /// The slices of fuel spent.
-    pub slices: u64,
     /// The callbacks run.
     pub callbacks: u64,
 }
@@ -156,6 +154,8 @@ pub struct Container {
     second: VecDeque<(u64, Duration)>,
     /// The script time the step running has used.
     step_used: Duration,
+    /// The tick of the step running; none between steps.
+    step_tick: Option<u64>,
     /// The script time used outside a step since the last one: each
     /// context's top level and each handling of `close`, which no step's
     /// own budget holds but the second's window does, at the next step's
@@ -266,6 +266,7 @@ impl Container {
             queue: VecDeque::new(),
             second: VecDeque::new(),
             step_used: Duration::ZERO,
+            step_tick: None,
             unstepped: Duration::ZERO,
             missed: [0; 2],
             told_sound_allowed: false,
@@ -388,8 +389,6 @@ impl Container {
         })();
         self.machine.host().end_callback();
         self.costs.opens.push(began.elapsed());
-        self.costs.longest_slice = self.machine.longest_slice;
-        self.costs.slices = self.machine.slices;
         match result {
             Ok(entry) => {
                 self.after_entry(context, &entry);
@@ -467,8 +466,6 @@ impl Container {
         self.step_used = self.step_used.saturating_add(entry.elapsed);
         self.costs.callbacks = self.costs.callbacks.saturating_add(1);
         self.costs.longest_callback = self.costs.longest_callback.max(entry.elapsed);
-        self.costs.longest_slice = self.machine.longest_slice;
-        self.costs.slices = self.machine.slices;
         let callback_limit = self.time.callback;
         let host = self.machine.host();
         host.figures.callback_percent = percent(entry.elapsed, callback_limit);
@@ -503,6 +500,12 @@ impl Container {
         if !host.runs(context) || (kind != EventKind::TIMER && !kind.is_network() && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
+        // An entry's deadline is its own limit or what is left of the
+        // second's budget, whichever is less (DEC-7699 item 6), so that a
+        // callback cannot run on past the budget before the host notices.
+        let left = self.second_left();
+        let cut_by_second = left.is_some_and(|left| left < limit);
+        let limit = left.map_or(limit, |left| left.min(limit));
         self.machine.host().begin_callback(context, Some(kind), numbers[0]);
         let result = self.machine.event(context, kind.number(), numbers, payload, crate::clock::after(limit));
         self.machine.host().end_callback();
@@ -511,11 +514,28 @@ impl Container {
                 self.after_entry(context, &entry);
                 Ok(Some(entry))
             }
+            Err(Stop::Time) if cut_by_second => {
+                // The second's budget, not the callback's own limit: the
+                // stop the step's end would have made.
+                self.machine.host().log_line(LEVEL_WARN, None, SECOND_BUDGET_PASSED);
+                self.note_stop(&Stop::Time, None);
+                Err(Stop::Time)
+            }
             Err(stop) => {
                 self.note_stop(&stop, Some(context));
                 Err(stop)
             }
         }
+    }
+
+    /// What is left of the second's budget during a step: the budget less
+    /// the time the window's earlier ticks, this step and the time outside
+    /// steps since the last one have used. None between steps.
+    fn second_left(&self) -> Option<Duration> {
+        let tick = self.step_tick?;
+        let earlier =
+            self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > tick).fold(Duration::ZERO, |sum, (_, used)| sum.saturating_add(*used));
+        Some(self.time.second.saturating_sub(earlier.saturating_add(self.step_used).saturating_add(self.unstepped)))
     }
 
     /// Tells the other context of each change of the shared store, while
@@ -846,11 +866,13 @@ impl Container {
             return Err(error);
         }
         self.step_used = Duration::ZERO;
+        self.step_tick = Some(step.tick);
         self.machine.host().begin_step(step.tick, step.flags.sound_allowed);
         self.machine.host().regis_reports(step);
         let mut verdicts = vec![0_u8; step.events.len()];
         // A stop is noted where it happens; the step is answered either way.
         let _ = self.run_phases(step, events, &mut verdicts);
+        self.step_tick = None;
         // The step's one ReGIS commit is checked by the renderer's
         // validator here, inside the step's time: host time is the
         // script's time (section 3.2).
@@ -876,7 +898,7 @@ impl Container {
         figures.step_percent_max = figures.step_percent_max.max(percent(step_used, time.step));
         figures.second_percent = percent(in_second, time.second);
         if in_second > time.second && self.machine.stopped().is_none() {
-            self.machine.host().log_line(LEVEL_WARN, None, "SECOND_TIME_BUDGET: the scripts used more time in a second than they may");
+            self.machine.host().log_line(LEVEL_WARN, None, SECOND_BUDGET_PASSED);
             self.note_stop(&Stop::Time, None);
         }
         Ok(self.machine.host().take_batch(step.sequence, &verdicts))

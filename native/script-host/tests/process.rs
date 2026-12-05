@@ -301,10 +301,10 @@ const WATCHED: &str = "NEOTELETEXT_SCRIPT_HOST_TEST_WATCHED";
 /// Section 3.2 rule 5(b) and TODO-7338 item 1: the watchdog the program
 /// gives every container ends the process with status 70 when an entry
 /// is still running `WATCHDOG_GRACE` past its deadline, whatever the
-/// thread inside is doing. No script can hold the interpreter that long
-/// since the container's own clock checks were fixed (TODO-7270), so
-/// the subject is this test program run again, with an entry that never
-/// returns.
+/// thread inside is doing. No script can hold the module that long, since
+/// the epoch the watchdog advances at the deadline stops the compiled code
+/// (DEC-7699 item 6), so the subject is this test program run again, with
+/// an entry that never returns.
 #[test]
 fn the_watchdog_ends_a_process_whose_entry_never_returns_with_status_70() {
     if std::env::var_os(WATCHED).is_some() {
@@ -355,12 +355,13 @@ fn signal(pid: u32, signal: &str) {
 fn a_script_whose_process_had_no_processor_is_not_stopped_for_time() {
     use neoteletext_script::limits::START_TIME_LIMIT;
     use std::process::{Command, Stdio};
-    /// The turns of the page's top level: 100,000 took 0.37 seconds of
-    /// the interpreter's work in an unoptimised build on this machine at
-    /// a load of 40 (and 600,000 passed the limit by themselves), so half
-    /// of that is well inside the limit and far longer than the 40 ms
-    /// after which the process is held.
-    const TURNS: u32 = 50_000;
+    /// The turns of the page's top level: 4,000,000 took 0.18 seconds of
+    /// the compiled module's work on chunko at a load of 4 (6 December
+    /// 2026; 50,000, the count under wasmi, took 6 ms, and ended before
+    /// the process was held), so that is well inside the limit even on a
+    /// loaded machine and far longer than the 40 ms after which the
+    /// process is held.
+    const TURNS: u32 = 4_000_000;
     let mut child = Command::new(env!("CARGO_BIN_EXE_neoteletext-script-host")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let pid = child.id();
     let mut link = ProcessLink::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());

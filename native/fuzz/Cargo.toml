@@ -24,10 +24,9 @@ dbus = { path = "../dbus", package = "neoteletext-dbus" }
 confine = { path = "../confine" }
 update = { path = "../update" }
 icon = { path = "../icon", package = "neoteletext-icon" }
-# The script library, with the interpreter's plain loop: this crate is
-# built with debug assertions by compiler flags, which the interpreter's
-# build script cannot see (native/script/Cargo.toml).
-neoteletext-script = { path = "../script", features = ["portable-dispatch"] }
+# The script library, with a compiler for the forwarding module the
+# imports' target gives them (`machine::Probe`; the feature `compiler`).
+neoteletext-script = { path = "../script", features = ["compiler"] }
 # The NAPLPS renderer the browser pins, which reads what the script
 # library's NAPLPS painter writes (painter_programs).
 naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps", rev = "60e8816088bb9e1eec21caab7dff23bb6945bbf9" }

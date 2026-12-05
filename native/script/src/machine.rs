@@ -1,7 +1,9 @@
-//! The WebAssembly container (DEC-7246, DEC-7256; script-api.md sections
-//! 3.2 and 10.1): QuickJS compiled to WebAssembly (`qjs/nt-quickjs.wasm`,
-//! built by `qjs/build.sh`), interpreted by wasmi under a memory cap and
-//! wall-clock limits.
+//! The WebAssembly container (DEC-7246, DEC-7256; DEC-7693 version 2,
+//! DEC-7699; script-api.md sections 3.2 and 10.1): QuickJS compiled to
+//! WebAssembly (`qjs/nt-quickjs.wasm`, built by `qjs/build.sh`), compiled
+//! to machine code by Cranelift when the browser is built and run by
+//! wasmtime in place, from the program's own code
+//! (`neoteletext-script-code`), under a memory cap and time limits.
 //!
 //! The module's only ways out are the host call `nt.call`, the clock check
 //! `nt.check`, and the few system calls of WASI preview 1 that the C
@@ -10,48 +12,42 @@
 //! other would fail to link and never run.
 //!
 //! **Time** (section 3.2 rules 5 and 6; the security review's finding
-//! S-04, TODO-7270). Every entry into the module has a deadline on the
-//! monotonic clock, kept in the store. The clock is read against it:
-//! whenever a slice of [`FUEL_SLICE`] fuel is spent; before and after
-//! every host call and every WASI call; for every
-//! [`HOST_COPY_CHECK_BYTES`] a host call copies; and by the module's own
-//! memory functions for every [`HOST_COPY_CHECK_BYTES`] they copy or fill
-//! (`nt.check`). The module holds no bulk-memory instruction and the
-//! engine refuses one that does, so no single instruction does unbounded
-//! work. A watchdog thread ([`crate::watchdog`]) stands behind all of
-//! this.
+//! S-04, TODO-7270; DEC-7699 item 6). Every entry into the module has a
+//! deadline on the scripts' clock ([`crate::clock`]), kept in the store,
+//! and an epoch deadline one tick ahead. The compiled code checks the
+//! epoch at every loop head and function entry; the watchdog thread
+//! ([`crate::watchdog`]) advances it when the entry's deadline passes, and
+//! the store then asks whether its own deadline has passed, and if so
+//! traps. The clock is also read before and after every host call and
+//! every WASI call; for every [`HOST_COPY_CHECK_BYTES`] a host call
+//! copies; and by the module's own memory functions for every
+//! [`HOST_COPY_CHECK_BYTES`] they copy or fill (`nt.check`). The module
+//! holds no bulk-memory instruction and the engine refuses one that does,
+//! so no single instruction does unbounded work between two epoch checks.
+//! The watchdog ending the process stands behind all of this, for time
+//! spent in the host's own code.
 //!
 //! **Traps** (rule 5 of section 10.1; finding S-09, TODO-7275). Every
 //! call into the module, the small ones that allocate and free included,
-//! goes through [`Machine::enter`] and so has its own fuel and deadline. A
-//! trap of any kind, from any of them, stops the container for good: the
-//! module's state is then not trusted, and it is never entered again.
+//! goes through [`Machine::enter`] and so has its own deadline. A trap of
+//! any kind, from any of them, stops the container for good: the module's
+//! state is then not trusted, and it is never entered again.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use wasmi::errors::HostError;
-use wasmi::{
-    Caller, CompilationMode, Config, CustomFuelCosts, Extern, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode, TypedFunc,
-    TypedResumableCall, WasmParams, WasmResults,
-};
+use wasmtime::{Caller, Extern, InstancePre, Linker, Memory, Store, StoreLimits, StoreLimitsBuilder, Trap, TypedFunc, UpdateDeadline, WasmParams, WasmResults};
 
 use crate::host::{Host, Payload, Reply};
 use crate::limits::{
-    BULK_BYTES_PER_FUEL, CONTAINER_START_LIMIT, CONTEXTS, FUEL_PER_BYTE_TRANSLATED, FUEL_PER_BYTE_VALIDATED, FUEL_SLICE, HOST_COPY_CHECK_BYTES,
-    MAX_ERROR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_HOST_BYTES, MAX_HOST_INTS, MAX_RESULT_BYTES, MAX_SCRIPT_BYTES, MAX_WRITE_BYTES, MAX_WRITE_VECTORS,
-    PRELUDE_COMPILE_LIMIT, QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, WASM_MAX_RECURSION, WASM_MEMORY_BYTES,
+    CONTAINER_START_LIMIT, CONTEXTS, HOST_COPY_CHECK_BYTES, MAX_ERROR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_HOST_BYTES, MAX_HOST_INTS, MAX_RESULT_BYTES,
+    MAX_SCRIPT_BYTES, MAX_WRITE_BYTES, MAX_WRITE_VECTORS, PRELUDE_COMPILE_LIMIT, QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, WASM_MEMORY_BYTES,
 };
 use protocol::script::{ContextId, FailReason};
 
 use crate::link::Context as _;
 use crate::ops::Parts;
 use crate::watchdog::Watchdog;
-
-/// The module: QuickJS, the host-boundary shim and the module's own
-/// memory functions, built by `qjs/build.sh`. The gates check this file
-/// against its recorded SHA-256 and rebuild it (TODO-7277).
-pub const MODULE: &[u8] = include_bytes!("../qjs/nt-quickjs.wasm");
 
 /// The module the host's own functions are imported from.
 const NT: &str = "nt";
@@ -125,7 +121,7 @@ pub enum Stop {
     Time,
     /// QuickJS's heap was full, or the container's memory was refused.
     Memory,
-    /// The interpreter's stack limit was passed.
+    /// The engine's stack limit was passed (`MAX_WASM_STACK_BYTES`).
     Stack,
     /// The module trapped, or the host found its state wrong.
     Trap(String),
@@ -152,7 +148,7 @@ impl core::fmt::Display for Stop {
         match self {
             Self::Time => write!(formatter, "the script ran past its time limit and was stopped"),
             Self::Memory => write!(formatter, "the script used all the memory it may and was stopped"),
-            Self::Stack => write!(formatter, "the script's calls nested past the interpreter's limit and it was stopped"),
+            Self::Stack => write!(formatter, "the script's calls nested past the engine's stack limit and it was stopped"),
             Self::Trap(message) => write!(formatter, "the container trapped and was stopped: {message}"),
             Self::Container(message) => write!(formatter, "the container could not be made: {message}"),
         }
@@ -161,8 +157,9 @@ impl core::fmt::Display for Stop {
 
 impl core::error::Error for Stop {}
 
-/// The host error an import returns when the entry's deadline has passed:
-/// it ends the call as a trap that [`Machine::enter`] reads as time.
+/// The host error an import, or the store's epoch callback, returns when
+/// the entry's deadline has passed: it ends the call as a trap that
+/// [`Machine::enter`] reads as time.
 #[derive(Debug)]
 struct TimeUp;
 
@@ -172,7 +169,7 @@ impl core::fmt::Display for TimeUp {
     }
 }
 
-impl HostError for TimeUp {}
+impl core::error::Error for TimeUp {}
 
 /// What the store holds beside the module.
 pub struct State {
@@ -187,9 +184,9 @@ pub struct State {
 
 impl State {
     /// A trap when the entry's deadline has passed.
-    fn check_time(&self) -> Result<(), wasmi::Error> {
+    fn check_time(&self) -> Result<(), wasmtime::Error> {
         match self.deadline {
-            Some(deadline) if crate::clock::passed(deadline) => Err(wasmi::Error::host(TimeUp)),
+            Some(deadline) if crate::clock::passed(deadline) => Err(wasmtime::Error::new(TimeUp)),
             _ => Ok(()),
         }
     }
@@ -217,13 +214,13 @@ fn write(memory: &mut [u8], pointer: i32, bytes: &[u8]) -> bool {
 /// A trap for an import given a pointer or a length outside the module's
 /// memory, or a count past its bound: the module is not behaving as the
 /// shim does, so its state is not trusted (rule 5).
-fn outside(what: &str) -> wasmi::Error {
-    wasmi::Error::new(format!("an import was called with {what}"))
+fn outside(what: &str) -> wasmtime::Error {
+    wasmtime::Error::msg(format!("an import was called with {what}"))
 }
 
 /// The module's memory and the store's state.
-fn memory_of<'a>(caller: &'a mut Caller<'_, State>) -> Result<(&'a mut [u8], &'a mut State), wasmi::Error> {
-    let Some(Extern::Memory(memory)) = caller.get_export("memory") else { return Err(wasmi::Error::new("the module exports no memory")) };
+fn memory_of<'a>(caller: &'a mut Caller<'_, State>) -> Result<(&'a mut [u8], &'a mut State), wasmtime::Error> {
+    let Some(Extern::Memory(memory)) = caller.get_export("memory") else { return Err(wasmtime::Error::msg("the module exports no memory")) };
     Ok(memory.data_and_store_mut(caller))
 }
 
@@ -245,7 +242,7 @@ struct CallArguments {
 /// from the module's memory, gives the operation to the host, and writes
 /// its reply back, bounded too. The clock is read before and after, and
 /// for every [`HOST_COPY_CHECK_BYTES`] copied.
-fn host_call(caller: &mut Caller<'_, State>, arguments: &CallArguments) -> Result<(), wasmi::Error> {
+fn host_call(caller: &mut Caller<'_, State>, arguments: &CallArguments) -> Result<(), wasmtime::Error> {
     let (data, state) = memory_of(caller)?;
     state.check_time()?;
     let count = usize::try_from(arguments.n_ints).map_err(|_| outside("a negative count of whole numbers"))?;
@@ -318,7 +315,7 @@ fn host_call(caller: &mut Caller<'_, State>, arguments: &CallArguments) -> Resul
 /// is written. Bounded by what the log could keep before anything is read
 /// (finding S-09 item 1, TODO-7275): at most [`MAX_WRITE_VECTORS`] buffer
 /// descriptors and [`MAX_WRITE_BYTES`] bytes, whatever the module names.
-fn fd_write(caller: &mut Caller<'_, State>, descriptor: i32, vectors: i32, count: i32, written: i32) -> Result<i32, wasmi::Error> {
+fn fd_write(caller: &mut Caller<'_, State>, descriptor: i32, vectors: i32, count: i32, written: i32) -> Result<i32, wasmtime::Error> {
     let (data, state) = memory_of(caller)?;
     state.check_time()?;
     if descriptor != STDOUT && descriptor != STDERR {
@@ -352,7 +349,7 @@ fn fd_write(caller: &mut Caller<'_, State>, descriptor: i32, vectors: i32, count
 
 /// `clock_time_get`: the clock a script is given, which moves only with
 /// the presentation tick (departures D13 and D14), as nanoseconds.
-fn clock_time_get(caller: &mut Caller<'_, State>, clock: i32, time: i32) -> Result<i32, wasmi::Error> {
+fn clock_time_get(caller: &mut Caller<'_, State>, clock: i32, time: i32) -> Result<i32, wasmtime::Error> {
     let (data, state) = memory_of(caller)?;
     state.check_time()?;
     let now = if clock == CLOCK_REALTIME { state.host.clock_now_ms().saturating_mul(1_000_000) } else { state.host.monotonic_ns() };
@@ -363,7 +360,7 @@ fn clock_time_get(caller: &mut Caller<'_, State>, clock: i32, time: i32) -> Resu
 }
 
 /// Defines the imports: the host call, the clock check and the WASI calls.
-fn link(linker: &mut Linker<State>) -> Result<(), wasmi::Error> {
+fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     #[expect(clippy::too_many_arguments, reason = "the shim's import takes these ten words")]
     fn call(
         mut caller: Caller<'_, State>,
@@ -377,31 +374,35 @@ fn link(linker: &mut Linker<State>) -> Result<(), wasmi::Error> {
         result: i32,
         out: i32,
         out_capacity: i32,
-    ) -> Result<(), wasmi::Error> {
+    ) -> Result<(), wasmtime::Error> {
         host_call(&mut caller, &CallArguments { context, op, ints, n_ints, payload, n_payload, payload_kind, result, out, out_capacity })
     }
     linker.func_wrap(NT, "call", call)?;
-    linker.func_wrap(NT, "check", |caller: Caller<'_, State>| -> Result<(), wasmi::Error> { caller.data().check_time() })?;
-    linker.func_wrap(WASI, "clock_time_get", |mut caller: Caller<'_, State>, clock: i32, _precision: i64, time: i32| -> Result<i32, wasmi::Error> {
+    linker.func_wrap(NT, "check", |caller: Caller<'_, State>| -> Result<(), wasmtime::Error> { caller.data().check_time() })?;
+    linker.func_wrap(WASI, "clock_time_get", |mut caller: Caller<'_, State>, clock: i32, _precision: i64, time: i32| -> Result<i32, wasmtime::Error> {
         clock_time_get(&mut caller, clock, time)
     })?;
     linker.func_wrap(
         WASI,
         "fd_write",
-        |mut caller: Caller<'_, State>, descriptor: i32, vectors: i32, count: i32, written: i32| -> Result<i32, wasmi::Error> {
+        |mut caller: Caller<'_, State>, descriptor: i32, vectors: i32, count: i32, written: i32| -> Result<i32, wasmtime::Error> {
             fd_write(&mut caller, descriptor, vectors, count, written)
         },
     )?;
     // No file exists: each is refused, with the clock read as for any import.
-    linker.func_wrap(WASI, "fd_close", |caller: Caller<'_, State>, _descriptor: i32| -> Result<i32, wasmi::Error> {
+    linker.func_wrap(WASI, "fd_close", |caller: Caller<'_, State>, _descriptor: i32| -> Result<i32, wasmtime::Error> {
         caller.data().check_time()?;
         Ok(ERRNO_BADF)
     })?;
-    linker.func_wrap(WASI, "fd_seek", |caller: Caller<'_, State>, _descriptor: i32, _offset: i64, _whence: i32, _new: i32| -> Result<i32, wasmi::Error> {
-        caller.data().check_time()?;
-        Ok(ERRNO_BADF)
-    })?;
-    linker.func_wrap(WASI, "fd_fdstat_get", |caller: Caller<'_, State>, _descriptor: i32, _stat: i32| -> Result<i32, wasmi::Error> {
+    linker.func_wrap(
+        WASI,
+        "fd_seek",
+        |caller: Caller<'_, State>, _descriptor: i32, _offset: i64, _whence: i32, _new: i32| -> Result<i32, wasmtime::Error> {
+            caller.data().check_time()?;
+            Ok(ERRNO_BADF)
+        },
+    )?;
+    linker.func_wrap(WASI, "fd_fdstat_get", |caller: Caller<'_, State>, _descriptor: i32, _stat: i32| -> Result<i32, wasmtime::Error> {
         caller.data().check_time()?;
         Ok(ERRNO_BADF)
     })?;
@@ -414,38 +415,34 @@ type Compiled = (Parts, Arc<[u8]>);
 /// The name the prelude is compiled under, which its errors' stacks show.
 const PRELUDE_NAME: &str = "nt:prelude";
 
-/// The engine every container of a process shares: its compiled module is
-/// kept, so a second container starts without compiling again.
+/// The engine every container of a process shares: the module, loaded once
+/// for the process from the program's own code
+/// ([`neoteletext_script_code::loaded`]), and linked once to the imports,
+/// so a container starts by instantiating it alone.
 #[derive(Clone)]
 pub struct Engine {
-    interpreter: wasmi::Engine,
-    module: Module,
-    /// How long compiling the module took.
-    pub compile_time: Duration,
+    /// The module linked to the imports, ready to instantiate.
+    instantiable: InstancePre<State>,
+    /// How long loading the module and linking it took.
+    pub load_time: Duration,
     /// The prelude as QuickJS's bytecode, for each choice of its parts
     /// asked for so far: every clone of the engine shares them.
     preludes: Arc<Mutex<Vec<Compiled>>>,
 }
 
 impl Engine {
-    /// Compiles the script engine's module.
+    /// The script engine's module, loaded and linked.
     ///
     /// # Errors
-    /// When the module does not compile, which is a fault of the build.
+    /// When the module cannot be loaded or linked, which is a fault of the
+    /// build or a processor without a feature the compiled code needs.
     pub fn new() -> Result<Self, Stop> {
-        Self::with_module(MODULE)
-    }
-
-    /// Compiles `module` as the script engine's module would be: for the
-    /// tests and fuzz targets that give the imports a module of their own.
-    ///
-    /// # Errors
-    /// When the module does not compile, or holds what the engine refuses.
-    pub fn with_module(module: &[u8]) -> Result<Self, Stop> {
         let began = Instant::now();
-        let interpreter = wasmi::Engine::new(&Self::config());
-        let module = Module::new(&interpreter, module).map_err(|error| Stop::Container(error.to_string()))?;
-        Ok(Self { interpreter, module, compile_time: began.elapsed(), preludes: Arc::default() })
+        let loaded = neoteletext_script_code::loaded().map_err(|error| Stop::Container(error.to_owned()))?;
+        let mut linker = Linker::new(&loaded.engine);
+        link(&mut linker).map_err(|error| Stop::Container(format!("{error:#}")))?;
+        let instantiable = linker.instantiate_pre(&loaded.module).map_err(|error| Stop::Container(format!("{error:#}")))?;
+        Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default() })
     }
 
     /// The prelude with `parts` as QuickJS's bytecode, compiled the first
@@ -479,34 +476,10 @@ impl Engine {
         Ok(bytecode)
     }
 
-    /// The interpreter's settings: fuel metering on; the call depth
-    /// capped; and no WebAssembly proposal the module does not need. Bulk
-    /// memory above all is off, so that a module holding `memory.copy` or
-    /// `memory.fill` is refused when it is compiled (section 3.2 rule
-    /// 5(a)), and should one ever run its bytes are charged in full.
-    fn config() -> Config {
-        let mut config = Config::default();
-        config.consume_fuel(true);
-        config.set_max_recursion_depth(WASM_MAX_RECURSION);
-        config.compilation_mode(CompilationMode::LazyTranslation);
-        config.wasm_bulk_memory(false);
-        config.wasm_tail_call(false);
-        config.wasm_multi_memory(false);
-        config.wasm_extended_const(false);
-        config.wasm_custom_page_sizes(false);
-        config.wasm_wide_arithmetic(false);
-        config.fuel_cost(CustomFuelCosts {
-            bytes_copied_per_fuel: BULK_BYTES_PER_FUEL,
-            fuel_per_bytes_translated: FUEL_PER_BYTE_TRANSLATED,
-            fuel_per_bytes_validated: FUEL_PER_BYTE_VALIDATED,
-        });
-        config
-    }
-
     /// The module's imports, each as its module and name.
     #[must_use]
     pub fn imports(&self) -> Vec<(String, String)> {
-        self.module.imports().map(|import| (import.module().to_owned(), import.name().to_owned())).collect()
+        self.instantiable.module().imports().map(|import| (import.module().to_owned(), import.name().to_owned())).collect()
     }
 }
 
@@ -564,28 +537,40 @@ pub struct Machine {
     /// The host's scratch space in the module's memory.
     scratch: i32,
     stopped: Option<Stop>,
-    watchdog: Option<Watchdog>,
+    /// The thread that advances the epoch at each entry's deadline, and
+    /// acts if an entry runs on past it.
+    watchdog: Watchdog,
     /// How long making the container took: instantiating the module and
     /// starting the C library and QuickJS.
     pub start_time: Duration,
-    /// The longest any one slice of fuel took to spend, and how many
-    /// slices have been spent: the measurements [`FUEL_SLICE`] was chosen by.
-    pub longest_slice: Duration,
-    /// See `longest_slice`.
-    pub slices: u64,
 }
 
 /// The stop a failed call into the module means.
-fn stop_of(error: &wasmi::Error) -> Stop {
-    if error.downcast_ref::<TimeUp>().is_some() {
+fn stop_of(error: &wasmtime::Error) -> Stop {
+    if error.is::<TimeUp>() {
         return Stop::Time;
     }
-    match error.as_trap_code() {
-        Some(TrapCode::StackOverflow) => Stop::Stack,
-        Some(TrapCode::GrowthOperationLimited) => Stop::Memory,
-        _ => Stop::Trap(error.to_string()),
+    match error.downcast_ref::<Trap>() {
+        Some(Trap::StackOverflow) => Stop::Stack,
+        Some(Trap::Interrupt) => Stop::Time,
+        _ => Stop::Trap(format!("{error:#}")),
     }
 }
+
+/// What the store does when the engine's epoch reaches the entry's epoch
+/// deadline: the watchdog advanced it, at this entry's deadline or at
+/// another container's in the same process. The entry stops if its own
+/// deadline has passed, and otherwise runs on to the next advance.
+fn at_epoch_deadline(state: &State) -> wasmtime::Result<UpdateDeadline> {
+    match state.deadline {
+        Some(deadline) if !crate::clock::passed(deadline) => Ok(UpdateDeadline::Continue(EPOCH_TICKS)),
+        _ => Err(wasmtime::Error::new(TimeUp)),
+    }
+}
+
+/// How many advances of the epoch an entry is given: one, the advance the
+/// watchdog makes at its deadline.
+const EPOCH_TICKS: u64 = 1;
 
 impl Machine {
     /// A new container: instantiates the module and starts the C library
@@ -596,50 +581,67 @@ impl Machine {
     /// When the container cannot be made.
     pub fn new(engine: &Engine, host: Host, zone_minutes: i16, watchdog: Option<Watchdog>) -> Result<Self, Stop> {
         let began = Instant::now();
-        let container = |error: wasmi::Error| Stop::Container(error.to_string());
-        let limits = StoreLimitsBuilder::new().memory_size(WASM_MEMORY_BYTES).instances(1).memories(1).tables(1).trap_on_grow_failure(false).build();
-        let mut store = Store::new(&engine.interpreter, State { host, limits, deadline: None, heap_address: None });
-        store.limiter(|state| &mut state.limits);
-        let mut linker = Linker::new(&engine.interpreter);
-        link(&mut linker).map_err(container)?;
-        let instance: Instance = linker.instantiate_and_start(&mut store, &engine.module).map_err(container)?;
-        let memory = instance.get_memory(&store, "memory").ok_or_else(|| Stop::Container("the module exports no memory".into()))?;
-        let initialise = instance.get_typed_func::<(), ()>(&store, "_initialize").map_err(container)?;
-        let init = instance.get_typed_func::<(i32, i32, i32), i32>(&store, "nt_init").map_err(container)?;
-        let limit = instance.get_typed_func::<i32, i32>(&store, "nt_limit").map_err(container)?;
-        let heap = instance.get_typed_func::<(), i32>(&store, "nt_heap_address").map_err(container)?;
-        let exports = Exports {
-            alloc: instance.get_typed_func(&store, "nt_alloc").map_err(container)?,
-            free: instance.get_typed_func(&store, "nt_free").map_err(container)?,
-            context_open: instance.get_typed_func(&store, "nt_context_open").map_err(container)?,
-            context_close: instance.get_typed_func(&store, "nt_context_close").map_err(container)?,
-            eval: instance.get_typed_func(&store, "nt_eval").map_err(container)?,
-            compile: instance.get_typed_func(&store, "nt_compile").map_err(container)?,
-            compiled: instance.get_typed_func(&store, "nt_compiled").map_err(container)?,
-            run: instance.get_typed_func(&store, "nt_run").map_err(container)?,
-            event: instance.get_typed_func(&store, "nt_event").map_err(container)?,
-            error: instance.get_typed_func(&store, "nt_error").map_err(container)?,
+        let container = |error: wasmtime::Error| Stop::Container(format!("{error:#}"));
+        // A container without the program's watchdog still needs the epoch
+        // advanced at its deadlines: one of its own, which ends nothing.
+        let watchdog = match watchdog {
+            Some(watchdog) => watchdog,
+            None => Watchdog::start(|| {}).map_err(|error| Stop::Container(format!("the watchdog thread did not start: {error}")))?,
         };
-        let mut machine =
-            Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, longest_slice: Duration::ZERO, slices: 0 };
+        // The table needs no bound of its own: without reference types the
+        // module has no instruction that grows it (`table.grow` is theirs).
+        let limits = StoreLimitsBuilder::new().memory_size(WASM_MEMORY_BYTES).instances(1).memories(1).tables(1).trap_on_grow_failure(false).build();
         let deadline = began.checked_add(CONTAINER_START_LIMIT);
+        let mut store = Store::new(engine.instantiable.module().engine(), State { host, limits, deadline, heap_address: None });
+        store.limiter(|state| &mut state.limits);
+        store.epoch_deadline_callback(|hook| at_epoch_deadline(hook.data()));
+        // Instantiating is an entry like any other: without a copy-on-write
+        // image of its memory (always on macOS and Windows) it runs
+        // compiled code that checks the epoch, against a fresh store's
+        // deadline of zero (measured by work package 0, TODO-7700).
+        store.set_epoch_deadline(EPOCH_TICKS);
+        let Some(limit) = deadline else { return Err(Stop::Container("the start's deadline is past the clock's range".into())) };
+        watchdog.arm(limit);
+        let instance = engine.instantiable.instantiate(&mut store);
+        watchdog.disarm();
+        store.data_mut().deadline = None;
+        let instance = instance.map_err(container)?;
+        let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| Stop::Container("the module exports no memory".into()))?;
+        let initialise = instance.get_typed_func::<(), ()>(&mut store, "_initialize").map_err(container)?;
+        let init = instance.get_typed_func::<(i32, i32, i32), i32>(&mut store, "nt_init").map_err(container)?;
+        let limit = instance.get_typed_func::<i32, i32>(&mut store, "nt_limit").map_err(container)?;
+        let heap = instance.get_typed_func::<(), i32>(&mut store, "nt_heap_address").map_err(container)?;
+        let exports = Exports {
+            alloc: instance.get_typed_func(&mut store, "nt_alloc").map_err(container)?,
+            free: instance.get_typed_func(&mut store, "nt_free").map_err(container)?,
+            context_open: instance.get_typed_func(&mut store, "nt_context_open").map_err(container)?,
+            context_close: instance.get_typed_func(&mut store, "nt_context_close").map_err(container)?,
+            eval: instance.get_typed_func(&mut store, "nt_eval").map_err(container)?,
+            compile: instance.get_typed_func(&mut store, "nt_compile").map_err(container)?,
+            compiled: instance.get_typed_func(&mut store, "nt_compiled").map_err(container)?,
+            run: instance.get_typed_func(&mut store, "nt_run").map_err(container)?,
+            event: instance.get_typed_func(&mut store, "nt_event").map_err(container)?,
+            error: instance.get_typed_func(&mut store, "nt_error").map_err(container)?,
+        };
+        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO };
         let as_container = |stop: Stop| Stop::Container(stop.to_string());
-        machine.enter(initialise, (), deadline).map_err(as_container)?;
+        machine.enter(&initialise, (), deadline).map_err(as_container)?;
         // The module and this host were compiled with the same bounds.
         for (question, expected, name) in SHIM_LIMITS {
-            let answer = machine.enter(limit, question, deadline).map_err(as_container)?;
+            let answer = machine.enter(&limit, question, deadline).map_err(as_container)?;
             if usize::try_from(answer).ok() != Some(expected) {
                 return Err(Stop::Container(format!("the module was built with {name} as {answer}, not {expected}")));
             }
         }
-        let started = machine.enter(init, (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes)), deadline).map_err(as_container)?;
+        let started = machine.enter(&init, (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes)), deadline).map_err(as_container)?;
         if started != 0 {
             return Err(Stop::Container(format!("QuickJS did not start ({started})")));
         }
-        let address = machine.enter(heap, (), deadline).map_err(as_container)?;
+        let address = machine.enter(&heap, (), deadline).map_err(as_container)?;
         machine.store.data_mut().heap_address = usize::try_from(address).ok();
         let scratch = i32::try_from(SCRATCH_BYTES).map_err(|_| Stop::Container("the scratch space is too large".into()))?;
-        machine.scratch = machine.enter(machine.exports.alloc, scratch, deadline).map_err(as_container)?;
+        let alloc = machine.exports.alloc.clone();
+        machine.scratch = machine.enter(&alloc, scratch, deadline).map_err(as_container)?;
         if machine.scratch == 0 {
             return Err(Stop::Container("the module has no room for the host's scratch space".into()));
         }
@@ -647,61 +649,36 @@ impl Machine {
         Ok(machine)
     }
 
-    /// Calls `function` with `parameters` under `deadline`, in slices of
-    /// [`FUEL_SLICE`] fuel: when a slice is spent the call stops, the
-    /// clock is read, and it resumes only before the deadline. The
-    /// watchdog is told of the deadline first and of the return after.
-    /// Every call into the module is made here, so every one is bounded
-    /// and any trap from any one stops the container for good.
+    /// Calls `function` with `parameters` under `deadline`, with an epoch
+    /// deadline of one advance: the watchdog is told of the deadline
+    /// first, advances the epoch when it passes, and is told of the return
+    /// after. Every call into the module is made here, so every one is
+    /// bounded and any trap from any one stops the container for good.
     ///
     /// # Errors
     /// The stop, which is also kept: the container is not entered again.
-    fn enter<P: WasmParams, R: WasmResults>(&mut self, function: TypedFunc<P, R>, parameters: P, deadline: Option<Instant>) -> Result<R, Stop> {
+    fn enter<P: WasmParams, R: WasmResults>(&mut self, function: &TypedFunc<P, R>, parameters: P, deadline: Option<Instant>) -> Result<R, Stop> {
         if let Some(stop) = &self.stopped {
             return Err(stop.clone());
         }
         let result = self.bounded(function, parameters, deadline);
         self.store.data_mut().deadline = None;
-        if let Some(watchdog) = &self.watchdog {
-            watchdog.disarm();
-        }
+        self.watchdog.disarm();
         if let Err(stop) = &result {
             self.stopped = Some(stop.clone());
         }
         result
     }
 
-    fn bounded<P: WasmParams, R: WasmResults>(&mut self, function: TypedFunc<P, R>, parameters: P, deadline: Option<Instant>) -> Result<R, Stop> {
+    fn bounded<P: WasmParams, R: WasmResults>(&mut self, function: &TypedFunc<P, R>, parameters: P, deadline: Option<Instant>) -> Result<R, Stop> {
         let Some(deadline) = deadline else { return Err(Stop::Time) };
         if crate::clock::passed(deadline) {
             return Err(Stop::Time);
         }
         self.store.data_mut().deadline = Some(deadline);
-        if let Some(watchdog) = &self.watchdog {
-            watchdog.arm(deadline);
-        }
-        self.store.set_fuel(FUEL_SLICE).map_err(|error| Stop::Trap(error.to_string()))?;
-        let mut slice_began = Instant::now();
-        let mut call = function.call_resumable(&mut self.store, parameters).map_err(|error| stop_of(&error))?;
-        loop {
-            match call {
-                TypedResumableCall::Finished(results) => return Ok(results),
-                TypedResumableCall::HostTrap(trap) => return Err(stop_of(trap.host_error())),
-                TypedResumableCall::OutOfFuel(more) => {
-                    let now = Instant::now();
-                    self.longest_slice = self.longest_slice.max(now.saturating_duration_since(slice_began));
-                    self.slices = self.slices.saturating_add(1);
-                    slice_began = now;
-                    if crate::clock::passed(deadline) {
-                        return Err(Stop::Time);
-                    }
-                    // A function translated on its first call may need
-                    // more than a slice at once.
-                    self.store.set_fuel(FUEL_SLICE.max(more.required_fuel())).map_err(|error| Stop::Trap(error.to_string()))?;
-                    call = more.resume(&mut self.store).map_err(|error| stop_of(&error))?;
-                }
-            }
-        }
+        self.store.set_epoch_deadline(EPOCH_TICKS);
+        self.watchdog.arm(deadline);
+        function.call(&mut self.store, parameters).map_err(|error| stop_of(&error))
     }
 
     /// The host.
@@ -758,7 +735,7 @@ impl Machine {
     /// # Errors
     /// The stop, when the container is or becomes stopped.
     pub fn open_context(&mut self, context: ContextId, seed: i64, deadline: Option<Instant>) -> Result<(), Stop> {
-        let made = self.enter(self.exports.context_open, (context.number(), seed), deadline)?;
+        let made = self.enter(&self.exports.context_open.clone(), (context.number(), seed), deadline)?;
         if made == 0 {
             return Ok(());
         }
@@ -773,7 +750,7 @@ impl Machine {
     /// # Errors
     /// The stop, when the container is or becomes stopped.
     pub fn close_context(&mut self, context: ContextId, deadline: Option<Instant>) -> Result<(), Stop> {
-        self.enter(self.exports.context_close, context.number(), deadline).map(|_| ())
+        self.enter(&self.exports.context_close.clone(), context.number(), deadline).map(|_| ())
     }
 
     /// Reads an entry's result: its bits, and the error the shim kept.
@@ -787,7 +764,7 @@ impl Machine {
             Entry { dispatch: bits & 0xFF, threw: bits & ENTRY_THREW != 0, rejected: bits & ENTRY_REJECTED != 0, error: None, elapsed: Duration::ZERO };
         if entry.threw || entry.rejected {
             let capacity = i32::try_from(MAX_ERROR_BYTES.min(SCRATCH_BYTES)).unwrap_or(0);
-            let length = self.enter(self.exports.error, (self.scratch, capacity), deadline)?;
+            let length = self.enter(&self.exports.error.clone(), (self.scratch, capacity), deadline)?;
             let length = usize::try_from(length).unwrap_or(0).min(MAX_ERROR_BYTES);
             entry.error = read(self.memory.data(&self.store), self.scratch, length).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         }
@@ -816,8 +793,8 @@ impl Machine {
         let length = i32::try_from(source.len()).unwrap_or(0);
         let name_length = i32::try_from(name.len()).unwrap_or(0);
         // The source and its name, each with a NUL after it.
-        let code = self.enter(self.exports.alloc, length.saturating_add(1), deadline)?;
-        let label = self.enter(self.exports.alloc, name_length.saturating_add(1), deadline)?;
+        let code = self.enter(&self.exports.alloc.clone(), length.saturating_add(1), deadline)?;
+        let label = self.enter(&self.exports.alloc.clone(), name_length.saturating_add(1), deadline)?;
         if code == 0 || label == 0 {
             self.stopped = Some(Stop::Memory);
             return Err(Stop::Memory);
@@ -826,9 +803,9 @@ impl Machine {
         self.put(code.saturating_add(length), &[0])?;
         self.put(label, name.as_bytes())?;
         self.put(label.saturating_add(name_length), &[0])?;
-        let bits = self.enter(self.exports.eval, (context.number(), code, length, label, i32::from(strict)), deadline)?;
-        self.enter(self.exports.free, code, deadline)?;
-        self.enter(self.exports.free, label, deadline)?;
+        let bits = self.enter(&self.exports.eval.clone(), (context.number(), code, length, label, i32::from(strict)), deadline)?;
+        self.enter(&self.exports.free.clone(), code, deadline)?;
+        self.enter(&self.exports.free.clone(), label, deadline)?;
         self.finish(bits, began, deadline)
     }
 
@@ -840,8 +817,8 @@ impl Machine {
         let length = i32::try_from(source.len()).map_err(|_| failed("it is too long"))?;
         let name_length = i32::try_from(name.len()).map_err(|_| failed("its name is too long"))?;
         // The source and its name, each with a NUL after it.
-        let code = self.enter(self.exports.alloc, length.saturating_add(1), deadline)?;
-        let label = self.enter(self.exports.alloc, name_length.saturating_add(1), deadline)?;
+        let code = self.enter(&self.exports.alloc.clone(), length.saturating_add(1), deadline)?;
+        let label = self.enter(&self.exports.alloc.clone(), name_length.saturating_add(1), deadline)?;
         if code == 0 || label == 0 {
             return Err(failed("the module has no room for it"));
         }
@@ -849,14 +826,14 @@ impl Machine {
         self.put(code.saturating_add(length), &[0])?;
         self.put(label, name.as_bytes())?;
         self.put(label.saturating_add(name_length), &[0])?;
-        let written = self.enter(self.exports.compile, (context.number(), code, length, label), deadline)?;
-        let address = self.enter(self.exports.compiled, (), deadline)?;
+        let written = self.enter(&self.exports.compile.clone(), (context.number(), code, length, label), deadline)?;
+        let address = self.enter(&self.exports.compiled.clone(), (), deadline)?;
         let bytecode = usize::try_from(written).ok().filter(|length| *length > 0).and_then(|length| read(self.memory.data(&self.store), address, length));
         if let Some(bytecode) = bytecode {
             return Ok(bytecode.to_vec());
         }
         let capacity = i32::try_from(MAX_ERROR_BYTES.min(SCRATCH_BYTES)).unwrap_or(0);
-        let length = usize::try_from(self.enter(self.exports.error, (self.scratch, capacity), deadline)?).unwrap_or(0).min(MAX_ERROR_BYTES);
+        let length = usize::try_from(self.enter(&self.exports.error.clone(), (self.scratch, capacity), deadline)?).unwrap_or(0).min(MAX_ERROR_BYTES);
         let error = read(self.memory.data(&self.store), self.scratch, length).map(String::from_utf8_lossy).unwrap_or_default();
         Err(failed(&error))
     }
@@ -868,14 +845,14 @@ impl Machine {
     pub(crate) fn run(&mut self, context: ContextId, bytecode: &[u8], deadline: Option<Instant>) -> Result<Entry, Stop> {
         let began = crate::clock::now();
         let length = i32::try_from(bytecode.len()).map_err(|_| Stop::Container("the prelude's bytecode is too long".into()))?;
-        let code = self.enter(self.exports.alloc, length, deadline)?;
+        let code = self.enter(&self.exports.alloc.clone(), length, deadline)?;
         if code == 0 {
             self.stopped = Some(Stop::Memory);
             return Err(Stop::Memory);
         }
         self.put(code, bytecode)?;
-        let bits = self.enter(self.exports.run, (context.number(), code, length), deadline)?;
-        self.enter(self.exports.free, code, deadline)?;
+        let bits = self.enter(&self.exports.run.clone(), (context.number(), code, length), deadline)?;
+        self.enter(&self.exports.free.clone(), code, deadline)?;
         self.finish(bits, began, deadline)
     }
 
@@ -902,9 +879,36 @@ impl Machine {
         self.put(self.scratch, bytes)?;
         let [a, b, c, d] = numbers;
         let length = i32::try_from(bytes.len()).unwrap_or(0);
-        let bits = self.enter(self.exports.event, (context.number(), kind, a, b, c, d, self.scratch, length, payload_kind), deadline)?;
+        let bits = self.enter(&self.exports.event.clone(), (context.number(), kind, a, b, c, d, self.scratch, length, payload_kind), deadline)?;
         self.finish(bits, began, deadline)
     }
+}
+
+/// An engine that compiles a module when it is given one: only for the
+/// tests and fuzz targets that give the imports a module of their own
+/// ([`Probe`]), never in a program that runs scripts, which links no
+/// compiler (DEC-7699 item 4; the feature `compiler`). Its settings are
+/// the container's, so what it refuses a container's would.
+///
+/// # Errors
+/// When the engine cannot be made.
+#[cfg(feature = "compiler")]
+fn compiling_engine() -> Result<&'static wasmtime::Engine, Stop> {
+    static ENGINE: std::sync::OnceLock<Result<wasmtime::Engine, String>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| wasmtime::Engine::new(&neoteletext_script_code::config()).map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|error| Stop::Container(error.clone()))
+}
+
+/// `module` compiled as the container's module is, at build time: for the
+/// tests of what the engine refuses.
+///
+/// # Errors
+/// What the engine refused, as a container that could not be made.
+#[cfg(feature = "compiler")]
+pub fn compile(module: &[u8]) -> Result<wasmtime::Module, Stop> {
+    wasmtime::Module::new(compiling_engine()?, module).map_err(|error| Stop::Container(format!("{error:#}")))
 }
 
 /// The imports alone, over a memory of the caller's making: the module of
@@ -912,26 +916,30 @@ impl Machine {
 /// arguments straight to an import. What a module that has been taken
 /// over could ask of the host, for the tests and the fuzz target of the
 /// imports (finding S-09 item 5, TODO-7275).
+#[cfg(feature = "compiler")]
 pub struct Probe {
     store: Store<State>,
-    instance: Instance,
+    instance: wasmtime::Instance,
 }
 
+#[cfg(feature = "compiler")]
 impl Probe {
     /// A probe whose memory is `pages` pages, starting as `image`.
     ///
     /// # Errors
     /// When the forwarding module does not compile or start.
     pub fn new(image: &[u8], pages: usize, host: Host) -> Result<Self, Stop> {
-        let container = |error: wasmi::Error| Stop::Container(error.to_string());
-        let engine = Engine::with_module(&crate::probe::forwarder(image, pages))?;
+        let container = |error: wasmtime::Error| Stop::Container(format!("{error:#}"));
+        let module = compile(&crate::probe::forwarder(image, pages))?;
         let limits = StoreLimitsBuilder::new().memory_size(WASM_MEMORY_BYTES).instances(1).memories(1).tables(1).build();
-        let mut store = Store::new(&engine.interpreter, State { host, limits, deadline: None, heap_address: None });
+        let mut store = Store::new(module.engine(), State { host, limits, deadline: None, heap_address: None });
         store.limiter(|state| &mut state.limits);
-        let mut linker = Linker::new(&engine.interpreter);
+        // The forwarder has no loop: its calls are bounded by the imports'
+        // own clock checks, and this engine's epoch is never advanced.
+        store.set_epoch_deadline(EPOCH_TICKS);
+        let mut linker = Linker::new(module.engine());
         link(&mut linker).map_err(container)?;
-        store.set_fuel(FUEL_SLICE).map_err(container)?;
-        let instance = linker.instantiate_and_start(&mut store, &engine.module).map_err(container)?;
+        let instance = linker.instantiate(&mut store, &module).map_err(container)?;
         Ok(Self { store, instance })
     }
 
@@ -944,29 +952,29 @@ impl Probe {
     pub fn call(&mut self, import: usize, arguments: &[i64], limit: Duration) -> Result<Option<i32>, Stop> {
         let Some((from, what)) = IMPORTS.get(import) else { return Err(Stop::Container("no such import".into())) };
         let Some((parameters, results)) = crate::probe::SIGNATURES.get(import) else { return Err(Stop::Container("no such import".into())) };
-        let function = self.instance.get_func(&self.store, &format!("{from}.{what}")).ok_or_else(|| Stop::Container("the forwarder lacks an export".into()))?;
-        let values: Vec<wasmi::Val> = (0..parameters.len())
+        let function =
+            self.instance.get_func(&mut self.store, &format!("{from}.{what}")).ok_or_else(|| Stop::Container("the forwarder lacks an export".into()))?;
+        let values: Vec<wasmtime::Val> = (0..parameters.len())
             .map(|index| {
                 let value = arguments.get(index).copied().unwrap_or(0);
                 if crate::probe::is_wide(import, index) {
-                    wasmi::Val::I64(value)
+                    wasmtime::Val::I64(value)
                 } else {
-                    wasmi::Val::I32(i32::from_ne_bytes(value.to_ne_bytes().first_chunk::<4>().copied().unwrap_or_default()))
+                    wasmtime::Val::I32(i32::from_ne_bytes(value.to_ne_bytes().first_chunk::<4>().copied().unwrap_or_default()))
                 }
             })
             .collect();
-        let mut out = vec![wasmi::Val::I32(0); results.len()];
+        let mut out = vec![wasmtime::Val::I32(0); results.len()];
         self.store.data_mut().deadline = crate::clock::after(limit);
-        self.store.set_fuel(FUEL_SLICE).map_err(|error| Stop::Trap(error.to_string()))?;
         let called = function.call(&mut self.store, &values, &mut out);
         self.store.data_mut().deadline = None;
         called.map_err(|error| stop_of(&error))?;
-        Ok(out.first().and_then(wasmi::Val::i32))
+        Ok(out.first().and_then(wasmtime::Val::i32))
     }
 
     /// The probe's memory.
     pub fn memory(&mut self) -> &mut [u8] {
-        match self.instance.get_memory(&self.store, "memory") {
+        match self.instance.get_memory(&mut self.store, "memory") {
             Some(memory) => memory.data_mut(&mut self.store),
             None => &mut [],
         }
@@ -999,13 +1007,13 @@ mod tests {
     fn a_trap_in_free_stops_the_container_for_good() {
         let mut machine = machine();
         // A pointer far outside the module's memory: the allocator reads
-        // the block's header there and the interpreter traps.
-        let freed = machine.enter(machine.exports.free, i32::from_ne_bytes(0xFFFF_FF00_u32.to_ne_bytes()), soon());
+        // the block's header there, out of bounds, and the code traps.
+        let freed = machine.enter(&machine.exports.free.clone(), i32::from_ne_bytes(0xFFFF_FF00_u32.to_ne_bytes()), soon());
         assert!(matches!(freed, Err(Stop::Trap(_))), "{freed:?}");
         assert!(matches!(machine.stopped(), Some(Stop::Trap(_))));
         // Never entered again: every later call answers the same stop
         // without running anything.
-        let again = machine.enter(machine.exports.alloc, 16, soon());
+        let again = machine.enter(&machine.exports.alloc.clone(), 16, soon());
         assert_eq!(again.err(), machine.stopped().cloned());
         assert!(matches!(machine.open_context(ContextId::Page, 1, soon()), Err(Stop::Trap(_))));
         assert!(matches!(machine.eval(ContextId::Page, b"1", "x", true, soon()), Err(Stop::Trap(_))));
@@ -1018,16 +1026,18 @@ mod tests {
     fn a_small_call_past_its_deadline_stops_the_container() {
         let mut machine = machine();
         let past = Instant::now().checked_sub(Duration::from_millis(1));
-        assert_eq!(machine.enter(machine.exports.alloc, 16, past).err(), Some(Stop::Time));
+        assert_eq!(machine.enter(&machine.exports.alloc.clone(), 16, past).err(), Some(Stop::Time));
         assert_eq!(machine.stopped(), Some(&Stop::Time));
     }
 
     /// Section 3.2 rule 5(a); TODO-7285 item 1: the engine refuses a
     /// module that holds a bulk-memory instruction, whatever the build
-    /// script's own check said.
+    /// script's own check said. The container's module is compiled at
+    /// build time with the same settings, so such a module would fail
+    /// the build.
     #[test]
     fn a_module_with_a_bulk_memory_instruction_is_refused() {
-        let refused = Engine::with_module(&crate::probe::bulk_memory_module());
+        let refused = compile(&crate::probe::bulk_memory_module());
         let Err(Stop::Container(message)) = refused else { panic!("the module was accepted") };
         assert!(message.contains("bulk memory"), "{message}");
     }
@@ -1042,5 +1052,51 @@ mod tests {
         sorted.0.sort();
         sorted.1.sort();
         assert_eq!(sorted.0, sorted.1, "the module imports {found:?}");
+    }
+
+    /// A machine with its page context open.
+    fn opened() -> Machine {
+        let mut machine = machine();
+        machine.open_context(ContextId::Page, 1, soon()).unwrap();
+        machine
+    }
+
+    /// DEC-7699 item 6: a loop that never calls the host, which no host
+    /// clock check can see, is stopped for time by the epoch the watchdog
+    /// advances at its deadline, within `TIME_CHECK_MARGIN` of it, and the
+    /// container stays stopped.
+    #[test]
+    fn a_loop_in_compiled_code_is_stopped_by_the_epoch_at_its_deadline() {
+        let mut machine = opened();
+        let limit = Duration::from_millis(50);
+        let began = Instant::now();
+        let ran = machine.eval(ContextId::Page, b"for (;;) {}", "loop", true, crate::clock::after(limit));
+        let took = began.elapsed();
+        assert_eq!(ran.err(), Some(Stop::Time));
+        assert!(took >= limit && took <= limit + crate::limits::TIME_CHECK_MARGIN, "stopped after {took:?}");
+        assert_eq!(machine.stopped(), Some(&Stop::Time));
+    }
+
+    /// The epoch is the process's one engine's, so the watchdog of one
+    /// container advances it under every other container running then. A
+    /// container whose own deadline has not passed runs on: here one
+    /// thread's loop is stopped at 30 ms while another's work of about
+    /// 200 ms, with a second to do it in, finishes whole.
+    #[test]
+    fn another_containers_deadline_does_not_stop_a_container_with_time_left() {
+        let worker = std::thread::spawn(|| {
+            let mut machine = opened();
+            let source = b"let n = 0; for (let i = 0; i < 3e6; i++) { n += i % 7; }";
+            let ran = machine.eval(ContextId::Page, source, "work", true, crate::clock::after(Duration::from_secs(10)));
+            (ran.map(|entry| entry.threw), machine.stopped().cloned())
+        });
+        for _ in 0..5 {
+            let mut machine = opened();
+            let ran = machine.eval(ContextId::Page, b"for (;;) {}", "loop", true, crate::clock::after(Duration::from_millis(30)));
+            assert_eq!(ran.err(), Some(Stop::Time));
+        }
+        let (ran, stopped) = worker.join().unwrap();
+        assert_eq!(ran, Ok(false));
+        assert_eq!(stopped, None);
     }
 }

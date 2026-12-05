@@ -40,15 +40,17 @@ use neoteletext_script::{Engine, Settings, TimeLimits, Watchdog};
 use ring::rand::{SecureRandom, SystemRandom};
 use script_host::{End, serve};
 
-/// The stack of the thread the scripts run on. An optimised build runs
-/// the interpreter's instructions as tail calls and needs little; a
-/// build with debug assertions runs them in a plain loop whose frames
-/// are large (DEC-7334 item 5; TODO-7338 item 5). 8 MiB is the main
+/// The stack of the thread the scripts run on. The module's compiled code
+/// runs on it, bounded by the engine's `MAX_WASM_STACK_BYTES`, with the
+/// host's own frames beside (DEC-7699 item 7). 8 MiB is the main
 /// thread's usual size on Linux and macOS, given here by name so that
 /// the scripts' thread has it on every platform, Windows' 1 MiB main
 /// thread included, and so that it is counted once in the process's
 /// memory limit.
 const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
+// The engine's bound on the compiled code's stack is reached before the
+// thread's own end, so deep recursion is a trap and never a fault.
+const _: () = assert!(neoteletext_script::limits::MAX_WASM_STACK_BYTES < SCRIPT_STACK_BYTES);
 // The stack is part of what the process may hold beside a container's
 // memory at its largest.
 const _: () = assert!(
@@ -58,7 +60,7 @@ const _: () = assert!(
 // The watchdog's status is no status the program gives for anything else.
 const _: () = assert!(WATCHDOG_EXIT_STATUS != 0 && WATCHDOG_EXIT_STATUS != 1);
 
-/// Compiles the engine, starts the watchdog and serves the pipes.
+/// Loads the engine, starts the watchdog and serves the pipes.
 fn run() -> Result<End, String> {
     // The scripts' time limits are counted on this process's own
     // processor time (`neoteletext_script::clock`; DEC-7357 as revised):
@@ -67,13 +69,14 @@ fn run() -> Result<End, String> {
     if !neoteletext_script::clock::install(confine::processor_time) {
         eprintln!("neoteletext-script-host: the system gives no processor time for this process, so its scripts' limits are counted on the wall clock");
     }
-    let engine = Engine::new().map_err(|stop| format!("the script engine's module does not compile: {stop}"))?;
+    let engine = Engine::new().map_err(|stop| format!("the script engine's module does not load: {stop}"))?;
     // The prelude's bytecode now, while the opening is still arriving,
     // and not within the first context's opening (rdm TODO-7386).
     engine.prelude(neoteletext_script::ops::Parts::ALL).map_err(|stop| format!("the script engine's prelude does not compile: {stop}"))?;
-    // Every container is given the watchdog: without it only the
-    // container's own clock checks hold the limits (section 3.2 rule
-    // 5(b); TODO-7338 item 1).
+    // Every container is given the watchdog that ends the process: it
+    // advances the epoch at each deadline, and holds the limits where no
+    // epoch reaches, in the host's own code (section 3.2 rule 5(b);
+    // TODO-7338 item 1; DEC-7699 item 6).
     let watchdog = Watchdog::ending_the_process().map_err(|error| format!("cannot start the watchdog: {error}"))?;
     let settings = Settings { time: TimeLimits::default(), watchdog: Some(watchdog) };
     let random = SystemRandom::new();
