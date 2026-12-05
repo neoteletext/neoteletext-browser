@@ -1234,3 +1234,20 @@ fn the_audio_receiver_reports_its_sizes_and_meets_level_b() {
     assert_eq!(limits, AUDIO_LIMITS);
     assert!(limits.meets(&LEVEL_B_MINIMUM), "{limits:?} against {LEVEL_B_MINIMUM:?}");
 }
+
+/// TODO-7448: an engine dropped gives its storage to the next engine made
+/// in its thread, so a thread that makes engines one after another, as a
+/// fuzz target or a test drawing snapshots does, leaks one store, not one
+/// an engine; and the next engine starts with nothing of the last.
+#[test]
+fn engines_made_one_after_another_leak_one_store() {
+    let page = PageAddress::from_mpp(0x100).unwrap();
+    let first = engine_with(TTI);
+    assert!(first.decoder.store().contains(page));
+    let slots = first.decoder.store().pages().as_ptr();
+    drop(first);
+    let second = Engine::new();
+    assert_eq!(second.decoder.store().pages().as_ptr(), slots, "the first engine's store, lent again");
+    assert!(!second.decoder.store().contains(page), "and emptied");
+    assert!(second.render(0x100).is_none());
+}
