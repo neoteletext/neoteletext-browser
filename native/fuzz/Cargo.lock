@@ -1162,6 +1162,7 @@ dependencies = [
  "neoteletext-script-run",
  "neoteletext-web",
  "protocol",
+ "regis",
  "update",
  "web-opener",
 ]

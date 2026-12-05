@@ -29,8 +29,12 @@ icon = { path = "../icon", package = "neoteletext-icon" }
 # build script cannot see (native/script/Cargo.toml).
 neoteletext-script = { path = "../script", features = ["portable-dispatch"] }
 # The NAPLPS renderer the browser pins, which reads what the script
-# library's NAPLPS painter writes (painter_programs).
+# library's NAPLPS painter writes (painter_programs, script_raw_escape).
 naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps", rev = "6cee889a1a3a5ba5eade195398cd0efe649ff8bc" }
+# The ReGIS renderer the browser pins, whose own reader reads back what
+# the script library's ReGIS painter writes around a raw fragment
+# (script_raw_escape).
+regis = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-regis", rev = "0da4f04bc0e34b0824323645543d25ec0d9b0a1e" }
 # The script-host program's serving, on the same build of the library.
 script-host = { path = "../script-host", package = "neoteletext-script-host" }
 # The standalone runner's readers: its input script, its network file,
@@ -455,6 +459,13 @@ bench = false
 [[bin]]
 name = "painter_programs"
 path = "fuzz_targets/painter_programs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_raw_escape"
+path = "fuzz_targets/script_raw_escape.rs"
 test = false
 doc = false
 bench = false
