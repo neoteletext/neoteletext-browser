@@ -63,19 +63,21 @@ ring leaves every program as it moves (TODO-7821). The configuration that keeps 
 |---|---|---|---|
 | TLS in the fetcher, transport and HTTP/3 | rustls 0.23.48 on aws-lc-rs, X25519MLKEM768 preferred, with a test that the handshake negotiates it | First: the engine's transport, then the browser's pin | Nothing |
 | TLS in the updater | The same | With the updater's move | The `own-tuf` branch (TODO-7189, TODO-7190) |
-| **Update signatures and update metadata** | **ML-DSA-87, alone or together with Ed25519 (a hybrid that holds while either holds), from the first key ceremony** | **Before the first key ceremony (TODO-1404) and the first release.** Nothing is released, so the first roots can be post-quantum from the start; roots made with Ed25519 alone would later have to be replaced in every browser released. | **The owner's ruling** |
+| **Update signatures and update metadata** | **Ed25519 and ML-DSA-87 together, both required, from the first key ceremony (DEC-7823)** | **Before the first key ceremony (TODO-1404) and the first release.** Nothing is released, so the first roots can be post-quantum from the start; roots made with Ed25519 alone would later have to be replaced in every browser released. | Decided (DEC-7823) |
 | Viewer-state proofs | Retired with the push protocol at the cutover. If kept, ML-DSA-44 or ML-DSA-65 on aws-lc-rs. | With the cutover | The cutover (DEC-7644) |
 | Phone keyboard pairing | Hybrid key agreement (X25519 with ML-KEM-768) inside the pairing, keeping the PIN's SPAKE2 for authentication | After the owner rules | **The owner's ruling.** It changes the protocol shared with qrkeyboard.com, whose phone page needs ML-KEM in the phone's browser or in its own code. |
 | Server TLS (Caddy) | Confirm X25519MLKEM768 is offered | At the cutover | The deployment (TODO-7667 item 4) |
 | Certificates | Post-quantum or hybrid certificates once public certificate authorities issue them | Later | The certificate authorities |
 
-## 4. Open decisions for the owner
+## 4. Decisions taken
 
-1. **Update signing:** ML-DSA-87 alone, or Ed25519 and ML-DSA-87 together, from the first key ceremony.
-   - Together gives security while either algorithm holds. The cost is a second signature on each file: about 4.6 KB for ML-DSA-87, against 64 bytes for Ed25519.
-   - ML-DSA-87 alone is what CNSA 2.0 names.
-2. **The phone keyboard's pairing:** whether it moves to hybrid post-quantum key agreement, given that it changes qrkeyboard's protocol 3.
-3. **Viewer-state proofs:** whether anything of them survives the cutover. If so, which ML-DSA level.
+1. **Update signing (DEC-7823, 6 December 2026, at the owner's instruction "you need to make the decision about the crypto question").**
+   - Every update signature is a pair, Ed25519 and ML-DSA-87 over the same bytes, and both must verify.
+   - The first key ceremony makes both keys of every role from the start.
+   - A forgery has to break both algorithms. That guards against the December 2026 discoveries or a quantum computer on the one hand, and a flaw in the young ML-DSA on the other.
+   - The cost is 64 bytes beside ML-DSA-87's 4,627, and one more key in the ceremony.
+2. **The phone keyboard's pairing:** the owner asked for qrkeyboard to be fixed. PIN pairing gains an ML-KEM-768 exchange mixed into its keys beside SPAKE2, as a protocol version of qrkeyboard, and NeoTeletext's screen side follows it.
+3. **Viewer-state proofs (DEC-7823 item 3):** they retire with the push protocol at the cutover. If any form of them survives, it uses ML-DSA-87 alone.
 
 ## 5. Size and build
 
