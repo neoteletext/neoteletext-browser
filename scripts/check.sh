@@ -90,6 +90,7 @@ readonly FILE_ALLOWANCES=(
     native/confine/src/windows/instance.rs
     native/confine/src/windows/security_tests.rs
     native/confine/tests/escape_macos.rs
+    native/confine/tests/executable_memory_macos.rs
     native/confine/tests/instance.rs
     native/confine/tests/probe.rs
     native/confine/tests/wayland_display.rs

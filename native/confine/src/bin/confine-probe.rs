@@ -71,7 +71,38 @@ mod macos {
     /// asks for (DEC-7471 item 6).
     const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
 
+    /// Names what the probe tries, when it is not files: `run-page` or
+    /// `executable-memory` (`tests/executable_memory_macos.rs`).
+    const PROBE: &str = "NEOTELETEXT_CONFINE_PROBE";
+
+    /// What became of a call: allowed, or refused with its error.
+    fn outcome(result: std::io::Result<()>) -> String {
+        result.map_or_else(
+            |error| format!("refused ({})", error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("errno {code}"))),
+            |()| String::from("allowed"),
+        )
+    }
+
     pub fn main() {
+        match std::env::var(PROBE).as_deref() {
+            // Run code it wrote itself: if the process is still alive
+            // after, the page ran.
+            Ok("run-page") => {
+                let ran = outcome(confine::probe::run_unsigned_page());
+                println!("PROBE run-page={ran}");
+                return;
+            }
+            Ok("executable-memory") => {
+                println!(
+                    "PROBE map-jit={}; own-code={}; unsigned-executable={}",
+                    outcome(confine::probe::map_jit()),
+                    outcome(confine::probe::make_own_code_writable()),
+                    outcome(confine::probe::make_unsigned_page_executable())
+                );
+                return;
+            }
+            _ => {}
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
         let own = std::env::current_exe().ok().into_iter().collect::<Vec<_>>();
