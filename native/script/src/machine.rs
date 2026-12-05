@@ -415,6 +415,18 @@ type Compiled = (Parts, Arc<[u8]>);
 /// The name the prelude is compiled under, which its errors' stacks show.
 const PRELUDE_NAME: &str = "nt:prelude";
 
+/// The prelude with every part, compiled to QuickJS's bytecode by this
+/// module when the browser was built (DEC-7699 item 8, TODO-7704 step 1),
+/// so that no process compiles it at run time. QuickJS reads bytecode
+/// without checking it (`qjs/shim.c`, `nt_run`), so only this, part of the
+/// signed program and the module's own output, is ever given to it, never
+/// a channel's. `cargo run -p neoteletext-script --example prelude-bytecode`
+/// writes it; the crate's test `the_prelude_bytecode_is_the_prelude_compiled_now`
+/// holds it equal to a fresh compilation of the prelude's source, so a
+/// change to the source or the module that is not written here fails the
+/// gates.
+pub const PRELUDE_BYTECODE: &[u8] = include_bytes!("../qjs/nt-prelude.bytecode");
+
 /// The engine every container of a process shares: the module, loaded once
 /// for the process from the program's own code
 /// ([`neoteletext_script_code::loaded`]), and linked once to the imports,
@@ -445,19 +457,18 @@ impl Engine {
         Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default() })
     }
 
-    /// The prelude with `parts` as QuickJS's bytecode, compiled the first
-    /// time it is asked for and kept (rdm TODO-7386). Compiling the
-    /// prelude was two thirds of what opening a context cost, and it is
-    /// the same work for every context of every container, so it is done
-    /// once for the engine, in a container of its own that is then thrown
-    /// away, and is no part of any script's start: a caller may ask ahead
-    /// of the first context it opens.
+    /// The prelude with `parts` as QuickJS's bytecode. With every part, as
+    /// the script host and the runner open every context, it is
+    /// [`PRELUDE_BYTECODE`], made when the browser was built, and nothing
+    /// is compiled (TODO-7704 step 1). Any other choice of parts, which
+    /// only the measurements ask for, is compiled the first time it is
+    /// asked for and kept (rdm TODO-7386), once for the engine, in a
+    /// container of its own that is then thrown away.
     ///
-    /// The bytecode is made here, by this module, from the source compiled
-    /// into this program, and is held on this side of the module's memory:
-    /// nothing of a channel's is in it and no script can reach it. It is
-    /// never stored or read from outside the process, so it cannot differ
-    /// from the source the build holds.
+    /// Either way the bytecode is this module's own output from the source
+    /// compiled into this program: nothing of a channel's is in it, no
+    /// script can reach it, and it is never read from outside the
+    /// program, so it cannot differ from the source the build holds.
     ///
     /// # Errors
     /// When the prelude does not compile, which is a fault of the build.
@@ -468,12 +479,22 @@ impl Engine {
         if let Some((_, bytecode)) = preludes.iter().find(|(kept, _)| *kept == parts) {
             return Ok(Arc::clone(bytecode));
         }
+        let bytecode: Arc<[u8]> = if parts == Parts::ALL { PRELUDE_BYTECODE.into() } else { self.compile_prelude(parts)?.into() };
+        preludes.push((parts, Arc::clone(&bytecode)));
+        Ok(bytecode)
+    }
+
+    /// The prelude with `parts` compiled now, by this module, to QuickJS's
+    /// bytecode: what [`PRELUDE_BYTECODE`] must equal for every part, and
+    /// what the example `prelude-bytecode` writes it from.
+    ///
+    /// # Errors
+    /// When the prelude does not compile, which is a fault of the build.
+    pub fn compile_prelude(&self, parts: Parts) -> Result<Vec<u8>, Stop> {
         let mut machine = Machine::new(self, Host::new(), 0, None)?;
         let deadline = crate::clock::after(PRELUDE_COMPILE_LIMIT);
         machine.open_context(ContextId::Page, 0, deadline)?;
-        let bytecode: Arc<[u8]> = machine.compile(ContextId::Page, crate::ops::prelude_of(parts).as_bytes(), PRELUDE_NAME, deadline)?.into();
-        preludes.push((parts, Arc::clone(&bytecode)));
-        Ok(bytecode)
+        machine.compile(ContextId::Page, crate::ops::prelude_of(parts).as_bytes(), PRELUDE_NAME, deadline)
     }
 
     /// The module's imports, each as its module and name.
@@ -1098,5 +1119,24 @@ mod tests {
         let (ran, stopped) = worker.join().unwrap();
         assert_eq!(ran, Ok(false));
         assert_eq!(stopped, None);
+    }
+
+    /// TODO-7704 step 1: the prelude's bytecode the program holds is what
+    /// the module makes of the prelude's source now, byte for byte, and is
+    /// what the engine gives every context. A change to the prelude, to the
+    /// operations and bounds it is given, or to the module fails here until
+    /// the bytecode is written again (the example `prelude-bytecode`).
+    #[test]
+    fn the_prelude_bytecode_is_the_prelude_compiled_now() {
+        let engine = Engine::new().unwrap();
+        let fresh = engine.compile_prelude(Parts::ALL).unwrap();
+        assert!(
+            fresh == PRELUDE_BYTECODE,
+            "qjs/nt-prelude.bytecode ({} bytes) is not the prelude compiled now ({} bytes): write it again with \
+             cargo run -p neoteletext-script --example prelude-bytecode > native/script/qjs/nt-prelude.bytecode",
+            PRELUDE_BYTECODE.len(),
+            fresh.len()
+        );
+        assert_eq!(&*engine.prelude(Parts::ALL).unwrap(), PRELUDE_BYTECODE);
     }
 }
