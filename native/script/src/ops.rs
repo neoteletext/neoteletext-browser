@@ -396,11 +396,16 @@ mod tests {
     }
 
     /// The families a script may start are the ones the batch's reader
-    /// takes: the rule table's first to its last.
+    /// takes: the rule table's first to its last, less the bank codec, which
+    /// names no family, and less synth303, which version 1 of the script API
+    /// does not name (the engine's DEC-7767: a new family is a new API
+    /// version).
     #[test]
     fn the_families_are_the_batchs() {
+        use neoteletext_rules::limits::{BANK_CODEC, FIRST_FAMILY, LAST_FAMILY};
         let codes: Vec<u8> = FAMILIES.iter().map(|(_, codec)| codec.code()).collect();
-        assert_eq!(codes, (neoteletext_rules::limits::FIRST_FAMILY..=neoteletext_rules::limits::LAST_FAMILY).collect::<Vec<u8>>());
+        let named = |code: &u8| *code != BANK_CODEC && *code != neoteletext_audio::Codec::Synth303.code();
+        assert_eq!(codes, (FIRST_FAMILY..=LAST_FAMILY).filter(named).collect::<Vec<u8>>());
     }
 }
 
