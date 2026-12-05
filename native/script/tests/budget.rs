@@ -17,7 +17,10 @@ use protocol::script::{ContextId, EventKind, FailReason};
 /// machine now: measured by running the loop at a top level, since a
 /// script has no clock to stop itself by.
 fn turns_for(target: Duration) -> u64 {
-    const PROBE_TURNS: u64 = 20_000;
+    // About 40 ms of compiled code on chunko (6 December 2026): long
+    // enough that the time a container takes to open, which is taken
+    // away, does not drown it. Under wasmi 20,000 turns were as long.
+    const PROBE_TURNS: u64 = 1_000_000;
     let burn = |turns: u64| {
         let mut container = limited();
         let source = format!("(function () {{ let x = 0; for (let j = 0; j < {turns}; j++) {{ x += j; }} }})();");
