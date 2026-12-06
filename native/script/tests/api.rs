@@ -602,7 +602,7 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     assert_eq!(
         view(&batch).sound,
         vec![
-            SoundOperation::Play { voice: 3, sound: 2, gain: 40 },
+            SoundOperation::Play { voice: 3, sound: 2, gain: 40, flags: 0 },
             SoundOperation::SynthStart { part: 1, family: 13, variant: 2, gain: 100 },
             SoundOperation::Midi { part: 1, status: 0x90, data1: 60, data2: 90 },
             SoundOperation::Midi { part: 1, status: 0x90, data1: 64, data2: 80 },

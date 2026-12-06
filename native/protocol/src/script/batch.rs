@@ -17,11 +17,13 @@ use neoteletext_core::limits::LAST_LAYER;
 /// The most frames a sprite or a NAPLPS object has, and the most sprites
 /// a page has: the engine's, by its names.
 pub use neoteletext_core::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
+use neoteletext_core::types::SoundName;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
 use neoteletext_rules::limits::{
     AUDIO_CHANNELS, FIRST_FAMILY, LAST_FAMILY, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_PART, MAX_POINTER_OBJECTS, MAX_VARIANT,
 };
 
+use super::sound::{MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
 use super::{
     CONTEXTS, ContextId, FailReason, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_STEP_EVENTS, MAX_TITLE_BYTES, MAX_TRACKED_DRAWINGS,
     MAX_WATCHED_PAINTINGS, check_log, check_plain, pack, push_handles, take_handles, unpack,
@@ -330,6 +332,8 @@ pub enum SoundOperation {
         sound: u8,
         /// The gain, at most the audio profile's.
         gain: u8,
+        /// [`PLAY_LOOP`] and [`PLAY_AFTER`] (version 2); no other bit.
+        flags: u8,
     },
     /// Stops a voice.
     Stop {
@@ -363,6 +367,51 @@ pub enum SoundOperation {
         /// The part.
         part: u8,
     },
+    /// Loads a sound file the context's manifest declares (version 2,
+    /// operation 36).
+    Load {
+        /// The context that loads it: its loads are released when it ends.
+        context: ContextId,
+        /// The script host's number for the load, which its report names.
+        load: u16,
+        /// The file's name.
+        name: SoundName,
+    },
+    /// Releases a load (operation 37).
+    Release {
+        /// The load.
+        load: u16,
+    },
+    /// Opens a stream (operation 38).
+    StreamOpen {
+        /// The context that opens it: a page context's stream belongs to
+        /// its page, the channel context's lasts across pages.
+        context: ContextId,
+        /// The script host's number for the stream.
+        stream: u8,
+        /// The voice it plays on.
+        voice: u8,
+        /// Where it starts, in milliseconds, at most
+        /// [`MAX_STREAM_MILLISECONDS`].
+        from_ms: u32,
+        /// The gain, at most the audio profile's.
+        gain: u8,
+        /// [`STREAM_PAUSED`]; no other bit.
+        flags: u8,
+        /// The stream file's name.
+        name: SoundName,
+    },
+    /// Controls a stream (operation 39).
+    StreamControl {
+        /// The stream.
+        stream: u8,
+        /// What to do.
+        control: StreamControl,
+        /// A seek's place in milliseconds, at most
+        /// [`MAX_STREAM_MILLISECONDS`]; a gain, at most the audio
+        /// profile's; otherwise 0.
+        value: u32,
+    },
 }
 
 const SOUND_PLAY: u8 = 1;
@@ -370,6 +419,10 @@ const SOUND_STOP: u8 = 2;
 const SOUND_SYNTH_START: u8 = 3;
 const SOUND_MIDI: u8 = 4;
 const SOUND_SYNTH_STOP: u8 = 5;
+const SOUND_LOAD: u8 = 6;
+const SOUND_RELEASE: u8 = 7;
+const SOUND_STREAM_OPEN: u8 = 8;
+const SOUND_STREAM_CONTROL: u8 = 9;
 
 /// The lists the decoder watches for a script, each sent whole when it
 /// changed and absent when it did not.
@@ -818,7 +871,7 @@ impl SoundOperation {
     fn check(self) -> Result<(), ProtocolError> {
         let voiced = |voice: u8| usize::from(voice) < AUDIO_CHANNELS;
         let held = match self {
-            Self::Play { voice, gain, .. } => voiced(voice) && gain <= MAX_GAIN,
+            Self::Play { voice, gain, flags, .. } => voiced(voice) && gain <= MAX_GAIN && flags & !(PLAY_LOOP | PLAY_AFTER) == 0,
             Self::Stop { voice } => voiced(voice),
             Self::SynthStart { part, family, variant, gain } => {
                 part <= MAX_PART && (FIRST_FAMILY..=LAST_FAMILY).contains(&family) && variant <= MAX_VARIANT && gain <= MAX_GAIN
@@ -827,6 +880,15 @@ impl SoundOperation {
                 part <= MAX_PART && MIDI_STATUSES.contains(&status) && data1 <= MAX_MIDI_DATA && data2 <= MAX_MIDI_DATA
             }
             Self::SynthStop { part } => part <= MAX_PART,
+            Self::Load { .. } | Self::Release { .. } => true,
+            Self::StreamOpen { voice, from_ms, gain, flags, .. } => {
+                voiced(voice) && from_ms <= MAX_STREAM_MILLISECONDS && gain <= MAX_GAIN && flags & !STREAM_PAUSED == 0
+            }
+            Self::StreamControl { control, value, .. } => match control {
+                StreamControl::Seek => value <= MAX_STREAM_MILLISECONDS,
+                StreamControl::Gain => value <= u32::from(MAX_GAIN),
+                StreamControl::Play | StreamControl::Pause | StreamControl::Stop => value == 0,
+            },
         };
         hold(held, "sound operation")
     }
@@ -837,11 +899,30 @@ fn write_sound(operations: &[SoundOperation], body: &mut Vec<u8>) -> Result<(), 
     for operation in operations {
         operation.check()?;
         match *operation {
-            SoundOperation::Play { voice, sound, gain } => body.extend_from_slice(&[SOUND_PLAY, voice, sound, gain]),
+            SoundOperation::Play { voice, sound, gain, flags } => body.extend_from_slice(&[SOUND_PLAY, voice, sound, gain, flags]),
             SoundOperation::Stop { voice } => body.extend_from_slice(&[SOUND_STOP, voice]),
             SoundOperation::SynthStart { part, family, variant, gain } => body.extend_from_slice(&[SOUND_SYNTH_START, part, family, variant, gain]),
             SoundOperation::Midi { part, status, data1, data2 } => body.extend_from_slice(&[SOUND_MIDI, part, status, data1, data2]),
             SoundOperation::SynthStop { part } => body.extend_from_slice(&[SOUND_SYNTH_STOP, part]),
+            SoundOperation::Load { context, load, name } => {
+                body.extend_from_slice(&[SOUND_LOAD, context.code()]);
+                body.extend_from_slice(&load.to_be_bytes());
+                push_name(body, &name)?;
+            }
+            SoundOperation::Release { load } => {
+                body.push(SOUND_RELEASE);
+                body.extend_from_slice(&load.to_be_bytes());
+            }
+            SoundOperation::StreamOpen { context, stream, voice, from_ms, gain, flags, name } => {
+                body.extend_from_slice(&[SOUND_STREAM_OPEN, context.code(), stream, voice]);
+                body.extend_from_slice(&from_ms.to_be_bytes());
+                body.extend_from_slice(&[gain, flags]);
+                push_name(body, &name)?;
+            }
+            SoundOperation::StreamControl { stream, control, value } => {
+                body.extend_from_slice(&[SOUND_STREAM_CONTROL, stream, control.code()]);
+                body.extend_from_slice(&value.to_be_bytes());
+            }
         }
     }
     Ok(())
@@ -852,11 +933,23 @@ fn read_sound(section: &mut Fields<'_>) -> Result<Vec<SoundOperation>, ProtocolE
     let mut operations = Vec::with_capacity(count);
     for _ in 0..count {
         let operation = match section.u8()? {
-            SOUND_PLAY => SoundOperation::Play { voice: section.u8()?, sound: section.u8()?, gain: section.u8()? },
+            SOUND_PLAY => SoundOperation::Play { voice: section.u8()?, sound: section.u8()?, gain: section.u8()?, flags: section.u8()? },
             SOUND_STOP => SoundOperation::Stop { voice: section.u8()? },
             SOUND_SYNTH_START => SoundOperation::SynthStart { part: section.u8()?, family: section.u8()?, variant: section.u8()?, gain: section.u8()? },
             SOUND_MIDI => SoundOperation::Midi { part: section.u8()?, status: section.u8()?, data1: section.u8()?, data2: section.u8()? },
             SOUND_SYNTH_STOP => SoundOperation::SynthStop { part: section.u8()? },
+            SOUND_LOAD => SoundOperation::Load { context: ContextId::of(section.u8()?)?, load: section.u16()?, name: read_name(section)? },
+            SOUND_RELEASE => SoundOperation::Release { load: section.u16()? },
+            SOUND_STREAM_OPEN => SoundOperation::StreamOpen {
+                context: ContextId::of(section.u8()?)?,
+                stream: section.u8()?,
+                voice: section.u8()?,
+                from_ms: section.u32()?,
+                gain: section.u8()?,
+                flags: section.u8()?,
+                name: read_name(section)?,
+            },
+            SOUND_STREAM_CONTROL => SoundOperation::StreamControl { stream: section.u8()?, control: StreamControl::of(section.u8()?)?, value: section.u32()? },
             _ => return bad("sound operation"),
         };
         operation.check()?;

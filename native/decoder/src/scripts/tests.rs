@@ -781,7 +781,7 @@ fn a_context_is_told_the_sounds_announced_and_hears_only_its_own_voices() {
     // owed at the next tick.
     fixture.at_tick(2);
     let asked = fixture.steps();
-    let play = protocol::script::batch::SoundOperation::Play { voice: 2, sound: 1, gain: 100 };
+    let play = protocol::script::batch::SoundOperation::Play { voice: 2, sound: 1, gain: 100, flags: 0 };
     fixture.answer(Batch { sound: Some(vec![play]), ..Batch::new(asked[0].sequence) });
     written(&mut fixture.out);
     fixture.scripts.cue(2, 5, &mut fixture.engine, &mut fixture.out).unwrap();

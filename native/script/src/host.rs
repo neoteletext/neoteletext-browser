@@ -1515,7 +1515,7 @@ impl Host {
                 if !self.context(context).is_some_and(|held| held.open.sounds.contains(&sound)) {
                     return Err(type_error("the channel announced no such sound"));
                 }
-                (SoundOperation::Play { voice, sound, gain }, None)
+                (SoundOperation::Play { voice, sound, gain, flags: 0 }, None)
             }
             Op::SOUND_STOP => {
                 let [voice] = ints.exactly()?;
@@ -1594,7 +1594,11 @@ impl Host {
                 SoundOperation::Stop { voice } => held.voices &= !1_u8.checked_shl(u32::from(voice)).unwrap_or(0),
                 SoundOperation::SynthStart { part, .. } => held.parts |= 1_u8.checked_shl(u32::from(part)).unwrap_or(0),
                 SoundOperation::SynthStop { part } => held.parts &= !1_u8.checked_shl(u32::from(part)).unwrap_or(0),
-                SoundOperation::Midi { .. } => {}
+                SoundOperation::Midi { .. }
+                | SoundOperation::Load { .. }
+                | SoundOperation::Release { .. }
+                | SoundOperation::StreamOpen { .. }
+                | SoundOperation::StreamControl { .. } => {}
             }
         }
         if let SoundOperation::SynthStop { part } = operation {

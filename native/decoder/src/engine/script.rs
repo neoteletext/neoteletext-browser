@@ -456,7 +456,7 @@ impl Engine {
     /// audio profile would refuse is dropped.
     pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation]) {
         for operation in operations {
-            let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8| Control {
+            let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8, flags: u8| Control {
                 channel,
                 sequence: 0,
                 operation,
@@ -464,18 +464,24 @@ impl Engine {
                 generation: 1,
                 gain,
                 fade_ms: SCRIPT_FADE_MS,
-                flags: 0,
+                flags,
                 duck: 0,
                 page: Some(page),
                 music: None,
             };
             let voice = match *operation {
-                SoundOperation::Play { voice, sound, gain } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Play, sound, gain), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                SoundOperation::Play { voice, sound, gain, flags } => {
+                    let flags = play_flags(flags);
+                    self.audio.rule_command(&control(voice, ControlOperation::Play, sound, gain, flags), &mut Outbox::new(&mut self.sounds, &mut self.heard));
                     continue;
                 }
                 SoundOperation::Stop { voice } | SoundOperation::SynthStop { part: voice } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Stop, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                    self.audio.rule_command(&control(voice, ControlOperation::Stop, 0, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                    continue;
+                }
+                // Loads and streams are the scripts' sound keeper's
+                // (`crate::scripts::sound`), which reads them before this.
+                SoundOperation::Load { .. } | SoundOperation::Release { .. } | SoundOperation::StreamOpen { .. } | SoundOperation::StreamControl { .. } => {
                     continue;
                 }
                 SoundOperation::SynthStart { part, family, variant, gain } => Audio::Local {
@@ -579,4 +585,12 @@ impl Engine {
             }
         }
     }
+}
+
+/// A script's play flags (version 2: `loop` and `after`) as the audio
+/// profile's CONTROL flags.
+const fn play_flags(flags: u8) -> u8 {
+    use neoteletext_audio::record::{FLAG_AFTER_CURRENT, FLAG_LOOP};
+    use protocol::script::sound::{PLAY_AFTER, PLAY_LOOP};
+    (if flags & PLAY_LOOP != 0 { FLAG_LOOP } else { 0 }) | (if flags & PLAY_AFTER != 0 { FLAG_AFTER_CURRENT } else { 0 })
 }

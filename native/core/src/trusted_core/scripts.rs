@@ -51,6 +51,7 @@ use super::processes::{Decoder, end, end_aside, relay, spawn};
 use super::{Core, Event};
 
 mod reports;
+mod sound;
 mod web;
 
 /// The most script hosts alive at once, browser-wide (the
@@ -161,6 +162,9 @@ pub(super) struct Scripts {
     /// The scripts each channel's decoder was given, whole, for a decoder
     /// that replaces it: the channel's own and its newest pages'.
     kept: BTreeMap<u32, Vec<reports::Kept>>,
+    /// Each channel's sound-file loads and stream opens in the current
+    /// second (section 10.5).
+    sound_rates: BTreeMap<u32, sound::Counted>,
     web: web::WebClients,
 }
 

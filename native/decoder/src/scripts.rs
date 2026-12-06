@@ -416,6 +416,8 @@ impl Scripts {
                 let event = Event { kind: EventKind::Navigate, numbers: [i32::from(cause.code()), 0, 0, 0], payload: target.into_bytes() };
                 self.enqueue(true, event, None, false, out)?;
             }
+            // Nothing asks for a sound file yet.
+            ScriptOrder::Sound(_) => {}
         }
         self.settle(engine, out)
     }

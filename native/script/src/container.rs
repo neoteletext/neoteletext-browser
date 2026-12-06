@@ -712,9 +712,12 @@ impl Container {
             .iter()
             .map(|handle| (EventKind::PAINTED, [*handle, 0, 0, 0], InputPayload::None))
             .chain(step.cycle_ended.iter().map(|handle| (EventKind::CYCLE_END, [*handle, 0, 0, 0], InputPayload::None)))
-            .chain(step.sound.iter().map(|report| match report {
-                SoundReport::Cue { voice, cue } => (EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None),
-                SoundReport::Ended { voice } => (EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None),
+            .chain(step.sound.iter().filter_map(|report| match report {
+                SoundReport::Cue { voice, cue } => Some((EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None)),
+                SoundReport::Ended { voice } => Some((EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None)),
+                // Version 2's loads and streams: no context of version 1
+                // makes one.
+                SoundReport::Loaded { .. } | SoundReport::Stream(_) => None,
             }))
             .chain(step.faults.iter().map(|fault| (EventKind::FAULT, [fault.code, 0, 0, 0], InputPayload::Text(fault.bound.clone()))));
         for (kind, ints, payload) in reports {

@@ -450,7 +450,7 @@ fn sound_operations_are_checked() {
     assert_eq!(
         sound(&batch),
         vec![
-            SoundOperation::Play { voice: 3, sound: 7, gain: 50 },
+            SoundOperation::Play { voice: 3, sound: 7, gain: 50, flags: 0 },
             SoundOperation::SynthStart { part: 1, family: 12, variant: 0, gain: 80 },
             SoundOperation::Midi { part: 1, status: 0xE0, data1: 0x7F, data2: 0x7F }
         ]
