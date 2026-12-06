@@ -561,12 +561,10 @@ impl Keeper {
     fn load(&mut self, loading: &Loading, engine: &mut Engine, load: u16) -> LoadOutcome {
         let free: Vec<u8> = SCRIPT_SOUND_HANDLES.filter(|handle| !self.generations.contains_key(handle)).collect();
         let generation = self.next_generation();
-        match engine.script_sound_load(&loading.bytes, &free, generation) {
+        // Checked before anything reaches the receiver.
+        let room = MAX_LOADED_MILLISECONDS.saturating_sub(self.held.values().map(|held| held.milliseconds).sum::<u64>());
+        match engine.script_sound_load(&loading.bytes, &free, generation, room) {
             Ok(loaded) => {
-                let total: u64 = self.held.values().map(|held| held.milliseconds).sum::<u64>().saturating_add(loaded.milliseconds);
-                if total > MAX_LOADED_MILLISECONDS {
-                    return LoadOutcome::Bound(String::from("MAX_LOADED_SOUND_SECONDS"));
-                }
                 for handle in &loaded.handles {
                     self.generations.insert(*handle, generation);
                 }
@@ -574,6 +572,7 @@ impl Keeper {
                 LoadOutcome::Loaded(loaded.sounds)
             }
             Err(LoadRefused::Handles) => LoadOutcome::Bound(String::from("MAX_SOUND_HANDLES")),
+            Err(LoadRefused::Bound(bound)) => LoadOutcome::Bound(String::from(bound)),
             Err(LoadRefused::File(_)) => LoadOutcome::Refused,
         }
     }
@@ -758,3 +757,7 @@ impl Feeder {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "sound_tests.rs"]
+mod tests;

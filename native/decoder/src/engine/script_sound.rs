@@ -17,6 +17,7 @@ use neoteletext_audio::record::{
 };
 use neoteletext_audio::sound_file::{Refusal, check_sounds};
 use neoteletext_audio::{MAX_RECORD, ttau};
+use protocol::audio::MAX_SOUND_SAMPLES;
 use protocol::script::sound::{LoadedSound, SCRIPT_HANDLES, SCRIPT_STREAM_HANDLE};
 
 use super::{AUDIO_ARENA, Engine};
@@ -42,6 +43,8 @@ pub enum LoadRefused {
     File(Refusal),
     /// More sounds than the handles free.
     Handles,
+    /// A bound of the script API it would pass, by name.
+    Bound(&'static str),
 }
 
 /// A sound file's sounds as the receiver now holds them.
@@ -103,22 +106,34 @@ impl Engine {
 
     /// Loads the sound file `file` into the receiver: its sounds under
     /// the handles `free` gives, in order, all of generation
-    /// `generation`.
+    /// `generation`, if they last at most `most_milliseconds` together.
+    /// Nothing reaches the receiver unless all of it does.
     ///
     /// # Errors
-    /// The rule of a sound file it breaks, or too few handles free.
-    pub fn script_sound_load(&mut self, file: &[u8], free: &[u8], generation: u16) -> Result<Loaded, LoadRefused> {
+    /// The rule of a sound file it breaks, too few handles free, a stored
+    /// sound longer than the browser plays (`MAX_SOUND_SAMPLES`), or more
+    /// than `most_milliseconds` of sound (`MAX_LOADED_SOUND_SECONDS`).
+    pub fn script_sound_load(&mut self, file: &[u8], free: &[u8], generation: u16, most_milliseconds: u64) -> Result<Loaded, LoadRefused> {
         // The receiver's own reading, into a store of the receiver's size.
         let mut arena = vec![0_u8; AUDIO_ARENA];
         let mut handles: Vec<(u8, u8)> = Vec::new();
         let mut too_many = false;
-        check_sounds(file, &mut arena, &mut |found| match free.get(handles.len()) {
-            Some(&handle) => handles.push((found.handle, handle)),
-            None => too_many = true,
+        let mut too_long = false;
+        check_sounds(file, &mut arena, &mut |found| {
+            // A sound of samples, which the sound helper is given whole;
+            // an event sound is rendered as it plays, and a bank is data.
+            too_long |= !found.codec.is_event() && !found.codec.is_bank() && found.samples > MAX_SOUND_SAMPLES;
+            match free.get(handles.len()) {
+                Some(&handle) => handles.push((found.handle, handle)),
+                None => too_many = true,
+            }
         })
         .map_err(LoadRefused::File)?;
         if too_many {
             return Err(LoadRefused::Handles);
+        }
+        if too_long {
+            return Err(LoadRefused::Bound("MAX_SOUND_SAMPLES"));
         }
         let rename = |handle: u8| handles.iter().find(|(own, _)| *own == handle).map(|(_, given)| *given);
         let mut records = Vec::new();
@@ -144,6 +159,9 @@ impl Engine {
             }
             renumber(&mut body, handle, generation);
             records.push(framed(version, kind, &body).ok_or(damaged)?);
+        }
+        if milliseconds > most_milliseconds {
+            return Err(LoadRefused::Bound("MAX_LOADED_SOUND_SECONDS"));
         }
         let mut sink = Outbox::new(&mut self.sounds, &mut self.heard);
         for record in &records {

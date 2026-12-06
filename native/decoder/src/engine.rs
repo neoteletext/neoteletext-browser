@@ -52,7 +52,7 @@ mod snapshot_tests;
 mod sprite_pixel_tests;
 mod storage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod wire_vectors_tests;
 
