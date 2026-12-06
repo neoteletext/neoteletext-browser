@@ -611,7 +611,11 @@ int32_t nt_context_open(int32_t number, int64_t seed) {
     if (contexts[number - 1]) return -3;
     pending_seed = seed;
     seed_waiting = true;
-    /* The standard objects, without WeakRef and FinalizationRegistry: they
+    /* DOMException is added by itself, before atob: JS_AddIntrinsicAToB
+     * adds it only while its class is unregistered in the runtime, so only
+     * to a runtime's first context (quickjs-ng 0.18.0 quickjs.c,
+     * JS_AddIntrinsicAToB).
+     * The standard objects, without WeakRef and FinalizationRegistry: they
      * make the collector's timing visible to a page, and a finalization
      * callback is page code that would run after its context's last
      * callback. No modules, no `os` or `std`. */
@@ -620,7 +624,7 @@ int32_t nt_context_open(int32_t number, int64_t seed) {
     if (!ctx) return -4;
     if (JS_AddIntrinsicBaseObjects(ctx) || JS_AddIntrinsicDate(ctx) || JS_AddIntrinsicEval(ctx) || JS_AddIntrinsicRegExp(ctx) || JS_AddIntrinsicJSON(ctx) ||
         JS_AddIntrinsicProxy(ctx) || JS_AddIntrinsicMapSet(ctx) || JS_AddIntrinsicTypedArrays(ctx) || JS_AddIntrinsicPromise(ctx) ||
-        JS_AddIntrinsicBigInt(ctx) || JS_AddIntrinsicAToB(ctx)) {
+        JS_AddIntrinsicBigInt(ctx) || JS_AddIntrinsicDOMException(ctx) || JS_AddIntrinsicAToB(ctx)) {
         JS_FreeContext(ctx);
         return -5;
     }

@@ -631,3 +631,23 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     assert_checks(&lines(&shown), 7);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
 }
+
+/// Section 9.1: `DOMException` is a global of every context, the second
+/// opened in a container too, and `atob` throws one. QuickJS adds it
+/// with `atob` only while its class is not yet registered in the
+/// runtime, which left every context after the first without it.
+#[test]
+fn every_context_has_dom_exception() {
+    let mut container = container();
+    container.open_with(opening(ContextId::Channel), b";").unwrap();
+    container
+        .open_with(
+            opening(ContextId::Page),
+            br#"let thrown = "nothing";
+            try { atob("!"); } catch (error) { thrown = error instanceof DOMException ? error.name : String(error); }
+            console.log(typeof DOMException + " " + new DOMException("m", "AbortError").code + " " + thrown);"#,
+        )
+        .unwrap();
+    let log = all_lines(&run(&mut container, 0, 1));
+    assert!(log.contains(&"function 20 InvalidCharacterError".to_owned()), "{log:#?}");
+}
