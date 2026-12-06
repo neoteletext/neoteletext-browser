@@ -414,3 +414,27 @@ fn the_sound_helper_starting_and_ending_is_told_to_every_decoder() {
     drop(core);
     drop(stand_in);
 }
+
+/// A decoder whose store fills is replaced by one with twice the room
+/// (decision 47), and the new one is told what a decoder started for the
+/// channel is told: which page is open, without which its audio receiver
+/// starts no page's sound (REQ-AUD-012), and that its sound is not heard
+/// when it is not (RULE-27). Before, it was told neither: a page's script
+/// that loaded its sound file and played it was silent, without a word,
+/// whenever the channel's first decoder filled after the page was opened,
+/// as the old Hackaday channel's did at its index (TODO-7903).
+#[test]
+fn a_grown_decoder_is_told_the_open_page_and_whether_its_sound_is_heard() {
+    let (mut core, stand_in) = super::super::test_support::core_on(FILE);
+    core.match_decoders().unwrap();
+    let channel = core.active_channel().unwrap();
+    core.intent(ToCore::Opened(Some(PageKey { channel, page: PAGE }))).unwrap();
+    core.decoded(channel, FromDecoder::StoreFull).unwrap();
+    core.flush().unwrap();
+    drop(core);
+    let told = decoders_told(stand_in);
+    assert_eq!(told.len(), 2, "the first decoder and the grown one: {told:?}");
+    assert!(told[0].contains(&ToDecoder::Opened(Some(PAGE))), "the first was told the page: {:?}", told[0]);
+    assert!(told[1].contains(&ToDecoder::Opened(Some(PAGE))), "the grown one is told the page open: {:?}", told[1]);
+    assert_eq!(heard(&told[1]), [false], "and that its sound is not heard, with no sound helper: {:?}", told[1]);
+}
