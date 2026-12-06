@@ -268,7 +268,7 @@ fn unknown_position() -> Reply {
 /// The fault of the engine's picture text encoder as the API's error.
 fn text_fault(fault: &PictureTextError, text: &str) -> Reply {
     match fault {
-        PictureTextError::TooLong { .. } => range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"),
+        PictureTextError::TooLong { .. } => range("MAX_TEXT_CHARS", &format!("a string is at most {MAX_TEXT_CHARS} characters")),
         PictureTextError::Unshown { index } | PictureTextError::Forbidden { index } => {
             let character = text.chars().nth(*index).unwrap_or(char::REPLACEMENT_CHARACTER);
             Reply::Type(format!("no provided character set of the language shows the character U+{:04X} of the string, at {index}", u32::from(character)))
@@ -379,7 +379,7 @@ impl TextOptions {
 /// Latin English when the engine has no set for that, as a page's is.
 pub(in crate::host) fn written_text(text: &str, named: &str, own: &str) -> Result<(Vec<u8>, i32), Reply> {
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"));
+        return Err(range("MAX_TEXT_CHARS", &format!("a string is at most {MAX_TEXT_CHARS} characters")));
     }
     let known = |tag: &str| neoteletext_core::charset::language::language(tag).is_some();
     let language = if named.is_empty() {
@@ -481,7 +481,7 @@ impl<'a> Encoder<'a> {
     fn points(words: &mut Words<'_>) -> Result<Vec<(i32, i32)>, Reply> {
         let count = usize::try_from(words.next()?).ok().filter(|count| *count >= 1).ok_or_else(|| type_error("a list of points has at least one point"))?;
         if count > MAX_POINTS {
-            return Err(range("MAX_POINTS", "a list of points has at most 1,024 points"));
+            return Err(range("MAX_POINTS", &format!("a list of points has at most {MAX_POINTS} points")));
         }
         (0..count).map(|_| Ok((coordinate(words.next()?)?, coordinate(words.next()?)?))).collect()
     }
@@ -619,7 +619,7 @@ impl<'a> Encoder<'a> {
                 let count =
                     usize::try_from(words.next()?).ok().filter(|count| *count >= 1).ok_or_else(|| type_error("a pixel vector has at least one digit"))?;
                 if count > MAX_POINTS {
-                    return Err(range("MAX_POINTS", "a pixel vector has at most 1,024 digits"));
+                    return Err(range("MAX_POINTS", &format!("a pixel vector has at most {MAX_POINTS} digits")));
                 }
                 let digits = words.take(count)?;
                 if digits.0.iter().any(|digit| !(0..PIXEL_VECTOR_DIRECTIONS).contains(digit)) {

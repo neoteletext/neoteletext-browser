@@ -50,8 +50,8 @@ pub const LAST_RGB12: i32 = MAX_RGB12 as i32;
 /// The colour rule of section 10.5, which every renderer holds: the script
 /// library's one definition.
 pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
-/// The most characters of a text a script gives (section 10.6).
-pub const MAX_TEXT_CHARS: usize = 1024;
+/// The most characters of a text a script gives: the library's one bound.
+pub use crate::limits::MAX_TEXT_CHARS;
 /// The forced looks of a control: none, hover and pressed (section 5.4;
 /// the engine's decision E.127 gives a teletext control two looks).
 pub const LAST_CONTROL_LOOK: i32 = 2;

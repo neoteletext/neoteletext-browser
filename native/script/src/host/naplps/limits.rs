@@ -70,16 +70,15 @@ pub const NAPLPS_MAX_IMAGE_PELS: usize = 16_384;
 pub const NAPLPS_MAX_IMAGE_HEIGHT: i32 = 128;
 /// The most words of a painter program (section 10.6).
 pub const MAX_PAINTER_WORDS: usize = 65_536;
-/// The most points of a polyline (section 10.6).
-pub const MAX_POINTS: usize = 1_024;
+/// The most points of a polyline: the library's one bound.
+pub use crate::limits::MAX_POINTS;
 /// The most vertices of a polygon (the renderer's bound, by name).
 pub const MAX_POLYGON_VERTICES: usize = MAX_VERTICES;
 /// The most moves of a trace: a filled trace is a polygon of a vertex for
 /// each move and its start.
 pub const MAX_TRACE_MOVES: usize = MAX_VERTICES - 1;
-/// The most characters of one text call: the engine's bound on a run of
-/// picture text, by name.
-pub const MAX_TEXT_CHARS: usize = neoteletext_formats::picture_text::MAX_PART_CHARACTERS;
+/// The most characters of one text call: the library's one bound.
+pub use crate::limits::MAX_TEXT_CHARS;
 /// The longest side of a texture's pattern, in dots (the renderer's
 /// bound on a mask, by name).
 pub const MAX_MASK_DOTS: i32 = whole(MASK_SIDE);

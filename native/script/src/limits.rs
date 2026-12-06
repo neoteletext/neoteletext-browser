@@ -100,6 +100,17 @@ pub const CONTEXTS: usize = protocol::script::CONTEXTS;
 /// The presentation clock (neoteletext-common's ANIM-1): 60 ticks a
 /// second, the rule table's constant by name.
 pub const TICKS_PER_SECOND: u64 = neoteletext_rules::limits::TICKS_PER_SECOND as u64;
+
+/// The most points of one list of points a painter draws (a polyline, a
+/// polygon, a ReGIS pixel vector or raw fragment), in every renderer: the
+/// most vertices either picture renderer traces in one fill, so that any
+/// list of points may be filled (TODO-7754 step 4; it replaced 1,024).
+pub const MAX_POINTS: usize = ::regis::limits::MAX_FILL_VERTICES;
+const _: () = assert!(MAX_POINTS == ::naplps::limits::MAX_VERTICES);
+/// The most characters of one text a script gives, in every renderer: the
+/// engine's bound on a run of picture text (renderer parity PAR-3), by
+/// name, defined once (TODO-7754 step 4; teletext's was 1,024).
+pub const MAX_TEXT_CHARS: usize = neoteletext_formats::picture_text::MAX_PART_CHARACTERS;
 /// The largest tick divisor a manifest may ask for.
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
 pub const MAX_TICK_DIVISOR: u8 = protocol::script::MAX_TICK_DIVISOR;

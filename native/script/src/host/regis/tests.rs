@@ -9,7 +9,7 @@ use protocol::script::{ContextFlags, ContextOpen, Event, Level, StepFlags};
 use regis::{ForcedLook, Picture, Screen, Terminal};
 
 use super::*;
-use crate::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MOST_DRAWINGS};
+use crate::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MAX_POINTS, MOST_DRAWINGS};
 use crate::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use crate::ops::RegisPaint;
 use crate::random::SEED_BYTES;
@@ -681,9 +681,11 @@ fn a_painter_program_becomes_one_well_formed_definition() {
     assert_range(&refused(&[P::MOVE_TO.number(), 32_767, 0, P::LINE_BY.number(), 1, 0]), "MAX_COORDINATE");
     assert_range(&refused(&[P::RECT.number(), 32_000, 0, 1000, 5]), "MAX_COORDINATE");
     assert_range(&refused(&[P::INK.number(), 16]), "REGIS_COLOURS");
-    let mut many = vec![P::POLYLINE.number(), 1025];
-    many.extend(std::iter::repeat_n(0, 2050));
-    assert_range(&refused(&many), "MAX_POINTS");
+    // Past the withdrawn 1,024: 2,000 points are drawn, one more than
+    // MAX_POINTS is refused.
+    let points = |count: usize| [vec![P::POLYLINE.number(), i32::try_from(count).unwrap()], vec![0; 2 * count]].concat();
+    assert!(encode_plain(&points(2_000)).is_ok());
+    assert_range(&refused(&points(MAX_POINTS + 1)), "MAX_POINTS");
     // A fill traces at most 4,096 vertices: 1,024 rectangles and one more.
     let mut fill = vec![P::FILL.number(), 5 * 1025];
     for _ in 0..1025 {

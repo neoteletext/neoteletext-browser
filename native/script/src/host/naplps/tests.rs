@@ -99,7 +99,7 @@ fn assert_type(reply: &Reply) {
 /// A program that fills a rectangle.
 const RECT: [i32; 5] = [Paint::FILL_RECT as i32, 0, 0, 10, 10];
 
-/// A program of `calls` polylines of the most points: about 6,150 bytes each.
+/// A program of `calls` polylines of 1,024 points: about 6,150 bytes each.
 fn long(calls: usize) -> Vec<i32> {
     let mut program = Vec::new();
     for _ in 0..calls {

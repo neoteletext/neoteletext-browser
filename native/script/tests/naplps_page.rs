@@ -364,7 +364,7 @@ fn a_script_paints_through_nt_naplps() {
         throws("a number that is not whole", TypeError, "a painter's argument", () => n.backdrop.paint((p) => p.moveTo(1.5, 0)));
         throws("a number that is no number", TypeError, "a painter's argument", () => n.backdrop.paint((p) => p.moveTo({ valueOf() { return 1; } }, 0)));
         throws("points that are no pairs", TypeError, "a polyline is", () => n.backdrop.paint((p) => p.polyline([[1, 2, 3]])));
-        throws("too many points", RangeError, "MAX_POINTS", () => n.backdrop.paint((p) => p.polyline(new Array(1025).fill([1, 1]))));
+        throws("too many points", RangeError, "MAX_POINTS", () => n.backdrop.paint((p) => p.polyline(new Array(__MAX_POINTS__ + 1).fill([1, 1]))));
         throws("a line texture", TypeError, "no such line texture", () => n.backdrop.paint((p) => p.stroke("wavy")));
         throws("a fill style", TypeError, "no such fill style", () => n.backdrop.paint((p) => p.fillStyle("tartan")));
         throws("a texture that is none", TypeError, "a fill style is", () => n.backdrop.paint((p) => p.fillStyle({})));

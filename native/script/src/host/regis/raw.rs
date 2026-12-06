@@ -79,7 +79,7 @@ fn judge(part: Part, owns: &dyn Fn(u8) -> bool, coordinates: &mut usize, calls: 
         Part::StrayAt(byte) => Some(Reply::Type(format!("raw: the command @{} is no macrograph operation", char::from(byte)))),
         Part::Extent | Part::PixelVector => {
             *coordinates = coordinates.saturating_add(1);
-            (*coordinates > MAX_POINTS).then(|| range("MAX_POINTS", "a raw fragment holds at most 1,024 extents and pixel-vector digits"))
+            (*coordinates > MAX_POINTS).then(|| range("MAX_POINTS", &format!("a raw fragment holds at most {MAX_POINTS} extents and pixel-vector digits")))
         }
         Part::Text { bytes } => (bytes > MAX_STRING_BYTES).then(|| range("MAX_STRING_BYTES", "a quoted string is at most 1,024 bytes")),
         // A part this host does not know is refused: the check fails

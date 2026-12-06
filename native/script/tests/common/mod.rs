@@ -156,6 +156,8 @@ pub fn script(body: &str) -> String {
     let limits = [
         ("__MAX_CYCLE_PERIOD__", neoteletext_script::limits::regis::MAX_CYCLE_PERIOD.to_string()),
         ("__MAX_DRAWING_DEPTH__", neoteletext_script::limits::regis::MAX_DRAWING_DEPTH.to_string()),
+        ("__MAX_POINTS__", neoteletext_script::limits::MAX_POINTS.to_string()),
+        ("__MAX_TEXT_CHARS__", neoteletext_script::limits::MAX_TEXT_CHARS.to_string()),
         ("__MAX_MACROGRAPH_BYTES__", neoteletext_script::limits::regis::MAX_MACROGRAPH_BYTES.to_string()),
         ("__MAX_WAIT_TENTHS__", neoteletext_script::host::naplps::limits::MAX_WAIT_TENTHS.to_string()),
         ("__MAX_BLINKS__", neoteletext_script::host::naplps::limits::MAX_BLINKS.to_string()),

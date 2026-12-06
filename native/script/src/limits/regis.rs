@@ -72,13 +72,12 @@ pub const MAX_WHEEL_THINGS: usize = protocol::script::batch::MAX_WHEEL_THINGS;
 /// The most whole numbers of one painter program (section 10.6): as many
 /// as one host call's payload holds.
 pub const MAX_PAINTER_WORDS: usize = 65_536;
-/// The most points of one `polyline` or `polygon` (section 10.6).
-pub const MAX_POINTS: usize = 1024;
+/// The most points of one `polyline` or `polygon`: the library's one bound.
+pub use super::MAX_POINTS;
 /// The most vertices one `fill` may trace (the renderer's, by name).
 pub const MAX_FILL_VERTICES: usize = regis::limits::MAX_FILL_VERTICES;
-/// The most characters of one string a painter draws: the most the
-/// engine's picture text encoder takes in one run (renderer parity PAR-3).
-pub const MAX_TEXT_CHARS: usize = neoteletext_formats::picture_text::MAX_PART_CHARACTERS;
+/// The most characters of one string a painter draws: the library's one bound.
+pub use super::MAX_TEXT_CHARS;
 /// The largest standard character size (the manual's chapter 7, table
 /// 7-3: sizes 0 to 16).
 pub const MAX_TEXT_SIZE: i32 = 16;

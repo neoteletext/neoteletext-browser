@@ -685,6 +685,10 @@ fn a_faulty_program_is_refused_whole() {
     assert!(
         matches!(painter.run(big.as_slice(), "en", &NoDefinitions, &mut out, 100, "NAPLPS_MAX_BYTES_PER_CALLBACK"), Err(Fault::Range(message)) if message.starts_with("NAPLPS_MAX_BYTES_PER_CALLBACK"))
     );
+    // Past the withdrawn 1,024 points: a polyline of 2,000 is drawn.
+    let two_thousand = Program::new().points(Paint::POLYLINE, &vec![(1, 1); 2_000]);
+    let mut out = Vec::new();
+    assert!(Painter::backdrop().run(two_thousand.as_slice(), "en", &NoDefinitions, &mut out, usize::MAX, "NAPLPS_MAX_BYTES_PER_CALLBACK").is_ok());
 }
 
 /// The places a coordinate may name are all places a six-byte operand
