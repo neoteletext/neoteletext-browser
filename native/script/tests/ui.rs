@@ -226,7 +226,7 @@ fn the_component_api_as_a_script_sees_it() {
     let source = script(include_str!("ui/api.js"));
     container.open_with(claiming(), source.as_bytes()).expect("the page opens");
     let first = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&first), 52);
+    assert_checks(&lines(&first), 54);
     let _ = view(&first);
 }
 

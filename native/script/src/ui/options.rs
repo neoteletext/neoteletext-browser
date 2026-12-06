@@ -11,8 +11,8 @@
 use neoteletext_web::json::{JsonReader, JsonStr, Token, integer};
 
 use super::limits::{
-    GRID_COLUMNS, GRID_FIRST_ROW, GRID_LAST_ROW, MAX_FIELD_CHARS, MAX_PROMPTS, MAX_TABLE_COLUMNS, MAX_UI_ID_BYTES, MAX_UI_ITEMS, MAX_UI_NUMBER,
-    MAX_UI_OPTION_BYTES, MAX_UI_OPTION_VALUES,
+    Grid, MAX_FIELD_CHARS, MAX_GRID_COLUMNS, MAX_PROMPTS, MAX_TABLE_COLUMNS, MAX_UI_ID_BYTES, MAX_UI_ITEMS, MAX_UI_NUMBER, MAX_UI_OPTION_BYTES,
+    MAX_UI_OPTION_VALUES,
 };
 use super::{Kind, range, type_error};
 use crate::host::Reply;
@@ -163,12 +163,12 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Value)>, Reply> {
     }
 }
 
-/// Where a component lies on the grid of 40 columns by rows 1 to 23.
+/// Where a component lies on its renderer's grid ([`Grid`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Area {
-    /// Its top row, 1 to 23.
+    /// Its top row, from the grid's first row to its last.
     pub row: u8,
-    /// Its first column, 0 to 39.
+    /// Its first column, from 0.
     pub column: u8,
     /// Cells across, at least 1.
     pub columns: u8,
@@ -177,12 +177,12 @@ pub struct Area {
 }
 
 impl Area {
-    /// The area of four whole numbers, held to the grid.
+    /// The area of four whole numbers, held to `grid`.
     ///
     /// # Errors
     /// `RangeError UI_GRID_ROWS` or `UI_GRID_COLUMNS`.
-    pub fn new(row: i64, column: i64, columns: i64, rows: i64) -> Result<Self, Reply> {
-        let (first, last, across) = (i64::from(GRID_FIRST_ROW), i64::from(GRID_LAST_ROW), i64::from(GRID_COLUMNS));
+    pub fn new(grid: Grid, row: i64, column: i64, columns: i64, rows: i64) -> Result<Self, Reply> {
+        let (first, last, across) = (i64::from(grid.first_row), i64::from(grid.last_row), i64::from(grid.columns));
         if !(first..=last).contains(&row) || rows < 1 || rows > last.saturating_sub(row).saturating_add(1) {
             return Err(range("UI_GRID_ROWS", &format!("a component lies on rows {first} to {last}; {rows} rows from row {row} do not")));
         }
@@ -487,7 +487,7 @@ fn column_of(value: &Value) -> Result<Column, Reply> {
     for (name, value) in members_of("a table's column", value, &["title", "width", "align"])? {
         match name.as_str() {
             "title" => column.title = text_of("a column's title", value, MAX_UI_OPTION_BYTES, "MAX_UI_OPTION_BYTES")?,
-            "width" => column.width = u8::try_from(number_of("a column's width", value, 1, i64::from(GRID_COLUMNS), "UI_GRID_COLUMNS")?).unwrap_or(1),
+            "width" => column.width = u8::try_from(number_of("a column's width", value, 1, i64::from(MAX_GRID_COLUMNS), "UI_GRID_COLUMNS")?).unwrap_or(1),
             _ => column.align = align_of("a column's align", value)?,
         }
     }
@@ -499,12 +499,12 @@ fn column_of(value: &Value) -> Result<Column, Reply> {
 
 impl Props {
     /// Takes the options `members` of a component of `kind`, each
-    /// checked, and gives the area they name when they name one. A
+    /// checked, and gives the area they name on `grid` when they name one. A
     /// refusal may leave some options taken: the caller works on a copy.
     ///
     /// # Errors
     /// The `RangeError` or `TypeError` the script is thrown.
-    pub fn take(&mut self, kind: Kind, members: &[(String, Value)]) -> Result<Option<Area>, Reply> {
+    pub fn take(&mut self, kind: Kind, members: &[(String, Value)], grid: Grid) -> Result<Option<Area>, Reply> {
         let mut area = None;
         let long = |name: &str, value: &Value| text_of(name, value, MAX_UI_OPTION_BYTES, "MAX_UI_OPTION_BYTES");
         for (name, value) in members {
@@ -533,7 +533,7 @@ impl Props {
                     let [Some(row), Some(column), Some(columns), rows] = numbers else {
                         return Err(type_error("at is { row, column, columns, rows }, each a whole number"));
                     };
-                    area = Some(Area::new(row, column, columns, rows.unwrap_or(1))?);
+                    area = Some(Area::new(grid, row, column, columns, rows.unwrap_or(1))?);
                 }
                 "title" => self.title = long(name, value)?,
                 "hint" => self.hint = long(name, value)?,

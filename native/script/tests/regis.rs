@@ -96,7 +96,7 @@ fn example_01_runs_in_both_forms_and_matches_its_kept_picture() {
         // The kept picture has no sea: the example's `P[,290]` keeps the
         // x of 959 the sky's vector ended at (VT 4.1.3, an omitted
         // coordinate is unchanged), so its shaded vector `[959]` is a
-        // point, off the renderer's 800-pixel screen at its pin.
+        // point, shaded down the screen's last column only.
         keep(GOLDEN, "example-01-hello-picture", &mut receiver, &mut wrong);
     }
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
@@ -599,7 +599,7 @@ fn the_page_example_runs_and_matches_its_kept_pictures() {
     keep(GOLDEN, "example-page-painted", &mut receiver, &mut wrong);
     // The pointer over the button: the receiver shows its hover look.
     let picture = receiver.picture();
-    let pick = picture.pick(400, 320);
+    let pick = picture.pick(464, 358);
     assert_eq!(pick.drawing, 6);
     assert!(receiver.terminal.set_viewer_state(ViewerState { hovered: 6, ..ViewerState::default() }));
     keep(GOLDEN, "example-page-hovered", &mut receiver, &mut wrong);
@@ -636,8 +636,8 @@ fn the_game_example_runs_and_matches_its_kept_picture() {
     }
     assert_eq!(log, Vec::<String>::new());
     // The boat is drawing 4, at its stop.
-    assert_eq!(receiver.terminal.drawing_position(4), Some((720, 380)));
-    assert_eq!(receiver.bounds(&[4]), vec![Bounds { handle: 4, x: 720, y: 380, width: 80, height: 21 }]);
+    assert_eq!(receiver.terminal.drawing_position(4), Some((880, 428)));
+    assert_eq!(receiver.bounds(&[4]), vec![Bounds { handle: 4, x: 880, y: 428, width: 80, height: 21 }]);
     println!("the game: {} commits, {} bytes of ReGIS, {notes} crates caught in 400 steps", receiver.commits, receiver.bytes);
     keep(GOLDEN, "example-game-after-400-steps", &mut receiver, &mut wrong);
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));

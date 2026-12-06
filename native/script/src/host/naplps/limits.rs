@@ -63,7 +63,8 @@ pub const NAPLPS_MAX_IMAGE_PELS: usize = 16_384;
 /// (a six-byte operand's 2^17 steps of the unit over the unit's 960
 /// lines), so each row drifts 1/256 of a line from its dot; the last row
 /// of this many drifts 127/256, under the half that would move a row to
-/// its neighbour.
+/// its neighbour. A dot is the same 1/960 of the unit across, so a wider
+/// image is laid as strips of this many pels, each a field of its own.
 pub const NAPLPS_MAX_IMAGE_HEIGHT: i32 = {
     // A six-byte operand's steps in the unit (eighteen bits, signed), and
     // the unit's lines: a line is 1/960 of the unit up (DEC-7716 item 2).

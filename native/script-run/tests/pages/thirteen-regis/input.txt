@@ -13,5 +13,5 @@
 26 key Tab
 28 text Mary Rose
 30 key Backspace
-40 pointer down 70 250 thing=24 local=70,10
-41 pointer up 70 250 thing=24 local=70,10
+40 pointer down 70 270 thing=24 local=70,10
+41 pointer up 70 270 thing=24 local=70,10

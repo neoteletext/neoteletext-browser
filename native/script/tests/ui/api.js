@@ -1,13 +1,15 @@
 // Section 8 through nt.ui: each call's result and each refusal's kind and bound (tests/ui.rs).
 const ui = nt.ui;
 check("frozen", Object.isFrozen(ui) && typeof ui.menu === "function");
-equal("thirteen kinds and keys", Object.keys(ui).sort().join(), "band,button,clock,field,frame,keys,link,menu,paragraph,progress,slider,table,text,toggle");
+equal("thirteen kinds, keys and the grid", Object.keys(ui).sort().join(), "band,button,clock,field,frame,grid,keys,link,menu,paragraph,progress,slider,table,text,toggle");
 equal("a menu's keys", ui.keys("menu").join(), "ArrowUp,ArrowDown,Home,End,Enter");
 equal("a field's keys", ui.keys("field").join(), "Enter,Escape,Backspace,ArrowLeft,ArrowRight");
 equal("a band's keys", ui.keys("band").length, 0);
 throws("no such kind", TypeError, "no such kind of component", () => ui.keys("carousel"));
 
-// Placement: the grid of 40 columns by rows 1 to 23, on every renderer.
+// Placement: the renderer's grid, on teletext 40 columns by rows 1 to 23.
+equal("the grid", JSON.stringify(ui.grid), '{"columns":40,"rows":23,"firstRow":1,"lastRow":23}');
+check("the grid is frozen", Object.isFrozen(ui.grid));
 throws("no at", TypeError, "a component has at:", () => ui.text({ text: "x" }));
 throws("at type", TypeError, "at.row is a whole number", () => ui.text({ at: { row: "1", column: 0, columns: 5 }, text: "x" }));
 throws("row 0", RangeError, "UI_GRID_ROWS: a component lies on rows 1 to 23", () => ui.text({ at: { row: 0, column: 0, columns: 5 }, text: "x" }));

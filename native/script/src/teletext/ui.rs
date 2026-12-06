@@ -35,6 +35,7 @@ use super::limits::{LAST_COLOUR8, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY};
 use super::model::{Control, OverlayCell, PlaneCell, Rect};
 use super::{Teletext, range, type_error};
 use crate::host::Reply;
+use crate::ui::limits::{Grid, TELETEXT_GRID};
 use crate::ui::options::{Align, Area, Fit};
 use crate::ui::{Component, Kind, Painter, Shown};
 
@@ -399,6 +400,10 @@ impl Teletext {
 }
 
 impl Painter for Teletext {
+    fn grid(&self) -> Grid {
+        TELETEXT_GRID
+    }
+
     fn text_columns(&self, component: &Component) -> usize {
         usize::from(component.at.columns.saturating_sub(1)).max(1)
     }

@@ -1,7 +1,8 @@
 //! The bounds of the component vocabulary `nt.ui` (script-api.md sections
 //! 8 and 10.6), each defined once. They are the vocabulary's own, the
-//! same on every renderer; what a renderer's drawing of a component costs
-//! is that renderer's bound, refused by that renderer's name.
+//! same on every renderer but the grid, which is each renderer's own text
+//! grid; what a renderer's drawing of a component costs is that
+//! renderer's bound, refused by that renderer's name.
 
 use neoteletext_core::consts::COLUMNS;
 use protocol::script::batch::{FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW};
@@ -39,22 +40,60 @@ pub const MAX_UI_NUMBER: i64 = 1_000_000;
 /// are above every sprite's and every ReGIS drawing's number.
 pub const COMPONENT_HANDLE_BASE: i32 = 0x0002_0000;
 
-/// The grid components are placed on, on every renderer: 40 columns by
-/// the 23 rows a script draws on, rows 1 to 23 (section 8, "Placement").
-pub const GRID_COLUMNS: i32 = {
+/// The grid components are placed on: a renderer's own text grid, in
+/// whole cells (section 8, "Placement"; `nt.ui.grid`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Grid {
+    /// Its columns, numbered from 0.
+    pub columns: i32,
+    /// The first row a component lies on.
+    pub first_row: i32,
+    /// The last row a component lies on.
+    pub last_row: i32,
+}
+
+impl Grid {
+    /// Its rows.
+    #[must_use]
+    pub const fn rows(self) -> i32 {
+        self.last_row.saturating_sub(self.first_row).saturating_add(1)
+    }
+}
+
+/// A count of the renderers' constants as a grid's number: each is held
+/// to 7 bits, so that a column, a row and a width fit the byte an area
+/// keeps.
+const fn small(count: u32) -> i32 {
+    assert!(count <= i8::MAX as u32);
+    #[expect(clippy::cast_possible_wrap, reason = "the assertion above holds it to 7 bits")]
+    let count = count as i32;
+    count
+}
+
+/// Teletext's: 40 columns by the 23 rows a script draws on, rows 1 to 23
+/// (section 8, "Placement"; EN 300 706 clause 12.2).
+pub const TELETEXT_GRID: Grid = {
     assert!(COLUMNS <= i8::MAX as usize);
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "the assertion above holds it to 7 bits")]
-    let columns = COLUMNS as i32;
-    columns
+    #[expect(clippy::cast_possible_truncation, reason = "the assertion above holds it to 7 bits")]
+    let columns = COLUMNS as u32;
+    Grid { columns: small(columns), first_row: FIRST_SCRIPT_ROW as i32, last_row: LAST_SCRIPT_ROW as i32 }
 };
-/// The grid's first row.
-pub const GRID_FIRST_ROW: i32 = FIRST_SCRIPT_ROW as i32;
-/// The grid's last row.
-pub const GRID_LAST_ROW: i32 = LAST_SCRIPT_ROW as i32;
+/// NAPLPS's: the renderer's text grid of 80 columns by 27 rows of 12 by
+/// 20 dots, rows 0 to 26 (DEC-7716 items 4 and 13).
+pub const NAPLPS_GRID: Grid = Grid { columns: small(naplps::limits::TEXT_COLUMNS), first_row: 0, last_row: small(naplps::limits::TEXT_ROWS) - 1 };
+/// ReGIS's: the renderer's text grid of 60 columns by 27 rows of 16 by 20
+/// pixels, rows 0 to 26 (DEC-7792 item 9).
+pub const REGIS_GRID: Grid = Grid { columns: small(regis::TEXT_COLUMNS), first_row: 0, last_row: small(regis::TEXT_ROWS) - 1 };
+/// The most columns of any renderer's grid: the bound of a table column's
+/// width before the renderer's own grid is known.
+pub const MAX_GRID_COLUMNS: i32 = {
+    let most = if NAPLPS_GRID.columns > REGIS_GRID.columns { NAPLPS_GRID.columns } else { REGIS_GRID.columns };
+    if most > TELETEXT_GRID.columns { most } else { TELETEXT_GRID.columns }
+};
 
 // A call's options fit a host call, and a component's value its result;
 // a component's handle is no control's (the last control's is its base
 // and at most 24 rows of 40 cells on).
 const _: () = assert!(MAX_UI_OPTION_BYTES <= MAX_HOST_BYTES && MAX_UI_OPTION_BYTES <= MAX_RESULT_BYTES);
-const _: () = assert!(COMPONENT_HANDLE_BASE > protocol::script::teletext::CONTROL_HANDLE_BASE + (GRID_LAST_ROW + 1) * GRID_COLUMNS);
+const _: () = assert!(COMPONENT_HANDLE_BASE > protocol::script::teletext::CONTROL_HANDLE_BASE + (TELETEXT_GRID.last_row + 1) * TELETEXT_GRID.columns);
 const _: () = assert!(MAX_UI_STATE_BYTES >= MAX_UI_OPTION_BYTES * 2);

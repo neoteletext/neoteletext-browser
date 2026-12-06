@@ -976,7 +976,9 @@ impl Painter {
                     0 => (1, 1),
                     1 => (1, 2),
                     2 => (2, 2),
-                    _ => return Err(kind("a text size is normal (0), double-height (1) or double-size (2)")),
+                    // Double width, as `gridText` has it (DEC-7716 item 5).
+                    3 => (2, 1),
+                    _ => return Err(kind("a text size is normal (0), double-height (1), double-size (2) or double-width (3)")),
                 };
                 let row = within(row, FIRST_TEXT_ROW, LAST_TEXT_ROW.saturating_sub(tall).saturating_add(1), "LAST_TEXT_ROW", "a text row")?;
                 let column = within(column, 0, GRID_COLUMNS.saturating_sub(1), "GRID_COLUMNS", "a text column")?;
@@ -1216,11 +1218,42 @@ impl Painter {
             return Err(kind("an image has exactly width times height pels"));
         }
         let (x, y) = Self::named(x, y)?;
+        // A pel is a whole number of operand steps, a hair under a dot,
+        // and a dot is 1/960 of the unit both ways (DEC-7716 item 2), so
+        // a field lays at most NAPLPS_MAX_IMAGE_HEIGHT pels along either
+        // axis before its last pel drifts half a dot. A wider image is
+        // laid as strips that wide, each a field of its own from its own
+        // first dot (DEC-7716 item 7).
+        let strip = usize::try_from(NAPLPS_MAX_IMAGE_HEIGHT).unwrap_or(1).max(1);
+        let mut bottom = None;
+        for first in (0..wide).step_by(strip) {
+            let across = strip.min(wide.saturating_sub(first));
+            let rows = pels.chunks(wide.max(1)).map(|row| row.get(first..first.saturating_add(across)).unwrap_or_default());
+            let left = x.saturating_add(i32::try_from(first).unwrap_or(i32::MAX));
+            bottom = Some(self.image_field(left, y, i32::try_from(across).unwrap_or(1), height, rows, out)?);
+        }
+        // Section 5.3.3.6.3: the drawing point is left at the field's origin.
+        self.sent.point = bottom;
+        Ok(())
+    }
+
+    /// One field of an image: `rows` of `width` pels from the dot (`x`,
+    /// `y`) down, `height` of them, laid by INCREMENTAL POINT. Gives the
+    /// field's origin, where the drawing point is left.
+    fn image_field<'p>(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        rows: impl Iterator<Item = &'p [i32]>,
+        out: &mut Vec<u8>,
+    ) -> Result<(i64, i64), Fault> {
         // One operand byte's six bits at a time; a row's last byte is
         // padded, because the receiver discards the rest of the byte at
         // a row's end.
-        let mut data: Vec<u8> = Vec::with_capacity(pels.len());
-        for row in pels.chunks(wide.max(1)) {
+        let mut data: Vec<u8> = Vec::new();
+        for row in rows {
             let (mut held, mut bits) = (0_u32, 0_u32);
             for pel in row {
                 held = held.checked_shl(u32::from(PEL_BITS)).unwrap_or(0) | u32::from(entry(*pel)?);
@@ -1236,7 +1269,7 @@ impl Painter {
             }
         }
         // The pels are one dot across and one line down each, laid from
-        // the image's top left: a field exactly its pels wide, and one
+        // the field's top left: a field exactly its pels wide, and one
         // step taller than its pels, so that the first row lies inside it.
         let (pel_x, pel_y) = (self.across(1), self.up(1));
         let start = self.steps(x, y, Rounding::Nearest);
@@ -1256,9 +1289,8 @@ impl Painter {
         self.pdi(opcode::INCREMENTAL_POINT, out);
         out.push(OPERAND | PEL_BITS);
         out.extend_from_slice(&data);
-        // Section 5.3.3.6.3: the drawing point is left at the field's origin.
         self.sent.point = Some(bottom);
-        Ok(())
+        Ok(bottom)
     }
 }
 
