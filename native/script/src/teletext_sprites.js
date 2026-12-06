@@ -297,7 +297,7 @@
     const column = whole(o.column, undefined, "column");
     if (row === undefined || column === undefined) throw new TypeError("a sprite has a row and a column");
     // The channel context draws in the overlay's layer alone (section 3.1).
-    const layer = whole(o.layer, isPage ? TT.SPRITE_LAYER : TT.CHANNEL_LAYER, "layer");
+    const layer = whole(o.layer, isPage() ? TT.SPRITE_LAYER : TT.CHANNEL_LAYER, "layer");
     const order = whole(o.order, 0, "order");
     const shown = flagOf(o.shown, "shown", true);
     const detectable = flagOf(o.detectable, "detectable", false);
@@ -319,15 +319,14 @@
   // Everything the channel context drew is dropped with the page (section
   // 3.1): the host has dropped its sprites already, listeners and all, so
   // they are only forgotten here.
-  if (!isPage) {
-    core.pageHides.push(() => {
-      for (const one of Array.from(live)) {
-        const state = spriteStates.get(one);
-        listenersOf.delete(one);
-        for (const key of Array.from(listenCounts.keys())) if (key.startsWith(state.handle + ":")) listenCounts.delete(key);
-        unregister(one, state);
-      }
-    });
-  }
+  core.pageHides.push(() => {
+    if (isPage()) return;
+    for (const one of Array.from(live)) {
+      const state = spriteStates.get(one);
+      listenersOf.delete(one);
+      for (const key of Array.from(listenCounts.keys())) if (key.startsWith(state.handle + ":")) listenCounts.delete(key);
+      unregister(one, state);
+    }
+  });
   teletextSprites = Object.freeze({ block, sprite });
 }

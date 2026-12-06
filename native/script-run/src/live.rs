@@ -92,6 +92,7 @@ impl Live {
             role: confine::Role::Network,
             environment: &environment,
             writable: None,
+            image: None,
         })
         .map_err(|error| fail(error.to_string()))?;
         // The broker's connections for it (DEC-7502), as a broker started

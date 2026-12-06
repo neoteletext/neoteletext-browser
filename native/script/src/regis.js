@@ -428,13 +428,13 @@
       // In the channel context a drawing is of the page shown, and the
       // page may change between any two callbacks: there a drawing asks
       // every time, and only its assignments are gathered.
-      state[EPOCH] = isPage ? epoch : 0;
+      state[EPOCH] = isPage() ? epoch : 0;
     }
     static #forget(drawing) { const state = drawing.#state; state[EPOCH] = 0; state[WAITING] = 0; }
     static #made(drawing, x, y, depth, visible, detectable) {
       const state = drawing.#state;
       state[AT_X] = x; state[AT_Y] = y; state[AT_DEPTH] = depth; state[AT_VISIBLE] = +visible; state[AT_DETECTABLE] = +detectable;
-      state[EPOCH] = isPage ? epoch : 0;
+      state[EPOCH] = isPage() ? epoch : 0;
     }
     static { drawingInternals = { ask: Drawing.#ask, forget: Drawing.#forget, made: Drawing.#made, join: Drawing.#join, leave: Drawing.#leave }; }
     get x() { const state = this.#state; if (state[EPOCH] !== epoch) Drawing.#ask(state); return state[AT_X]; }
@@ -607,7 +607,7 @@
     // The channel context draws only in the overlay layer (section 3.1).
     const handle = host(
       OP.RG_DRAWING, handleArgument(o.parent, "parent"), handleArgument(o.source, "source"),
-      whole(o.layer, isPage ? RG_BOUND.DEFAULT_LAYER : RG_BOUND.OVERLAY_LAYER, "layer"), whole(o.x, 0, "x"), whole(o.y, 0, "y"), whole(o.depth, 0, "depth"),
+      whole(o.layer, isPage() ? RG_BOUND.DEFAULT_LAYER : RG_BOUND.OVERLAY_LAYER, "layer"), whole(o.x, 0, "x"), whole(o.y, 0, "y"), whole(o.depth, 0, "depth"),
       o.paintRate === null || o.paintRate === undefined ? RG_BOUND.PAINT_RATE_UNSET : whole(o.paintRate, undefined, "paintRate"), flags);
     const made = new Drawing(MAKE_DRAWING, handle);
     // The host took these five as they were given.
@@ -716,10 +716,8 @@
       return { width: packed % RG_BOUND.HANDLE_NUMBERS, height: Math.floor(packed / RG_BOUND.HANDLE_NUMBERS) };
     },
   });
-  // A page context has the API of its own page's renderer and no other;
-  // the channel context has it for whatever page is shown, and the host
-  // refuses its calls while that page is not a ReGIS page (section 3.1).
-  if (!isPage || host(OP.INFO, INFO.PAGE_RENDERER) === "regis") core.regis = api;
+  // Which contexts see it is decided when it is asked for (regisNow).
+  core.regis = api;
   // What the components on ReGIS (work package U2) build on.
   core.regisInternals = { RegisPainter, programOf, Drawing, Macrograph };
   for (const [name, value] of Object.entries({ Drawing, RegisPainter, Macrograph, DrawingList })) {

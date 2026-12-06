@@ -229,9 +229,8 @@ let teletextSprites;
     measure(text, options) { return host(OP.TT_MEASURE, languageOf(optionsOf(options).language), textOf(text)); },
     languages() { return languageTags().map((language) => ({ tag: language.tag, name: language.name, direction: language.direction })); },
   };
-  // A page context has the API of its own page's renderer and no other;
+  // Which contexts see it is decided when it is asked for (teletextNow):
   // a channel context has it for the teletext pages it is shown, where
-  // the host lets it ask the level, the languages and a text's measure
-  // (section 3.1: renderer state belongs to the page).
-  if (!isPage || host(OP.INFO, INFO.PAGE_RENDERER) === "teletext") teletextApi = Object.freeze(api);
+  // the host lets it ask the level, the languages and a text's measure.
+  teletextApi = Object.freeze(api);
 }

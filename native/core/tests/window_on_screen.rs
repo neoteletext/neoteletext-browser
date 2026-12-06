@@ -151,6 +151,7 @@ fn the_interface_s_window_reaches_the_screen() {
             read_font: &refuse_read,
             save: &|_, _| Err(String::from("this test saves nothing")),
             declared: Arc::new(|_| {}),
+            script_image: &|| None,
         };
         serve(core, &programs, &handlers)
     });

@@ -16,7 +16,7 @@ use super::{Channel, MAX_DECLARATION, MAX_HELPERS, MAX_REPLY, MAX_REQUEST, MAX_U
 use crate::unix as platform;
 #[cfg(windows)]
 use crate::windows as platform;
-use crate::{Process, Report, Role, Spawn};
+use crate::{Process, Report, Role, SharedImage, Spawn};
 
 /// Reads the script of a name from the folder of a page file that was
 /// given: the file's path, the script's name, and its bytes or why not.
@@ -74,6 +74,10 @@ pub struct Handlers<'a> {
     /// item 3): asked before it starts, and a helper refused one is not
     /// started.
     pub connections: &'a Granting<'a>,
+    /// The sealed image every script host is given (TODO-7704): the
+    /// snapshot after the prelude, made the first time it is asked for and
+    /// kept; none where none can be made, and script hosts then copy it.
+    pub script_image: &'a (dyn Fn() -> Option<&'a SharedImage> + 'a),
 }
 
 /// What gives a helper its connector's grant.
@@ -97,7 +101,7 @@ pub struct Core {
 /// # Errors
 /// When it cannot be started confined.
 pub fn start_core(program: &Path, arguments: &[OsString], writable: &Path, environment: &[(OsString, OsString)]) -> io::Result<Core> {
-    let (process, channel) = platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, writable: Some(writable) })?;
+    let (process, channel) = platform::start_core(&Spawn { program, arguments, role: Role::Core, environment, writable: Some(writable), image: None })?;
     let report = process.report.clone();
     Ok(Core { process, channel, report })
 }
@@ -343,7 +347,10 @@ fn start_helper(programs: &Path, program: Program, udp_port: Option<u16>, argume
     // What it may reach is decided before it starts (DEC-7502 item 3).
     let connections =
         if role.is_connected_by_the_broker() { Some((handlers.connections)(program, arguments, udp_port).map_err(io::Error::other)?) } else { None };
-    let mut process = start_confined(&path, role, arguments, &(handlers.environment)(role), writable)?;
+    // A script host is given the shared snapshot after the prelude, where
+    // the broker could make one (TODO-7704).
+    let image = if role == Role::Script { (handlers.script_image)() } else { None };
+    let mut process = start_confined(&path, role, arguments, &(handlers.environment)(role), writable, image)?;
     if let Some(connections) = connections {
         serve_connector(&mut process, program.name(), connections)?;
     }
@@ -366,7 +373,7 @@ pub fn start_instruments(path: &Path, environment: &[(OsString, OsString)], soun
             let _ = channel.write(&bytes);
         }
     };
-    let mut instruments = match start_confined(path, Role::Instruments, &[], environment, None) {
+    let mut instruments = match start_confined(path, Role::Instruments, &[], environment, None, None) {
         Ok(instruments) => instruments,
         Err(error) => {
             refuse(&mut channel, format!("cannot start the sound helper's instrument process: {error}"));
@@ -395,7 +402,7 @@ pub fn start_instruments(path: &Path, environment: &[(OsString, OsString)], soun
 }
 
 /// Starts the program at `path` confined as `role`, with `arguments` as the
-/// core named them: the broker's start of every helper, and the stand-in's
+/// core named them, and `image` if it is given one: the broker's start of every helper, and the stand-in's
 /// of a real decoder or fetcher (`stand_in`), so the two cannot differ.
 pub(crate) fn start_confined(
     path: &Path,
@@ -403,9 +410,10 @@ pub(crate) fn start_confined(
     arguments: &[String],
     environment: &[(OsString, OsString)],
     writable: Option<&Path>,
+    image: Option<&SharedImage>,
 ) -> io::Result<Process> {
     let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, writable })
+    crate::spawn(&Spawn { program: path, arguments: &arguments, role, environment, writable, image })
 }
 
 /// Sends the core a started helper's number, with its two pipes.

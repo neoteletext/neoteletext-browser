@@ -82,6 +82,14 @@ impl Process {
         }
     }
 
+    /// The helper's process number, for a test or a measurement that reads
+    /// the system's account of it.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.inner.id()
+    }
+
     /// Ends the helper at once.
     ///
     /// # Errors

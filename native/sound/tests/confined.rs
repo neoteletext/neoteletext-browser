@@ -31,7 +31,8 @@ fn a_tone_plays_through_the_confined_sound_helper() {
     let arguments: [OsString; 0] = [];
     let mut environment = confine::environment(Role::Sound);
     environment.push((OsString::from("NEOTELETEXT_AUDIO_TRACE"), OsString::from("1")));
-    let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Sound, environment: &environment, writable: None }).unwrap();
+    let mut process =
+        confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Sound, environment: &environment, writable: None, image: None }).unwrap();
     eprintln!("sound helper: {}", process.report);
     // Its instrument process, as the broker starts it beside the helper
     // (DEC-7605); if that program was not built, the helper is told so and

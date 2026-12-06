@@ -48,7 +48,7 @@ fn is_held_to(role: Role, name: &str, arguments: &[&str], bound: usize) {
         (OsString::from("NEOTELETEXT_CONFINE_PROBE"), OsString::from("grow-memory")),
         (OsString::from("NEOTELETEXT_CONFINE_PROBE_ROLE"), OsString::from(name)),
     ];
-    let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role, environment: &environment, writable: None }).unwrap();
+    let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role, environment: &environment, writable: None, image: None }).unwrap();
     assert!(process.report.layers.iter().any(|layer| layer == BOUND_LAYER), "{name}: {}", process.report);
     let said: Vec<String> = BufReader::new(process.stdout.take().unwrap()).lines().map(Result::unwrap).collect();
     let status = process.wait().unwrap();

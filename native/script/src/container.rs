@@ -338,11 +338,13 @@ impl Container {
     /// When a field is past its bound, the context is already open, or
     /// the container is or becomes stopped.
     pub fn open(&mut self, open: ContextOpen, source: &[u8]) -> Result<(), LinkError> {
-        // Every part, whatever the context: with the prelude compiled
-        // once for the engine, leaving out the parts a context cannot use
-        // would save it under 3 ms of the 21 ms its start takes, and cost
-        // the engine a compilation for each choice (rdm TODO-7386).
-        self.open_with_parts(open, source, Parts::ALL)
+        // Every part, the network's only for a context with the network
+        // (script-api.md section 9.1, DEC-7863): it is about half of what
+        // running the prelude costs (TODO-7704 step 2). Leaving out the
+        // parts of the other renderers would save under 3 ms and cost a
+        // second prelude for each choice (rdm TODO-7386).
+        let parts = Parts::for_context(open.flags.network);
+        self.open_with_parts(open, source, parts)
     }
 
     /// As [`Self::open`], with the parts of the prelude named and not
@@ -377,13 +379,31 @@ impl Container {
         let name = if open.script_url.is_empty() { UNNAMED_SCRIPT.to_owned() } else { open.script_url.clone() };
         let seed = math_seed(&open.seed);
         let result = (|| {
-            self.machine.open_context(context, seed, deadline)?;
+            // The container's first context starts from the snapshot, its
+            // prelude already run, when it has every part or every part
+            // but the network's (TODO-7704 step 3); any other runs the
+            // prelude's bytecode.
+            let adopted = (parts == Parts::ALL || parts == Parts::LOCAL) && self.machine.has_spare();
+            if adopted {
+                self.machine.adopt_context(context, seed, deadline)?;
+                // The snapshot holds every part: a context without the
+                // network has the network's globals taken off before any
+                // of its page's code runs, as if its prelude never made
+                // them (DEC-7863).
+                if parts == Parts::LOCAL {
+                    self.machine.delete_globals(context, &crate::web::NETWORK_GLOBALS, deadline)?;
+                }
+            } else {
+                self.machine.drop_spare(deadline)?;
+                self.machine.open_context(context, seed, deadline)?;
+            }
             self.machine.host().open(open, source.len());
             self.machine.host().begin_callback(context, None, 0);
-            let ran = self.machine.run(context, &prelude, deadline);
-            let ran = ran?;
-            if ran.threw {
-                return Err(Stop::Container(format!("the prelude failed: {}", ran.error.unwrap_or_default())));
+            if !adopted {
+                let ran = self.machine.run(context, &prelude, deadline)?;
+                if ran.threw {
+                    return Err(Stop::Container(format!("the prelude failed: {}", ran.error.unwrap_or_default())));
+                }
             }
             self.machine.eval(context, source, &name, true, deadline)
         })();

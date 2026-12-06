@@ -124,7 +124,8 @@ impl Fetcher {
         // the broker holds it to `allowed`.
         let arguments = [OsString::from(format!("http://127.0.0.1:{port}/")), OsString::from("--allow-local-ips=127.0.0.1")];
         let environment = confine::environment(Role::Network);
-        let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
+        let mut process =
+            confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None, image: None }).unwrap();
         // The broker's connections for it (DEC-7502), as a broker started with
         // `--allow-local 127.0.0.1` makes them: it has no network of its own.
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();

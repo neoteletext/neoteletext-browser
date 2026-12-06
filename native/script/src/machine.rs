@@ -113,6 +113,9 @@ const SCRATCH_BYTES: usize = {
 };
 /// The longest name a script is run under, in bytes.
 const MAX_SCRIPT_NAME_BYTES: usize = 256;
+/// The bytes of a WebAssembly memory page (the WebAssembly Core
+/// Specification 2.0, section 4.2.8): a memory grows by whole pages.
+const WASM_PAGE_BYTES: usize = 64 * 1024;
 
 /// Why a container was stopped for good.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +415,27 @@ fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
 /// The prelude with one choice of its parts, as QuickJS's bytecode.
 type Compiled = (Parts, Arc<[u8]>);
 
+/// The prelude's bytecode for one choice of parts: the program's own,
+/// built in and read where it lies, or compiled for the engine and shared.
+#[derive(Debug, Clone)]
+pub enum PreludeBytecode {
+    /// [`PRELUDE_BYTECODE`] or [`PRELUDE_LOCAL_BYTECODE`]: never copied,
+    /// so every script host shares its pages with the others.
+    Built(&'static [u8]),
+    /// Compiled the first time its parts were asked for.
+    Compiled(Arc<[u8]>),
+}
+
+impl core::ops::Deref for PreludeBytecode {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Built(bytes) => bytes,
+            Self::Compiled(bytes) => bytes,
+        }
+    }
+}
+
 /// The name the prelude is compiled under, which its errors' stacks show.
 const PRELUDE_NAME: &str = "nt:prelude";
 
@@ -427,6 +451,12 @@ const PRELUDE_NAME: &str = "nt:prelude";
 /// gates.
 pub const PRELUDE_BYTECODE: &[u8] = include_bytes!("../qjs/nt-prelude.bytecode");
 
+/// The prelude of a context without the network ([`Parts::LOCAL`]),
+/// compiled when the browser was built as [`PRELUDE_BYTECODE`] is
+/// (TODO-7704 step 2, DEC-7863): `prelude-bytecode local` writes it, and
+/// the test `the_prelude_bytecode_is_the_prelude_compiled_now` holds it.
+pub const PRELUDE_LOCAL_BYTECODE: &[u8] = include_bytes!("../qjs/nt-prelude-local.bytecode");
+
 /// The engine every container of a process shares: the module, loaded once
 /// for the process from the program's own code
 /// ([`neoteletext_script_code::loaded`]), and linked once to the imports,
@@ -440,7 +470,18 @@ pub struct Engine {
     /// The prelude as QuickJS's bytecode, for each choice of its parts
     /// asked for so far: every clone of the engine shares them.
     preludes: Arc<Mutex<Vec<Compiled>>>,
+    /// What maps the shared image of the snapshot over a container's
+    /// memory, where this process was given one ([`Engine::sharing`]).
+    overlay: Option<SnapshotOverlay>,
 }
+
+/// What maps a shared image of the snapshot after the prelude over the
+/// region of a container's memory it covers, copy-on-write (TODO-7704's
+/// copy-on-write image): given the snapshot's whole memory, a whole number
+/// of pages from the memory's start, it leaves there the snapshot's bytes,
+/// or fails and leaves zeros or what was there. The script host makes it
+/// from the sealed image the broker gives it (`confine::SharedImage`).
+pub type SnapshotOverlay = Arc<dyn Fn(&mut [u8]) -> Result<(), String> + Send + Sync>;
 
 impl Engine {
     /// The script engine's module, loaded and linked.
@@ -454,13 +495,26 @@ impl Engine {
         let mut linker = Linker::new(&loaded.engine);
         link(&mut linker).map_err(|error| Stop::Container(format!("{error:#}")))?;
         let instantiable = linker.instantiate_pre(&loaded.module).map_err(|error| Stop::Container(format!("{error:#}")))?;
-        Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default() })
+        Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default(), overlay: None })
     }
 
-    /// The prelude with `parts` as QuickJS's bytecode. With every part, as
-    /// the script host and the runner open every context, it is
-    /// [`PRELUDE_BYTECODE`], made when the browser was built, and nothing
-    /// is compiled (TODO-7704 step 1). Any other choice of parts, which
+    /// The engine, its containers starting from a shared image of the
+    /// snapshot that `overlay` maps, rather than from a copy in each
+    /// (TODO-7704): the pages no container writes are then held once for
+    /// every process that maps the image. A container whose mapping fails
+    /// copies the snapshot as before.
+    #[must_use]
+    pub fn sharing(mut self, overlay: SnapshotOverlay) -> Self {
+        self.overlay = Some(overlay);
+        self
+    }
+
+    /// The prelude with `parts` as QuickJS's bytecode. With every part, or
+    /// every part but the network's, as the script host and the runner open
+    /// every context, it is [`PRELUDE_BYTECODE`] or
+    /// [`PRELUDE_LOCAL_BYTECODE`], made when the browser was built, read
+    /// where it lies in the program and never copied, and nothing is
+    /// compiled (TODO-7704 steps 1, 2 and 6). Any other choice of parts, which
     /// only the measurements ask for, is compiled the first time it is
     /// asked for and kept (rdm TODO-7386), once for the engine, in a
     /// container of its own that is then thrown away.
@@ -472,16 +526,21 @@ impl Engine {
     ///
     /// # Errors
     /// When the prelude does not compile, which is a fault of the build.
-    pub fn prelude(&self, parts: Parts) -> Result<Arc<[u8]>, Stop> {
+    pub fn prelude(&self, parts: Parts) -> Result<PreludeBytecode, Stop> {
+        match parts {
+            Parts::ALL => return Ok(PreludeBytecode::Built(PRELUDE_BYTECODE)),
+            Parts::LOCAL => return Ok(PreludeBytecode::Built(PRELUDE_LOCAL_BYTECODE)),
+            _ => {}
+        }
         // A thread that panicked while holding the list left it whole: an
         // entry is pushed complete or not at all.
         let mut preludes = self.preludes.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, bytecode)) = preludes.iter().find(|(kept, _)| *kept == parts) {
-            return Ok(Arc::clone(bytecode));
+            return Ok(PreludeBytecode::Compiled(Arc::clone(bytecode)));
         }
-        let bytecode: Arc<[u8]> = if parts == Parts::ALL { PRELUDE_BYTECODE.into() } else { self.compile_prelude(parts)?.into() };
+        let bytecode: Arc<[u8]> = self.compile_prelude(parts)?.into();
         preludes.push((parts, Arc::clone(&bytecode)));
-        Ok(bytecode)
+        Ok(PreludeBytecode::Compiled(bytecode))
     }
 
     /// The prelude with `parts` compiled now, by this module, to QuickJS's
@@ -516,6 +575,10 @@ struct Exports {
     run: TypedFunc<(i32, i32, i32), i32>,
     event: TypedFunc<EventArguments, i32>,
     error: TypedFunc<(i32, i32), i32>,
+    context_adopt: TypedFunc<(i32, i64), i32>,
+    spare_drop: TypedFunc<(), i32>,
+    /// `nt_globals_delete(context, names, length)`.
+    globals_delete: TypedFunc<(i32, i32, i32), i32>,
 }
 
 /// `nt_event`'s arguments: the context, the kind, four whole numbers, the
@@ -562,8 +625,14 @@ pub struct Machine {
     /// acts if an entry runs on past it.
     watchdog: Watchdog,
     /// How long making the container took: instantiating the module and
-    /// starting the C library and QuickJS.
+    /// starting the C library and QuickJS, or restoring the snapshot.
     pub start_time: Duration,
+    /// Whether the snapshot's context, its prelude run, waits for the
+    /// container's first context ([`Self::adopt_context`]).
+    spare: bool,
+    /// Whether the snapshot was mapped from the shared image rather than
+    /// copied.
+    shared: bool,
 }
 
 /// The stop a failed call into the module means.
@@ -643,10 +712,22 @@ impl Machine {
             run: instance.get_typed_func(&mut store, "nt_run").map_err(container)?,
             event: instance.get_typed_func(&mut store, "nt_event").map_err(container)?,
             error: instance.get_typed_func(&mut store, "nt_error").map_err(container)?,
+            context_adopt: instance.get_typed_func(&mut store, "nt_context_adopt").map_err(container)?,
+            spare_drop: instance.get_typed_func(&mut store, "nt_spare_drop").map_err(container)?,
+            globals_delete: instance.get_typed_func(&mut store, "nt_globals_delete").map_err(container)?,
         };
-        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO };
+        let resume = instance.get_typed_func::<(i32, i32, i32), i32>(&mut store, "nt_resume").map_err(container)?;
+        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, spare: false, shared: false };
         let as_container = |stop: Stop| Stop::Container(stop.to_string());
-        machine.enter(&initialise, (), deadline).map_err(as_container)?;
+        // From the snapshot when the build made one: the C library and
+        // QuickJS already started, and a context with the prelude run set
+        // aside for the first context (TODO-7704 step 3).
+        let snapshot = neoteletext_script_code::snapshot();
+        if let Some(snapshot) = &snapshot {
+            machine.restore(snapshot, engine.overlay.as_ref())?;
+        } else {
+            machine.enter(&initialise, (), deadline).map_err(as_container)?;
+        }
         // The module and this host were compiled with the same bounds.
         for (question, expected, name) in SHIM_LIMITS {
             let answer = machine.enter(&limit, question, deadline).map_err(as_container)?;
@@ -654,10 +735,13 @@ impl Machine {
                 return Err(Stop::Container(format!("the module was built with {name} as {answer}, not {expected}")));
             }
         }
-        let started = machine.enter(&init, (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes)), deadline).map_err(as_container)?;
+        let limits = (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes));
+        let started = if snapshot.is_some() { machine.enter(&resume, limits, deadline) } else { machine.enter(&init, limits, deadline) };
+        let started = started.map_err(as_container)?;
         if started != 0 {
             return Err(Stop::Container(format!("QuickJS did not start ({started})")));
         }
+        machine.spare = snapshot.is_some();
         let address = machine.enter(&heap, (), deadline).map_err(as_container)?;
         machine.store.data_mut().heap_address = usize::try_from(address).ok();
         let scratch = i32::try_from(SCRATCH_BYTES).map_err(|_| Stop::Container("the scratch space is too large".into()))?;
@@ -668,6 +752,110 @@ impl Machine {
         }
         machine.start_time = began.elapsed();
         Ok(machine)
+    }
+
+    /// Writes the snapshot over the fresh instance's memory, grown to the
+    /// snapshot's size: the memory as the prelude left it at build time.
+    /// Mapped from the shared image by `overlay` where there is one, and
+    /// otherwise, or if that fails, copied: the runs are written over zeros,
+    /// so they give the same memory over a fresh instance's or over the
+    /// zeros a failed mapping may leave.
+    fn restore(&mut self, snapshot: &neoteletext_script_code::Snapshot<'_>, overlay: Option<&SnapshotOverlay>) -> Result<(), Stop> {
+        let failed = |what: &str| Stop::Container(format!("the snapshot could not be restored: {what}"));
+        let have = self.memory.data_size(&self.store);
+        let pages = snapshot.memory_bytes.saturating_sub(have).div_ceil(WASM_PAGE_BYTES);
+        if pages > 0 {
+            let pages = u64::try_from(pages).map_err(|_| failed("its memory is too large"))?;
+            self.memory.grow(&mut self.store, pages).map_err(|error| failed(&format!("{error:#}")))?;
+        }
+        let data = self.memory.data_mut(&mut self.store);
+        if let Some(overlay) = overlay
+            && let Some(region) = data.get_mut(..snapshot.memory_bytes)
+            && overlay(region).is_ok()
+        {
+            self.shared = true;
+            return Ok(());
+        }
+        for (offset, bytes) in snapshot.runs() {
+            let place = offset.checked_add(bytes.len()).and_then(|end| data.get_mut(offset..end)).ok_or_else(|| failed("a run lies outside the memory"))?;
+            place.copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    /// Whether the snapshot was mapped from a shared image rather than
+    /// copied (TODO-7704).
+    #[must_use]
+    pub const fn snapshot_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Whether the snapshot's context waits for the container's first
+    /// context: it has the prelude with every part run, and nothing else.
+    #[must_use]
+    pub const fn has_spare(&self) -> bool {
+        self.spare
+    }
+
+    /// Makes the snapshot's context context `context`, its `Math.random`
+    /// seeded again with `seed` before any of the page's code runs, so
+    /// that no two containers draw the snapshot's numbers (finding S-13;
+    /// TODO-7704 step 3). A snapshot starts only a container's first
+    /// context: there is one context in it, taken here once.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped or there is no
+    /// such context.
+    pub fn adopt_context(&mut self, context: ContextId, seed: i64, deadline: Option<Instant>) -> Result<(), Stop> {
+        if !self.spare {
+            return Err(Stop::Container("no context waits in the snapshot".into()));
+        }
+        self.spare = false;
+        let made = self.enter(&self.exports.context_adopt.clone(), (context.number(), seed), deadline)?;
+        if made == 0 {
+            return Ok(());
+        }
+        let stop = Stop::Trap(format!("the module refused the snapshot's context ({made})"));
+        self.stopped = Some(stop.clone());
+        Err(stop)
+    }
+
+    /// Deletes `names` from context `context`'s global object, as
+    /// `delete globalThis[name]` would, with no script compiled: the
+    /// network's globals of a context from the snapshot without the
+    /// network (DEC-7863, TODO-7704). The names are the host's own, held
+    /// in the host's scratch space.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped, or a name
+    /// could not be deleted, which is a fault of the build.
+    pub fn delete_globals(&mut self, context: ContextId, names: &[&str], deadline: Option<Instant>) -> Result<(), Stop> {
+        let list: Vec<u8> = names.iter().flat_map(|name| name.bytes().chain([0])).collect();
+        if list.len() > SCRATCH_BYTES || names.iter().any(|name| name.is_empty() || name.contains('\0')) {
+            return Err(Stop::Container("the globals to delete do not fit the host's scratch space".into()));
+        }
+        let length = i32::try_from(list.len()).map_err(|_| Stop::Container("too many globals to delete".into()))?;
+        self.put(self.scratch, &list)?;
+        let deleted = self.enter(&self.exports.globals_delete.clone(), (context.number(), self.scratch, length), deadline)?;
+        if deleted == 0 {
+            return Ok(());
+        }
+        let stop = Stop::Container(format!("the module could not delete the globals ({deleted})"));
+        self.stopped = Some(stop.clone());
+        Err(stop)
+    }
+
+    /// Frees the snapshot's context, for a container whose first context
+    /// is opened with other parts of the prelude.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped.
+    pub fn drop_spare(&mut self, deadline: Option<Instant>) -> Result<(), Stop> {
+        if self.spare {
+            self.spare = false;
+            self.enter(&self.exports.spare_drop.clone(), (), deadline)?;
+        }
+        Ok(())
     }
 
     /// Calls `function` with `parameters` under `deadline`, with an epoch
@@ -1121,6 +1309,69 @@ mod tests {
         assert_eq!(stopped, None);
     }
 
+    /// A container made by `engine`, its page context opened with `seed`
+    /// from the snapshot or by running the prelude, and what its
+    /// `Math.random` drew first.
+    /// DEC-7863, TODO-7704: the host deletes the network's globals from a
+    /// context from the snapshot itself, by the module's
+    /// `nt_globals_delete`, with no script compiled: every name given is
+    /// gone and the rest stay; a name that cannot be deleted (`NaN` is not
+    /// configurable) stops the container rather than leave it there.
+    #[test]
+    fn the_host_deletes_globals_without_a_script() {
+        let mut machine = machine();
+        machine.adopt_context(ContextId::Page, 1, soon()).unwrap();
+        machine.delete_globals(ContextId::Page, &["fetch", "WebSocket"], soon()).unwrap();
+        let entry = machine.eval(ContextId::Page, b"throw [typeof fetch, typeof WebSocket, typeof TextDecoder].join()", "left", true, soon()).unwrap();
+        assert_eq!(entry.error.as_deref(), Some("a string was thrown: undefined,undefined,function"));
+        assert!(matches!(machine.delete_globals(ContextId::Page, &["NaN"], soon()), Err(Stop::Container(_))));
+    }
+
+    fn draws(engine: &Engine, seed: i64, from_snapshot: bool) -> String {
+        let mut machine = Machine::new(engine, Host::new(), 0, None).unwrap();
+        assert!(machine.has_spare(), "the build made no snapshot after the prelude");
+        if from_snapshot {
+            machine.adopt_context(ContextId::Page, seed, soon()).unwrap();
+        } else {
+            machine.drop_spare(soon()).unwrap();
+            machine.open_context(ContextId::Page, seed, soon()).unwrap();
+        }
+        let entry = machine.eval(ContextId::Page, b"throw [Math.random(), Math.random(), Math.random()].join()", "draw", true, soon()).unwrap();
+        entry.error.unwrap()
+    }
+
+    /// TODO-7704 step 3 (b); the security review's finding S-13: every
+    /// container restored from the one snapshot starts with the image's
+    /// `Math.random` state, so the host seeds each again before any page
+    /// code runs. Two containers from one image draw different numbers,
+    /// the same seed draws the same, and a context from the snapshot draws
+    /// exactly what a context made afresh with its seed draws: the image's
+    /// own seed is gone.
+    #[test]
+    fn two_containers_from_one_snapshot_draw_different_numbers() {
+        let engine = Engine::new().unwrap();
+        let (first, second) = (draws(&engine, 11, true), draws(&engine, 12, true));
+        assert!(first.starts_with("a string was thrown: 0."), "{first}");
+        assert_ne!(first, second, "two containers from one snapshot drew the same numbers");
+        assert_eq!(first, draws(&engine, 11, true));
+        assert_eq!(first, draws(&engine, 11, false), "a context from the snapshot draws other numbers than one made with its seed");
+    }
+
+    /// TODO-7704 step 3: the build made the snapshot, and a container's
+    /// first context starts from it with the prelude already run, and
+    /// only its first: the snapshot holds one context.
+    #[test]
+    fn the_snapshot_was_made_from_the_prelude() {
+        assert!(neoteletext_script_code::snapshot().is_some(), "the build left the snapshot empty: write the prelude's bytecode again");
+        let mut machine = machine();
+        assert!(machine.has_spare());
+        machine.adopt_context(ContextId::Channel, 1, soon()).unwrap();
+        let entry = machine.eval(ContextId::Channel, b"throw typeof nt + typeof fetch + typeof Math.random", "check", true, soon()).unwrap();
+        assert_eq!(entry.error.as_deref(), Some("a string was thrown: objectfunctionfunction"));
+        assert!(!machine.has_spare());
+        assert!(machine.adopt_context(ContextId::Page, 2, soon()).is_err(), "a second context was started from the snapshot");
+    }
+
     /// TODO-7704 step 1: the prelude's bytecode the program holds is what
     /// the module makes of the prelude's source now, byte for byte, and is
     /// what the engine gives every context. A change to the prelude, to the
@@ -1129,14 +1380,18 @@ mod tests {
     #[test]
     fn the_prelude_bytecode_is_the_prelude_compiled_now() {
         let engine = Engine::new().unwrap();
-        let fresh = engine.compile_prelude(Parts::ALL).unwrap();
-        assert!(
-            fresh == PRELUDE_BYTECODE,
-            "qjs/nt-prelude.bytecode ({} bytes) is not the prelude compiled now ({} bytes): write it again with \
-             cargo run -p neoteletext-script --example prelude-bytecode > native/script/qjs/nt-prelude.bytecode",
-            PRELUDE_BYTECODE.len(),
-            fresh.len()
-        );
-        assert_eq!(&*engine.prelude(Parts::ALL).unwrap(), PRELUDE_BYTECODE);
+        for (parts, held, file, argument) in
+            [(Parts::ALL, PRELUDE_BYTECODE, "nt-prelude.bytecode", ""), (Parts::LOCAL, PRELUDE_LOCAL_BYTECODE, "nt-prelude-local.bytecode", " local")]
+        {
+            let fresh = engine.compile_prelude(parts).unwrap();
+            assert!(
+                fresh == held,
+                "qjs/{file} ({} bytes) is not the prelude compiled now ({} bytes): write it again with \
+                 cargo run -p neoteletext-script --example prelude-bytecode{argument} > native/script/qjs/{file}",
+                held.len(),
+                fresh.len()
+            );
+            assert_eq!(&*engine.prelude(parts).unwrap(), held);
+        }
     }
 }

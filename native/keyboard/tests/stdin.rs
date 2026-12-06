@@ -34,7 +34,8 @@ fn closing_its_input_ends_it_while_the_relay_never_answers() {
     let environment = confine::environment(confine::Role::Network);
     let program = std::path::Path::new(env!("CARGO_BIN_EXE_neoteletext-keyboard"));
     let mut child =
-        confine::spawn(&confine::Spawn { program, arguments: &given, role: confine::Role::Network, environment: &environment, writable: None }).unwrap();
+        confine::spawn(&confine::Spawn { program, arguments: &given, role: confine::Role::Network, environment: &environment, writable: None, image: None })
+            .unwrap();
     let here = protocol::local_access::LocalAccess::parse([address.ip().to_string().as_str()]).unwrap();
     confine::broker::connect::serve_connector(&mut child, "phone keyboard", protocol::broker_rules::keyboard_grant(&arguments, Some(&here)).unwrap()).unwrap();
     let (said, heard) = mpsc::channel();

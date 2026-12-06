@@ -9,11 +9,12 @@
 // NAPLPS itself. The tables NP (the painter's calls) and NP_BOUND are
 // written in front of the prelude by the host.
 
-const naplpsApi = (function () {
-  // The page context of a NAPLPS page has all of it. The channel context
-  // has its share of the cast, while the page shown is a NAPLPS page
-  // (naplpsNow, below). A page of another renderer has none of it.
-  if (isPage && host(OP.INFO, INFO.PAGE_RENDERER) !== "naplps") return undefined;
+// Both shares are made in every context, before the context knows its
+// level or its page (TODO-7704 step 3); naplpsNow, below, gives each
+// context its own. The page context of a NAPLPS page has all of it. The
+// channel context has its share of the cast, while the page shown is a
+// NAPLPS page. A page of another renderer has none of it.
+const [naplpsApi, naplpsChannelShare] = (function () {
 
   // Teletext's eight colours are entries 0 to 7 (section 7.1).
   const colourNames = new Map([["black", 0], ["red", 1], ["green", 2], ["yellow", 3], ["blue", 4], ["magenta", 5], ["cyan", 6], ["white", 7]]);
@@ -404,19 +405,19 @@ const naplpsApi = (function () {
 
   function actor(options) {
     const {
-      frames, x = 0, y = 0, width = 0, height = 0, originX = 0, originY = 0, layer = isPage ? 2 : 3, order = 0, shown = true,
+      frames, x = 0, y = 0, width = 0, height = 0, originX = 0, originY = 0, layer = isPage() ? 2 : 3, order = 0, shown = true,
       detectable = false, wheel = false, hover, pressed, alternative, label,
     } = options || {};
     return new NaplpsActor({ region: false, frames, x, y, width, height, originX, originY, layer, order, shown, detectable, wheel, hover, pressed, alternative, label });
   }
   function region(options) {
-    const { x = 0, y = 0, width, height, cover, layer = isPage ? 2 : 3, order = 0, shown = true, detectable = true, wheel = false, hover, pressed, label } = options || {};
+    const { x = 0, y = 0, width, height, cover, layer = isPage() ? 2 : 3, order = 0, shown = true, detectable = true, wheel = false, hover, pressed, label } = options || {};
     return new NaplpsRegion({ region: true, x, y, width, height, originX: 0, originY: 0, layer, order, shown, detectable, wheel, cover, hover, pressed, label });
   }
 
   // The channel context draws only in the overlay: its share of the cast
   // and the symbols its actors use (section 3.1).
-  if (!isPage) return Object.freeze({ NaplpsPainter, symbol, actor, region });
+  const channelShare = Object.freeze({ NaplpsPainter, symbol, actor, region });
 
   const colours = Object.freeze({
     define(name, colour) {
@@ -453,14 +454,14 @@ const naplpsApi = (function () {
     return { width: answer[0], height: answer[1] };
   }
 
-  return Object.freeze({ colours, backdrop, measure, NaplpsPainter, symbol, drcs, texture, actor, region });
+  return [Object.freeze({ colours, backdrop, measure, NaplpsPainter, symbol, drcs, texture, actor, region }), channelShare];
 })();
 
 // What `nt.naplps` is now: in the page context of a NAPLPS page, all of
 // it; in the channel context its share, while the page shown is drawn in
 // NAPLPS; otherwise undefined, as each renderer's API is off its own pages.
 function naplpsNow() {
-  if (isPage) return naplpsApi;
+  if (isPage()) return ownRenderer() === "naplps" ? naplpsApi : undefined;
   const page = pageNow();
-  return page && page.renderer === "naplps" ? naplpsApi : undefined;
+  return page && page.renderer === "naplps" ? naplpsChannelShare : undefined;
 }

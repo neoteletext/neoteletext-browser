@@ -1,11 +1,12 @@
 // The web APIs' first part (work package W2; script-api.md section 9.1):
-// the Encoding standard's TextEncoder, TextDecoder and their streams, the
-// URL standard's URL and URLSearchParams, and the Streams standard's
-// classes from the bundled ponyfill (WebStreams, written in front of this
-// by the host). It is part of the prelude's one function, after the
-// shared core, whose names (host, OP, define, domException, core) it
-// uses, with the tables DECODE_FLAG, URL_PART and WEB_BOUND written in
-// front of it by the host (host/web.rs).
+// the Encoding standard's TextEncoder and TextDecoder and the URL
+// standard's URL and URLSearchParams, which every context has. The
+// network's part follows only in the prelude of a context with the
+// network (streams.js, fetch.js, sockets.js; TODO-7704 step 2). It is
+// part of the prelude's one function, after the shared core, whose names
+// (host, OP, define, domException, core) it uses, with the tables
+// DECODE_FLAG, URL_PART and WEB_BOUND written in front of it by the host
+// (host/web.rs).
 //
 // Like all of the prelude it is not trusted: every check that matters is
 // the host's or the web client's. What is here follows each standard's
@@ -83,22 +84,6 @@ function pairIterable(Class, name, pairsOf) {
   };
   for (const key of Object.keys(methods)) Object.defineProperty(Class.prototype, key, { value: methods[key], writable: true, enumerable: true, configurable: true });
   Object.defineProperty(Class.prototype, Symbol.iterator, { value: methods.entries, writable: true, enumerable: false, configurable: true });
-}
-
-// Streams (Streams standard) --------------------------------------------------
-
-const {
-  ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamBYOBRequest, ReadableByteStreamController,
-  ReadableStreamDefaultController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
-  TransformStreamDefaultController, ByteLengthQueuingStrategy, CountQueuingStrategy,
-} = WebStreams;
-
-// Whether a stream has been read from or cancelled (Streams standard
-// section 4.9.6, "disturbed"), which the ponyfill keeps under this name
-// and the Fetch standard's body needs. The ponyfill is pinned to one
-// version, and the crate's tests hold this to it.
-function isDisturbed(stream) {
-  return stream._disturbed === true;
 }
 
 // Encoding (Encoding standard) -------------------------------------------------
@@ -301,60 +286,10 @@ class TextDecoder {
   }
 }
 
-// Encoding standard section 7.4 and 7.5: the two as transform streams.
-class TextDecoderStream {
-  #decoder;
-  #transform;
-  constructor(label = "utf-8", options = undefined) {
-    const decoder = new TextDecoder(label, options);
-    this.#decoder = decoder;
-    this.#transform = new TransformStream(bare({
-      transform(chunk, controller) {
-        const text = decoder.decode(viewOf(chunk, "a TextDecoderStream"), { stream: true });
-        if (text !== "") controller.enqueue(text);
-      },
-      flush(controller) {
-        const text = decoder.decode();
-        if (text !== "") controller.enqueue(text);
-      },
-    }));
-  }
-  get encoding() { return this.#decoder.encoding; }
-  get fatal() { return this.#decoder.fatal; }
-  get ignoreBOM() { return this.#decoder.ignoreBOM; }
-  get readable() { return this.#transform.readable; }
-  get writable() { return this.#transform.writable; }
-}
-
-class TextEncoderStream {
-  #transform;
-  constructor() {
-    // A high surrogate at a chunk's end waits for its low half (section 7.5).
-    let pending = "";
-    this.#transform = new TransformStream(bare({
-      transform(chunk, controller) {
-        let text = pending + String(chunk);
-        pending = "";
-        const last = text.charCodeAt(text.length - 1);
-        if (last >= 0xd800 && last <= 0xdbff) {
-          pending = text.slice(-1);
-          text = text.slice(0, -1);
-        }
-        if (text !== "") controller.enqueue(utf8Encode(usv(text)));
-      },
-      flush(controller) {
-        if (pending !== "") controller.enqueue(utf8Encode(usv(pending)));
-      },
-    }));
-  }
-  get encoding() { return "utf-8"; }
-  get readable() { return this.#transform.readable; }
-  get writable() { return this.#transform.writable; }
-}
-
 // URL (URL standard) -----------------------------------------------------------
 
-const SCRIPT_URL = host(OP.INFO, INFO.SCRIPT_URL);
+// The script's own address, read on first use (TODO-7704 step 3).
+const scriptUrl = once(() => host(OP.INFO, INFO.SCRIPT_URL));
 
 function utf8Bytes(text) {
   let bytes = 0;
@@ -631,11 +566,4 @@ class URL {
   }
 }
 
-for (const [name, value] of Object.entries({
-  ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamBYOBRequest, ReadableByteStreamController,
-  ReadableStreamDefaultController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
-  TransformStreamDefaultController, ByteLengthQueuingStrategy, CountQueuingStrategy,
-  TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, URL, URLSearchParams,
-})) {
-  define(name, value);
-}
+for (const [name, value] of Object.entries({ TextEncoder, TextDecoder, URL, URLSearchParams })) define(name, value);

@@ -629,7 +629,7 @@ class Request {
       signal = from.signal;
     } else {
       // Section 5.4 step 5: parsed against the script's own address.
-      const record = parseUrl(input, SCRIPT_URL);
+      const record = parseUrl(input, scriptUrl());
       if (!record) throw new TypeError("'" + input + "' is not a valid address");
       if (record.username !== "" || record.password !== "") throw new TypeError("a request's address holds no user name or password");
       state = {
@@ -647,10 +647,10 @@ class Request {
       if (referrer === "") {
         state.referrer = "";
       } else {
-        const parsed = parseUrl(referrer, SCRIPT_URL);
+        const parsed = parseUrl(referrer, scriptUrl());
         if (!parsed) throw new TypeError("'" + referrer + "' is not a valid referrer");
         // Step 14.3: a referrer of another origin is the client.
-        state.referrer = parsed.href === CLIENT || parsed.origin !== SCRIPT_ORIGIN ? CLIENT : parsed.href;
+        state.referrer = parsed.href === CLIENT || parsed.origin !== scriptOrigin() ? CLIENT : parsed.href;
       }
     }
     if (init.referrerPolicy !== undefined) state.referrerPolicy = oneOf(init.referrerPolicy, REFERRER_POLICIES, "referrer policy");
@@ -737,7 +737,7 @@ class Request {
     requestInternals.state = (request) => request.#state;
   }
 }
-const SCRIPT_ORIGIN = (parseUrl(SCRIPT_URL, undefined) || { origin: "null" }).origin;
+const scriptOrigin = once(() => (parseUrl(scriptUrl(), undefined) || { origin: "null" }).origin);
 bodyMixin(Request, requestInternals.state);
 
 // Response (Fetch standard section 5.5) ----------------------------------------------
@@ -779,7 +779,7 @@ class Response {
     return responseInternals.make({ type: "error", url: "", redirected: false, status: 0, statusText: "", headers: headersWith("immutable", undefined), body: null });
   }
   static redirect(url, status = 302) {
-    const record = parseUrl(url, SCRIPT_URL);
+    const record = parseUrl(url, scriptUrl());
     if (!record) throw new TypeError("'" + url + "' is not a valid address");
     status = Number(status) & 0xffff;
     if (!REDIRECT_STATUSES.has(status)) throw new RangeError("a redirect's status is 301, 302, 303, 307 or 308");

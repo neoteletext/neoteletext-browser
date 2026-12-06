@@ -201,6 +201,10 @@ pub(crate) fn broker() -> Result<(), String> {
     let environment = |role: Role| with_reduced_motion(role, confine::environment(role), motion.reduced());
     #[cfg(not(target_os = "linux"))]
     let environment = confine::environment;
+    // Made the first time a script host is started, and kept for the
+    // broker's life (TODO-7704).
+    let script_image = std::sync::OnceLock::new();
+    let script_image = || script_image.get_or_init(make_script_image).as_ref();
     let handlers = Handlers {
         read_source: &read_source,
         read_script: &read_script,
@@ -217,9 +221,26 @@ pub(crate) fn broker() -> Result<(), String> {
         save: &save,
         declared: Arc::new(declared),
         connections: &|program, arguments, udp_port| connections(program, arguments, udp_port, local_access.as_ref()),
+        script_image: &script_image,
     };
     let exit = confine::broker::serve(core, &programs, &handlers).map_err(|error| format!("cannot wait for the trusted core: {error}"))?;
     if exit.success { Ok(()) } else { Err(format!("the trusted core ended abnormally ({exit})")) }
+}
+
+/// The image of the script engine's snapshot after the prelude that every
+/// script host maps copy-on-write (TODO-7704): sealed, so that no script
+/// host can change what the others map (`sandboxing.md` section 17.5).
+/// Linux alone; elsewhere, or if it cannot be made, none, and each script
+/// host copies the snapshot into its own memory, as it does when given
+/// none.
+fn make_script_image() -> Option<confine::SharedImage> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let snapshot = neoteletext_script_snapshot::snapshot()?;
+    confine::SharedImage::make(&snapshot.identity_hex(), snapshot.memory_bytes, snapshot.runs())
+        .inspect_err(|error| eprintln!("neoteletext: script hosts copy the snapshot after the prelude, as its shared image cannot be made: {error}"))
+        .ok()
 }
 
 /// The viewer key file's sealing key, read by the broker from the

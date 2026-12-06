@@ -288,7 +288,7 @@ fn probe(role: Role, mode: &str, extra: &[(&str, OsString)], writable: Option<&P
     let mut environment = environment(role);
     environment.push((OsString::from(PROBE), OsString::from(mode)));
     environment.extend(extra.iter().map(|(name, value)| (OsString::from(name), value.clone())));
-    let mut process = crate::spawn(&Spawn { program: &program, arguments: &arguments, role, environment: &environment, writable })
+    let mut process = crate::spawn(&Spawn { program: &program, arguments: &arguments, role, environment: &environment, writable, image: None })
         .unwrap_or_else(|error| panic!("{role:?} did not start: {error}"));
     let output = process.stdout.take().unwrap();
     (process, BufReader::new(output).lines())

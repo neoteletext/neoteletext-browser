@@ -651,15 +651,28 @@ pub struct Parts {
     pub regis: bool,
     /// `nt.naplps`.
     pub naplps: bool,
-    /// The web APIs with the bundled streams.
+    /// The web APIs every context has: `TextEncoder`, `TextDecoder`, `URL`
+    /// and `URLSearchParams`.
     pub web: bool,
+    /// With `web`, the network's web APIs and the bundled streams, which
+    /// only a context with `network: true` has (DEC-7863).
+    pub network: bool,
 }
 
 impl Parts {
-    /// Every part.
-    pub const ALL: Self = Self { teletext: true, regis: true, naplps: true, web: true };
+    /// Every part: a context with the network.
+    pub const ALL: Self = Self { teletext: true, regis: true, naplps: true, web: true, network: true };
+    /// Every part but the network's: a context without the network.
+    pub const LOCAL: Self = Self { network: false, ..Self::ALL };
     /// The shared core alone.
-    pub const CORE: Self = Self { teletext: false, regis: false, naplps: false, web: false };
+    pub const CORE: Self = Self { teletext: false, regis: false, naplps: false, web: false, network: false };
+
+    /// The parts a context gets: every part, and the network's only when
+    /// its manifest says `network: true`.
+    #[must_use]
+    pub const fn for_context(network: bool) -> Self {
+        if network { Self::ALL } else { Self::LOCAL }
+    }
 }
 
 /// The whole prelude: the shared core and every part.
@@ -707,7 +720,7 @@ pub fn prelude_of(parts: Parts) -> String {
         table(&mut out, "NP_BOUND", &mut crate::host::naplps::prelude_bounds().into_iter());
         out.push_str(include_str!("host/naplps/prelude.js"));
     } else {
-        out.push_str("\nconst naplpsApi = undefined;\n");
+        out.push_str("\nfunction naplpsNow() { return undefined; }\n");
     }
     if parts.teletext {
         table(&mut out, "TT", &mut crate::teletext::prelude_numbers().iter().copied());
@@ -729,7 +742,7 @@ pub fn prelude_of(parts: Parts) -> String {
     out.push_str(include_str!("ui.js"));
     if parts.web {
         // The web APIs (work package W2), inside the same function.
-        crate::web::write_prelude(&mut out);
+        crate::web::write_prelude(&mut out, parts.network);
     } else {
         // No event of the network reaches a realm without them.
         out.push_str("\nfunction webDispatch() { return 0; }\n");

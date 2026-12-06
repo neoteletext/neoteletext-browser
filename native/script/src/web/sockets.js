@@ -69,7 +69,7 @@ class EventSource extends EventTarget {
     const state = this.#state;
     state.target = this;
     // Section 9.2.2 step 4: an address that does not parse is a SyntaxError.
-    const record = parseUrl(url, SCRIPT_URL);
+    const record = parseUrl(url, scriptUrl());
     if (!record) throw domException("'" + url + "' is not a valid address", "SyntaxError");
     state.url = record.href;
     state.origin = record.origin;
@@ -168,7 +168,7 @@ class WebSocket extends EventTarget {
     const state = this.#state;
     state.target = this;
     // Section 3.1 steps 1 to 6.
-    let record = parseUrl(url, SCRIPT_URL);
+    let record = parseUrl(url, scriptUrl());
     if (!record) throw domException("'" + url + "' is not a valid address", "SyntaxError");
     let scheme = record.scheme;
     if (scheme === "http" || scheme === "https") {
