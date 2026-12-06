@@ -268,6 +268,7 @@ fn opening(
             network: manifest.network,
             from_disk: subject.from_disk,
             sound_allowed: options.sound_allowed,
+            stream: manifest.stream,
         },
         tick_divisor: manifest.tick,
         language: manifest.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
@@ -281,6 +282,7 @@ fn opening(
         keys: manifest.keys.clone(),
         // The decoder names no sounds in an opening.
         sounds: Vec::new(),
+        sound_files: manifest.sounds.clone(),
         source_bytes: u32::try_from(source.len()).unwrap_or(u32::MAX),
     }
 }

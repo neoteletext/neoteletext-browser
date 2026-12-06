@@ -55,7 +55,7 @@ const HEADER_DISPLAY_COLUMN: usize = COLUMNS - HEADER_DISPLAY_BYTES;
 const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
 /// A sound a script plays is at the fade the audio profile allows at
 /// least, in milliseconds (EN 300 708 Table 19 has no shorter).
-const SCRIPT_FADE_MS: u16 = 5;
+pub(super) const SCRIPT_FADE_MS: u16 = 5;
 
 /// The level the other audio channels keep while a script's synthesizer
 /// plays: all of it, the first step of the audio profile's table (EN 300
@@ -454,14 +454,17 @@ impl Engine {
     /// a CONTROL record of the channel for its page is carried out, and
     /// a synthesizer's messages as a local sound's are. An operation the
     /// audio profile would refuse is dropped.
-    pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation]) {
+    ///
+    /// `generation` gives the generation a handle's sound has: a script's
+    /// own loaded sound's is the one the decoder gave it.
+    pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation], generation: &dyn Fn(u8) -> u16) {
         for operation in operations {
             let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8, flags: u8| Control {
                 channel,
                 sequence: 0,
                 operation,
                 handle,
-                generation: 1,
+                generation: generation(handle),
                 gain,
                 fade_ms: SCRIPT_FADE_MS,
                 flags,

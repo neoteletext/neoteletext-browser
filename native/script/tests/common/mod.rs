@@ -51,6 +51,7 @@ pub fn opening(context: ContextId) -> ContextOpen {
         zone_minutes: 600,
         keys: Vec::new(),
         sounds: vec![1, 2],
+        sound_files: Vec::new(),
         source_bytes: 1,
     }
 }

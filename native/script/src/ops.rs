@@ -96,6 +96,14 @@ numbered! {
     SYNTH_NOTE = 34,
     /// All notes off and the instrument released.
     SYNTH_STOP = 35,
+    /// Loads a sound file the manifest declared, by its name; gives the load's number (version 2).
+    SOUND_LOAD = 36,
+    /// Releases a load (version 2).
+    SOUND_RELEASE = 37,
+    /// Opens a stream of a stream file, by its name: voice, from, gain and flags; gives the stream's number (version 2).
+    STREAM_OPEN = 38,
+    /// Plays, pauses, seeks, stops or sets the gain of a stream (version 2).
+    STREAM_CONTROL = 39,
     /// Parses an address against a base: the serialised address and where its components lie, or undefined.
     URL_PARSE = 40,
     /// Starts a fetch or an event stream: its flags and its body's length; its head. Gives its number.
@@ -303,6 +311,10 @@ numbered! {
     UI = 21,
     /// The viewer has pressed a key or the pointer in this tab, so sound is allowed.
     SOUND_ALLOWED = 22,
+    /// What became of a load: its number, its result and its sounds' count; its sounds, or the bound passed (version 2).
+    SOUND_LOADED = 23,
+    /// A stream's state: its number and 256 times the state, its place, its length and what is held ahead; its label (version 2).
+    STREAM_STATE = 24,
     /// An answer's head: the request, the status, the response type and whether redirected; the address, status text and headers.
     FETCH_HEAD = 30,
     /// A piece of an answer's body.
@@ -390,7 +402,10 @@ mod tests {
         let own: Vec<EventKind> =
             EventKind::ALL.iter().map(|(_, kind)| *kind).filter(|kind| !Carried::ALL.iter().any(|carried| EventKind::of(*carried) == *kind)).collect();
         // The network's events are the host's own too: it makes them from the web client's answers.
-        assert_eq!(own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(), vec![EventKind::SOUND_ALLOWED, EventKind::RG_COMMIT_FAILED]);
+        assert_eq!(
+            own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
+            vec![EventKind::SOUND_ALLOWED, EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::RG_COMMIT_FAILED]
+        );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
         assert!(Carried::of(u8::try_from(EventKind::SOUND_ALLOWED.number()).unwrap()).is_err());
     }

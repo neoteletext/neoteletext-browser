@@ -24,7 +24,16 @@ pub(super) fn open() -> ContextOpen {
         level: Level::TwoFive,
         page: 0x100,
         subcode: 0x0001,
-        flags: ContextFlags { pointer_press: true, pointer_move: false, wheel: true, text: false, network: true, from_disk: false, sound_allowed: false },
+        flags: ContextFlags {
+            pointer_press: true,
+            pointer_move: false,
+            wheel: true,
+            text: false,
+            network: true,
+            from_disk: false,
+            sound_allowed: false,
+            stream: false,
+        },
         tick_divisor: 2,
         language: "en-GB".into(),
         channel_url: "https://a.example/news/".into(),
@@ -36,6 +45,7 @@ pub(super) fn open() -> ContextOpen {
         zone_minutes: -330,
         keys: vec!["ArrowLeft".into(), "a".into()],
         sounds: vec![1, 2, 255],
+        sound_files: vec![sound_name("click.ttau")],
         source_bytes: 1234,
     }
 }
@@ -53,8 +63,18 @@ fn widest_open() -> ContextOpen {
         zone_minutes: MAX_ZONE_MINUTES,
         keys: vec!["k".repeat(MAX_KEY_NAME_BYTES); MAX_KEY_ASKS],
         sounds: vec![7; MAX_SOUND_HANDLES],
+        sound_files: (0..sound::MAX_SOUND_FILES).map(|place| sound_name(&format!("{place:0>64}.ttau"))).collect(),
         source_bytes: u32::try_from(MAX_SCRIPT_BYTES).unwrap(),
-        flags: ContextFlags { pointer_press: true, pointer_move: true, wheel: true, text: true, network: true, from_disk: true, sound_allowed: true },
+        flags: ContextFlags {
+            pointer_press: true,
+            pointer_move: true,
+            wheel: true,
+            text: true,
+            network: true,
+            from_disk: true,
+            sound_allowed: true,
+            stream: true,
+        },
         ..open()
     }
 }

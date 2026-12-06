@@ -165,6 +165,8 @@ pub(super) struct Scripts {
     /// Each channel's sound-file loads and stream opens in the current
     /// second (section 10.5).
     sound_rates: BTreeMap<u32, sound::Counted>,
+    /// The trusted core's own requests of the scripts' stream files.
+    streams: sound::StreamRequests,
     web: web::WebClients,
 }
 

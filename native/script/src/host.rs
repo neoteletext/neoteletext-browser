@@ -22,8 +22,16 @@ use crate::limits::{
     MAX_SOUND_OPERATIONS_PER_CALLBACK, MAX_SOUND_OPERATIONS_PER_SECOND, MAX_SOUND_OPERATIONS_PER_STEP, MAX_SYNTH_VARIANT, MAX_TIMER_TICKS, MAX_TIMERS,
     MAX_TITLE_BYTES, MAX_URL_BYTES, QUICKJS_HEAP_BYTES, TICKS_PER_SECOND,
 };
+use neoteletext_core::types::SoundName;
 use protocol::script::batch::{ContextState, LogLine, MAX_SOUND_OPERATIONS, SoundOperation, Verdict, Watch};
-use protocol::script::{Batch, ContextId, ContextOpen, FailReason, MAX_WATCHED_PAINTINGS, Renderer};
+use protocol::script::sound::{
+    LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_PAUSED,
+    StreamControl, StreamState,
+};
+use protocol::script::{Batch, ContextId, ContextOpen, FailReason, MAX_WATCHED_PAINTINGS, Renderer, SoundReport};
+
+/// The first version of the API with sound files and streams.
+const SOUND_FILES_API: u16 = 2;
 
 use crate::link::{Context as _, context_numbered};
 use crate::ops::{DispatchBit, EventKind, FAMILIES, Handle, Info, KeyBit, Op, PointerAction};
@@ -236,6 +244,9 @@ struct ContextHost {
     /// synthesizer on, a bit each.
     voices: u8,
     parts: u8,
+    /// Its loads whose sounds the decoder holds (version 2): each load's
+    /// number and the handles its sounds were given.
+    loaded: Vec<(u16, Vec<u8>)>,
 }
 
 /// The callback running now.
@@ -297,6 +308,15 @@ pub struct Host {
     zone_minutes: i16,
     sound_allowed: bool,
     sound_refusal_logged: bool,
+    /// The loads asked and not yet answered, with the context of each
+    /// (version 2).
+    loads_in_flight: Vec<(u16, ContextId)>,
+    /// The last load's number.
+    last_load: u16,
+    /// The stream open, and the context that opened it (version 2).
+    stream: Option<(ContextId, u8)>,
+    /// The last stream's number.
+    last_stream: u8,
     hidden: bool,
     callback: Option<(ContextId, Callback)>,
     /// QuickJS's heap in use, read from the module at each host call.
@@ -404,6 +424,7 @@ impl ContextHost {
             script_bytes,
             voices: 0,
             parts: 0,
+            loaded: Vec::new(),
         }
     }
 
@@ -455,6 +476,10 @@ impl Host {
             zone_minutes: 0,
             sound_allowed: false,
             sound_refusal_logged: false,
+            loads_in_flight: Vec::new(),
+            last_load: 0,
+            stream: None,
+            last_stream: 0,
             hidden: false,
             callback: None,
             heap_bytes: 0,
@@ -508,6 +533,12 @@ impl Host {
     /// goes with the channel context (section 3.6).
     pub fn close(&mut self, context: ContextId) {
         self.release_sound(context);
+        // The decoder releases a context's loads and ends its stream as the
+        // context ends (version 2); this side only forgets them.
+        self.loads_in_flight.retain(|(_, asked)| *asked != context);
+        if self.stream.is_some_and(|(opened, _)| opened == context) {
+            self.stream = None;
+        }
         self.naplps.close(context);
         // A context's components go with it, before the page they are on.
         self.ui.remove_context(context);
@@ -716,6 +747,8 @@ impl Host {
             | EventKind::FAULT
             | EventKind::UI
             | EventKind::SOUND_ALLOWED
+            | EventKind::SOUND_LOADED
+            | EventKind::STREAM_STATE
             | EventKind::RG_COMMIT_FAILED
             | EventKind::CLOSE
             | EventKind::SHARED
@@ -1128,9 +1161,15 @@ impl Host {
             Op::UI_CREATE | Op::UI_SET | Op::UI_REMOVE | Op::UI_FOCUS | Op::UI_KEYS | Op::UI_VALUE | Op::UI_OFFER | Op::UI_SETTLE => {
                 self.ui_call(context, op, ints, payload)
             }
-            Op::SOUND_PLAY | Op::SOUND_STOP | Op::SYNTH_START | Op::SYNTH_MIDI | Op::SYNTH_NOTE | Op::SYNTH_STOP => {
+            Op::SOUND_PLAY | Op::SOUND_STOP | Op::SYNTH_START | Op::SYNTH_MIDI | Op::SYNTH_NOTE | Op::SYNTH_STOP | Op::SOUND_RELEASE | Op::STREAM_CONTROL => {
                 no_payload(op, payload)?;
-                self.sound_operation(context, op, ints)
+                self.sound_operation(context, op, ints, None)
+            }
+            Op::SOUND_LOAD | Op::STREAM_OPEN => {
+                let name = text_of(op, payload)?;
+                let name = SoundName::parse(name.as_bytes())
+                    .ok_or_else(|| type_error("a sound file's name is a letter or digit, then letters, digits, hyphens and full stops, ending .ttau"))?;
+                self.sound_operation(context, op, ints, Some(name))
             }
             Op::URL_PARSE
             | Op::FETCH
@@ -1502,20 +1541,109 @@ impl Host {
         Ok(Reply::Undefined)
     }
 
-    fn sound_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>) -> Result<Reply, Reply> {
+    #[expect(clippy::too_many_lines, reason = "one arm for each sound operation of section 10.2's table")]
+    fn sound_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, name: Option<SoundName>) -> Result<Reply, Reply> {
         let channels = AUDIO_CHANNELS.saturating_sub(1);
+        let version_2 = self.context(context).is_some_and(|held| held.open.api >= SOUND_FILES_API);
+        if !version_2 && matches!(op, Op::SOUND_LOAD | Op::SOUND_RELEASE | Op::STREAM_OPEN | Op::STREAM_CONTROL) {
+            return Err(Reply::Type(format!("operation {op:?} is version 2's, and the script was written for version 1")));
+        }
+        let mut reply = Reply::Undefined;
         // Validate first: an operation that fails changes nothing, and is
         // not counted.
         let (operation, note) = match op {
             Op::SOUND_PLAY => {
-                let [sound, voice, gain] = ints.exactly()?;
+                // Version 2 adds the flags: loop and after-current.
+                let [sound, voice, gain, flags] = match ints.ints {
+                    [sound, voice, gain] => [*sound, *voice, *gain, 0],
+                    [sound, voice, gain, flags] if version_2 => [*sound, *voice, *gain, *flags],
+                    _ => ints.exactly::<3>().map(|_| [0; 4])?,
+                };
                 let sound = within(sound, 1, MAX_SOUND_NUMBER, "MAX_SOUND_NUMBER", "a sound's handle")?;
                 let voice = within(voice, 0, channels, "AUDIO_CHANNELS", "a voice")?;
                 let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
-                if !self.context(context).is_some_and(|held| held.open.sounds.contains(&sound)) {
-                    return Err(type_error("the channel announced no such sound"));
+                let flags = u8::try_from(flags)
+                    .ok()
+                    .filter(|flags| flags & !(PLAY_LOOP | PLAY_AFTER) == 0)
+                    .ok_or_else(|| type_error("a play's flags are loop 1 and after 2"))?;
+                let announced = self.context(context).is_some_and(|held| {
+                    if SCRIPT_SOUND_HANDLES.contains(&sound) {
+                        held.loaded.iter().any(|(_, handles)| handles.contains(&sound))
+                    } else {
+                        held.open.sounds.contains(&sound) && sound != SCRIPT_STREAM_HANDLE
+                    }
+                });
+                if !announced {
+                    return Err(type_error("the channel announced no such sound, and this context holds no loaded sound of that handle"));
                 }
-                (SoundOperation::Play { voice, sound, gain, flags: 0 }, None)
+                (SoundOperation::Play { voice, sound, gain, flags }, None)
+            }
+            Op::SOUND_LOAD => {
+                let [] = ints.exactly()?;
+                let name = name.ok_or_else(|| type_error("a load names a sound file"))?;
+                if !self.context(context).is_some_and(|held| held.open.sound_files.contains(&name)) {
+                    return Err(type_error("the manifest's sounds do not declare that sound file"));
+                }
+                if self.loads_in_flight.len() >= MAX_SOUND_LOADS_IN_FLIGHT {
+                    return Err(range("MAX_SOUND_LOADS_IN_FLIGHT", "as many sound files are loading as may"));
+                }
+                let load = self.last_load.wrapping_add(1).max(1);
+                reply = Reply::Int(i32::from(load));
+                (SoundOperation::Load { context, load, name }, None)
+            }
+            Op::SOUND_RELEASE => {
+                let [load] = ints.exactly()?;
+                let load = u16::try_from(load).map_err(|_| type_error("no such load"))?;
+                let flying = self.loads_in_flight.iter().any(|(asked, by)| *asked == load && *by == context);
+                let held = self.context(context).is_some_and(|held| held.loaded.iter().any(|(loaded, _)| *loaded == load));
+                if !flying && !held {
+                    return Err(type_error("no such load of this context"));
+                }
+                (SoundOperation::Release { load }, None)
+            }
+            Op::STREAM_OPEN => {
+                let [voice, from, gain, flags] = ints.exactly()?;
+                let name = name.ok_or_else(|| type_error("a stream names a stream file"))?;
+                if !self.context(context).is_some_and(|held| held.open.flags.stream) {
+                    return Err(type_error("the manifest does not claim stream"));
+                }
+                if self.stream.is_some() {
+                    return Err(range("MAX_STREAMS", "as many streams are open as may be"));
+                }
+                let voice = within(voice, 0, channels, "AUDIO_CHANNELS", "a voice")?;
+                let from_ms = u32::try_from(from)
+                    .ok()
+                    .filter(|from| *from <= MAX_STREAM_MILLISECONDS)
+                    .ok_or_else(|| range("MAX_STREAM_SECONDS", "a stream starts within its length"))?;
+                let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
+                let mut flags =
+                    u8::try_from(flags).ok().filter(|flags| flags & !STREAM_PAUSED == 0).ok_or_else(|| type_error("a stream's flags are paused 1"))?;
+                // Until the viewer has pressed a key or the pointer, a
+                // stream opens paused (section 3.5): it may be played then.
+                if !self.sound_allowed {
+                    flags |= STREAM_PAUSED;
+                }
+                let stream = self.last_stream.wrapping_add(1).max(1);
+                reply = Reply::Int(i32::from(stream));
+                (SoundOperation::StreamOpen { context, stream, voice, from_ms, gain, flags, name }, None)
+            }
+            Op::STREAM_CONTROL => {
+                let [stream, control, value] = ints.exactly()?;
+                let stream = u8::try_from(stream)
+                    .ok()
+                    .filter(|stream| self.stream == Some((context, *stream)))
+                    .ok_or_else(|| Reply::Error(String::from("InvalidStateError: the stream is not open")))?;
+                let control =
+                    u8::try_from(control).ok().and_then(|code| StreamControl::of(code).ok()).ok_or_else(|| type_error("a stream's control is 1 to 5"))?;
+                let value = match control {
+                    StreamControl::Seek => u32::try_from(value)
+                        .ok()
+                        .filter(|value| *value <= MAX_STREAM_MILLISECONDS)
+                        .ok_or_else(|| range("MAX_STREAM_SECONDS", "a place within the stream"))?,
+                    StreamControl::Gain => u32::from(within(value, 0, MAX_GAIN, "MAX_GAIN", "a gain")?),
+                    StreamControl::Play | StreamControl::Pause | StreamControl::Stop => 0,
+                };
+                (SoundOperation::StreamControl { stream, control, value }, None)
             }
             Op::SOUND_STOP => {
                 let [voice] = ints.exactly()?;
@@ -1581,7 +1709,11 @@ impl Host {
         self.sound_second.add(tick);
         // Until the viewer has pressed a key or the pointer in this tab,
         // sound does nothing and says so once (section 3.5).
-        if !self.sound_allowed {
+        // Loads make no sound, and a stream opens paused until sound is
+        // allowed; its controls are allowed so that it can be stopped.
+        let makes_sound = matches!(operation, SoundOperation::Play { .. } | SoundOperation::SynthStart { .. } | SoundOperation::Midi { .. })
+            || matches!(operation, SoundOperation::StreamControl { control: StreamControl::Play, .. });
+        if !self.sound_allowed && makes_sound {
             if !self.sound_refusal_logged {
                 self.sound_refusal_logged = true;
                 self.log_line(3, Some(context), "sound does nothing until the viewer has pressed a key or the pointer in this tab");
@@ -1604,11 +1736,55 @@ impl Host {
         if let SoundOperation::SynthStop { part } = operation {
             self.pending_notes.retain(|waiting| waiting.part != part);
         }
+        self.sound_committed(context, operation);
         self.sound.push(operation);
         if let Some(note) = note {
             self.pending_notes.push(note);
         }
-        Ok(Reply::Undefined)
+        Ok(reply)
+    }
+
+    /// What a version 2 operation that passed every check changes here.
+    fn sound_committed(&mut self, context: ContextId, operation: SoundOperation) {
+        match operation {
+            SoundOperation::Load { load, .. } => {
+                self.last_load = load;
+                self.loads_in_flight.push((load, context));
+            }
+            SoundOperation::Release { load } => {
+                self.loads_in_flight.retain(|(asked, _)| *asked != load);
+                if let Some(held) = self.context_mut(context) {
+                    held.loaded.retain(|(loaded, _)| *loaded != load);
+                }
+            }
+            SoundOperation::StreamOpen { stream, .. } => {
+                self.last_stream = stream;
+                self.stream = Some((context, stream));
+            }
+            SoundOperation::StreamControl { control: StreamControl::Stop, .. } => self.stream = None,
+            _ => {}
+        }
+    }
+
+    /// What the decoder reported of a load or a stream (version 2): a
+    /// load's sounds become its context's to play, and a stream that
+    /// failed or was stopped is no longer open.
+    pub fn sound_reported(&mut self, report: &SoundReport) {
+        match report {
+            SoundReport::Loaded { load, outcome } => {
+                let Some(at) = self.loads_in_flight.iter().position(|(asked, _)| asked == load) else { return };
+                let (_, context) = self.loads_in_flight.swap_remove(at);
+                if let (LoadOutcome::Loaded(sounds), Some(held)) = (outcome, self.context_mut(context)) {
+                    held.loaded.push((*load, sounds.iter().map(|sound| sound.handle).collect()));
+                }
+            }
+            SoundReport::Stream(state) => {
+                if matches!(state.state, StreamState::Failed | StreamState::Stopped) && self.stream.is_some_and(|(_, open)| open == state.stream) {
+                    self.stream = None;
+                }
+            }
+            SoundReport::Cue { .. } | SoundReport::Ended { .. } => {}
+        }
     }
 
     /// The budget report (section 3.7), as JSON text.

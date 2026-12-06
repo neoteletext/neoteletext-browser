@@ -192,7 +192,7 @@ impl Screen {
             }
         }
         if let Some(operations) = &batch.sound {
-            self.engine.script_sound(self.place.page, operations);
+            self.engine.script_sound(self.place.page, operations, &|_| 1);
         }
         Ok(())
     }

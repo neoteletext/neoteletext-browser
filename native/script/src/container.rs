@@ -705,6 +705,11 @@ impl Container {
         for (index, event) in events.into_iter().enumerate() {
             self.enqueue(event, Some((step.sequence, index)));
         }
+        // A load's sounds become its context's to play before its event
+        // is heard (version 2).
+        for report in &step.sound {
+            self.machine.host().sound_reported(report);
+        }
         // What the decoder reports of things and of sound joins the queue
         // behind the input, as events the host makes.
         let reports = step
@@ -712,12 +717,11 @@ impl Container {
             .iter()
             .map(|handle| (EventKind::PAINTED, [*handle, 0, 0, 0], InputPayload::None))
             .chain(step.cycle_ended.iter().map(|handle| (EventKind::CYCLE_END, [*handle, 0, 0, 0], InputPayload::None)))
-            .chain(step.sound.iter().filter_map(|report| match report {
-                SoundReport::Cue { voice, cue } => Some((EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None)),
-                SoundReport::Ended { voice } => Some((EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None)),
-                // Version 2's loads and streams: no context of version 1
-                // makes one.
-                SoundReport::Loaded { .. } | SoundReport::Stream(_) => None,
+            .chain(step.sound.iter().map(|report| match report {
+                SoundReport::Cue { voice, cue } => (EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None),
+                SoundReport::Ended { voice } => (EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None),
+                SoundReport::Loaded { load, outcome } => loaded_event(*load, outcome),
+                SoundReport::Stream(state) => stream_event(state),
             }))
             .chain(step.faults.iter().map(|fault| (EventKind::FAULT, [fault.code, 0, 0, 0], InputPayload::Text(fault.bound.clone()))));
         for (kind, ints, payload) in reports {
@@ -920,4 +924,40 @@ impl Container {
     pub fn stop_reason(&self) -> Option<FailReason> {
         self.machine.stopped().map(Stop::reason)
     }
+}
+
+/// Event 23 of a load's outcome (section 10.3): the load, its result and
+/// its sounds' count; each sound's handle, its duration as four bytes,
+/// its label's length and its label, or the bound's name.
+fn loaded_event(load: u16, outcome: &protocol::script::sound::LoadOutcome) -> (EventKind, [i32; 4], InputPayload) {
+    use protocol::script::sound::LoadOutcome;
+    let result = i32::from(outcome.result().code());
+    match outcome {
+        LoadOutcome::Loaded(sounds) => {
+            let mut bytes = Vec::new();
+            for sound in sounds {
+                bytes.push(sound.handle);
+                bytes.extend_from_slice(&sound.duration_ms.to_be_bytes());
+                bytes.push(u8::try_from(sound.label.len()).unwrap_or(u8::MAX));
+                bytes.extend_from_slice(sound.label.as_bytes());
+            }
+            let count = i32::try_from(sounds.len()).unwrap_or(0);
+            (EventKind::SOUND_LOADED, [i32::from(load), result, count, 0], InputPayload::Bytes(bytes))
+        }
+        LoadOutcome::Bound(bound) => (EventKind::SOUND_LOADED, [i32::from(load), result, 0, 0], InputPayload::Text(bound.clone())),
+        LoadOutcome::Failed | LoadOutcome::Refused | LoadOutcome::Cancelled => (EventKind::SOUND_LOADED, [i32::from(load), result, 0, 0], InputPayload::None),
+    }
+}
+
+/// Event 24 of a stream's state (section 10.3): the stream and 256 times
+/// the state, the place, the length or -1, and what is held ahead; the
+/// label with the state "metadata" only.
+fn stream_event(state: &protocol::script::sound::StreamReport) -> (EventKind, [i32; 4], InputPayload) {
+    /// The states' multiplier in the event's first number.
+    const STATE_SCALE: i32 = 256;
+    let first = i32::from(state.stream).saturating_add(i32::from(state.state.code()).saturating_mul(STATE_SCALE));
+    let whole = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    let duration = state.duration_ms.map_or(-1, whole);
+    let payload = if state.label.is_empty() { InputPayload::None } else { InputPayload::Text(state.label.clone()) };
+    (EventKind::STREAM_STATE, [first, whole(state.position_ms), duration, whole(state.buffered_ms)], payload)
 }

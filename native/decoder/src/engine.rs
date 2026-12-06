@@ -40,6 +40,7 @@ mod render;
 mod rules;
 pub mod script;
 pub mod script_reports;
+pub mod script_sound;
 #[cfg(test)]
 mod script_tests;
 #[cfg(test)]

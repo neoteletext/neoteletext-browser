@@ -131,7 +131,15 @@ const EVENT_FIXED: usize = 1 + 4 * 4 + 4;
 const STEP_FIXED: usize = 40 * 1024;
 
 // Every message fits one payload.
-const _: () = assert!(CONTEXT_OPEN_FIXED + 3 * MAX_URL_BYTES + MAX_TITLE_BYTES + MAX_KEY_ASKS * (4 + MAX_KEY_NAME_BYTES) + MAX_SOUND_HANDLES <= MAX_PAYLOAD);
+const _: () = assert!(
+    CONTEXT_OPEN_FIXED
+        + 3 * MAX_URL_BYTES
+        + MAX_TITLE_BYTES
+        + MAX_KEY_ASKS * (4 + MAX_KEY_NAME_BYTES)
+        + MAX_SOUND_HANDLES
+        + sound::MAX_SOUND_FILES * (4 + sound::MAX_SOUND_NAME)
+        <= MAX_PAYLOAD
+);
 const _: () = assert!(MAX_SOURCE_PIECE_BYTES + 16 <= MAX_PAYLOAD);
 const _: () = assert!(STEP_FIXED + MAX_STEP_EVENTS * (EVENT_FIXED + MAX_EVENT_PAYLOAD_BYTES) <= MAX_PAYLOAD);
 const _: () = assert!(
@@ -290,19 +298,22 @@ pub struct ContextFlags {
     /// specification's section 3.5; DEC-7334 item 17). Until it is so,
     /// they do nothing.
     pub sound_allowed: bool,
+    /// The manifest's `stream: true` (version 2): the context may stream
+    /// sound files (the specification's section 3.1).
+    pub stream: bool,
 }
 
 /// The bits of [`ContextFlags`], in its fields' order from bit 0.
-const CONTEXT_FLAG_BITS: u32 = 7;
+const CONTEXT_FLAG_BITS: u32 = 8;
 
 impl ContextFlags {
     fn list(self) -> [bool; CONTEXT_FLAG_BITS as usize] {
-        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.sound_allowed]
+        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.sound_allowed, self.stream]
     }
 
     fn of(byte: u8) -> Result<Self, ProtocolError> {
-        let [pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed] = unpack(byte, "context flags")?;
-        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed })
+        let [pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream] = unpack(byte, "context flags")?;
+        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream })
     }
 }
 
@@ -420,6 +431,10 @@ pub struct ContextOpen {
     pub keys: Vec<String>,
     /// The sounds the page has, by handle, at most [`MAX_SOUND_HANDLES`].
     pub sounds: Vec<u8>,
+    /// The sound files the manifest's `sounds` names (version 2), the only
+    /// ones `nt.sound.load` may load: at most [`sound::MAX_SOUND_FILES`],
+    /// none twice.
+    pub sound_files: Vec<neoteletext_core::types::SoundName>,
     /// The length of the script's source, which follows in
     /// [`ToScriptHost::Source`] messages: 1 to [`MAX_SCRIPT_BYTES`].
     pub source_bytes: u32,
@@ -460,6 +475,11 @@ impl ContextOpen {
         if self.sounds.len() > MAX_SOUND_HANDLES {
             return Err(ProtocolError::BadValue("too many sounds"));
         }
+        if self.sound_files.len() > sound::MAX_SOUND_FILES
+            || self.sound_files.iter().enumerate().any(|(place, name)| self.sound_files.get(..place).is_some_and(|before| before.contains(name)))
+        {
+            return Err(ProtocolError::BadValue("sound files"));
+        }
         check_source_length(self.source_bytes)
     }
 
@@ -485,6 +505,10 @@ impl ContextOpen {
         }
         push_count(payload, self.sounds.len(), MAX_SOUND_HANDLES, "too many sounds")?;
         payload.extend_from_slice(&self.sounds);
+        push_count(payload, self.sound_files.len(), sound::MAX_SOUND_FILES, "sound files")?;
+        for name in &self.sound_files {
+            sound::push_name(payload, name)?;
+        }
         payload.extend_from_slice(&self.source_bytes.to_be_bytes());
         Ok(())
     }
@@ -513,6 +537,11 @@ impl ContextOpen {
         }
         let count = fields.count_u16(MAX_SOUND_HANDLES, "too many sounds")?;
         let sounds = fields.take(count)?.to_vec();
+        let count = fields.count_u16(sound::MAX_SOUND_FILES, "sound files")?;
+        let mut sound_files = Vec::with_capacity(count);
+        for _ in 0..count {
+            sound_files.push(sound::read_name(fields)?);
+        }
         let source_bytes = fields.u32()?;
         let open = Self {
             context,
@@ -533,6 +562,7 @@ impl ContextOpen {
             zone_minutes,
             keys,
             sounds,
+            sound_files,
             source_bytes,
         };
         open.check()?;

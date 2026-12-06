@@ -32,6 +32,7 @@ fn opening(context: ContextId) -> ContextOpen {
         zone_minutes: 600,
         keys: vec!["Enter".into()],
         sounds: vec![1, 7],
+        sound_files: Vec::new(),
         source_bytes: 1,
     }
 }
@@ -383,7 +384,7 @@ fn the_clock_moves_only_with_the_tick() {
 fn info_gives_each_context_its_own_page() {
     let mut host = host();
     let info = |host: &mut Host, context: i32, field: Info| host.call(context, Op::INFO.number(), &[field.number()], Payload::None);
-    assert_eq!(info(&mut host, PAGE, Info::VERSION), Reply::Int(1));
+    assert_eq!(info(&mut host, PAGE, Info::VERSION), Reply::Int(i32::from(crate::API_VERSION)));
     assert_eq!(info(&mut host, PAGE, Info::LEVEL), Reply::Int(2));
     assert_eq!(info(&mut host, CHANNEL_CONTEXT, Info::LEVEL), Reply::Int(1));
     assert_eq!(info(&mut host, PAGE, Info::PAGE_NUMBER), Reply::Text("1A0".into()));
