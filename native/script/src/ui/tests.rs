@@ -7,7 +7,7 @@
 
 use protocol::script::ContextId;
 
-use super::limits::{COMPONENT_HANDLE_BASE, MAX_COMPONENTS, MAX_UI_ITEMS, MAX_UI_OPTION_BYTES};
+use super::limits::{COMPONENT_HANDLE_BASE, Grid, MAX_COMPONENTS, MAX_UI_ITEMS, MAX_UI_OPTION_BYTES, NAPLPS_GRID, REGIS_GRID, TELETEXT_GRID};
 use super::options::{Area, Props, read};
 use super::{Component, Kind, Painter, Shown, Time, Ui, keys_json};
 use crate::host::Reply;
@@ -25,6 +25,10 @@ struct Recorder {
 }
 
 impl Painter for Recorder {
+    fn grid(&self) -> Grid {
+        TELETEXT_GRID
+    }
+
     fn text_columns(&self, component: &Component) -> usize {
         usize::from(component.at.columns)
     }
@@ -51,11 +55,45 @@ impl Painter for Recorder {
 }
 
 fn area() -> Area {
-    Area::new(1, 0, 20, 3).unwrap()
+    Area::new(TELETEXT_GRID, 1, 0, 20, 3).unwrap()
 }
 
 fn make(ui: &mut Ui, painter: &mut Recorder, kind: Kind, options: &str) -> i32 {
     ui.create(painter, PAGE, 0, kind, area(), options.as_bytes()).unwrap()
+}
+
+/// Section 8, "Placement" (DEC-7716 item 13, DEC-7792 item 9): each
+/// renderer's components lie on its own text grid, every cell of it and
+/// nothing past it: teletext's 40 columns on rows 1 to 23, NAPLPS's 80 by
+/// 27 and ReGIS's 60 by 27, rows 0 to 26.
+#[test]
+fn each_renderers_grid_holds_a_component_to_its_own_cells() {
+    let refused = |grid: Grid, row: i64, column: i64, columns: i64, rows: i64, bound: &str| {
+        assert!(
+            matches!(Area::new(grid, row, column, columns, rows), Err(Reply::Range(text)) if text.starts_with(&format!("{bound}: "))),
+            "{grid:?} {row} {column} {columns} {rows}"
+        );
+    };
+    for (grid, columns, first, last) in [(TELETEXT_GRID, 40, 1, 23), (NAPLPS_GRID, 80, 0, 26), (REGIS_GRID, 60, 0, 26)] {
+        assert_eq!((grid.columns, grid.first_row, grid.last_row, grid.rows()), (columns, first, last, last - first + 1));
+        assert_eq!(
+            Area::new(grid, i64::from(last), i64::from(columns - 1), 1, 1).unwrap(),
+            Area { row: u8::try_from(last).unwrap(), column: u8::try_from(columns - 1).unwrap(), columns: 1, rows: 1 }
+        );
+        assert!(Area::new(grid, i64::from(first), 0, i64::from(columns), i64::from(grid.rows())).is_ok());
+        refused(grid, i64::from(first), i64::from(columns), 1, 1, "UI_GRID_COLUMNS");
+        refused(grid, i64::from(first), 1, i64::from(columns), 1, "UI_GRID_COLUMNS");
+        refused(grid, i64::from(last) + 1, 0, 1, 1, "UI_GRID_ROWS");
+        refused(grid, i64::from(first) - 1, 0, 1, 1, "UI_GRID_ROWS");
+        refused(grid, i64::from(first), 0, 1, i64::from(grid.rows()) + 1, "UI_GRID_ROWS");
+    }
+    let mut ui = Ui::default();
+    let mut painter = Recorder::default();
+    let handle = make(&mut ui, &mut painter, Kind::Text, "{}");
+    // A move is held to the painter's grid as a creation is.
+    assert!(
+        matches!(ui.set(&mut painter, PAGE, handle, br#"{"at":{"row":0,"column":0,"columns":1}}"#), Err(Reply::Range(text)) if text.starts_with("UI_GRID_ROWS: "))
+    );
 }
 
 const MENU: &str = r#"{"items":[{"text":"a","value":"A"},{"text":"b","disabled":true},{"text":"c","target":"103"},{"text":"d"}]}"#;
@@ -67,7 +105,7 @@ const MENU: &str = r#"{"items":[{"text":"a","value":"A"},{"text":"b","disabled":
 /// a kind takes only its own options.
 #[test]
 fn the_options_reader_refuses_what_is_not_a_kinds_options() {
-    let refused = |kind: Kind, options: &str| Props::default().take(kind, &read(options.as_bytes())?).map(|_| ());
+    let refused = |kind: Kind, options: &str| Props::default().take(kind, &read(options.as_bytes())?, TELETEXT_GRID).map(|_| ());
     for text in [
         "",
         "[",
@@ -241,7 +279,7 @@ fn a_refused_component_leaves_nothing_and_clocks_follow_the_time() {
         kind: Kind::Paragraph,
         context: PAGE,
         scope: 0,
-        at: Area::new(1, 0, 9, 2).unwrap(),
+        at: Area::new(TELETEXT_GRID, 1, 0, 9, 2).unwrap(),
         props: Props { text: "the  quick brown extraordinarily fox".into(), ..Props::default() },
         view: super::View::default(),
     };

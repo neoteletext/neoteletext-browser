@@ -22,15 +22,16 @@ fn blank(renderer: Renderer) -> Screen {
 /// A JavaScript page opens blank (section 12.3): a teletext one is a
 /// page of no rows, 480 by 500, whatever it is to be drawn in: the
 /// decoder carries a ReGIS or NAPLPS page by a teletext page of its
-/// number, and paints it in its renderer's size once its script draws.
+/// number, and paints it in its renderer's size once its script draws:
+/// the 960 by 540 picture, both languages (DEC-7789, DEC-7715).
 #[test]
 fn a_javascript_page_is_drawn_in_its_renderer() {
     let mut teletext = blank(Renderer::Teletext);
     assert_eq!(teletext.held_renderer(), Some(Renderer::Teletext));
     assert_eq!(png_size(&teletext.snapshot().unwrap()), (480, 500));
     for (renderer, batch, size) in [
-        (Renderer::Regis, Batch { regis: Some(b"S(E)P[100,100]W(I3)V[300,300]C[+50]".to_vec()), ..Batch::default() }, (800, 480)),
-        (Renderer::Naplps, Batch { naplps: Some(NaplpsAppend { new_generation: true, bytes: b"\x1b\x22\x40".to_vec() }), ..Batch::default() }, (480, 500)),
+        (Renderer::Regis, Batch { regis: Some(b"S(E)P[100,100]W(I3)V[300,300]C[+50]".to_vec()), ..Batch::default() }, (960, 540)),
+        (Renderer::Naplps, Batch { naplps: Some(NaplpsAppend { new_generation: true, bytes: b"\x1b\x22\x40".to_vec() }), ..Batch::default() }, (960, 540)),
     ] {
         let mut screen = blank(renderer);
         // Carried by a blank teletext page until its script draws.

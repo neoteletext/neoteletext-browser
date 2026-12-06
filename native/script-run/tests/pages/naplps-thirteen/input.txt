@@ -13,5 +13,5 @@
 26 key Tab
 28 text Mary Rose
 30 key Backspace
-40 pointer down 40 170 thing=83886083
-41 pointer up 40 170 thing=83886083
+40 pointer down 40 190 thing=83886083
+41 pointer up 40 190 thing=83886083

@@ -24,8 +24,11 @@ use receiver::{GOLDEN_FORMAT, Receiver, keep};
 const GOLDEN: &str = include_str!("golden/ui-regis.txt");
 /// The modifier bit of Shift in a key event.
 const SHIFT: i32 = 1;
-/// A cell's side in pixels on ReGIS (section 8, "Placement").
-const CELL: i32 = 20;
+/// A cell's width and height in pixels on ReGIS: the renderer's text
+/// cell (DEC-7792 item 9).
+const CELL_WIDTH: i32 = regis::TEXT_CELL_WIDTH.cast_signed();
+/// See [`CELL_WIDTH`].
+const CELL_HEIGHT: i32 = regis::TEXT_CELL_HEIGHT.cast_signed();
 
 /// A page context's opening on a ReGIS page that claims what the
 /// thirteen kinds use.
@@ -64,7 +67,7 @@ fn play(container: &mut Container, receiver: &mut Receiver, at: &mut u32, events
 /// `column`, on the drawing the receiver picks there, as the decoder
 /// names it: by its number.
 fn pointer(receiver: &mut Receiver, action: PointerAction, row: i32, column: i32) -> Event {
-    let (x, y) = (column * CELL + CELL / 2, row * CELL + CELL / 2);
+    let (x, y) = (column * CELL_WIDTH + CELL_WIDTH / 2, row * CELL_HEIGHT + CELL_HEIGHT / 2);
     let picture = receiver.picture();
     let pick = picture.pick(u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
     assert_ne!(pick.drawing, 0, "nothing takes the pointer at row {row}, column {column}");
@@ -194,10 +197,10 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     // The pointer: the receiver picks the drawing under it, to the
     // pixel; a release on a row of the menu activates that item, and a
     // press on the toggle gives it the focus.
-    let events = vec![pointer(&mut receiver, PointerAction::DOWN, 12, 3), pointer(&mut receiver, PointerAction::UP, 12, 3)];
+    let events = vec![pointer(&mut receiver, PointerAction::DOWN, 13, 4), pointer(&mut receiver, PointerAction::UP, 13, 4)];
     let (said, _, _) = play(&mut container, &mut receiver, &mut at, events);
     assert_eq!(said, vec!["activate menu 3"]);
-    let events = vec![pointer(&mut receiver, PointerAction::DOWN, 15, 16), pointer(&mut receiver, PointerAction::UP, 15, 16), down(" ")];
+    let events = vec![pointer(&mut receiver, PointerAction::DOWN, 16, 24), pointer(&mut receiver, PointerAction::UP, 16, 24), down(" ")];
     let (said, _, _) = play(&mut container, &mut receiver, &mut at, events);
     assert_eq!(said, vec!["change sound false", "change sound true"]);
     keep(GOLDEN, "thirteen-after-every-key-the-text-and-the-pointer", &mut receiver, &mut wrong);
@@ -228,7 +231,7 @@ fn the_component_api_on_regis_as_a_script_sees_it() {
     let source = script(include_str!("ui/api-regis.js"));
     container.open_with(claiming(), source.as_bytes()).expect("the page opens");
     let first = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&first), 34);
+    assert_checks(&lines(&first), 36);
     // What the page staged is what the renderer takes.
     let mut receiver = Receiver::new();
     receiver.take(&first);

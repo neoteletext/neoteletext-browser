@@ -16,7 +16,7 @@
 //!   text fits, where teletext could only cut;
 //! - **rules, bars and switches are drawn,** to the dot: a frame's rule
 //!   and a link's underline are lines, a button has an outline, a
-//!   progress bar and a slider's track are exact to one dot of 480
+//!   progress bar and a slider's track are exact to one dot of 960
 //!   where teletext has half a cell of 40;
 //! - **what the pointer takes is a region** of the cast (section 7.5),
 //!   one for each part: a button, a link, a toggle, a field, a slider,
@@ -58,6 +58,7 @@ use super::writer::{self, Painter as StreamPainter, TELETEXT_COLOURS};
 use super::{Naplps, range, type_error};
 use crate::host::Reply;
 use crate::limits::MAX_BATCH_BYTES;
+use crate::ui::limits::{Grid, NAPLPS_GRID};
 use crate::ui::options::{Align, Area, Fit};
 use crate::ui::{Component, Kind, Painter, Shown};
 
@@ -898,6 +899,10 @@ impl Naplps {
 }
 
 impl Painter for Naplps {
+    fn grid(&self) -> Grid {
+        NAPLPS_GRID
+    }
+
     fn text_columns(&self, component: &Component) -> usize {
         usize::from(component.at.columns).max(1)
     }

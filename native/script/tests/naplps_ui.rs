@@ -10,7 +10,7 @@ mod common;
 mod naplps_drawn;
 
 use common::{Opens as _, container, ints_event, key, lines, opening, text_event, tick, view, with_events};
-use naplps_drawn::{Receiver, expect, pixel};
+use naplps_drawn::{HEIGHT, Receiver, WIDTH, expect, pixel};
 use neoteletext_rules::animate::OperationKind;
 use neoteletext_script::Container;
 use neoteletext_script::limits::MAX_HOST_STATE_BYTES;
@@ -48,10 +48,10 @@ fn play(container: &mut Container, receiver: &mut Receiver, at: &mut u32, events
     (said, batches)
 }
 
-/// The handle of the detectable object under the canvas dot (`x`, `y`),
+/// The handle of the detectable object under the raster dot (`x`, `y`),
 /// as the decoder names it: kind 5 and the object's number.
 fn thing_at(receiver: &Receiver, x: u32, y: u32) -> i32 {
-    let numbers = receiver.terminal.objects_at(x, y + 20);
+    let numbers = receiver.terminal.objects_at(x, y);
     (5 << 24) | i32::from(*numbers.last().unwrap_or_else(|| panic!("no object takes the pointer at ({x}, {y})")))
 }
 
@@ -89,10 +89,10 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     // the page's own colour, the button's outline, the progress bar
     // filled to 40 of 100 of its inside, exact to a dot.
     let shown = receiver.presented().clone();
-    assert!((0..480).all(|x| pixel(&shown, x, 18) == 3 && pixel(&shown, x, 19) == 3), "the frame's rule");
-    assert_eq!(pixel(&shown, 2, 62), 8, "the band's paper is the entry the page defined");
-    assert_eq!((pixel(&shown, 0, 280), pixel(&shown, 143, 280), pixel(&shown, 144, 280)), (7, 7, 0), "the button's outline");
-    let bar: Vec<u8> = (264..480).map(|x| pixel(&shown, x, 130)).collect();
+    assert!((0..WIDTH).all(|x| pixel(&shown, x, 38) == 3 && pixel(&shown, x, 39) == 3), "the frame's rule, across the grid");
+    assert_eq!(pixel(&shown, 2, 82), 8, "the band's paper is the entry the page defined");
+    assert_eq!((pixel(&shown, 0, 300), pixel(&shown, 143, 300), pixel(&shown, 144, 300)), (7, 7, 0), "the button's outline");
+    let bar: Vec<u8> = (264..480).map(|x| pixel(&shown, x, 150)).collect();
     assert_eq!(
         bar.iter().filter(|entry| **entry == 7).count(),
         2 + (216 - 4) * 40 / 100,
@@ -139,7 +139,7 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     said.extend(lines_said);
     // The pointer: a press and release on the menu's first row, which
     // is a region the decoder names by its object's number.
-    let row = thing_at(&receiver, 40, 170);
+    let row = thing_at(&receiver, 40, 190);
     let press = ints_event(EventKind::Pointer, [PointerAction::DOWN.number(), 40, 170, row], &[1, 1, 0, 0]);
     let release = ints_event(EventKind::Pointer, [PointerAction::UP.number(), 40, 170, row], &[1, 0, 0, 0]);
     let (lines_said, _) = play(&mut container, &mut receiver, &mut at, vec![press, release]);
@@ -186,6 +186,40 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
         ],
         "{said:#?}"
     );
+}
+
+/// Section 8, "Placement" (DEC-7716 items 4 and 13): a NAPLPS page's
+/// components lie on the renderer's own text grid, 80 columns by 27 rows
+/// of 12 by 20 dots, rows 0 to 26, which `nt.ui.grid` gives: a text at
+/// row 26, column 79 is drawn on dots 948 to 959 of lines 520 to 539, and
+/// one at row 27 or column 80 is refused.
+#[test]
+fn a_naplps_pages_components_lie_on_the_80_by_27_grid() {
+    let page = br#"
+console.log(JSON.stringify(nt.ui.grid));
+nt.ui.text({ at: { row: 26, column: 79, columns: 1 }, text: "X", paper: "red" });
+for (const at of [{ row: 27, column: 0, columns: 1 }, { row: 0, column: 80, columns: 1 }]) {
+  try { nt.ui.text({ at, text: "X" }); } catch (error) { console.log(error.name + " " + String(error.message).split(":")[0]); }
+}
+"#;
+    let mut container = container();
+    container.open_with(claiming(), page).expect("the page opens");
+    let batch = container.step(&tick(0, 0)).unwrap();
+    assert_eq!(lines(&batch), [r#"{"columns":80,"rows":27,"firstRow":0,"lastRow":26}"#, "RangeError UI_GRID_ROWS", "RangeError UI_GRID_COLUMNS"]);
+    let mut receiver = Receiver::new();
+    receiver.take_batch(&batch);
+    let shown = &receiver.presented().clone();
+    let red = 1;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let inside = (948..960).contains(&x) && (520..540).contains(&y);
+            assert_eq!(pixel(shown, x, y) != 0, inside, "dot ({x}, {y})");
+            if inside {
+                assert!(matches!(pixel(shown, x, y), 1 | 7), "dot ({x}, {y}) is the cell's paper or its letter");
+            }
+        }
+    }
+    assert!((948..960).any(|x| (520..540).any(|y| pixel(shown, x, y) == red)));
 }
 
 /// Section 8's "the two cannot collide", for the colour map (DEC-7879):

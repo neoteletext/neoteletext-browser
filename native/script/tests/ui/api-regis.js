@@ -2,9 +2,11 @@
 const ui = nt.ui;
 const drawings = () => nt.budget().drawings.used;
 check("frozen", Object.isFrozen(ui) && typeof ui.menu === "function");
-equal("the vocabulary is the same", Object.keys(ui).sort().join(), "band,button,clock,field,frame,keys,link,menu,paragraph,progress,slider,table,text,toggle");
+equal("the vocabulary is the same", Object.keys(ui).sort().join(), "band,button,clock,field,frame,grid,keys,link,menu,paragraph,progress,slider,table,text,toggle");
+equal("the grid is ReGIS's text grid", JSON.stringify(ui.grid), '{"columns":60,"rows":27,"firstRow":0,"lastRow":26}');
 equal("a menu's keys", ui.keys("menu").join(), "ArrowUp,ArrowDown,Home,End,Enter");
-throws("row 0", RangeError, "UI_GRID_ROWS: a component lies on rows 1 to 23", () => ui.text({ at: { row: 0, column: 0, columns: 5 }, text: "x" }));
+throws("row 27", RangeError, "UI_GRID_ROWS: a component lies on rows 0 to 26", () => ui.text({ at: { row: 27, column: 0, columns: 5 }, text: "x" }));
+throws("column 60", RangeError, "UI_GRID_COLUMNS: a component lies on columns 0 to 59", () => ui.text({ at: { row: 0, column: 60, columns: 1 }, text: "x" }));
 
 // ReGIS's own limits, by ReGIS's names; each refusal leaves nothing.
 throws("a text longer than its cells", RangeError, "UI_GRID_COLUMNS: the text takes 7 cells and the component has 6; fit: \"shrink\" draws it in narrower cells", () => ui.text({ at: { row: 1, column: 0, columns: 6 }, text: "HARBOUR" }));

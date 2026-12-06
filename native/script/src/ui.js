@@ -140,7 +140,20 @@ let uiApi;
     },
   };
 
-  const api = { keys(kind) { if (!Object.prototype.hasOwnProperty.call(KINDS, kind)) throw new TypeError("no such kind of component"); return JSON.parse(host(OP.UI_KEYS, KINDS[kind])); } };
+  // Each renderer's grid, its own text grid (section 8, "Placement";
+  // DEC-7716 item 13, DEC-7792 item 9), from the host's numbers.
+  const gridOf = (columns, firstRow, lastRow) => Object.freeze({ columns, rows: lastRow - firstRow + 1, firstRow, lastRow });
+  const GRIDS = {
+    teletext: gridOf(UI.TELETEXT_COLUMNS, UI.TELETEXT_FIRST_ROW, UI.TELETEXT_LAST_ROW),
+    naplps: gridOf(UI.NAPLPS_COLUMNS, UI.NAPLPS_FIRST_ROW, UI.NAPLPS_LAST_ROW),
+    regis: gridOf(UI.REGIS_COLUMNS, UI.REGIS_FIRST_ROW, UI.REGIS_LAST_ROW),
+  };
+  const api = {
+    keys(kind) { if (!Object.prototype.hasOwnProperty.call(KINDS, kind)) throw new TypeError("no such kind of component"); return JSON.parse(host(OP.UI_KEYS, KINDS[kind])); },
+    // The grid of the page's renderer, which never changes for the page
+    // context, the only one given components.
+    get grid() { return GRIDS[ownRenderer()] || GRIDS.teletext; },
+  };
   for (const name of Object.keys(KINDS)) api[name] = make(name);
   // Components are the page context's: they are drawn on the page, and
   // only the page context is given them (Nt's ui).

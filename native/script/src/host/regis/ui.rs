@@ -33,8 +33,9 @@
 //!   "shrink"`), and double height is a taller cell. There is no
 //!   attribute cell: a component of n columns shows n characters.
 //!
-//! The grid is section 8's: a cell is 20 by 20 pixels, and row `r` is
-//! the pixels from y = 20 `r`.
+//! The grid is the renderer's text grid (DEC-7792 item 9): 60 columns
+//! by 27 rows of 16 by 20 pixels, row `r` (0 to 26) the pixels from
+//! y = 20 `r` and column `c` from x = 16 `c`.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -48,14 +49,27 @@ use super::{Drawing, NewDrawing};
 use crate::host::{Host, Reply, range};
 use crate::limits::regis::{DEFAULT_LAYER, MAX_TEXT_CHARS, REGIS_COLOURS};
 use crate::ops::Property;
-use crate::ui::limits::COMPONENT_HANDLE_BASE;
+use crate::ui::limits::{COMPONENT_HANDLE_BASE, Grid, REGIS_GRID};
 use crate::ui::options::{Align, Area, Colour, Fit};
 use crate::ui::{Component, Kind, Painter, Shown};
 
-/// A cell's side in pixels (section 8, "Placement").
-const CELL: i32 = 20;
+/// A cell's width and height in pixels: the renderer's text cell, 16 by
+/// 20, whose 60 columns by 27 rows fill the 960 by 540 screen (DEC-7792
+/// item 9).
+#[expect(clippy::cast_possible_wrap, reason = "the assertions below hold the renderer's cell within i32")]
+const CELL_WIDTH: i32 = regis::TEXT_CELL_WIDTH as i32;
+/// See [`CELL_WIDTH`].
+#[expect(clippy::cast_possible_wrap, reason = "the assertions below hold the renderer's cell within i32")]
+const CELL_HEIGHT: i32 = regis::TEXT_CELL_HEIGHT as i32;
+const _: () = assert!(regis::TEXT_CELL_WIDTH <= i32::MAX as u32);
+const _: () = assert!(regis::TEXT_CELL_HEIGHT <= i32::MAX as u32);
+// The components' grid is the renderer's text grid, and fills the screen
+// exactly: no pixel of it lies outside a cell.
+const _: () = assert!(REGIS_GRID.columns as u32 == regis::TEXT_COLUMNS && REGIS_GRID.last_row as u32 + 1 == regis::TEXT_ROWS && REGIS_GRID.first_row == 0);
+const _: () = assert!(regis::TEXT_COLUMNS * regis::TEXT_CELL_WIDTH == regis::SCREEN_WIDTH);
+const _: () = assert!(regis::TEXT_ROWS * regis::TEXT_CELL_HEIGHT == regis::SCREEN_HEIGHT);
 /// The narrowest cell a text is drawn in before it is cut: half a cell.
-const NARROWEST_CELL: i32 = CELL / 2;
+const NARROWEST_CELL: i32 = CELL_WIDTH / 2;
 /// The widths of the unit cell, which is a multiple of the character
 /// cell's 8 pixels (the VT330/VT340 Programmer Reference Manual, volume
 /// 2, chapter 7, "Unit Cell Size"): two for a cell of 16 pixels or more,
@@ -107,7 +121,7 @@ const TOPMOST: i32 = 2;
 const THUMB_WIDTH: i32 = 8;
 const THUMB_HEIGHT: i32 = 16;
 const TRACK_HEIGHT: i32 = 4;
-const SWITCH_WIDTH: i32 = 2 * CELL;
+const SWITCH_WIDTH: i32 = 2 * CELL_WIDTH;
 const SWITCH_HEIGHT: i32 = 12;
 const KNOB_SIDE: i32 = 8;
 const BAR_HEIGHT: i32 = 12;
@@ -347,8 +361,8 @@ impl Program {
         if cells == 0 {
             return Ok(());
         }
-        let room_pixels = line.room.saturating_mul(CELL);
-        let mut advance = CELL;
+        let room_pixels = columns_across(line.room);
+        let mut advance = CELL_WIDTH;
         if cells > line.room {
             match line.fit {
                 Fit::Refuse => {
@@ -360,7 +374,7 @@ impl Program {
                         ),
                     ));
                 }
-                Fit::Shrink => advance = room_pixels.checked_div(cells).unwrap_or(CELL).max(NARROWEST_CELL),
+                Fit::Shrink => advance = room_pixels.checked_div(cells).unwrap_or(CELL_WIDTH).max(NARROWEST_CELL),
                 Fit::Cut => {}
             }
             // What still does not fit is cut: the longest beginning of
@@ -391,7 +405,7 @@ impl Program {
             Align::Center => spare.checked_div(2).unwrap_or(0),
             Align::Right => spare,
         };
-        let height = if line.tall { CELL.saturating_mul(2) } else { CELL };
+        let height = if line.tall { CELL_HEIGHT.saturating_mul(2) } else { CELL_HEIGHT };
         let unit = if advance >= UNIT_WIDE { UNIT_WIDE } else { UNIT_NARROW };
         let (written, _) = provided(&shown, languages.named, languages.own)?;
         self.put(format_args!("W(I{})", line.ink));
@@ -420,9 +434,14 @@ fn entry(colour: Option<Colour>, default: i32) -> Result<i32, Reply> {
     Ok(i32::from(colour))
 }
 
-/// A number of cells in pixels.
-fn pixels(cells: impl Into<i32>) -> i32 {
-    cells.into().saturating_mul(CELL)
+/// A number of columns in pixels across.
+fn columns_across(columns: impl Into<i32>) -> i32 {
+    columns.into().saturating_mul(CELL_WIDTH)
+}
+
+/// A number of rows in pixels down.
+fn rows_down(rows: impl Into<i32>) -> i32 {
+    rows.into().saturating_mul(CELL_HEIGHT)
 }
 
 /// The place of an item or a row as a role holds it.
@@ -454,14 +473,21 @@ impl<'a> Maker<'a> {
         let component = shown.component;
         let Area { columns, rows, .. } = component.at;
         let ink = entry(component.props.ink, if component.props.disabled { DISABLED_INK } else { TEXT_INK })?;
-        Ok(Self { shown, languages: Languages { named: &component.props.language, own }, width: pixels(columns), height: pixels(rows), ink, wants: Vec::new() })
+        Ok(Self {
+            shown,
+            languages: Languages { named: &component.props.language, own },
+            width: columns_across(columns),
+            height: rows_down(rows),
+            ink,
+            wants: Vec::new(),
+        })
     }
 
     /// The root: at the component's cells, over the components made
     /// before it, with its label and `program`.
     fn root(&mut self, program: Program) {
         let component = self.shown.component;
-        let mut root = Want::new(Role::Root, None).at(pixels(component.at.column), pixels(component.at.row)).drawn(program.0);
+        let mut root = Want::new(Role::Root, None).at(columns_across(component.at.column), rows_down(component.at.row)).drawn(program.0);
         // Components lie in the order they were made, whatever numbers
         // their drawings were given.
         root.depth = component.handle.saturating_sub(COMPONENT_HANDLE_BASE).clamp(0, i32::from(i16::MAX));
@@ -496,7 +522,7 @@ impl<'a> Maker<'a> {
     fn looks(&mut self, width: i32, parent: Option<Role>) {
         for (role, paper) in [(Role::Hover, HOVER_PAPER), (Role::Pressed, PRESSED_PAPER)] {
             let mut program = Program::default();
-            program.fill(0, 0, width, CELL, paper);
+            program.fill(0, 0, width, CELL_HEIGHT, paper);
             let mut look = Want::hidden(role).drawn(program.0);
             look.parent = parent;
             self.wants.push(look);
@@ -558,15 +584,15 @@ impl<'a> Maker<'a> {
             let paper = entry(component.props.paper, SCREEN_PAPER)?;
             for (role, colour) in [(Role::Plain, paper), (Role::Highlight, HIGHLIGHT_PAPER)] {
                 let mut program = Program::default();
-                program.fill(0, 0, width, CELL, colour);
+                program.fill(0, 0, width, CELL_HEIGHT, colour);
                 self.wants.push(Want::hidden(role).drawn(program.0));
             }
             self.looks(width, Some(Role::Root));
         }
         let top = i32::try_from(component.view.top).unwrap_or(i32::MAX);
-        self.wants.push(Want::new(Role::Scroll, Some(window)).at(0, pixels(top).saturating_neg()));
+        self.wants.push(Want::new(Role::Scroll, Some(window)).at(0, rows_down(top).saturating_neg()));
         for index in 0..count {
-            let y = pixels(i32::try_from(index).unwrap_or(i32::MAX));
+            let y = rows_down(i32::try_from(index).unwrap_or(i32::MAX));
             let mut program = Program::default();
             text(self, index, &mut program)?;
             let highlighted = index == component.props.selected && (component.kind == Kind::Menu || component.props.selectable);
@@ -599,7 +625,7 @@ impl<'a> Maker<'a> {
         let Area { columns, rows, .. } = component.at;
         let (width, height, ink) = (self.width, self.height, self.ink);
         let room = i32::from(columns);
-        let last_row_y = pixels(rows.saturating_sub(1));
+        let last_row_y = rows_down(rows.saturating_sub(1));
         match component.kind {
             Kind::Frame => {
                 let ruled = u8::from(!props.bare);
@@ -611,18 +637,30 @@ impl<'a> Maker<'a> {
                 self.line(&mut program, 0, 0, room, &props.title, Align::Left, title_ink)?;
                 if !props.bare {
                     // A rule across the middle of the row under the title.
-                    program.fill(0, CELL.saturating_add(CELL.saturating_sub(RULE_HEIGHT).checked_div(2).unwrap_or(0)), width, RULE_HEIGHT, title_ink);
+                    program.fill(
+                        0,
+                        CELL_HEIGHT.saturating_add(CELL_HEIGHT.saturating_sub(RULE_HEIGHT).checked_div(2).unwrap_or(0)),
+                        width,
+                        RULE_HEIGHT,
+                        title_ink,
+                    );
                 }
                 if !props.hint.is_empty() {
-                    self.line(&mut program, 0, last_row_y.saturating_sub(pixels(prompted)), room, &props.hint, Align::Left, LINK_INK)?;
+                    self.line(&mut program, 0, last_row_y.saturating_sub(rows_down(prompted)), room, &props.hint, Align::Left, LINK_INK)?;
                 }
                 // The prompts share the last row, each a block of its
                 // key's colour with its text in black.
                 let count = i32::try_from(props.prompts.len()).unwrap_or(1).max(1);
                 let each = room.checked_div(count).unwrap_or(room);
                 for ((at, prompt), colour) in (0_i32..).zip(&props.prompts).zip(PROMPT_INKS) {
-                    let x = pixels(at.saturating_mul(each));
-                    program.fill(x.saturating_add(1), last_row_y.saturating_add(1), pixels(each).saturating_sub(MARGIN), CELL.saturating_sub(MARGIN), colour);
+                    let x = columns_across(at.saturating_mul(each));
+                    program.fill(
+                        x.saturating_add(1),
+                        last_row_y.saturating_add(1),
+                        columns_across(each).saturating_sub(MARGIN),
+                        CELL_HEIGHT.saturating_sub(MARGIN),
+                        colour,
+                    );
                     self.line(&mut program, x, last_row_y, each, prompt, Align::Center, PROMPT_TEXT_INK)?;
                 }
                 self.root(program);
@@ -641,7 +679,7 @@ impl<'a> Maker<'a> {
                 let page = component.page_lines(lines.len());
                 let mut program = self.papered(width, height, None)?;
                 for (at, line) in (0_i32..).zip(lines.iter().skip(component.view.top).take(page)) {
-                    self.line(&mut program, 0, pixels(at), room, line, Align::Left, ink)?;
+                    self.line(&mut program, 0, rows_down(at), room, line, Align::Left, ink)?;
                 }
                 self.root(program);
                 // The prompt is shown while more follows, and takes the
@@ -649,7 +687,7 @@ impl<'a> Maker<'a> {
                 if component.view.top.saturating_add(page) < lines.len() {
                     self.looks(width, Some(Role::Root));
                     let mut background = Program::default();
-                    background.fill(0, 0, width, CELL, entry(props.paper, SCREEN_PAPER)?);
+                    background.fill(0, 0, width, CELL_HEIGHT, entry(props.paper, SCREEN_PAPER)?);
                     let mut more = Want::new(Role::More, Some(Role::Root)).at(0, last_row_y).drawn(background.0);
                     more.depth = OVER;
                     more.detectable = true;
@@ -669,15 +707,15 @@ impl<'a> Maker<'a> {
             Kind::Link | Kind::Button => {
                 let button = component.kind == Kind::Button;
                 let (paper, default, align) = if button { (CONTROL_PAPER, TEXT_INK, Align::Center) } else { (SCREEN_PAPER, LINK_INK, Align::Left) };
-                let program = self.papered(width, CELL, Some(paper))?;
+                let program = self.papered(width, CELL_HEIGHT, Some(paper))?;
                 self.root(program);
                 self.takes_pointer();
                 let text_ink = entry(props.ink, if props.disabled { DISABLED_INK } else { default })?;
                 self.text_child(Role::Text, Role::Root, room, &props.text, align, text_ink)?;
-                self.ring(width, CELL);
+                self.ring(width, CELL_HEIGHT);
             }
             Kind::Toggle => {
-                let switch_cells = SWITCH_WIDTH.checked_div(CELL).unwrap_or(0);
+                let switch_cells = SWITCH_WIDTH.checked_div(CELL_WIDTH).unwrap_or(0);
                 if room <= switch_cells {
                     return Err(range(
                         "UI_GRID_COLUMNS",
@@ -687,8 +725,8 @@ impl<'a> Maker<'a> {
                 // The switch lies at the right: its outline, and a knob
                 // at each end of which one is shown.
                 let switch_x = width.saturating_sub(SWITCH_WIDTH);
-                let switch_y = CELL.saturating_sub(SWITCH_HEIGHT).checked_div(2).unwrap_or(0);
-                let mut program = self.papered(width, CELL, Some(SCREEN_PAPER))?;
+                let switch_y = CELL_HEIGHT.saturating_sub(SWITCH_HEIGHT).checked_div(2).unwrap_or(0);
+                let mut program = self.papered(width, CELL_HEIGHT, Some(SCREEN_PAPER))?;
                 program.outline(switch_x, switch_y, SWITCH_WIDTH, SWITCH_HEIGHT, if props.disabled { DISABLED_INK } else { TEXT_INK });
                 self.root(program);
                 self.takes_pointer();
@@ -704,14 +742,14 @@ impl<'a> Maker<'a> {
                     want.visible = props.on == on;
                     self.wants.push(want);
                 }
-                self.ring(width, CELL);
+                self.ring(width, CELL_HEIGHT);
             }
             Kind::Menu => {
                 let visible = i32::try_from(component.visible()).unwrap_or(i32::MAX);
                 let program = self.papered(width, height, None)?;
                 self.root(program);
                 if let Some(root) = self.wants.first_mut() {
-                    root.clip = Some([0, 0, width, pixels(visible)]);
+                    root.clip = Some([0, 0, width, rows_down(visible)]);
                 }
                 let taken = |index: usize| !props.disabled && props.items.get(index).is_some_and(|item| !item.disabled);
                 self.rows(Role::Root, props.items.len(), &taken, &|maker, index, program| {
@@ -719,7 +757,7 @@ impl<'a> Maker<'a> {
                     let item_ink = if item.disabled || props.disabled { DISABLED_INK } else { maker.ink };
                     maker.line(program, 0, 0, room, &item.text, Align::Left, item_ink)
                 })?;
-                self.ring(width, pixels(visible));
+                self.ring(width, rows_down(visible));
             }
             Kind::Table => {
                 let across = props.columns.iter().fold(0_i32, |sum, one| sum.saturating_add(i32::from(one.width)));
@@ -732,7 +770,7 @@ impl<'a> Maker<'a> {
                     for (at, one) in props.columns.iter().enumerate() {
                         let text = texts.get(at).map_or("", String::as_str);
                         maker.line(program, x, 0, i32::from(one.width), text, one.align, row_ink)?;
-                        x = x.saturating_add(pixels(one.width));
+                        x = x.saturating_add(columns_across(one.width));
                     }
                     Ok(())
                 };
@@ -743,8 +781,8 @@ impl<'a> Maker<'a> {
                 // The rows are seen under the headings, through a window
                 // of the rows shown.
                 let visible = i32::try_from(component.visible()).unwrap_or(i32::MAX);
-                let mut body = Want::new(Role::Body, Some(Role::Root)).at(0, CELL);
-                body.clip = Some([0, 0, width, pixels(visible)]);
+                let mut body = Want::new(Role::Body, Some(Role::Root)).at(0, CELL_HEIGHT);
+                body.clip = Some([0, 0, width, rows_down(visible)]);
                 self.wants.push(body);
                 let taken = |_: usize| props.selectable && !props.disabled;
                 self.rows(Role::Body, props.rows.len(), &taken, &|maker, index, program| {
@@ -752,14 +790,14 @@ impl<'a> Maker<'a> {
                     row(maker, program, texts, maker.ink)
                 })?;
                 if props.selectable {
-                    self.ring(width, pixels(visible.saturating_add(1)));
+                    self.ring(width, rows_down(visible.saturating_add(1)));
                 }
             }
             Kind::Field => {
-                let program = self.papered(width, CELL, Some(CONTROL_PAPER))?;
+                let program = self.papered(width, CELL_HEIGHT, Some(CONTROL_PAPER))?;
                 self.root(program);
                 if let Some(root) = self.wants.first_mut() {
-                    root.clip = Some([0, 0, width, CELL]);
+                    root.clip = Some([0, 0, width, CELL_HEIGHT]);
                 }
                 self.takes_pointer();
                 // The whole value is drawn, and moved under the field's
@@ -776,28 +814,28 @@ impl<'a> Maker<'a> {
                 let cells = i32::try_from(text.chars().count()).unwrap_or(i32::MAX).max(room);
                 self.text_child(Role::Text, Role::Root, cells, &text, Align::Left, text_ink)?;
                 if let Some(written) = self.wants.last_mut() {
-                    written.x = pixels(first).saturating_neg();
+                    written.x = columns_across(first).saturating_neg();
                 }
                 if shown.focused {
                     // The caret: a bar before the character it stands at,
                     // shown and hidden by the receiver's own clock.
                     let mut bar = Program::default();
-                    bar.fill(0, MARGIN, CARET_WIDTH, CELL.saturating_sub(MARGIN.saturating_mul(2)), TEXT_INK);
+                    bar.fill(0, MARGIN, CARET_WIDTH, CELL_HEIGHT.saturating_sub(MARGIN.saturating_mul(2)), TEXT_INK);
                     self.wants.push(Want::hidden(Role::CaretOn).drawn(bar.0));
                     self.wants.push(Want::hidden(Role::CaretOff));
                     let caret_cell = i32::try_from(component.view.caret).unwrap_or(i32::MAX).saturating_sub(first).min(room.saturating_sub(1));
-                    let mut caret = Want::new(Role::Caret, Some(Role::Root)).at(pixels(caret_cell), 0);
+                    let mut caret = Want::new(Role::Caret, Some(Role::Root)).at(columns_across(caret_cell), 0);
                     caret.depth = TOPMOST;
                     caret.blinks = true;
                     self.wants.push(caret);
                 }
-                self.ring(width, CELL);
+                self.ring(width, CELL_HEIGHT);
             }
             Kind::Slider => {
                 // The track along the middle of the row, and the thumb,
                 // which alone moves.
-                let mut program = self.papered(width, CELL, Some(SCREEN_PAPER))?;
-                program.fill(0, CELL.saturating_sub(TRACK_HEIGHT).checked_div(2).unwrap_or(0), width, TRACK_HEIGHT, TRACK_INK);
+                let mut program = self.papered(width, CELL_HEIGHT, Some(SCREEN_PAPER))?;
+                program.fill(0, CELL_HEIGHT.saturating_sub(TRACK_HEIGHT).checked_div(2).unwrap_or(0), width, TRACK_HEIGHT, TRACK_INK);
                 self.root(program);
                 if !props.disabled
                     && let Some(root) = self.wants.first_mut()
@@ -810,21 +848,21 @@ impl<'a> Maker<'a> {
                 let along = props.number.saturating_sub(props.min).clamp(0, whole).saturating_mul(span).checked_div(whole).unwrap_or(0);
                 let mut thumb_program = Program::default();
                 thumb_program.fill(0, 0, THUMB_WIDTH, THUMB_HEIGHT, ink);
-                let thumb_y = CELL.saturating_sub(THUMB_HEIGHT).checked_div(2).unwrap_or(0);
+                let thumb_y = CELL_HEIGHT.saturating_sub(THUMB_HEIGHT).checked_div(2).unwrap_or(0);
                 let mut thumb = Want::new(Role::Thumb, Some(Role::Root)).at(i32::try_from(along).unwrap_or(0), thumb_y).drawn(thumb_program.0);
                 thumb.depth = OVER;
                 self.wants.push(thumb);
-                self.ring(width, CELL);
+                self.ring(width, CELL_HEIGHT);
             }
             Kind::Progress => {
                 let mut program = self.papered(width, height, None)?;
                 let bar_y = if rows >= 2 {
                     self.line(&mut program, 0, 0, room, &props.text, Align::Left, ink)?;
-                    CELL
+                    CELL_HEIGHT
                 } else {
                     0
                 };
-                let top = bar_y.saturating_add(CELL.saturating_sub(BAR_HEIGHT).checked_div(2).unwrap_or(0));
+                let top = bar_y.saturating_add(CELL_HEIGHT.saturating_sub(BAR_HEIGHT).checked_div(2).unwrap_or(0));
                 program.outline(0, top, width, BAR_HEIGHT, TRACK_INK);
                 self.root(program);
                 // The filling is drawn whole once, and shown as far as
@@ -1068,6 +1106,10 @@ impl Drop for Components<'_> {
 }
 
 impl Painter for Components<'_> {
+    fn grid(&self) -> Grid {
+        REGIS_GRID
+    }
+
     fn text_columns(&self, component: &Component) -> usize {
         // No attribute cell: every cell of a row holds a character.
         usize::from(component.at.columns).max(1)
