@@ -296,7 +296,7 @@
   // the thing that was pressed, which is the press's own target.
   const POINTER_TYPES = ["click", "pointerdown", "pointerup", "pointerenter", "pointerleave", "pointermove"];
   const teletextEvent = (type, id, event) => Object.freeze({
-    type, id, row: event.row, column: event.column, x: event.x, y: event.y, localX: event.localX, localY: event.localY,
+    type, id, path: Object.freeze([id]), row: event.row, column: event.column, x: event.x, y: event.y, localX: event.localX, localY: event.localY,
     button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
     deltaX: event.deltaX, deltaY: event.deltaY,
     preventDefault() { event.preventDefault(); },

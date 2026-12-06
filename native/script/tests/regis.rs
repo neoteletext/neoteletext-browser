@@ -19,10 +19,13 @@ mod receiver;
 
 use std::time::Duration;
 
-use common::{Opens as _, all_lines, assert_checks, claim, container, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events};
+use common::{
+    Opens as _, all_lines, assert_checks, claim, container, ints_event, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events,
+};
 use neoteletext_script::Container;
 use neoteletext_script::limits::regis::MOST_DRAWINGS;
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, WASM_MEMORY_BYTES};
+use neoteletext_script::ops::PointerAction;
 use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer};
 use receiver::{GOLDEN_FORMAT, Receiver, keep};
 use regis::ViewerState;
@@ -691,4 +694,53 @@ done();
     );
     let mut container = regis_page(&source);
     assert_checks(&lines(&container.step(&tick(0, 0)).unwrap()), 3);
+}
+
+/// Section 6.11: "The event bubbles from the drawing hit up its parent
+/// chain, then to `nt`; `stopPropagation()` ends it." A move and a
+/// release on a child drawing are heard by its own listener, then its
+/// parent's, then nt's, each naming the drawing hit and its path; a
+/// press its parent stops goes no further. Before the fix the prelude
+/// never linked a drawing to its parent or to nt, so the event ended at
+/// the child, and a drag over a detectable drawing never heard its
+/// release (the ReGIS demonstration channel's page 443).
+#[test]
+fn a_pointer_event_on_a_child_drawing_bubbles_to_its_parent_then_nt() {
+    // The host numbers the page's drawings from 1 in the order made
+    // (section 6.4), so the knob is drawing 2.
+    const KNOB: i32 = 2;
+    // Bit 10 of the pointer event's first number: the primary pointer
+    // (`PointerAction` in src/ops.rs).
+    const PRIMARY: i32 = 1024;
+    let body = r#"
+const g = nt.regis;
+g.drawing("panel", { detectable: true, contents: [{ position: [[100, 100]] }, { vector: [["+200", "+0"]] }] });
+g.drawing("knob", { parent: "panel", detectable: true, x: 10, y: 0, contents: [{ position: [[100, 100]] }, { vector: [["+20", "+0"]] }] });
+const heard = (where) => (e) => console.log(where + " " + e.type + " " + e.id + " " + e.path.join(">"));
+for (const type of ["pointermove", "pointerup"]) {
+  g.on(type, "knob", heard("knob"));
+  g.on(type, "panel", heard("panel"));
+}
+g.on("pointerdown", "panel", (e) => { console.log("panel stops pointerdown"); e.stopPropagation(); });
+for (const type of ["pointermove", "pointerup", "pointerdown"]) {
+  nt.addEventListener(type, (e) => console.log("nt " + e.type + " " + (e.target === nt ? "nt" : "the knob")));
+}
+"#;
+    let mut container = regis_page(&script(body));
+    assert_eq!(lines(&container.step(&tick(0, 0)).unwrap()), Vec::<String>::new());
+    let pointer = |action: PointerAction| ints_event(EventKind::Pointer, [action.number() | PRIMARY, 115, 100, KNOB], &[1, 0, 5, 0]);
+    let events = vec![pointer(PointerAction::MOVE), pointer(PointerAction::UP), pointer(PointerAction::DOWN)];
+    let batch = container.step(&with_events(1, 1, events)).unwrap();
+    assert_eq!(
+        lines(&batch),
+        [
+            "knob pointermove knob knob>panel",
+            "panel pointermove knob knob>panel",
+            "nt pointermove the knob",
+            "knob pointerup knob knob>panel",
+            "panel pointerup knob knob>panel",
+            "nt pointerup the knob",
+            "panel stops pointerdown",
+        ]
+    );
 }

@@ -160,16 +160,34 @@
 
   // The drawings by id: each an event target the host knows by its
   // drawing number, which the script never sees (section 3.9). What is
-  // kept here only routes events and makes section 4.3's TypeError; the
-  // host checks every listener again (LISTEN).
-  const byId = new Map(); // id -> { target, number, className, detectable }
+  // kept here routes events and makes section 4.3's TypeError; the host
+  // checks every listener again (LISTEN).
+  const byId = new Map(); // id -> { target, number, className, detectable, parent }
+  const idOf = new WeakMap(); // target -> id
   class RegisThing extends EventTarget {}
   Object.freeze(RegisThing.prototype);
+  // A pointer event bubbles from the drawing hit up its parent chain,
+  // then to nt (section 6.11; section 4.4's propagation row). The host
+  // has already refused a parent that is not one of this context's
+  // drawings, so the parent named is held here.
+  function parentIdOf(attributes) {
+    return typeof attributes.parent === "string" ? attributes.parent : null;
+  }
+  function link(held) {
+    const parent = held.parent === null ? undefined : byId.get(held.parent);
+    core.parentOf.set(held.target, parent === undefined ? core.nt : parent.target);
+  }
   function remember(id, number, drawing) {
     const target = new RegisThing();
     core.handleOf.set(target, number);
     core.things.set(number, target);
-    byId.set(id, { target, number, className: drawing ? drawing.class : undefined, detectable: !!(drawing && drawing.detectable === true) });
+    idOf.set(target, id);
+    const held = {
+      target, number, className: drawing ? drawing.class : undefined, detectable: !!(drawing && drawing.detectable === true),
+      parent: drawing ? parentIdOf(drawing) : null,
+    };
+    byId.set(id, held);
+    link(held);
   }
   function matches(target, id, held) {
     return target.startsWith(".") ? held.className === target.slice(1) : id === target;
@@ -187,9 +205,18 @@
     for (const [id, held] of byId) if (matches(target, id, held)) found.push([id, held]);
     return found;
   }
+  // The host removes the drawings and their current children (section
+  // 6.4, `remove`), so their children are forgotten with them: a child
+  // kept here would hold a number the host may give to a new drawing.
   function forget(target) {
-    for (const [id, held] of matching(target)) {
-      core.things.delete(held.number);
+    const gone = new Set(matching(target).map(([id]) => id));
+    if (gone.size === 0) return;
+    for (let before = 0; before !== gone.size;) {
+      before = gone.size;
+      for (const [id, held] of byId) if (held.parent !== null && gone.has(held.parent)) gone.add(id);
+    }
+    for (const id of gone) {
+      core.things.delete(byId.get(id).number);
       byId.delete(id);
     }
   }
@@ -202,15 +229,25 @@
     for (const [, held] of matching(target)) {
       if (typeof attributes.class === "string") held.className = attributes.class;
       if (typeof attributes.detectable === "boolean") held.detectable = attributes.detectable;
+      if (Object.prototype.hasOwnProperty.call(attributes, "parent")) {
+        held.parent = parentIdOf(attributes);
+        link(held);
+      }
     }
   }
   // The pointer types a drawing is listened to for; `click` is heard as
   // the release over the drawing that was pressed, which is the press's
   // own target (section 4.2).
   const POINTER_TYPES = ["click", "pointerdown", "pointerup", "pointerenter", "pointerleave", "pointermove"];
+  // The event names the drawing hit, which is the listener's own drawing
+  // or one below it, and its path: it, then its ancestors (section 4.4).
   function regisEvent(type, id, event) {
+    const hit = idOf.has(event.target) ? idOf.get(event.target) : id;
+    const path = [];
+    for (let at = event.target; idOf.has(at); at = core.parentOf.get(at)) path.push(idOf.get(at));
+    if (path.length === 0) path.push(hit);
     return Object.freeze({
-      type, id, x: event.x, y: event.y, localX: event.localX, localY: event.localY,
+      type, id: hit, path: Object.freeze(path), x: event.x, y: event.y, localX: event.localX, localY: event.localY,
       button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
       deltaX: event.deltaX, deltaY: event.deltaY,
       preventDefault() { event.preventDefault(); },
