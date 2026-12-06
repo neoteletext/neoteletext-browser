@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::panic, reason = "tests")]
 
 use neoteletext_audio::encode::{Sound as Writer, sound_file};
-use protocol::audio::{Audio, MAX_SOUND_SAMPLES};
+use protocol::audio::{Audio, MAX_SOUND_SAMPLES, Sound};
 use protocol::script::sound::{MAX_SOUND_PIECE_BYTES, SoundPiece};
 
 use super::*;
@@ -83,4 +83,27 @@ fn a_load_past_a_bound_is_refused_before_the_receiver_holds_any_of_it() {
     assert!(matches!(load(&mut keeper, &mut engine, 2, &file_of("first", hundred_seconds)), LoadOutcome::Loaded(_)));
     assert_eq!(load(&mut keeper, &mut engine, 3, &file_of("second", hundred_seconds)), LoadOutcome::Bound(String::from("MAX_LOADED_SOUND_SECONDS")));
     assert!(!last_load_held(&keeper, &mut engine), "nothing of the second file reached the receiver");
+}
+
+/// A script's play uses the generation its handle was loaded with (design
+/// section 1.5 fault 3, DEC-7872 item 6). The first load is generation 1,
+/// as every play once was, so the second load's sound, generation 2, is
+/// the one a play of generation 1 never started.
+#[test]
+fn a_script_plays_a_loaded_sound_at_the_generation_it_was_loaded_with() {
+    const VOICE: u8 = 1;
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    let mut keeper = Keeper::default();
+    let LoadOutcome::Loaded(first) = load(&mut keeper, &mut engine, 1, &file_of("first", 10)) else { panic!("the first file loads") };
+    let LoadOutcome::Loaded(second) = load(&mut keeper, &mut engine, 2, &file_of("second", 10)) else { panic!("the second file loads") };
+    engine.take_sounds();
+    let (first, second) = (first[0].handle, second[0].handle);
+    assert_ne!(first, second);
+    assert_eq!((keeper.generation_of(first), keeper.generation_of(second)), (1, 2));
+
+    engine.script_sound(PAGE, &[SoundOperation::Play { voice: VOICE, sound: second, gain: 100, flags: 0 }], &|handle| keeper.generation_of(handle));
+    let sound = Sound { handle: second, generation: 2 };
+    let sounds = engine.take_sounds();
+    assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: VOICE, sound: started, .. } if *started == sound)), "{sounds:?}");
 }
