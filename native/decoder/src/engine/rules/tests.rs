@@ -798,7 +798,11 @@ fn a_naplps_pages_pointer_is_a_raster_dot_the_rules_take_unchanged() {
     assert_eq!(fired(&mut engine, 130, 110, 1), [0], "object 1's rule, at its own dot");
     assert_eq!(fired(&mut engine, 100, 10, 3), [1], "object 2's rule, at a dot of row 0 its bounds reach");
     assert_eq!(fired(&mut engine, 100, 30, 5), [] as [u8; 0], "neither object holds the dot (100, 30)");
-    assert_eq!(engine.animation_picture(PAGE).size(), (480, 500), "the evaluator's world: the teletext raster");
+    assert_eq!(
+        engine.animation_picture(PAGE).size(),
+        (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT),
+        "the evaluator's world: the 960 by 540 raster (DEC-7716 item 1)"
+    );
 }
 
 /// The audio channel the stored sounds of the tests of what a page hears

@@ -1390,7 +1390,8 @@ mod tests {
         let notes = pages.take_notes();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!((notes[0].page, notes[0].sub), (0x100, 0));
-        assert!(notes[0].text.contains("pixel work allowance (WORK_CAP 28262400 and WORK_PER_BYTE 16 a byte)"), "{}", notes[0].text);
+        let allowance = format!("pixel work allowance (WORK_CAP {} and WORK_PER_BYTE {} a byte)", naplps::limits::WORK_CAP, naplps::limits::WORK_PER_BYTE);
+        assert!(notes[0].text.contains(&allowance), "{}", notes[0].text);
         let spent = pages.pages.get(&(0x100, 0)).unwrap().terminal.work_spent();
         let offset = u32::try_from(stream.len()).unwrap();
         pages.read(&record(0x100, 1, offset, &whole_screen_fills(10)[1..]));

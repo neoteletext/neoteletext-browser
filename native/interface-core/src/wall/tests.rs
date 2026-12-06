@@ -606,11 +606,14 @@ fn the_held_label_lasts_from_the_moment_the_page_is_held() {
     assert_eq!(wall.held_label(6_000), Some((1, 6_000 + STICK_LABEL_MILLISECONDS)), "held anew");
 }
 
-/// REQ-5819, DEC-6667: a page known to be drawn in NAPLPS stands in black
-/// over its whole image, the teletext raster its picture fills, not in a
-/// ReGIS picture's band.
+/// DEC-7716 item 11: a page known to be drawn in NAPLPS is laid out as a
+/// ReGIS page is, its 960 by 540 picture in the picture's place, so before
+/// its picture comes it stands in black there, in the picture's shape, and
+/// not over the teletext page's whole image as the old 480 by 500 raster
+/// did (REQ-5819, DEC-6667).
 #[test]
-fn a_naplps_page_without_its_picture_stands_in_black_over_its_whole_image() {
+fn a_naplps_page_without_its_picture_stands_in_black_in_the_pictures_place() {
+    use crate::canvas::{REGIS_HEIGHT_PER_WIDTH, regis_within};
     use crate::theme::BLACK;
     let pages = pages(1);
     let key = pages[0].key;
@@ -620,7 +623,10 @@ fn a_naplps_page_without_its_picture_stands_in_black_over_its_whole_image() {
     canvas.screen = None;
     wall.draw(&mut canvas, PANEL, &pages, None, 10_000);
     let image = wall.drawn.iter().find(|drawn| drawn.key == key).map(|drawn| drawn.image).unwrap();
-    assert!(canvas.fills.contains(&(image, BLACK)), "black over the whole image {image:?}: {:?}", canvas.fills);
+    let expected = regis_within(image);
+    assert!(same(expected.height() / expected.width(), REGIS_HEIGHT_PER_WIDTH), "the picture's own shape: {expected:?}");
+    assert!(canvas.fills.contains(&(expected, BLACK)), "black in the picture's place {expected:?}: {:?}", canvas.fills);
+    assert!(!canvas.fills.contains(&(image, BLACK)), "not over the whole image {image:?}");
 }
 
 /// The owner's request of 18 November 2026 (REQ-740, DEC-953: a page is

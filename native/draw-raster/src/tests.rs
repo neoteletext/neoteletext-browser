@@ -522,13 +522,15 @@ fn regis_alone(size: (u16, u16), area: Rect, lit: (usize, usize, usize)) -> Vec<
 #[test]
 fn a_regis_picture_at_a_whole_multiple_is_drawn_without_smoothing() {
     const WHITE_WORD: u32 = 0x00FF_FFFF;
-    let size = (1_700_u16, 1_000_u16);
+    let (width, height) = (f64::from(interface_core::canvas::PICTURE_WIDTH), f64::from(interface_core::canvas::PICTURE_HEIGHT));
+    // Room for the picture at twice its size and a margin.
+    let size = (interface_core::canvas::PICTURE_WIDTH * 2 + 100, interface_core::canvas::PICTURE_HEIGHT * 2 + 100);
     let across = usize::from(size.0);
     // One white pixel at (100, 50), the picture at twice its size from (10,
     // 10): the area holds row 0 above it too (renderer parity PAR-31), a
     // teletext row's height at the picture's width.
-    let header = 1_600.0 * interface_core::canvas::ROW_HEIGHT_PER_WIDTH;
-    let words = regis_alone(size, Rect::new(10.0, 10.0 - header, 1_610.0, 970.0), (100, 50, 1));
+    let header = 2.0 * width * interface_core::canvas::ROW_HEIGHT_PER_WIDTH;
+    let words = regis_alone(size, Rect::new(10.0, 10.0 - header, 10.0 + 2.0 * width, 10.0 + 2.0 * height), (100, 50, 1));
     let at = |x: usize, y: usize| words[y * across + x] & WHITE_WORD;
     for (x, y) in [(210, 110), (211, 110), (210, 111), (211, 111)] {
         assert_eq!(at(x, y), WHITE_WORD, "the pixel's block at {x}, {y}");
@@ -537,7 +539,7 @@ fn a_regis_picture_at_a_whole_multiple_is_drawn_without_smoothing() {
         assert_eq!(at(x, y), 0, "beside the block at {x}, {y}: the neighbour's colour alone");
     }
     // At one and a half times its size the pixel's colour is spread.
-    let words = regis_alone(size, Rect::new(10.0, 10.0, 1_210.0, 730.0), (100, 50, 1));
+    let words = regis_alone(size, Rect::new(10.0, 10.0, 10.0 + 1.5 * width, 10.0 + 1.5 * height), (100, 50, 1));
     let greys = words.iter().filter(|&&word| !matches!(word & WHITE_WORD, 0 | WHITE_WORD)).count();
     assert!(greys > 0, "sampled smoothly between whole multiples");
 }
@@ -679,8 +681,14 @@ fn a_part_of_a_regis_picture_is_laid_over_it_and_drawn_only_there() {
     // A part that does not fit, or is not its pixels, is refused.
     assert!(
         painter
-            .set_regis(FRONT, &regis_palette(), RegisPart { language: PictureLanguage::Regis, number: 4, base: 3, x: 796, y: 0, width: 12, height: 1 }, &[0; 6])
-            .is_err()
+            .set_regis(
+                FRONT,
+                &regis_palette(),
+                RegisPart { language: PictureLanguage::Regis, number: 4, base: 3, x: interface_core::canvas::PICTURE_WIDTH - 4, y: 0, width: 12, height: 1 },
+                &[0; 6]
+            )
+            .is_err(),
+        "past the picture's right edge"
     );
     assert!(
         painter

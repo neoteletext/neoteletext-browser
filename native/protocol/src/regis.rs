@@ -543,7 +543,11 @@ mod tests {
             record[50 * PICTURE_WIDTH + x] = 7;
         }
         let pick = RegisPick::of(&record, [(7, 100, 40)].into_iter(), PictureLanguage::Regis);
-        assert_eq!(pick.runs.len(), 8, "runs of nothing are cut at 65,535 pixels");
+        // Nothing before the drawing, the drawing, and nothing after it,
+        // each run of nothing cut at MAX_RUN pixels.
+        let (before, drawn) = (50 * PICTURE_WIDTH + 100, 20);
+        let runs = before.div_ceil(MAX_RUN) + 1 + (PICTURE_PIXELS - before - drawn).div_ceil(MAX_RUN);
+        assert_eq!(pick.runs.len(), runs, "runs of nothing are cut at 65,535 pixels");
         assert_eq!(pick.at(PictureLanguage::Regis, 105, 50), Picked { drawing: 7, x: 5, y: 10 });
         assert_eq!(pick.at(PictureLanguage::Regis, 99, 50), Picked::default());
         assert_eq!(pick.at(PictureLanguage::Regis, 120, 50), Picked::default());

@@ -26,7 +26,7 @@ use neoteletext_web::records::frame::{FrameMark, FrameRecord};
 use neoteletext_web::records::naplps_objects::{NaplpsObject, ObjectKind};
 use neoteletext_web::records::regis::RegisRecord;
 use neoteletext_web::records::sheet::{SheetKind, SheetRecord};
-use protocol::regis::{PICTURE_HEIGHT, PICTURE_WIDTH, PictureLanguage, RegisPicture, unpack};
+use protocol::regis::{PICTURE_WIDTH, PictureLanguage, RegisPicture, unpack};
 use std::fmt::Write as _;
 
 const PAGE: u16 = 0x100;
@@ -189,7 +189,11 @@ fn a_regis_drawing_moved_by_an_animate_record_is_sent_as_its_damage() {
     let state = engine.animation_picture(PAGE).target(Target::object(1)).unwrap();
     assert_eq!((state.x, state.y, state.shown), (400, 300, true));
     assert_eq!(state.bounds, Some(Bounds { left: 400, top: 300, right: 420, bottom: 320 }), "ANIM-13: its rectangle where it is");
-    assert_eq!(engine.animation_picture(PAGE).size(), (800, 480), "RULE-13: a ReGIS picture");
+    assert_eq!(
+        engine.animation_picture(PAGE).size(),
+        (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT),
+        "RULE-13: a ReGIS picture"
+    );
 
     // A relative move adds to the position in force.
     engine.feed_whole(true, true, &animate(PAGE, &[on(1, OperationKind::Move { relative: true, x: -100, y: 5 })]));
@@ -911,7 +915,11 @@ fn naplps_objects_are_composed_picked_hidden_moved_and_cycled() {
 
     let mut found = [0; MAX_POINTER_OBJECTS];
     let picture = engine.animation_picture(PAGE);
-    assert_eq!(picture.size(), (480, 500), "RULE-13, RAS-5: a NAPLPS picture is the teletext raster");
+    assert_eq!(
+        picture.size(),
+        (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT),
+        "RULE-13, RAS-5: a NAPLPS picture is the 960 by 540 raster (DEC-7716 item 1)"
+    );
     assert_eq!(picture.objects_at(330, 110, &mut found), 1);
     assert_eq!(found[0], 2);
     let state = picture.target(Target::object(1)).unwrap();
@@ -948,7 +956,6 @@ fn naplps_objects_are_composed_picked_hidden_moved_and_cycled() {
     let state = engine.animation_picture(PAGE).target(Target::object(1)).unwrap();
     assert_eq!((state.x, state.y, state.cycling), (100, 100, false));
     assert!(engine.animation_picture(PAGE).target(Target::object(2)).is_none());
-    assert_eq!(PICTURE_HEIGHT, 480);
 }
 
 /// Renderer parity PAR-2 and PAR-27: a `REGIS_CURSOR` record, the same

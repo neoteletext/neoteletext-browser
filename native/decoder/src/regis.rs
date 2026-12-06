@@ -1661,7 +1661,11 @@ mod tests {
         let mut receiver = Receiver::default();
         let first = pages.take(0x100, Some(0), 0).unwrap();
         assert!(first.picture.whole() && first.pick.is_some(), "the first is whole, with its pick record");
+        // A whole picture is its first band and the bands laid over it.
         receiver.take(&first.picture);
+        for band in &first.more {
+            receiver.take(band);
+        }
         // A small generator: the same moves every run.
         let mut seed = 12_345_u32;
         let mut next = |limit: u32| {
@@ -1729,16 +1733,21 @@ mod tests {
         new[7 * PICTURE_WIDTH + 13] = 1;
         new[9 * PICTURE_WIDTH + 20] = 1;
         assert_eq!(changed_areas(&old, &new, PICTURE_WIDTH), [RegisArea { x: 12, y: 7, width: 10, height: 3 }], "rows near each other are one area");
-        new[400 * PICTURE_WIDTH + 799] = 2;
+        // The picture's last column, far down: an area of its own, its
+        // left edge even.
+        new[400 * PICTURE_WIDTH + PICTURE_WIDTH - 1] = 2;
+        let right = u16::try_from(PICTURE_WIDTH - 2).unwrap();
         assert_eq!(
             changed_areas(&old, &new, PICTURE_WIDTH),
-            [RegisArea { x: 12, y: 7, width: 10, height: 3 }, RegisArea { x: 798, y: 400, width: 2, height: 1 }]
+            [RegisArea { x: 12, y: 7, width: 10, height: 3 }, RegisArea { x: right, y: 400, width: 2, height: 1 }]
         );
         // A changed pixel every twenty rows: more areas than are sent apart.
         let mut striped = old.clone();
         for row in (0..PICTURE_HEIGHT).step_by(20) {
             striped[row * PICTURE_WIDTH + 100] = 3;
         }
-        assert_eq!(changed_areas(&old, &striped, PICTURE_WIDTH), [RegisArea { x: 100, y: 0, width: 2, height: 461 }]);
+        // One area from row 0 to the last striped row.
+        let height = u16::try_from((PICTURE_HEIGHT - 1) / 20 * 20 + 1).unwrap();
+        assert_eq!(changed_areas(&old, &striped, PICTURE_WIDTH), [RegisArea { x: 100, y: 0, width: 2, height }]);
     }
 }
