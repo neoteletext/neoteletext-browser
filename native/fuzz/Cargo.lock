@@ -1491,6 +1491,7 @@ dependencies = [
  "neoteletext-input",
  "neoteletext-instruments",
  "neoteletext-qrkeyboard",
+ "neoteletext-rules",
  "neoteletext-script",
  "neoteletext-script-host",
  "neoteletext-script-run",
