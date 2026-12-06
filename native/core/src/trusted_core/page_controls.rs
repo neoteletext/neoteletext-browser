@@ -359,6 +359,11 @@ impl Core {
             return;
         }
         self.tell_fetcher(channel, &ToFetcher::FetchPage { page });
+        // The fetch brings the channel file's script for the page with no
+        // sub-code: it is not asked again while the page is open.
+        if self.controls.open.is_some_and(|key| key.channel == channel && key.page == page) {
+            self.controls.scripts_asked.insert(SUBCODE_NONE);
+        }
     }
 
     /// The pages the interface shows of `channel`, the active one, asked
@@ -462,18 +467,22 @@ impl Core {
     }
 
     /// Asks `channel`'s fetcher for the script its channel file names for
-    /// `page`, a sub-page now open, unless that sub-page was asked of the
-    /// fetcher since its page opened, which brought its script with it.
-    /// A sub-page shown from a page file already held (`602.t42` holds the
-    /// first of `602/`, creating-a-channel.md section 9) brought no fetch,
-    /// and the channel file's key for it is exact, so the script fetched
-    /// with the page is not its own (script-api.md section 12.1;
-    /// TODO-7850). The open page is told the decoder by the typing state,
-    /// which a build without input has not.
+    /// `page`, a page or sub-page now open, unless it was asked of the
+    /// fetcher since its page opened, which brought its script with it
+    /// (the engine's agent fetches the channel file's script with each
+    /// page it is asked for, DEC-7324 item 9). One shown from a page file
+    /// already held brought no fetch: a sub-page whose page's file holds
+    /// it (`602.t42` holds the first of `602/`, creating-a-channel.md
+    /// section 9), whose key in the channel file is exact, so the script
+    /// fetched with the page is not its own (script-api.md section 12.1;
+    /// TODO-7850); or a page that arrived in another file, as a channel's
+    /// `index.t42` brings every page, so that the old Hackaday channel's
+    /// soundboard 113 ran no script. The open page is told the decoder by
+    /// the typing state, which a build without input has not.
     #[cfg(feature = "interaction")]
-    pub(super) fn ask_subpage_script(&mut self, channel: u32, page: protocol::rules::PageSub) {
+    pub(super) fn ask_page_script(&mut self, channel: u32, page: protocol::rules::PageSub) {
         // A live channel is asked for no file (REQ-703).
-        if !of_a_set(page.sub) || self.session.all_tabs().any(|tab| tab.channel.id == channel && tab.channel.live) {
+        if page.sub == SUBCODE_ANY || self.session.all_tabs().any(|tab| tab.channel.id == channel && tab.channel.live) {
             return;
         }
         let open = self.controls.open.is_some_and(|key| key.channel == channel && key.page == page.page);
@@ -889,13 +898,14 @@ mod tests {
 
     /// The script API's section 12.1 (a channel file's keys are exact) and
     /// TODO-7850: a sub-page shown from the page file already held, as
-    /// `121.t42` holds the first of `121/`, has the script its channel
-    /// file names for exactly that sub-page asked of the fetcher, which no
-    /// fetch brought; a sub-page asked of the fetcher, whose script came
-    /// with it, and a page of no set, are not asked for again.
+    /// `121.t42` holds the first of `121/`, and a page that arrived in
+    /// another file, as `index.t42` brings every page, have the script
+    /// their channel file names for exactly them asked of the fetcher,
+    /// which no fetch brought; a page or sub-page asked of the fetcher,
+    /// whose script came with it, is not asked for again.
     #[cfg(feature = "interaction")]
     #[test]
-    fn a_sub_page_shown_from_its_pages_file_has_its_own_script_asked_for() {
+    fn a_page_shown_from_a_file_already_held_has_its_own_script_asked_for() {
         let mut test = super::super::test_support::Test::new("sub-page script");
         test.core.session.open("https://news.invalid/teletext/").unwrap();
         let channel = test.core.active_channel().unwrap();
@@ -903,6 +913,7 @@ mod tests {
             let sends = test.core.typing.drawn(PageKey { channel, page }, sub);
             test.core.deliver_typing(sends).unwrap();
         };
+        test.core.fetched(channel, protocol::fetcher::FromFetcher::BundleSettled).unwrap();
         let script = |page: u16, sub: u16| ToFetcher::FetchChannelFileScript { page: protocol::rules::PageSub::new(page, sub) };
         let asked_scripts = |test: &mut super::super::test_support::Test| -> Vec<ToFetcher> {
             told(test).into_iter().filter(|told| matches!(told, ToFetcher::FetchChannelFileScript { .. })).collect()
@@ -917,10 +928,21 @@ mod tests {
         test.core.controls.fetched.insert(3);
         draw(&mut test, 0x121, 3);
         assert_eq!(asked_scripts(&mut test), [], "a sub-page fetched brought its script");
-        // A page of no set has the script fetched with its file.
+        // A page of no set that is fetched has the script fetched with its
+        // file.
         test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x100 }))).unwrap();
+        assert!(told(&mut test).contains(&ToFetcher::FetchPage { page: 0x100 }), "the page is fetched");
         draw(&mut test, 0x100, 0);
-        assert_eq!(asked_scripts(&mut test), [], "a page of no set");
+        assert_eq!(asked_scripts(&mut test), [], "a page fetched brought its script");
+        // One that arrived in another file, as index.t42 brings every page,
+        // is not fetched, and its script is asked for, once.
+        let tab = test.core.session.all_tabs_mut().find(|tab| tab.channel.id == channel).unwrap();
+        tab.channel.loaded[interface_core::channel::page_index(0x113).unwrap()] = true;
+        test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x113 }))).unwrap();
+        assert!(!told(&mut test).contains(&ToFetcher::FetchPage { page: 0x113 }), "a page held is not fetched");
+        draw(&mut test, 0x113, 0);
+        draw(&mut test, 0x113, 0);
+        assert_eq!(asked_scripts(&mut test), [script(0x113, 0)], "a page held has its script asked for, once");
     }
 
     /// Decision 119, decision 112 item 3, REQ-1887 and REQ-1888: a page that
