@@ -172,7 +172,7 @@
     byId.set(id, { target, number, className: drawing ? drawing.class : undefined, detectable: !!(drawing && drawing.detectable === true) });
   }
   function matches(target, id, held) {
-    return target.startsWith(".") ? held.className === target.slice(1) : id === target;
+    return target.startsWith(".") ? target.length > 1 && typeof held.className === "string" && held.className.split(" ").includes(target.slice(1)) : id === target;
   }
   function matching(target) {
     if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class (section 4.1)");
@@ -197,6 +197,46 @@
     for (const held of byId.values()) core.things.delete(held.number);
     byId.clear();
   }
+
+  // ---------------------------------------------------------------- removing (section 6.4, `remove`; section 3.3)
+
+  // The host removes a drawing with its current children (section 6.4,
+  // `remove`), so the prelude keeps the parent each drawing names, by id,
+  // as the host took it.
+  function parentNamed(held, attributes) {
+    if (held !== undefined && attributes !== null && typeof attributes === "object" && Object.prototype.hasOwnProperty.call(attributes, "parent")) {
+      held.parent = typeof attributes.parent === "string" ? attributes.parent : null;
+    }
+  }
+  // The ids of the drawings `target` names and of every drawing below
+  // them.
+  function withChildren(target) {
+    const gone = new Set(matching(target).map(([id]) => id));
+    for (let before = 0; gone.size > 0 && before !== gone.size;) {
+      before = gone.size;
+      for (const [id, held] of byId) if (typeof held.parent === "string" && gone.has(held.parent)) gone.add(id);
+    }
+    return gone;
+  }
+  // Lets go of the drawings `target` names and their children: their
+  // listeners first, while the host still knows them (TODO-7955), then,
+  // once `removeOnHost` has removed them, the prelude's record of them.
+  function letGo(target, removeOnHost) {
+    const gone = withChildren(target);
+    for (const id of gone) removeListeners(byId.get(id).target);
+    const count = removeOnHost();
+    forget(target);
+    for (const id of gone) if (byId.has(id)) forget(id);
+    return count;
+  }
+  // What the channel context drew goes with the page (section 3.1): the
+  // host has dropped those drawings already, listeners and all, so they
+  // are only forgotten here.
+  core.pageHides.push(() => {
+    if (isPage()) return;
+    for (const held of byId.values()) forgetListeners(held.target);
+    forgetAll();
+  });
   function changed(target, attributes) {
     if (attributes === null || typeof attributes !== "object") return;
     for (const [, held] of matching(target)) {
@@ -262,19 +302,26 @@
     outputMap,
     animation,
     screen(commands) { host(OP.RG_SCREEN, json(commands)); },
-    drawing(id, drawing) { remember(id, host(OP.RG_DRAWING, json(drawing === undefined ? { id } : { id, drawing })), drawing); },
+    drawing(id, drawing) {
+      remember(id, host(OP.RG_DRAWING, json(drawing === undefined ? { id } : { id, drawing })), drawing);
+      const held = byId.get(id);
+      parentNamed(held, drawing);
+      // A scope's end removes what was made in it (section 3.3), before
+      // the host's own end of it removes them there.
+      core.scopeEnds(() => { if (byId.get(id) === held) letGo(id, () => 0); });
+    },
     define(id, contents) { host(OP.RG_DEFINE, json({ id, contents })); },
     set(target, attributes) {
       const count = host(OP.RG_SET, json({ target, attributes }));
       changed(target, attributes);
+      for (const [, held] of matching(target)) parentNamed(held, attributes);
       return count;
     },
     remove(target) {
-      const count = host(OP.RG_REMOVE, json(target));
-      forget(target);
-      return count;
+      return letGo(target, () => host(OP.RG_REMOVE, json(target)));
     },
     removeAll() {
+      for (const held of byId.values()) removeListeners(held.target);
       host(OP.RG_REMOVE_ALL);
       forgetAll();
     },
