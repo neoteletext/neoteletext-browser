@@ -425,8 +425,8 @@ fn a_static_page_with_the_largest_picture_reaches_the_core_in_pieces() {
     let mut received = Vec::new();
     let mut pieces = 0_usize;
     while received.len() < file.len() {
-        let piece = fetcher.until(|message| match message {
-            FromFetcher::Page { origin: Origin::FetchedPackets, bytes } => Some(bytes.clone()),
+        let (origin, piece) = fetcher.until(|message| match message {
+            FromFetcher::Page { origin: origin @ (Origin::FetchedPackets | Origin::FetchedPacketsPiece), bytes } => Some((*origin, bytes.clone())),
             FromFetcher::Refused { .. } => panic!("the file was refused"),
             _ => None,
         });
@@ -436,6 +436,10 @@ fn a_static_page_with_the_largest_picture_reaches_the_core_in_pieces() {
         }
         pieces += 1;
         received.extend(piece);
+        // TODO-7945: every piece but the last says more of the file
+        // follows, so that the decoder ends its NAPLPS streams with the last.
+        let last = received.len() >= file.len();
+        assert_eq!(origin, if last { Origin::FetchedPackets } else { Origin::FetchedPacketsPiece }, "piece {pieces}");
     }
     assert!(pieces > 2, "in several pieces: {pieces}");
     assert_eq!(received, file, "every packet, in the file's order");

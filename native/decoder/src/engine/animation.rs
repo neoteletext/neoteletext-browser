@@ -196,6 +196,7 @@ impl Engine {
                 // generation starts.
                 Held::Paint { language: Language::Regis, page, sub, generation, paint } => self.regis.read_paint(page, sub, generation, paint),
                 Held::Paint { language: Language::Naplps, page, sub, generation, paint } => self.naplps.read_paint(page, sub, generation, paint),
+                Held::NaplpsEnd { page, sub, generation } => self.naplps.end(page, sub, generation),
             }
         }
     }

@@ -126,6 +126,21 @@ pub enum Held {
         /// The values.
         paint: Paint,
     },
+    /// A sub-page's NAPLPS stream is complete: the page file that carried
+    /// it has been read whole. An instruction collects its operands until
+    /// the next presentation-layer code ends it (ANSI X3.110-1983 clause
+    /// 5.3.1.1), so the stream's last instruction is drawn only now, as
+    /// the engine draws it at the end of the file (the browser's
+    /// TODO-7945). Kept with the stream's source, so that a picture drawn
+    /// again from it is ended at the same byte.
+    NaplpsEnd {
+        /// The page.
+        page: u16,
+        /// The sub-code.
+        sub: u16,
+        /// The generation of the stream that is complete.
+        generation: u16,
+    },
 }
 
 /// What a PAINT record states of one generation of a stream (DEC-7031
@@ -272,7 +287,8 @@ impl Held {
             | Self::Sprites { page, sub, .. }
             | Self::Objects { page, sub, .. }
             | Self::Sheet { page, sub, .. }
-            | Self::Paint { page, sub, .. } => Some((*page, *sub)),
+            | Self::Paint { page, sub, .. }
+            | Self::NaplpsEnd { page, sub, .. } => Some((*page, *sub)),
         }
     }
 
@@ -287,6 +303,8 @@ impl Held {
             Self::Sprites { sprites, .. } => sprites.len().saturating_mul(size_of::<Sprite>()),
             Self::Objects { objects, .. } => objects.len().saturating_mul(size_of::<naplps::Object>()),
             Self::Paint { .. } => neoteletext_web::records::paint::BYTES,
+            // It carries no bytes of its own.
+            Self::NaplpsEnd { .. } => 0,
         }
     }
 }

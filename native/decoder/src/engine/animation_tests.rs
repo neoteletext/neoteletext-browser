@@ -357,6 +357,98 @@ fn a_fetched_files_records_in_pieces_are_read_as_one() {
     assert_eq!(pixels[55 * PICTURE_WIDTH + 105], 3);
 }
 
+/// SERVICE DELIMITER CHARACTER, SDC (1/10): a presentation-layer code
+/// executed as a null operation (ANSI X3.110-1983 clause 6.1.6.4), which
+/// so ends the instruction before it (clause 5.3.1.1).
+const SDC: u8 = 0x1A;
+
+/// A sub-page file of a static channel: page 100's teletext packets, then
+/// its NAPLPS stream `bytes` as one record.
+fn naplps_file(bytes: &[u8]) -> Vec<u8> {
+    let mut file = tti(b"PN,10000\nSC,0000\nPS,8000\nOL,1,A picture page\n\n");
+    file.extend(naplps(PAGE, 1, 0, bytes));
+    file
+}
+
+/// TODO-7945. Under ANSI X3.110-1983 clause 5.3.1.1 an instruction
+/// collects its operands until the next opcode or other presentation-layer
+/// code ends it. A static channel's fetched file is the whole of its
+/// sub-page's stream, so the stream is ended when the file has been read
+/// and its last instruction, here a filled rectangle with nothing after
+/// it, is drawn, as the engine's `neottx render` draws it at the end of
+/// the file; the snapshot of the same file draws the same picture. A
+/// pushed stream may go on in a later message, so its last instruction
+/// waits for the next code, as it would on a line: SDC ends it.
+#[test]
+fn a_fetched_files_naplps_stream_is_ended_and_a_pushed_one_waits_for_the_next_code() {
+    use neoteletext_core::limits::SUBCODE_ANY;
+    use protocol::decoder::SnapshotImage;
+    let last = rectangle(3, 0, 0, 64, 64);
+    let file = naplps_file(&last);
+    let mut engine = Engine::new();
+    engine.feed_whole(true, false, &file);
+    let mut fetched = Receiver::default();
+    assert!(fetched.naplps(&mut engine));
+    assert!(fetched.count(3) > 1000, "the fetched file's last instruction is drawn");
+    let Ok(crate::snapshot::Snapshot { image: SnapshotImage::Regis(snapshot), .. }) = crate::snapshot::draw(PAGE, SUBCODE_ANY, &file) else {
+        panic!("the file's snapshot is its NAPLPS picture")
+    };
+    assert!(unpack(&snapshot.packed) == fetched.pixels, "the snapshot path draws what the page path draws");
+
+    let mut engine = Engine::new();
+    engine.feed_whole(true, true, &naplps(PAGE, 1, 0, &last));
+    let mut pushed = Receiver::default();
+    assert!(pushed.naplps(&mut engine));
+    assert_eq!(pushed.count(3), 0, "a pushed stream's last instruction waits for the next code");
+    engine.feed_whole(true, true, &naplps(PAGE, 1, last.len(), &[SDC]));
+    assert!(pushed.naplps(&mut engine));
+    assert!(pushed.pixels == fetched.pixels, "SDC ends it");
+}
+
+/// TODO-7945, the browser's DEC-6817: a fetched file larger than one
+/// message comes in pieces, and an instruction may lie across two. Its
+/// stream is ended only with the last piece, so the picture is the one
+/// the whole file draws at once; ended with the first, the rectangle cut
+/// in two would be drawn from half its operands and the rest passed over.
+#[test]
+fn a_fetched_files_naplps_stream_is_ended_only_with_its_last_piece() {
+    let mut bytes = rectangle(3, 0, 0, 64, 64);
+    bytes.extend(rectangle(6, 128, 64, 64, 32));
+    // Inside the last rectangle's size operand.
+    let cut = bytes.len() - 2;
+    let mut engine = Engine::new();
+    engine.feed_whole(true, false, &naplps_file(&bytes));
+    let mut at_once = Receiver::default();
+    assert!(at_once.naplps(&mut engine));
+    assert!(at_once.count(6) > 1000, "the whole file draws its last rectangle");
+
+    let mut engine = Engine::new();
+    engine.feed_piece(true, false, &naplps_file(&bytes[..cut]));
+    let mut pieces = Receiver::default();
+    assert!(pieces.naplps(&mut engine));
+    assert_eq!(pieces.count(6), 0, "a piece that more follow does not end the stream");
+    engine.feed_whole(true, false, &naplps(PAGE, 1, cut, &bytes[cut..]));
+    assert!(pieces.naplps(&mut engine));
+    assert!(pieces.pixels == at_once.pixels, "ended with the last piece, as the whole file is");
+}
+
+/// TODO-7945, renderer parity PAR-34: a fetched NAPLPS picture drawn again
+/// from its kept source is ended at the same byte, so its last instruction
+/// is drawn again.
+#[cfg(feature = "page-cache")]
+#[test]
+fn a_naplps_picture_drawn_again_from_its_source_is_ended_again() {
+    let mut engine = Engine::new();
+    engine.feed_whole(true, false, &naplps_file(&rectangle(3, 0, 0, 64, 64)));
+    let first = engine.take_pictures(PAGE, None, 0).1.expect("the fetched file's picture").joined().unwrap();
+    assert!(unpack(&first.packed).iter().map(|&pixel| usize::from(pixel == 3)).sum::<usize>() > 1000, "its last instruction drawn");
+    // Its live terminal goes, as a page closed drops it (RULE-111).
+    engine.naplps().forget(PAGE, 0);
+    assert!(!engine.naplps().has(PAGE));
+    let again = engine.take_pictures(PAGE, None, 0).1.expect("drawn again from its kept source").joined().unwrap();
+    assert!(unpack(&again.packed) == unpack(&first.packed), "ended again at the same byte");
+}
+
 /// RULE-26, ANIM-6 (REQ-6536): through the picture the rule table's host
 /// is given, a rule's actions hide, show and re-look a ReGIS drawing, and
 /// set its frame; its conditions read the state back; an operation on a

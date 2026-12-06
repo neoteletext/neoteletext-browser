@@ -13,6 +13,7 @@ fn every_kind_round_trips() {
         FromFetcher::Page { origin: Origin::Fetched, bytes: vec![1, 2, 3] },
         FromFetcher::Page { origin: Origin::FetchedPage, bytes: b"PN,10000\\n".to_vec() },
         FromFetcher::Page { origin: Origin::FetchedPackets, bytes: vec![0; 84] },
+        FromFetcher::Page { origin: Origin::FetchedPacketsPiece, bytes: vec![0; 84] },
         FromFetcher::Notice("Opened".into()),
         FromFetcher::ChannelName("NeoTeletext demo site".into()),
         FromFetcher::ChannelName(String::new()),

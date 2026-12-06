@@ -301,7 +301,7 @@ fn the_source_drawn_again_gives_the_same_image() {
 #[test]
 fn snapshot_mode_accepts_only_whole_snapshot_and_close() {
     let mut input = Vec::new();
-    protocol::decoder::write_to_decoder(&mut input, &ToDecoder::Whole { packets: true, pushed: false, bytes: concealed_page() }).unwrap();
+    protocol::decoder::write_to_decoder(&mut input, &ToDecoder::Whole { packets: true, pushed: false, more: false, bytes: concealed_page() }).unwrap();
     protocol::decoder::write_to_decoder(&mut input, &ToDecoder::Snapshot { page: PAGE, sub: SUBCODE_ANY }).unwrap();
     let mut output = Vec::new();
     serve(&mut input.as_slice(), &mut output).unwrap();

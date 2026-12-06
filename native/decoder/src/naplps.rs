@@ -330,6 +330,18 @@ impl Page {
         })
     }
 
+    /// Its stream is complete (TODO-7945): once everything the player
+    /// holds is drawn, the instruction still collecting its operands is
+    /// drawn too, as the next opcode or control would end it (ANSI
+    /// X3.110-1983 clause 5.3.1.1). The renderer's `Player::end` runs
+    /// `Terminal::finish` once a generation, as the engine's `neottx
+    /// render` does at the end of the file. Bytes that follow still draw.
+    fn end(&mut self) {
+        let _ = self.player.end(&mut self.terminal, &mut self.canvas);
+        self.whole.drew();
+        self.changed = true;
+    }
+
     /// Pays the rebuild meter for what its terminal spent since it was
     /// last paid for.
     fn charge(&mut self, meter: &mut Meter) {
@@ -918,6 +930,21 @@ impl NaplpsPages {
         // The channel draws after each key typed: the cursor is shown again
         // at once, never hidden where the viewer looks for it (REQ-6378).
         page.cursor.again = true;
+    }
+
+    /// The generation `generation` of the NAPLPS stream of the sub-page
+    /// `sub` of `page` is complete: the page file that carried it was
+    /// read whole (TODO-7945). Its last instruction is drawn, once
+    /// whatever the player holds has been. A stream of another generation,
+    /// or one that lost a record, is left as it is: nothing more of a lost
+    /// generation is applied.
+    pub fn end(&mut self, page: u16, sub: u16, generation: u16) {
+        let key = (page, sub);
+        let Some(held) = self.pages.get_mut(&key).filter(|held| held.generation == generation && !held.lost) else { return };
+        held.end();
+        if held.newly_stopped() {
+            Self::note(&mut self.notes, key, Self::stream_stopped_text());
+        }
     }
 
     /// Takes a PAINT record for a sub-page's NAPLPS stream (DEC-7031 item

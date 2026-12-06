@@ -121,7 +121,23 @@ impl Engine {
     /// the pages in it at once: a page shows as it arrives, not when the
     /// next page of its magazine begins (`interaction.md` section 10). A
     /// fetched copy of a page the channel pushed is older, and dropped.
+    /// A fetched file of packets ends here, so each NAPLPS stream it
+    /// carried is complete (TODO-7945).
     pub fn feed_whole(&mut self, packets: bool, pushed: bool, bytes: &[u8]) -> Vec<(u16, String)> {
+        self.feed_message(packets, pushed, true, bytes)
+    }
+
+    /// Feeds one piece of a fetched file of packets that more pieces of
+    /// the same file follow (the browser's DEC-6817): as
+    /// [`Self::feed_whole`], but its NAPLPS streams are not yet complete,
+    /// since an instruction may continue in the next piece.
+    pub fn feed_piece(&mut self, packets: bool, pushed: bool, bytes: &[u8]) -> Vec<(u16, String)> {
+        self.feed_message(packets, pushed, false, bytes)
+    }
+
+    /// [`Self::feed_whole`] and [`Self::feed_piece`]: `last` says the
+    /// message ends its file.
+    fn feed_message(&mut self, packets: bool, pushed: bool, last: bool, bytes: &[u8]) -> Vec<(u16, String)> {
         let mut items = Vec::new();
         let mut pages = PageLines {
             #[cfg(feature = "links")]
@@ -238,6 +254,9 @@ impl Engine {
             self.drop_pushed(&mut items);
             if packets {
                 self.read_fetched_records(&items);
+                if last {
+                    self.end_fetched_naplps();
+                }
             }
         }
         self.push_all(&items);
@@ -309,6 +328,9 @@ impl Engine {
                 note_retired(&mut self.retired_told, &mut self.logs, picture);
             }
             if let Some(Taken::Change(held @ (Held::Stream { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Sheet { .. }))) = Taken::of(&read) {
+                if let Held::Stream { language: crate::animation::frames::Language::Naplps, page, sub, generation, .. } = held {
+                    self.note_fetched_naplps(page, sub, generation);
+                }
                 self.apply_held(vec![held]);
             }
             // A `SCRIPT_REF` record names the script of its page and
@@ -328,6 +350,34 @@ impl Engine {
             }
         }
         self.fetched_records = reader;
+    }
+
+    /// Notes that the fetched file being read carries the NAPLPS stream of
+    /// generation `generation` of the sub-page `sub` of `page`, to be
+    /// ended with the file. Only the latest generation of a sub-page is
+    /// kept, and no more sub-pages than the NAPLPS store holds.
+    fn note_fetched_naplps(&mut self, page: u16, sub: u16, generation: u16) {
+        self.fetched_naplps.retain(|&(held_page, held_sub, _)| (held_page, held_sub) != (page, sub));
+        if self.fetched_naplps.len() >= crate::naplps::MAX_NAPLPS_PAGES {
+            self.fetched_naplps.remove(0);
+        }
+        self.fetched_naplps.push((page, sub, generation));
+    }
+
+    /// The fetched file being read has ended, so each NAPLPS stream it
+    /// carried is complete (TODO-7945). A page file is the whole of its
+    /// sub-page's stream (`PROTOCOL.html`, "In a static channel": one
+    /// stream of generation 1 from offset 0), so its last instruction is
+    /// drawn now, as the engine's `neottx render` draws it at the end of
+    /// the file. Under ANSI X3.110-1983 clause 5.3.1.1 an instruction
+    /// collects its operands until the next opcode or other
+    /// presentation-layer code ends it, so without an end the stream's
+    /// last instruction is never drawn. The end is applied as a record,
+    /// so that the picture's kept source is ended at the same byte.
+    fn end_fetched_naplps(&mut self) {
+        for (page, sub, generation) in core::mem::take(&mut self.fetched_naplps) {
+            self.apply_held(vec![crate::animation::frames::Held::NaplpsEnd { page, sub, generation }]);
+        }
     }
 
     /// Drops the fetched packets of pages the channel has pushed: a page

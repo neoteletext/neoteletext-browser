@@ -318,7 +318,18 @@ fn page_bytes(page: &neoteletext_web::agent::PageBytes<'_>, actions: &mut Vec<Ac
     };
     let packets = matches!(origin, Origin::FetchedPackets);
     match crate::pictured::pieces(packets, matches!(page.source, Source::Page { .. }), page.bytes.to_vec()) {
-        Ok(pieces) => actions.extend(pieces.into_iter().map(|bytes| Action::Bytes { origin, bytes })),
+        Ok(pieces) => {
+            // Every piece but the last says more of its file follows: the
+            // decoder ends the file's NAPLPS streams with the last
+            // (TODO-7945), since an instruction may continue across two.
+            let last = pieces.len().saturating_sub(1);
+            actions.extend(
+                pieces
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, bytes)| Action::Bytes { origin: if index < last { Origin::FetchedPacketsPiece } else { origin }, bytes }),
+            );
+        }
         Err(reason) => actions.push(Action::Tell(FromFetcher::Notice(String::from(reason)))),
     }
     // The bundle's pages have gone, so a page it lacks may be asked for.

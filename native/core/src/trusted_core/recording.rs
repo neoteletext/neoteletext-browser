@@ -33,6 +33,7 @@ const fn origin_kind(origin: Origin) -> &'static str {
         Origin::Fetched => "fetched",
         Origin::FetchedPage => "fetched-page",
         Origin::FetchedPackets => "fetched-packets",
+        Origin::FetchedPacketsPiece => "fetched-packets-piece",
         Origin::PushedPackets => "pushed-packets",
     }
 }
