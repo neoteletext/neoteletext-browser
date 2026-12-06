@@ -51,6 +51,7 @@ pub mod json;
 pub mod limits;
 pub mod live;
 pub mod network;
+pub mod remote;
 pub mod report;
 pub mod run;
 pub mod screen;

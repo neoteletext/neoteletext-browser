@@ -20,7 +20,7 @@ use crate::{Failure, Status, files};
 /// Status 4: a network file the reader refuses, or a web client that
 /// cannot be started.
 pub fn network_for(options: &Options, given: &[Blob]) -> Result<Box<dyn Network>, Failure> {
-    let live = || Live::start(&options.channel_url, options.serve.is_some());
+    let live = || Live::start(&options.channel_url, options.local_channel());
     match &options.network {
         NetworkMode::None => Ok(Box::new(Refusing::default())),
         NetworkMode::Mock(_) | NetworkMode::Replay(_) => {

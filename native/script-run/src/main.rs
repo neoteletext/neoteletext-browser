@@ -41,6 +41,7 @@ use script_run::files::Watched;
 use script_run::flac::Flac;
 use script_run::limits::{MAX_BLOB_BYTES, MAX_EXPECT_BYTES, WATCH_INTERVAL};
 use script_run::limits::{SAMPLE_RATE_HZ, WAV_HEADER_BYTES};
+use script_run::remote::Remote;
 use script_run::run::{LOG_FILE, MESSAGE, RECORDING, REPORT_JSON, REPORT_TEXT, SOUND_FILE, STATUS, is_kept};
 use script_run::sound::wav_header;
 use script_run::worker::run_given;
@@ -104,7 +105,7 @@ fn in_worker(given: &[Blob], outside: &mut Local) -> Result<Vec<Blob>, Failure> 
     // everything it is given before it writes anything.
     let sent = blobs::write(&mut to, given).map_err(|error| fail(error.to_string()));
     let made = match sent {
-        Ok(()) => channel_files::serve(&mut from, &mut to, &mut outside.disk, &mut outside.keep).map_err(fail),
+        Ok(()) => channel_files::serve(&mut from, &mut to, outside.disk.as_mut(), &mut outside.keep).map_err(fail),
         Err(failure) => Err(failure),
     };
     drop(to);
@@ -232,7 +233,7 @@ fn audio_file(options: &Options) -> Option<PathBuf> {
 /// The channel's files on this disk and where a render's output goes:
 /// everything outside the run.
 struct Local {
-    disk: Disk,
+    disk: Box<dyn ChannelFiles>,
     keep: Keep,
 }
 
@@ -348,12 +349,24 @@ fn kept(options: &Options, folder: &Path, made: &[Blob]) -> Result<Status, Failu
 /// it read, for `--watch`.
 fn once(options: &Options, arguments: &[String]) -> (Result<Status, Failure>, Vec<Watched>) {
     let before = files::changed(&options.target);
-    let (given, paths) = match files::gather(options, arguments) {
+    // A channel on the web is read through the browser's web client; a
+    // channel's folder from this disk.
+    let (disk, gathered): (Box<dyn ChannelFiles>, _) = match &options.remote {
+        Some(channel_url) => match Remote::start(channel_url, options.local_channel()) {
+            Ok(mut remote) => {
+                let gathered = files::gather_remote(options, arguments, &mut remote).map(|given| (given, Vec::new()));
+                (Box::new(remote), gathered)
+            }
+            Err(failure) => return (Err(failure), Vec::new()),
+        },
+        None => (Box::new(Disk::of(options)), files::gather(options, arguments)),
+    };
+    let (given, paths) = match gathered {
         Ok(gathered) => gathered,
         Err(failure) => return (Err(failure), vec![(options.target.clone(), before)]),
     };
     let result = (|| {
-        let mut local = Local { disk: Disk::of(options), keep: Keep::of(options)? };
+        let mut local = Local { disk, keep: Keep::of(options)? };
         let made = if options.network.is_live() || options.unconfined {
             eprintln!(
                 "neoteletext-script-run: this run is NOT confined ({})",

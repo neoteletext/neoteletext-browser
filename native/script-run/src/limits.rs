@@ -150,6 +150,14 @@ pub const MAX_SOUND_CHUNK_BYTES: usize = SAMPLE_RATE_HZ as usize * BYTES_PER_SAM
 /// is a fault to report rather than a loop to run for ever.
 pub const MAX_SOUND_ROUNDS: usize = 1024;
 
+/// The most bytes of one file of a channel on the web a run reads:
+/// what a file passed between the runner's processes may be.
+pub const MAX_REMOTE_FILE_BYTES: usize = MAX_BLOB_BYTES;
+/// How long a run waits for each answer of the web client while it reads
+/// a channel on the web: a ceiling for a server that has stopped, not a
+/// wait.
+pub const REMOTE_ANSWER_WAIT: core::time::Duration = core::time::Duration::from_secs(30);
+
 /// The version of the kept results' form, in `expect.json`: raised by
 /// any change to what the runner writes for the same run (the files'
 /// names, the log's or the budget's form).

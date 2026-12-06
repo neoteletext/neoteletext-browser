@@ -247,6 +247,25 @@ impl Options {
         (self.frames.is_some() || self.video.is_some()) && TICKS_PER_SECOND.checked_div(self.frame_rate).is_some_and(|every| tick.checked_rem(every) == Some(0))
     }
 
+    /// Whether the channel is served from this computer: `--serve`, or a
+    /// channel on the web at a loopback address. Its scripts and its
+    /// files may then be fetched from this computer, as a developer's
+    /// browser started to try a local channel allows (DEC-7466 item 2).
+    #[must_use]
+    pub fn local_channel(&self) -> bool {
+        const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+        let host = |url: &str| {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let authority = rest.split('/').next().unwrap_or_default();
+            // A port follows the last colon, outside an IPv6 address's brackets.
+            match authority.rsplit_once(':') {
+                Some((host, port)) if !port.contains(']') => host.to_owned(),
+                _ => authority.to_owned(),
+            }
+        };
+        self.serve.is_some() || self.remote.as_deref().is_some_and(|url| LOOPBACK_HOSTS.contains(&host(url).as_str()))
+    }
+
     /// The ticks after whose step a snapshot is taken, rising, no tick
     /// twice: those `--png-every` and `--png-at` name, or the last tick
     /// alone when neither is given.
@@ -319,8 +338,11 @@ fn keys(text: &str) -> Option<Vec<String>> {
 fn place(options: &mut Options, text: &str) -> Result<(), Failure> {
     let numbered = |tail: &str| page(tail).filter(|_| tail.len() == 3);
     if text.starts_with("https://") || text.starts_with("http://") {
+        // A page's number is a part of the path, never the host: what is
+        // before it holds the scheme's two slashes at least.
+        const SCHEME_SLASHES: usize = 2;
         let (channel, page) = match text.trim_end_matches('/').rsplit_once('/') {
-            Some((channel, tail)) if numbered(tail).is_some() && channel.matches('/').count() > 2 => (format!("{channel}/"), numbered(tail)),
+            Some((channel, tail)) if numbered(tail).is_some() && channel.matches('/').count() >= SCHEME_SLASHES => (format!("{channel}/"), numbered(tail)),
             _ => (if text.ends_with('/') { text.to_owned() } else { format!("{text}/") }, None),
         };
         if !channel.bytes().all(|byte| byte.is_ascii_graphic()) {

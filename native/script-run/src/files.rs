@@ -295,3 +295,33 @@ impl crate::channel_files::ChannelFiles for Disk {
         Some(crate::channel_files::Piece { bytes, total })
     }
 }
+
+/// Everything a run of a channel on the web reads before it begins, as
+/// named files: its `channel.ttx` and the page's file, from `files`; its
+/// scripts are read when the run knows which it needs. The input script
+/// and a network file come from this computer.
+///
+/// # Errors
+/// Status 4: the channel has no `channel.ttx`, the engine refuses it, or
+/// a file of this computer cannot be read.
+pub fn gather_remote(options: &Options, arguments: &[String], files: &mut dyn crate::channel_files::ChannelFiles) -> Result<Vec<Blob>, Failure> {
+    let mut blobs: Vec<Blob> = vec![(ARGUMENTS.to_owned(), arguments.join("\0").into_bytes())];
+    let channel_file = crate::channel_files::read_whole(files, CHANNEL_FILE, MAX_CHANNEL_FILE_BYTES)
+        .ok_or_else(|| Failure::usage(format!("{}{CHANNEL_FILE}: the channel's file could not be fetched", options.channel_url)))?;
+    let first = channel(&channel_file, &options.channel_url)?.initial_page;
+    blobs.push((CHANNEL_FILE.to_owned(), channel_file));
+    let page = options.page.map_or(first, |(page, _)| page);
+    for (extension, name) in [("tti", PAGE_TTI), ("t42", PAGE_T42)] {
+        if let Some(bytes) = crate::channel_files::read_whole(files, &format!("{page:03X}.{extension}"), MAX_PAGE_FILE_BYTES) {
+            blobs.push((name.to_owned(), bytes));
+            break;
+        }
+    }
+    if let Some(path) = &options.input {
+        blobs.push((INPUT.to_owned(), read(path, MAX_INPUT_BYTES)?));
+    }
+    if let NetworkMode::Mock(path) | NetworkMode::Replay(path) = &options.network {
+        blobs.push((NETWORK.to_owned(), read(path, MAX_NETWORK_FILE_BYTES)?));
+    }
+    Ok(blobs)
+}

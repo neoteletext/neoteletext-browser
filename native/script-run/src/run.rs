@@ -234,6 +234,29 @@ fn scripts<'a>(subject: &Subject, place: Place, in_page_file: Option<&str>, blob
     Ok((page, channel))
 }
 
+/// The scripts the readers name for the page and the channel that were
+/// not given, read from the channel's files, each held to the bound a
+/// script has; those that cannot be read are left out, and
+/// [`scripts`] says so.
+fn missing_scripts(subject: &Subject, place: Place, in_page_file: Option<&str>, blobs: &[Blob], files: &mut dyn ChannelFiles) -> Vec<Blob> {
+    use neoteletext_core::types::ScriptName;
+    let parsed = |name: Option<&str>| name.and_then(|name| ScriptName::parse(name.as_bytes()));
+    let in_channel_file = subject.channel.as_ref().and_then(|channel| channel.page_script(place.page, place.subcode));
+    let page = neoteletext_web::scripts::chosen(parsed(in_page_file), parsed(in_channel_file)).map(|name| name.as_str().to_owned());
+    let channel = subject.channel.as_ref().and_then(|channel| channel.channel_script.clone());
+    let mut fetched: Vec<Blob> = Vec::new();
+    for name in [page, channel].into_iter().flatten() {
+        let blob = format!("{FOLDER_SCRIPT}{name}");
+        if find(blobs, &blob).is_some() || fetched.iter().any(|(held, _)| *held == blob) {
+            continue;
+        }
+        if let Some(source) = crate::channel_files::read_whole(files, &name, protocol::script::MAX_SCRIPT_BYTES) {
+            fetched.push((blob, source));
+        }
+    }
+    fetched
+}
+
 /// A page's address, as the decoder says it: its channel's with its
 /// number, its sub-code when it has sub-pages, and the run's query.
 fn page_url(options: &Options, place: Place) -> String {
@@ -498,6 +521,12 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
             "nothing to run: the channel is live (its channel.ttx has the member `push`), and a live channel runs no script (section 12.1)",
         ));
     }
+    // A script the readers name that was not given is read from the
+    // channel's files now: a channel on the web's are read only when a run
+    // knows which it needs.
+    let fetched = missing_scripts(&subject, place, in_page_file.as_deref(), blobs, outside);
+    let given: Vec<Blob> = blobs.iter().cloned().chain(fetched).collect();
+    let blobs = given.as_slice();
     let (page_script, channel_script) = scripts(&subject, place, in_page_file.as_deref(), blobs)?;
     // A page with no script is shown and heard as the decoder shows and
     // plays it, its own sound records and all; with no page file either,

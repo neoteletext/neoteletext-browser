@@ -155,6 +155,15 @@ impl Network for Live {
     }
 }
 
+impl Live {
+    /// The next answer, waiting at most `within` for it: what a caller
+    /// that needs an answer before it goes on, the runner's reader of a
+    /// channel on the web ([`crate::remote`]), waits on.
+    pub fn next_answer(&mut self, within: core::time::Duration) -> Option<FromWebClient> {
+        self.answers.recv_timeout(within).ok()
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // Its pipe closed, the web client ends by itself.
