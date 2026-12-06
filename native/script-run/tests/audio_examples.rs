@@ -230,3 +230,36 @@ fn a14_plays_the_stream_beside_the_jingle() {
     assert!(played.energy(45, 100) > 0, "the stream, after the jingle");
     assert_eq!(played.energy(130, 240), 0, "the stream has ended");
 }
+
+/// A stream opened from its start is heard from its first block, when it
+/// is opened, and for its whole length: `radio.ttau` is 401 blocks of 20
+/// milliseconds, 8.02 seconds, of a 330 Hz tone. The page opens it at its
+/// first step, and its bytes are served within that step.
+///
+/// Before (TODO-7928), the decoder pushed the stream's first 600
+/// milliseconds and only then played it, and the receiver, which joins a
+/// live sound at its newest block, began at the last of them: the tone
+/// was heard about 0.45 seconds late and 0.6 seconds short.
+#[test]
+fn a_stream_is_heard_from_its_first_block_for_its_whole_length() {
+    /// The stream's length: 401 blocks of 960 samples.
+    const STREAM_SAMPLES: usize = 401 * 960;
+    /// One block, the tolerance: an Opus frame of 20 milliseconds.
+    const BLOCK_SAMPLES: usize = 960;
+    /// A sample louder than -60 dBFS is heard (the runner's own rule for
+    /// silence, `SILENCE_PEAK`).
+    const HEARD: u16 = 32;
+    let source = r#"/*! nt {"api": 3, "stream": true} */
+nt.sound.stream(1, "radio.ttau");
+"#;
+    let made = run(&Given { arguments: &["--ticks", "600", "--sound-allowed"], page: Some(source), files: FILES, ..Given::default() });
+    let log = log(&made);
+    assert_eq!(status(&made), Status::Matched, "{log:#?}");
+    let wav = find(&made, SOUND_FILE).unwrap();
+    let samples: Vec<i16> = wav[WAV_HEADER_BYTES..].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+    let first = samples.iter().position(|sample| sample.unsigned_abs() > HEARD).unwrap();
+    let last = samples.iter().rposition(|sample| sample.unsigned_abs() > HEARD).unwrap();
+    assert!(first < SAMPLES_PER_TICK + BLOCK_SAMPLES, "the tone began at sample {first}, not at the first step");
+    let heard = last + 1 - first;
+    assert!(heard.abs_diff(STREAM_SAMPLES) <= BLOCK_SAMPLES, "the tone was heard for {heard} samples, not the stream's {STREAM_SAMPLES}");
+}

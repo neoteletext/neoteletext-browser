@@ -15,8 +15,9 @@
 //! feeder holds at most [`STREAM_BUFFER_BYTES`] of it, checks each record
 //! in place with the engine's reader, and gives its blocks to the receiver
 //! as a live sound on [`SCRIPT_STREAM_HANDLE`], [`STREAM_PUSH_BLOCKS`] at a
-//! time, keeping between [`STREAM_LEAD_MIN_MS`] and [`STREAM_LEAD_MAX_MS`]
-//! ahead of what has played. A pause stops the voice and keeps the place;
+//! time, each push made when the lead ahead of what has played falls to
+//! [`STREAM_LEAD_MIN_MS`], so that the lead is [`STREAM_LEAD_MS`] on
+//! average, the sound helper's target. A pause stops the voice and keeps the place;
 //! a play, a seek and the end of a stall each start a new generation of
 //! the live sound from the block wanted, as the podcast does.
 //!
@@ -35,7 +36,7 @@ use protocol::decoder::script::ScriptReport;
 use protocol::script::batch::SoundOperation;
 use protocol::script::sound::{
     BLOCK_MILLISECONDS, FetchFailure, LoadOutcome, MAX_LOADED_SOUND_SECONDS, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_FILE_BYTES, MILLISECONDS_PER_SECOND,
-    SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_BUFFER_BYTES, STREAM_LEAD_MAX_MS, STREAM_LEAD_MIN_MS, STREAM_PAUSED, STREAM_PUSH_BLOCKS,
+    SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_BUFFER_BYTES, STREAM_LEAD_MAX_MS, STREAM_LEAD_MIN_MS, STREAM_LEAD_MS, STREAM_PAUSED, STREAM_PUSH_BLOCKS,
     STREAM_REPORT_TICKS, SoundAnswer, SoundAsk, StreamControl, StreamReport, StreamState,
 };
 use protocol::script::{ContextId, SoundReport};
@@ -48,13 +49,19 @@ use crate::engine::script_sound::LoadRefused;
 const MICROSECONDS: u64 = 1_000;
 /// A block's length in microseconds, the feeder's pace.
 const BLOCK_US: u64 = BLOCK_MILLISECONDS as u64 * MICROSECONDS;
-/// How often the loop wakes for a playing stream: once for each push.
+/// How often the loop looks again at a stream that waits for its bytes
+/// or is ending: the time of one push.
 pub(super) const FEED_US: u64 = BLOCK_US * STREAM_PUSH_BLOCKS as u64;
-/// The lead, in blocks, below which more are pushed, and above which none.
+/// The lead at which more blocks are pushed, in microseconds: a playing
+/// stream's loop wakes when the lead falls to it.
+const LEAD_MIN_US: u64 = STREAM_LEAD_MIN_MS as u64 * MICROSECONDS;
+/// The lead a push brings the stream up to, and no further.
+const LEAD_MAX_US: u64 = STREAM_LEAD_MAX_MS as u64 * MICROSECONDS;
+/// The blocks a stream that waited needs held before it starts.
 const LEAD_MIN_BLOCKS: u32 = STREAM_LEAD_MIN_MS / BLOCK_MILLISECONDS;
-/// See [`LEAD_MIN_BLOCKS`].
-const LEAD_MAX_BLOCKS: u32 = STREAM_LEAD_MAX_MS / BLOCK_MILLISECONDS;
-const _: () = assert!(LEAD_MIN_BLOCKS + STREAM_PUSH_BLOCKS as u32 <= LEAD_MAX_BLOCKS);
+// A push made at the least lead stays within the most, and the lead is
+// held at its average.
+const _: () = assert!(LEAD_MIN_US + FEED_US <= LEAD_MAX_US && STREAM_LEAD_MIN_MS.midpoint(STREAM_LEAD_MAX_MS) == STREAM_LEAD_MS);
 /// How often a playing stream's place is reported, in microseconds: every
 /// [`STREAM_REPORT_TICKS`] of the presentation's 50-millisecond ticks.
 const REPORT_US: u64 = STREAM_REPORT_TICKS as u64 * 50 * MICROSECONDS;
@@ -227,7 +234,14 @@ impl Keeper {
             return Some(now_us);
         }
         let feeder = self.feeder.as_ref()?;
-        matches!(feeder.doing, Doing::Playing | Doing::Ending | Doing::Waiting).then(|| now_us.saturating_add(FEED_US))
+        match feeder.doing {
+            // When the lead falls to the least: the push is made on time,
+            // which holds the lead's average (TODO-7928). A push that is
+            // due and could not be made waits for its bytes.
+            Doing::Playing => Some(feeder.push_due_us().filter(|due| *due > now_us).unwrap_or_else(|| now_us.saturating_add(FEED_US))),
+            Doing::Ending | Doing::Waiting => Some(now_us.saturating_add(FEED_US)),
+            Doing::Idle | Doing::Paused => None,
+        }
     }
 
     /// Reserves the scripts' handles in the receiver, once.
@@ -657,10 +671,14 @@ impl Keeper {
             }
         }
         let mut given = 0_u32;
-        let mut want = if feeder.doing == Doing::Waiting { LEAD_MAX_BLOCKS } else { LEAD_MAX_BLOCKS.saturating_sub(lead) };
-        if feeder.doing == Doing::Playing && lead >= LEAD_MIN_BLOCKS {
-            want = 0;
-        }
+        // Once the lead has fallen to the least, the blocks that bring it
+        // back up to the most; a stream that waited starts with the most.
+        let lead_us = if feeder.doing == Doing::Waiting { 0 } else { feeder.lead_us(now) };
+        let mut want = if feeder.doing == Doing::Playing && lead_us > LEAD_MIN_US {
+            0
+        } else {
+            u32::try_from(LEAD_MAX_US.saturating_sub(lead_us) / BLOCK_US).unwrap_or(u32::MAX)
+        };
         let mut freed = 0_u64;
         while want > 0 && feeder.next < head.blocks {
             let index = stream.record_of(feeder.next);
@@ -674,12 +692,20 @@ impl Keeper {
             };
             let first_in_record = index.saturating_mul(stream.per_record());
             let skip = feeder.next.saturating_sub(first_in_record);
-            let take = (blocks.saturating_sub(skip)).min(u32::from(STREAM_PUSH_BLOCKS)).min(want);
+            // The receiver joins a live sound at its newest block (the
+            // engine's `Receiver::try_start`; section 12.8), so a new
+            // generation's first block is given alone and played before
+            // the rest of the lead is given: played after the whole lead,
+            // the stream was joined at the lead's last block and the lead
+            // before it was never heard (TODO-7928).
+            let starting = feeder.doing == Doing::Waiting && given == 0;
+            let most = if starting { 1 } else { u32::from(STREAM_PUSH_BLOCKS) };
+            let take = (blocks.saturating_sub(skip)).min(most).min(want);
             let bytes = usize::from(head.packet_bytes);
             let begin = usize::try_from(skip).unwrap_or(usize::MAX).saturating_mul(bytes);
             let end = begin.saturating_add(usize::try_from(take).unwrap_or(0).saturating_mul(bytes));
             let Some(packets) = packets.get(begin..end) else { break };
-            if feeder.doing == Doing::Waiting && given == 0 {
+            if starting {
                 // A new generation of the live sound, from this block.
                 self.generation = self.generation.wrapping_add(1).max(FIRST_GENERATION);
                 feeder.generation = self.generation;
@@ -691,6 +717,9 @@ impl Keeper {
             }
             let first = u16::try_from(feeder.pushed & BLOCK_NUMBER_MASK).unwrap_or(0);
             engine.script_stream_blocks(feeder.generation, first, packets);
+            if starting {
+                engine.script_control(feeder.voice, ControlOperation::Play, SCRIPT_STREAM_HANDLE, feeder.generation, feeder.gain, 0, feeder.page);
+            }
             feeder.pushed = feeder.pushed.saturating_add(take);
             feeder.next = feeder.next.saturating_add(take);
             given = given.saturating_add(take);
@@ -707,12 +736,12 @@ impl Keeper {
         self.grant(out, freed)
     }
 
-    /// After a push of `given` blocks: a stream that waited starts, one
-    /// given its last block ends, and a playing one's place is reported.
+    /// After a push of `given` blocks: a stream that waited has started
+    /// (its play was given with its first block), one given its last block
+    /// ends, and a playing one's place is reported.
     fn pushed(&mut self, given: u32, head: &Head, now: u64, engine: &mut Engine) {
         let Some(feeder) = self.feeder.as_mut() else { return };
         if feeder.doing == Doing::Waiting && given > 0 {
-            engine.script_control(feeder.voice, ControlOperation::Play, SCRIPT_STREAM_HANDLE, feeder.generation, feeder.gain, 0, feeder.page);
             feeder.since_us = Some(now);
             feeder.doing = Doing::Playing;
             let state = if core::mem::take(&mut feeder.seeked) { StreamState::Seeked } else { StreamState::Playing };
@@ -762,6 +791,20 @@ impl Feeder {
             index = index.saturating_add(1);
         }
         blocks
+    }
+
+    /// The time the blocks given are ahead of what has played by `now`, in
+    /// microseconds; all of them before the generation plays.
+    fn lead_us(&self, now: u64) -> u64 {
+        let given = u64::from(self.pushed).saturating_mul(BLOCK_US);
+        given.saturating_sub(self.since_us.map_or(0, |since| now.saturating_sub(since)))
+    }
+
+    /// When a playing generation's lead falls to the least, and more
+    /// blocks are to be pushed, on the engine's clock.
+    fn push_due_us(&self) -> Option<u64> {
+        let since = self.since_us?;
+        Some(since.saturating_add(u64::from(self.pushed).saturating_mul(BLOCK_US)).saturating_sub(LEAD_MIN_US))
     }
 
     /// The blocks of the generation that have played by `now`.
