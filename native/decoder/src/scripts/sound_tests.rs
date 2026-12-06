@@ -194,3 +194,49 @@ fn a_stream_is_given_whole_from_its_first_block_with_its_lead_held_at_the_mixers
     let half_block_ms = i64::from(BLOCK_MILLISECONDS) / 2;
     assert!((average_ms - target_ms).abs() <= half_block_ms, "the lead averaged {average_ms} ms, not the mixer's {target_ms} ms");
 }
+
+/// TODO-6446 and TODO-7650 item 6: a script's play that starts nothing is
+/// not silent. One armed for a page the audio receiver does not have open
+/// (the fault TODO-7903 found) is told to the page as a start refused
+/// (event 25, `refused` with the reason "start", section 3.5.10) and to
+/// the developer's log with why; the same play once the page is open
+/// starts, and nothing is told.
+#[test]
+fn a_play_that_starts_nothing_is_told_to_the_page_and_the_developer() {
+    const VOICE: u8 = 3;
+    const OTHER_PAGE: u16 = 0x101;
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    let mut keeper = Keeper::default();
+    let LoadOutcome::Loaded(sounds) = load(&mut keeper, &mut engine, 1, &file_of("greeting", 10)) else { panic!("the file loads") };
+    let handle = sounds[0].handle;
+    let play = [SoundOperation::Play {
+        context: ContextId::Page,
+        channel: VOICE,
+        sound: handle,
+        gain: 100,
+        flags: 0,
+        fade_ms: neoteletext_audio::MIN_FADE_MS,
+        duck: 0,
+        local: 0,
+        at: 0,
+    }];
+    // The receiver has another page open: the play is armed, not started.
+    engine.open_page(Some(OTHER_PAGE));
+    engine.take_sounds();
+    engine.script_sound(PAGE, &play, &|handle| keeper.generation_of(handle));
+    let sounds = engine.take_sounds();
+    assert!(!sounds.iter().any(|audio| matches!(audio, Audio::Start { .. })), "{sounds:?}");
+    let refusals = engine.script_sound_state().take_refusals(usize::MAX);
+    assert_eq!(refusals, [SoundReport::Refused { channel: VOICE, local: 0, what: protocol::script::Refusal::Start }]);
+    let lines = engine.script_sound_state().take_unstarted();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(&format!("handle {handle} generation 1 on channel {VOICE}")) && lines[0].contains("not the page"), "{lines:?}");
+    // With its page open, it starts, and nothing is told.
+    engine.open_page(Some(PAGE));
+    engine.take_sounds();
+    engine.script_sound(PAGE, &play, &|handle| keeper.generation_of(handle));
+    assert!(engine.take_sounds().iter().any(|audio| matches!(audio, Audio::Start { channel: VOICE, .. })));
+    assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), []);
+    assert_eq!(engine.script_sound_state().take_unstarted(), Vec::<String>::new());
+}

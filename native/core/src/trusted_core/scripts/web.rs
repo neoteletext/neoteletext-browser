@@ -32,6 +32,8 @@ use confine::broker::{Broker, Helper};
 use neoteletext::outbox::Outbox;
 use neoteletext::script_network::{Tabs, request_for_client};
 use protocol::console::Level;
+use protocol::decoder::ToDecoder;
+use protocol::decoder::script::ScriptOrder;
 use protocol::script::FailReason;
 use protocol::script::relay::Relayed;
 use protocol::web::{
@@ -321,7 +323,11 @@ impl Core {
                 let Some(host) = self.scripts.hosts.get_mut(&channel) else { return };
                 if host.input.write_all(&frame).and_then(|()| host.input.flush()).is_err() {
                     self.stop_scripts(channel, FailReason::Link, "the script host stopped reading and was ended");
+                    return;
                 }
+                // The script host keeps the answer for its next step, which
+                // only the decoder asks: it is told one is owed (DEC-7939).
+                self.tell(channel, ToDecoder::Script(ScriptOrder::NetworkAnswered));
             }
         }
     }

@@ -197,6 +197,14 @@ pub struct Engine {
     /// script: its page, its sub-code, and the name its `JS` line or its
     /// `SCRIPT_REF` record gives, or none for a TTI page with no line.
     script_names: Vec<(u16, u16, Option<String>)>,
+    /// What each teletext sub-page a script drew on showed before its
+    /// first frame, as its page file gave it, until the page file comes
+    /// again: a new page context starts on it (script-api.md section
+    /// 12.3; TODO-7902). At most [`script::MAX_PAGE_FILE_LOOKS`].
+    page_file_looks: BTreeMap<(u16, u16), Box<script::PageFileLook>>,
+    /// The page the audio receiver was last told is open, whose sound
+    /// alone starts (the engine's REQ-AUD-012).
+    sound_page: Option<u16>,
     /// The channel's log lines read since they were last taken, at most
     /// [`MAX_LOGS_HELD`] (the engine's REQ-INP-026).
     logs: Vec<ChannelLog>,
@@ -336,6 +344,8 @@ impl Engine {
             started_pages: BTreeSet::new(),
             full_told: false,
             script_names: Vec::new(),
+            page_file_looks: BTreeMap::new(),
+            sound_page: None,
             logs: Vec::new(),
             #[cfg(test)]
             digests: 0,
@@ -398,6 +408,7 @@ impl Engine {
     /// header follows (the engine's decision E.11).
     pub fn open_page(&mut self, page: Option<u16>) {
         self.decoder.set_requested(page.and_then(neoteletext_core::types::PageAddress::from_mpp));
+        self.sound_page = page;
         self.audio.open_page(page, &mut Outbox::new(&mut self.sounds, &mut self.heard));
     }
 

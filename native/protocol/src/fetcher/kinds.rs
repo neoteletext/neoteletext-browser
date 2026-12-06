@@ -111,3 +111,7 @@ pub(super) const KIND_FETCH_SCRIPT: u8 = 198;
 // the trusted core's request on a decoder's behalf.
 pub(super) const KIND_SOUND: u8 = 168;
 pub(super) const KIND_FETCH_SOUND: u8 = 169;
+// The trusted core's request for the script the channel file names for a
+// sub-page shown from a page file already held (TODO-7850), in a number no
+// pipe used on 6 December 2026.
+pub(super) const KIND_FETCH_CHANNEL_FILE_SCRIPT: u8 = 167;

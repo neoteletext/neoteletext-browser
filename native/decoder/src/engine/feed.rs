@@ -96,6 +96,7 @@ impl Engine {
             _ => {}
         });
         self.drop_pushed(&mut packets);
+        self.page_files_came(&packets);
         self.push_all(&packets);
         self.arrivals()
     }
@@ -222,6 +223,7 @@ impl Engine {
                 self.read_fetched_records(&items);
             }
         }
+        self.page_files_came(&items);
         self.push_all(&items);
         self.complete();
         // What the message's records drew may have finished a painting: a
@@ -416,7 +418,7 @@ fn header_page(packet: &Packet) -> Option<u16> {
 }
 
 /// The page number and sub-code a header packet starts.
-fn header_key(packet: &Packet) -> Option<(u16, u16)> {
+pub(super) fn header_key(packet: &Packet) -> Option<(u16, u16)> {
     match neoteletext_core::packet::decode(packet) {
         Ok(neoteletext_core::packet::Decoded::Header(header)) => {
             Some((PageAddress { magazine: header.magazine, page: header.page? }.mpp(), header.subcode.map_or(0, SubCode::value)))

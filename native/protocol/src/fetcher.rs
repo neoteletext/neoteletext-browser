@@ -504,6 +504,18 @@ pub enum ToFetcher {
         /// The script's name (section 12.2).
         name: String,
     },
+    /// Fetch the script the channel file names for exactly this page and
+    /// sub-code, when it names one (the script API's specification section
+    /// 12.1: keys are exact; the engine's `UserAgent::page_script`, then
+    /// `Input::FetchScript`). Asked when a sub-page is shown from a page
+    /// file already held, which brings no fetch of the sub-page and so no
+    /// script with it (TODO-7850): `602.t42` holds the first sub-page of a
+    /// page whose others are in `602/` (creating-a-channel.md section 9).
+    /// It carries the page alone; the name is the channel file's.
+    FetchChannelFileScript {
+        /// The page and sub-code shown.
+        page: crate::rules::PageSub,
+    },
     /// Fetch a sound file, or open, feed or close a request of a stream
     /// file, for the channel's decoder (the script API's specification
     /// version 2, section 12.5 items 4 and 5): by the file's name, never an
@@ -672,6 +684,11 @@ pub fn write_to_fetcher(out: &mut dyn Write, message: &ToFetcher) -> Result<(), 
             crate::decoder::script::push_named(&mut payload, *page, name)?;
             write_frame(out, kinds::KIND_FETCH_SCRIPT, &payload)
         }
+        ToFetcher::FetchChannelFileScript { page } => {
+            let mut payload = Vec::new();
+            crate::rules::push_page_sub(&mut payload, *page)?;
+            write_frame(out, kinds::KIND_FETCH_CHANNEL_FILE_SCRIPT, &payload)
+        }
         ToFetcher::Sound(ask) => {
             let mut payload = Vec::new();
             ask.write(&mut payload)?;
@@ -722,6 +739,7 @@ pub fn read_to_fetcher(input: &mut dyn Read) -> Result<Option<ToFetcher>, Protoc
             let (page, name) = crate::decoder::script::read_named(&mut fields)?;
             ToFetcher::FetchScript { page, name }
         }
+        kinds::KIND_FETCH_CHANNEL_FILE_SCRIPT => ToFetcher::FetchChannelFileScript { page: crate::rules::read_page_sub(&mut fields)? },
         kinds::KIND_FETCH_SOUND => ToFetcher::Sound(crate::script::sound::SoundAsk::read(&mut fields)?),
         other => return Err(ProtocolError::UnknownKind(other)),
     };

@@ -85,6 +85,22 @@ pub struct ScriptSound {
     changed: bool,
     /// Refusals for the scripts' next step.
     refusals: Vec<SoundReport>,
+    /// The developer's log lines of plays that started nothing, since
+    /// they were last taken, at most [`MAX_UNSTARTED_LINES`].
+    unstarted: Vec<String>,
+}
+
+/// The most log lines of plays that started nothing held between two
+/// takes: one for each script sound report a step carries.
+const MAX_UNSTARTED_LINES: usize = protocol::script::MAX_SOUND_REPORTS;
+
+/// Whether `audio` begins a sound on audio channel `channel`: a stored
+/// sound's start, a local sound's, or a live sound's stream.
+fn begins_on(audio: &Audio, channel: u8) -> bool {
+    match audio {
+        Audio::Start { channel: on, .. } | Audio::Local { channel: on, .. } | Audio::Stream { channel: on, .. } => *on == channel,
+        _ => false,
+    }
 }
 
 /// The index of `context` in [`CONTEXT_ORDER`].
@@ -149,6 +165,12 @@ impl ScriptSound {
     /// The local id `id` is no longer a device.
     fn forget_device(&mut self, id: u16) {
         self.devices.retain(|device| device.id != id);
+    }
+
+    /// The developer's log lines of the plays that started nothing since
+    /// they were last taken.
+    pub fn take_unstarted(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.unstarted)
     }
 
     /// The scripts' refusals since the last step, at most `most`.
@@ -273,7 +295,13 @@ impl Engine {
                 &SoundOperation::Play { channel, sound, gain, flags, fade_ms, duck, local, at, .. } => {
                     let flags = super::script::play_flags(flags);
                     let command = control(channel, ControlOperation::Play, sound, gain, fade_ms, flags, duck);
+                    let before = self.sounds.len();
                     self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
+                    // A play after the current one of the same instrument
+                    // sound goes on in the stream the sink plays, and the
+                    // sink is told nothing (the engine's Begun::Continued).
+                    let continued = flags & neoteletext_audio::record::FLAG_AFTER_CURRENT != 0 && self.sound_page == Some(page);
+                    let began = continued || self.sounds.get(before..).is_some_and(|told| told.iter().any(|audio| begins_on(audio, channel)));
                     // What played on the channel's own sound before is
                     // replaced; a sound file's local sound, started with its
                     // banks, is the script's to send messages to.
@@ -283,6 +311,26 @@ impl Engine {
                     }
                     if let Some(played) = self.script_audio.played.get_mut(usize::from(channel)) {
                         *played = true;
+                    }
+                    // A play the receiver armed or dropped and did not
+                    // start is told to the page as a start refused (event
+                    // 25, `refused` with the reason "start", section
+                    // 3.5.10) and to the developer, never left silent
+                    // (TODO-6446; TODO-7650 item 6; TODO-7903 found one
+                    // armed for a page its receiver was never told open).
+                    if !began {
+                        self.script_audio.report(channel, local, Refusal::Start);
+                        let why = if self.sound_page == Some(page) {
+                            "the browser holds no whole sound of that handle and generation that it plays"
+                        } else {
+                            "its page is not the page the audio receiver has open"
+                        };
+                        if self.script_audio.unstarted.len() < MAX_UNSTARTED_LINES {
+                            let generation = generation(sound);
+                            self.script_audio
+                                .unstarted
+                                .push(format!("sound: the play of handle {sound} generation {generation} on channel {channel} started nothing: {why}"));
+                        }
                     }
                 }
                 &SoundOperation::Stop { channel, fade_ms, at } => {

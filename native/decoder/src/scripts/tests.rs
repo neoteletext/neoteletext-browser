@@ -445,6 +445,32 @@ fn an_idle_page_gets_no_step() {
     assert!(fixture.steps().is_empty(), "an idle page is sent no step");
 }
 
+/// DEC-7939: a web answer the trusted core gave the script host is kept
+/// for its next step, so the decoder, told of it, asks one at once when
+/// nothing else would wake it, and at a tick already stepped waits for
+/// the next.
+#[test]
+fn a_web_answer_given_the_script_host_is_followed_by_a_step() {
+    let mut fixture = Fixture::new();
+    fixture.order(source(ContextId::Channel, 0x100, "channel.js", CHANNEL));
+    fixture.show(Some(0x100));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    written(&mut fixture.out);
+    let idle = vec![ContextState { context: ContextId::Channel, stopped: None, failures: 0, next_due: None }];
+    fixture.answer(Batch { state: Some(idle.clone()), ..Batch::new(0) });
+    fixture.at_tick(5);
+    assert!(fixture.steps().is_empty(), "no timer, no event: nothing is stepped");
+    assert!(fixture.scripts.due_us(&fixture.engine).is_none(), "and the loop sleeps");
+    fixture.order(ScriptOrder::NetworkAnswered);
+    assert_eq!(fixture.steps().iter().map(|step| step.tick).collect::<Vec<_>>(), vec![5], "the answer is stepped at once");
+    fixture.answer(Batch { state: Some(idle), ..Batch::new(1) });
+    fixture.order(ScriptOrder::NetworkAnswered);
+    assert!(fixture.steps().is_empty(), "one step a tick");
+    assert_eq!(fixture.scripts.due_us(&fixture.engine), Some(due_after(5)), "the next answer waits for the next tick");
+    fixture.at_tick(6);
+    assert_eq!(fixture.steps().iter().map(|step| step.tick).collect::<Vec<_>>(), vec![6]);
+}
+
 /// Section 12.5 and TODO-7331: a script arrives in pieces, in order; the
 /// same bytes arriving again leave the running script running; other
 /// bytes end its context and start the new script's; and a script longer
@@ -845,7 +871,11 @@ fn a_context_is_told_the_sounds_announced_and_hears_only_its_own_voices() {
     fixture.at_tick(3);
     let told = fixture.steps();
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].sound, vec![protocol::script::SoundReport::Cue { voice: 2, cue: 5 }]);
+    // The fixture's receiver holds no sound 1, so the play started nothing
+    // and is told refused (TODO-6446) beside the cue.
+    let refused = protocol::script::SoundReport::Refused { channel: 2, local: 0, what: protocol::script::Refusal::Start };
+    let cue = protocol::script::SoundReport::Cue { voice: 2, cue: 5 };
+    assert!(told[0].sound.contains(&cue) && told[0].sound.iter().all(|report| *report == cue || *report == refused), "{:?}", told[0].sound);
 }
 
 /// Section 13 item 5 (TODO-7379 item 3): a page file fetched again while
@@ -881,4 +911,68 @@ fn a_page_file_fetched_again_does_not_overwrite_what_its_script_drew() {
     // Another page's file changes nothing of this one.
     let outcome = fixture.scripts.page_file_names(at(0x101), None, &mut fixture.engine, &mut fixture.out).unwrap();
     assert!(!outcome.applied);
+}
+
+/// Section 12.3 (the page file is shown first, exactly as with no
+/// script) and TODO-7902: a page context that opens again on a page
+/// starts on the page's file, not on what an earlier context drew. The
+/// script host sends only the rows that differ from its blank copy
+/// (section 5.1), so a row the new context leaves blank, as page 126 left
+/// the row its article line had moved from, showed the earlier visit's.
+#[test]
+fn a_page_opened_again_starts_on_its_file_and_not_on_an_earlier_visits_picture() {
+    let row = |row: u8, text: &str| {
+        let mut codes = [b' '; 40];
+        codes[..text.len()].copy_from_slice(text.as_bytes());
+        TeletextRow { row, codes }
+    };
+    let shown = |fixture: &Fixture, row: usize| {
+        let pages = fixture.engine.export();
+        let held = pages.iter().find(|held| held.page == 0x100).unwrap();
+        held.rows[row].iter().map(|code| char::from(code & 0x7F)).collect::<String>().trim().to_owned()
+    };
+    // Answers the steps asked until one draws on the open page.
+    let draw = |fixture: &mut Fixture, rows: Vec<TeletextRow>| {
+        for sequence in 0..8 {
+            if fixture.answer(Batch { teletext_rows: Some(rows.clone()), ..Batch::new(sequence) }).applied {
+                return;
+            }
+        }
+        panic!("no step drew on the open page");
+    };
+    let (mut fixture, _, _) = Fixture::started();
+    // The first visit: a story plays, and the article line is two rows down.
+    draw(&mut fixture, vec![row(1, "SCRIPT TITLE"), row(3, "PLAYING"), row(5, "ARTICLE")]);
+    assert_eq!((shown(&fixture, 3), shown(&fixture, 5)), ("PLAYING".to_owned(), "ARTICLE".to_owned()));
+    // Away, and back once the story stopped: the new context draws the
+    // article line where nothing plays, and leaves row 5 and row 1 blank,
+    // which its blank copy holds already and so does not send.
+    fixture.show(Some(0x101));
+    written(&mut fixture.out);
+    fixture.show(Some(0x100));
+    assert_eq!((shown(&fixture, 1), shown(&fixture, 3), shown(&fixture, 5)), ("FILE ROW ONE".to_owned(), String::new(), String::new()), "the page file again");
+    draw(&mut fixture, vec![row(3, "ARTICLE")]);
+    assert_eq!(
+        (shown(&fixture, 1), shown(&fixture, 3), shown(&fixture, 5)),
+        ("FILE ROW ONE".to_owned(), "ARTICLE".to_owned(), String::new()),
+        "no row of the earlier visit's picture"
+    );
+}
+
+/// Section 12.3 and 12.1: a page of sub-pages has a page file, which
+/// holds its sub-pages and no sub-page 0, so the channel file's script
+/// for its bare number makes no blank JavaScript page: one would be shown
+/// in place of the sub-pages (the old Hackaday channel's page 121, opened
+/// by its address, showed only its header). A page with no file at all is
+/// still made blank.
+#[test]
+fn a_bare_numbers_script_makes_no_blank_page_of_a_page_of_sub_pages() {
+    let mut fixture = Fixture::new();
+    fixture.engine.feed(b"PN,10201\nSC,0001\nPS,8000\nOL,1,SUB PAGE ONE\n\nPN,10202\nSC,0002\nPS,8000\nOL,1,SUB PAGE TWO\n");
+    fixture.engine.finish();
+    fixture.order(source(ContextId::Page, 0x102, "greeting-102.js", PAGE));
+    assert_eq!(fixture.engine.script_renderer(0x102, 0), None, "no sub-page 0 is made beside the file's sub-pages");
+    assert_eq!(fixture.engine.script_renderer(0x102, 1), Some(Renderer::Teletext));
+    fixture.order(source(ContextId::Page, 0x103, "103.js", PAGE));
+    assert_eq!(fixture.engine.script_renderer(0x103, 0), Some(Renderer::Teletext), "a page with no file is a JavaScript page, made blank");
 }

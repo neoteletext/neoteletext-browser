@@ -187,6 +187,7 @@ impl Core {
                     if let Some(next) = page {
                         let query = self.page_query(channel, next);
                         self.tell(channel, query);
+                        self.ask_page_script(channel, next);
                     }
                     self.tell(channel, protocol::decoder::ToDecoder::RulesPage(page));
                     // A page opening is told the interface's frames again,

@@ -270,6 +270,14 @@ fn report(out: &mut dyn Write, report: ScriptReport) -> Result<(), ProtocolError
     write_to_core(out, &FromDecoder::Script(report))
 }
 
+/// Whether the sound trace is on: `NEOTELETEXT_AUDIO_TRACE`, the sound
+/// helper's switch, which a decoder is given for its own sound lines
+/// alone. Read once; the environment never changes after the start.
+fn audio_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some())
+}
+
 /// `text` as a line of the developer log: plain, within the log's bound.
 fn log_line(text: &str) -> String {
     text.chars().filter(|character| !character.is_control()).take(protocol::script::MAX_LOG_CHARS).collect()
@@ -364,7 +372,7 @@ impl Scripts {
                         // then be shown and opened, which is what starts its
                         // context. A page of any renderer is carried by a
                         // teletext page of its number, as a channel's is.
-                        if level == ContextId::Page && self.pages.contains_key(&page) && engine.script_renderer(page.page, page.sub).is_none() {
+                        if level == ContextId::Page && self.pages.contains_key(&page) && !engine.script_page_held(page.page, page.sub) {
                             let carrier = ScriptPage { page: page.page, sub: page.sub, renderer: Renderer::Teletext, designation: None };
                             let arrived = engine.script_blank_page(carrier);
                             while self.blank.len() >= MAX_NAMED_PAGES {
@@ -423,6 +431,10 @@ impl Scripts {
                 self.owed |= self.sound.any();
             }
             ScriptOrder::PageQuery(query) => self.query = query,
+            // The script host holds a web answer for its next step: one
+            // is owed, as for any report, at the next tick it may run
+            // (DEC-7939).
+            ScriptOrder::NetworkAnswered => self.owed |= self.running(),
         }
         self.settle(engine, out)
     }
@@ -678,6 +690,9 @@ impl Scripts {
                     engine.script_begins_again(at);
                 }
                 outcome.arrived = engine.script_blank_page(at);
+                // Section 12.3: the page file first, as with no script, and
+                // not what an earlier context drew on it (TODO-7902).
+                outcome.arrived.extend(engine.script_page_file_again(at));
                 self.page = Some(PageContext { context, at, script: open, designated: false, drawn: Drawn::default(), stale: false });
                 self.pages.insert(open, script);
                 self.epoch = self.epoch.wrapping_add(1);
@@ -1355,6 +1370,14 @@ impl Scripts {
             self.sound.operations(operations, &declared, &streams, open.page, engine, out)?;
             let keeper = &self.sound;
             engine.script_sound(open.page, operations, &|handle| keeper.generation_of(handle));
+            // Told to the page's console, and written beside the sound
+            // helper's lines when the sound trace is on.
+            for line in engine.script_sound_state().take_unstarted() {
+                if audio_trace() {
+                    eprintln!("neoteletext-decoder: {line}");
+                }
+                report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(&line) })?;
+            }
             self.reports.sounded(operations);
             self.reports.refused(engine);
             self.owed |= self.sound.any();

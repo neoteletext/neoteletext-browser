@@ -41,6 +41,7 @@ const ORDER_NAVIGATING: u8 = 8;
 const ORDER_TAB_SHOWN: u8 = 9;
 const ORDER_SOUND: u8 = 10;
 const ORDER_PAGE_QUERY: u8 = 11;
+const ORDER_NETWORK_ANSWERED: u8 = 12;
 
 // The forms of [`ScriptReport`].
 const REPORT_CLAIMS: u8 = 1;
@@ -188,6 +189,13 @@ pub enum ScriptOrder {
     /// (`ToDecoder::RulesPage`), visible ASCII of at most
     /// [`MAX_URL_BYTES`], as an address is.
     PageQuery(String),
+    /// The trusted core has just given the channel's script host an
+    /// answer of its web client (section 11.3), which the script host
+    /// keeps for its next step: the decoder asks one, so that a `fetch`
+    /// settles when its answer comes and not at whatever wakes the
+    /// contexts next (DEC-7939). The answer follows the same pipe ahead
+    /// of the step, so the step finds it.
+    NetworkAnswered,
 }
 
 /// The most pointers followed at once on a script's page (section 4.4,
@@ -564,6 +572,7 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             payload.push(ORDER_PAGE_QUERY);
             push_bytes(payload, query.as_bytes())?;
         }
+        ScriptOrder::NetworkAnswered => payload.push(ORDER_NETWORK_ANSWERED),
     }
     Ok(())
 }
@@ -616,6 +625,7 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
             check_query(&query)?;
             ScriptOrder::PageQuery(query)
         }
+        ORDER_NETWORK_ANSWERED => ScriptOrder::NetworkAnswered,
         _ => return Err(ProtocolError::BadValue("script order")),
     })
 }
@@ -776,6 +786,7 @@ mod tests {
             ScriptOrder::Navigating { cause: NavigationCause::Link, target: "https://example.test/harbour/200.tti".into() },
             ScriptOrder::PageQuery("language=ru".into()),
             ScriptOrder::PageQuery(String::new()),
+            ScriptOrder::NetworkAnswered,
         ]
     }
 
@@ -831,6 +842,12 @@ mod tests {
             write_from_fetcher(&mut wire, &message).unwrap();
             assert_eq!(read_from_fetcher(&mut wire.as_slice()).unwrap(), Some(message));
         }
+        // The channel file's script for a sub-page shown from a page file
+        // already held is asked for by the page alone (TODO-7850).
+        let listed = ToFetcher::FetchChannelFileScript { page: PageSub::new(0x121, 1) };
+        let mut wire = Vec::new();
+        write_to_fetcher(&mut wire, &listed).unwrap();
+        assert_eq!(read_to_fetcher(&mut wire.as_slice()).unwrap(), Some(listed));
         let fetch = ToFetcher::FetchScript { page: page(), name: "boat.js".into() };
         let mut wire = Vec::new();
         write_to_fetcher(&mut wire, &fetch).unwrap();
