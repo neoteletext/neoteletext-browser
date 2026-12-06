@@ -164,6 +164,14 @@ impl Core {
         self.controls.scripts_asked.clear();
         self.controls.catalogue_asked = false;
         if let Some(key) = key {
+            // A page whose own file was asked of the fetcher before it
+            // opened, as a page the interface shows is, had the channel
+            // file's script for it fetched with its file (DEC-7922): asked
+            // again, that script would come after the page file's own and
+            // displace it among the scripts kept for a replacing decoder.
+            if self.session.all_tabs().any(|tab| tab.channel.id == key.channel && tab.channel.asked.contains(&key.page)) {
+                self.controls.scripts_asked.insert(SUBCODE_NONE);
+            }
             if let Some(subpages) = self.channel_subpages(key.channel) {
                 subpages.again(key.page);
             }
@@ -934,6 +942,12 @@ mod tests {
         assert!(told(&mut test).contains(&ToFetcher::FetchPage { page: 0x100 }), "the page is fetched");
         draw(&mut test, 0x100, 0);
         assert_eq!(asked_scripts(&mut test), [], "a page fetched brought its script");
+        // So does one fetched while it was shown, before it opened.
+        test.core.intent(protocol::ToCore::Visible(vec![PageKey { channel, page: 0x122 }])).unwrap();
+        assert!(told(&mut test).contains(&ToFetcher::FetchPage { page: 0x122 }), "the page shown is fetched");
+        test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x122 }))).unwrap();
+        draw(&mut test, 0x122, 0);
+        assert_eq!(asked_scripts(&mut test), [], "a page fetched before it opened brought its script");
         // One that arrived in another file, as index.t42 brings every page,
         // is not fetched, and its script is asked for, once.
         let tab = test.core.session.all_tabs_mut().find(|tab| tab.channel.id == channel).unwrap();
