@@ -2,7 +2,7 @@
   "page": {
     "scriptBytes": {"used": 3523, "limit": 1048576, "most": 3523},
     "timers": {"used": 0, "limit": 32, "most": 0},
-    "listeners": {"used": 1, "limit": 256, "most": 1},
+    "listeners": {"used": 2, "limit": 256, "most": 2},
     "requests": {"used": 0, "limit": 40, "most": 0},
     "sockets": {"used": 0, "limit": 8, "most": 0},
     "soundOperations": {"used": 0, "limit": 256, "most": 0},
@@ -17,7 +17,7 @@
     "cycling": {"used": 0, "limit": 16, "most": 1},
     "watched": {"used": 0, "limit": 32, "most": 0},
     "macrographBytes": {"used": 0, "limit": 14336, "most": 0},
-    "colours": {"used": 0, "limit": 15, "most": 0},
+    "outputMap": {"used": 0, "limit": 7, "most": 0},
     "rebuildWork": {"used": 0, "limit": 100000000, "most": 0}
   }
 }
