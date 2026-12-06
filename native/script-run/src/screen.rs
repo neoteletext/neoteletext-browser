@@ -42,7 +42,7 @@ use protocol::script::batch::Batch;
 use protocol::script::{ContextId, Level, Renderer};
 
 use crate::channel_files::ChannelFiles;
-use crate::limits::{MAX_SOUND_ROUNDS, MICROSECONDS_PER_TICK};
+use crate::limits::{MAX_SOUND_ROUNDS, tick_due_us};
 use crate::sound_service::{Served, SoundService};
 
 /// Microseconds in a millisecond, for the engine's audio clock.
@@ -284,7 +284,7 @@ impl Screen {
 
     /// Moves the engine's clock to `tick`.
     pub fn set_tick(&mut self, tick: u64) {
-        self.engine.set_now_us(tick.saturating_mul(MICROSECONDS_PER_TICK));
+        self.engine.set_now_us(tick_due_us(tick));
     }
 
     /// Applies the batch of `tick`'s step to the page, as the decoder

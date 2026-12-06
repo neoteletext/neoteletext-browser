@@ -36,8 +36,10 @@ fn said(output: &Output) -> String {
 /// The page: a background with its title, a caption painted at its
 /// paint rate, and a button whose release navigates. The pictures are the
 /// page as the decoder paints it tick by tick: at tick 39 the caption is
-/// part painted, and at tick 179 whole. When it is whole the decoder
-/// reports it painted and the example answers by playing sound 1, which a
+/// part painted, and at tick 179 whole. When it is whole (tick 126, now
+/// that the decoder's clock is the runner's tick exactly, TODO-7928; at a
+/// whole 16,666 microseconds a tick it was a tick behind and said 127) the
+/// decoder reports it painted and the example answers by playing sound 1, which a
 /// JavaScript page with no page file has no way yet to bring (the
 /// specification's section 18): the call is refused, as it is in the
 /// browser, and the kept log holds that error.
@@ -48,7 +50,7 @@ fn the_regis_page_example_matches_its_kept_run() {
     assert_eq!(output.status.code(), Some(0), "{all}");
     assert!(all.contains("matched the 6 kept files"), "{all}");
     assert!(all.contains("runner note navigate 106"), "the button's release navigates: {all}");
-    assert!(all.contains("000127 page error uncaught: TypeError: the channel announced no such sound"), "the decoder's painted report is heard: {all}");
+    assert!(all.contains("000126 page error uncaught: TypeError: the channel announced no such sound"), "the decoder's painted report is heard: {all}");
 }
 
 /// The game: drawings moved by their properties, one commit a step. At

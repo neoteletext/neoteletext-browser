@@ -2,6 +2,7 @@
 //! script library's, the protocol's or the engine's is used by its name
 //! there and not restated.
 
+use neoteletext_core::consts::{PRESENTATION_TICKS_PER_SECOND, presentation_tick_due_us};
 use neoteletext_script::limits::TICKS_PER_SECOND;
 
 /// The mixer's rate: the sound helper's, 48 kHz.
@@ -11,8 +12,19 @@ pub const SAMPLE_RATE_HZ: u32 = 48_000;
 /// as its ticks.
 pub const SAMPLES_PER_TICK: usize = (SAMPLE_RATE_HZ as u64 / TICKS_PER_SECOND) as usize;
 const _: () = assert!((SAMPLE_RATE_HZ as u64).is_multiple_of(TICKS_PER_SECOND));
-/// One tick, in microseconds: what the decoder's clock is advanced by.
-pub const MICROSECONDS_PER_TICK: u64 = 1_000_000 / TICKS_PER_SECOND;
+/// When tick `tick` is due, in microseconds from the run's start: the
+/// engine's own reckoning (`presentation_tick_due_us`, animation.md
+/// ANIM-1), each tick's time rounded down from the exact one so that the
+/// clock never drifts from the sound. A whole microseconds a tick, a
+/// sixtieth of a second rounded down, ran 40 parts per million slow
+/// against the [`SAMPLES_PER_TICK`] rendered for each tick, and a stream
+/// fed on that clock fell behind its sound (TODO-7928).
+#[must_use]
+pub fn tick_due_us(tick: u64) -> u64 {
+    presentation_tick_due_us(u32::try_from(tick).unwrap_or(u32::MAX))
+}
+const _: () = assert!(TICKS_PER_SECOND == PRESENTATION_TICKS_PER_SECOND as u64);
+const _: () = assert!(MAX_RENDER_TICKS <= u32::MAX as u64);
 
 /// The ticks a run steps when `--ticks` is not given: one second.
 pub const DEFAULT_TICKS: u64 = TICKS_PER_SECOND;
@@ -162,3 +174,24 @@ pub const REMOTE_ANSWER_WAIT: core::time::Duration = core::time::Duration::from_
 /// any change to what the runner writes for the same run (the files'
 /// names, the log's or the budget's form).
 pub const EXPECT_FORM: u32 = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The decoder's clock at a tick is the time of the sound rendered by
+    /// then, [`SAMPLES_PER_TICK`] a tick, rounded down to the microsecond,
+    /// at every tick of the longest render (TODO-7928). A whole number of
+    /// microseconds a tick, 16,666, ran 40 parts per million slow: a
+    /// stream fed on that clock fell 12 milliseconds behind its sound in
+    /// five minutes.
+    #[test]
+    fn the_clock_at_a_tick_is_the_time_of_the_sound_rendered_by_then() {
+        const MICROSECONDS_PER_SECOND: u128 = 1_000_000;
+        for tick in (0..MAX_RENDER_TICKS).step_by(7).chain([MAX_RENDER_TICKS]) {
+            let samples = u128::from(tick) * SAMPLES_PER_TICK as u128;
+            let sound_us = samples * MICROSECONDS_PER_SECOND / u128::from(SAMPLE_RATE_HZ);
+            assert_eq!(u128::from(tick_due_us(tick)), sound_us, "tick {tick}");
+        }
+    }
+}

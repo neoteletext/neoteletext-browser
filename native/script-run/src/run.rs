@@ -627,7 +627,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     let last_input = input.last_tick();
     for tick in 0..options.ticks {
         if (options.pace || network.real_time())
-            && let Some(due) = paced.checked_add(Duration::from_micros(tick.saturating_mul(crate::limits::MICROSECONDS_PER_TICK)))
+            && let Some(due) = paced.checked_add(Duration::from_micros(crate::limits::tick_due_us(tick)))
         {
             // Waiting for the tick's own moment, and no longer.
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
