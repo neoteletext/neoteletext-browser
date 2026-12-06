@@ -113,6 +113,7 @@ fn a_script_plays_a_loaded_sound_at_the_generation_it_was_loaded_with() {
             fade_ms: neoteletext_audio::MIN_FADE_MS,
             duck: 0,
             local: 0,
+            at: 0,
         }],
         &|handle| keeper.generation_of(handle),
     );

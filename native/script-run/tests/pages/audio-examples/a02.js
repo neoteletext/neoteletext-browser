@@ -1,16 +1,21 @@
-/*! nt {"api": 3, "sounds": ["synth7-bank.ttau"]} */
-// neoteletext-common api/examples/a02-synth7.audio.ts (branch script-api-v3, 11065bf), as
-// JavaScript: its non-null assertions removed, and its top-level await
-// inside an async function, which a classic script needs.
-// synth7: a loaded 32-voice bank, sixteen parts; part 2 (MIDI channel 2) plays a bass under part 1's chord.
+/*! nt {"api": 3, "sounds": ["synth7-bank.ttau"], "pointer": "move"} */
+// neoteletext-common api/examples/a02-synth7.audio.ts (branch audio-model, d359eb7), as
+// JavaScript: its top-level await inside an async function, which a classic script needs.
+// synth7: a loaded 32-voice bank and two parts; a voice by its memory number (S7-50), operator 2 brightened by name,
+// and after touch from the pointer (S7-22).
 (async () => {
   const file = await nt.sound.load("synth7-bank.ttau");
   const handle = file.handle("synth7");
-  const played = handle === undefined ? null : nt.sound.channels[0].play(handle);
-  if (played?.kind === "synth7") {
-    played.program(10, { channel: 1 }); // the bank's eleventh voice on part 1
-    played.program(3, { channel: 2 });
-    for (const key of [60, 64, 67]) played.note(key, { velocity: 90, ticks: 120, channel: 1 });
-    played.note(36, { velocity: 110, ticks: 120, channel: 2 });
+  const dx = handle === undefined ? null : nt.sound.channels[0].play(handle);
+  if (dx?.kind === "synth7") {
+    const bass = dx.part(2);
+    dx.program({ memory: "internal", number: 11 });
+    bass.program({ memory: "internal", number: 4 });
+    nt.log(dx.voiceName);
+    dx.operator(2).set("output_level", 92);
+    dx.functions.set({ after_touch_range: 70, after_touch_assign: 1 }); // bit 0 of the assign: PITCH (S7-33)
+    dx.note(["C4", "E4", "G4"], { velocity: 90, length: 2000 });
+    bass.note("C2", { velocity: 110, length: 2000 });
+    nt.addEventListener("pointermove", (event) => dx.afterTouch(Math.round((event.y / 540) * 127)));
   }
 })();

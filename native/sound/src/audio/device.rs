@@ -134,6 +134,9 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
     let mixers = Arc::clone(mixers);
     let peak = Arc::clone(peak);
     let (late, failed) = (trouble.clone(), trouble.clone());
+    // RULE-62's stop counts the underruns the device reports (TODO-7757
+    // step 3).
+    let underruns = mixers.lock().unwrap_or_else(PoisonError::into_inner).underruns();
     let mut scratch = vec![0_i32; SCRATCH_FRAMES];
     let size = match size {
         Size::Own => sound_output::Size::Own,
@@ -154,6 +157,7 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
     let trouble = Box::new(move |error: &str| {
         // An underrun, or any failure the device reports.
         eprintln!("neoteletext-sound: audio output: {error}");
+        underruns.fetch_add(1, Ordering::Relaxed);
         let _ = failed.try_send(Told::DeviceTrouble);
     });
     Output::open(described, size, fill, trouble).map_err(|error| format!("cannot open the audio output: {error}"))

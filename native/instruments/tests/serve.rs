@@ -12,7 +12,7 @@ use neoteletext_audio_instruments::effects::bandvocoder::MODULATOR;
 use neoteletext_audio_instruments::effects::common::{INPUT_LEVEL_FIRST, MIX, TAKE_MASK};
 use neoteletext_audio_instruments::effects::tapeecho::{TAPE_LENGTH, TAPE_LENGTH_MOST};
 use protocol::instruments::{
-    ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, Render, Start, TapBlock, ToInstruments, read_from_instruments, write_to_instruments,
+    ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, Message, Placed, Render, Start, TapBlock, ToInstruments, read_from_instruments, write_to_instruments,
 };
 
 /// synth7's codec code, whose start needs no bank: its default patch.
@@ -38,8 +38,14 @@ fn start(local: u32) -> Start {
     Start { local, family: SYNTH7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() }
 }
 
+/// A whole block's request, its channel messages at its first sample.
 fn render(local: u32, sequence: u32, midi: Vec<[u8; 3]>) -> Render {
-    Render { local, sequence, release: false, samples: MAX_BLOCK_SAMPLES, midi, taps: Box::new(TapBlock::NONE) }
+    placed(local, sequence, midi.into_iter().map(|message| Placed { offset: 0, message: Message::Channel(message) }).collect())
+}
+
+/// A whole block's request with `placed` messages.
+fn placed(local: u32, sequence: u32, placed: Vec<Placed>) -> Render {
+    Render { local, sequence, release: None, samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(TapBlock::NONE) }
 }
 
 /// An effect's start: no banks, and `setup` as its setup block.
@@ -211,11 +217,82 @@ fn a_chip_sounds_from_its_register_writes() {
     }
     let mut message = [0; MOST_MESSAGE_BYTES];
     let length = data.write_midi(&mut message);
-    let after_start = &message[1..length];
-    assert!(!instruments.system_exclusive(2, after_start), "a number not held");
-    assert!(!instruments.system_exclusive(1, &[0x43, 0x10, 0xF7]), "a message the chip does not take");
-    assert!(instruments.render(&render(1, 1, Vec::new())).samples().iter().all(|&sample| sample == 0), "silent before its writes");
-    assert!(instruments.system_exclusive(1, after_start));
-    let sounded = (2..10).any(|sequence| instruments.render(&render(1, sequence, Vec::new())).samples().iter().any(|&sample| sample != 0));
+    let after_start = message[1..length].to_vec();
+    let exclusive = |bytes: Vec<u8>| vec![Placed { offset: 0, message: Message::SystemExclusive(bytes) }];
+    let silent = |block: &protocol::instruments::Block| block.samples().iter().all(|&sample| sample == 0);
+    assert!(silent(&instruments.render(&placed(2, 1, exclusive(after_start.clone())))), "a number not held");
+    assert!(silent(&instruments.render(&placed(1, 2, exclusive(vec![0x43, 0x10, 0xF7])))), "a message the chip does not take");
+    let sounded = (3..10).any(|sequence| !silent(&instruments.render(&render(1, sequence, Vec::new()))));
+    assert!(!sounded, "silent before its writes");
+    let first = instruments.render(&placed(1, 10, exclusive(after_start)));
+    let sounded = !silent(&first) || (11..20).any(|sequence| !silent(&instruments.render(&render(1, sequence, Vec::new()))));
     assert!(sounded, "the gated voice sounds");
+}
+
+/// A messages's first sample (script-api.md section 3.5.3, gap M2): a note
+/// placed at an offset is silence before it, and the block is the same
+/// one rendered whole when it is split at offsets by messages that change
+/// nothing, so a split costs no click.
+#[test]
+fn a_placed_note_sounds_from_its_own_sample_and_splits_are_seamless() {
+    /// The sample of the block the note is placed at.
+    const AT: u8 = 64;
+    /// A control change of a controller no family reads (MIDI 1.0's
+    /// undefined controller 3), at 0: it changes nothing.
+    const NOTHING: [u8; 3] = [CONTROL_CHANGE, 3, 0];
+    let note = |offset| Placed { offset, message: Message::Channel(NOTE_ON) };
+    let mut whole = Instruments::default();
+    assert!(whole.start(start(1)));
+    let mut later = Instruments::default();
+    assert!(later.start(start(1)));
+    let at_start: Vec<i16> =
+        (1..4).flat_map(|sequence| whole.render(&placed(1, sequence, if sequence == 1 { vec![note(0)] } else { Vec::new() })).samples().to_vec()).collect();
+    let at_offset: Vec<i16> =
+        (1..4).flat_map(|sequence| later.render(&placed(1, sequence, if sequence == 1 { vec![note(AT)] } else { Vec::new() })).samples().to_vec()).collect();
+    let first = |samples: &[i16]| samples.iter().position(|&sample| sample != 0);
+    let (Some(from_start), Some(from_offset)) = (first(&at_start), first(&at_offset)) else { panic!("the note sounds") };
+    assert_eq!(from_offset, from_start + usize::from(AT), "the same sound, begun {AT} samples later");
+    assert_eq!(&at_offset[usize::from(AT)..], &at_start[..at_start.len() - usize::from(AT)], "nothing else differs");
+    // Split at every eighth sample by messages that change nothing.
+    let mut split = Instruments::default();
+    assert!(split.start(start(1)));
+    let nothings = |from: u8| (from..u8::try_from(MAX_BLOCK_SAMPLES).unwrap()).step_by(8).map(|offset| Placed { offset, message: Message::Channel(NOTHING) });
+    let mut first_block = vec![note(0)];
+    first_block.extend(nothings(1));
+    let pieces: Vec<i16> = (1..4)
+        .flat_map(|sequence| split.render(&placed(1, sequence, if sequence == 1 { first_block.clone() } else { nothings(0).collect() })).samples().to_vec())
+        .collect();
+    assert_eq!(pieces, at_start, "a block split at offsets is the block rendered whole");
+}
+
+/// A release at an offset (a device's end, script-api.md section 3.5.2):
+/// the notes sound unchanged up to it and are released from it, after
+/// the messages placed at or before it.
+#[test]
+fn a_release_takes_effect_at_its_own_sample() {
+    /// The sample of the block the release is placed at.
+    const AT: u8 = 32;
+    let mut held = Instruments::default();
+    assert!(held.start(start(1)));
+    let mut released = Instruments::default();
+    assert!(released.start(start(1)));
+    let _ = held.render(&render(1, 1, vec![NOTE_ON]));
+    let _ = released.render(&render(1, 1, vec![NOTE_ON]));
+    let on = held.render(&render(1, 2, Vec::new()));
+    let off = released.render(&Render { release: Some(AT), ..render(1, 2, Vec::new()) });
+    assert_eq!(&on.samples()[..usize::from(AT)], &off.samples()[..usize::from(AT)], "unchanged before the release");
+    let later_on: Vec<i16> = (3..40).flat_map(|sequence| held.render(&render(1, sequence, Vec::new())).samples().to_vec()).collect();
+    let later_off: Vec<i16> = (3..40).flat_map(|sequence| released.render(&render(1, sequence, Vec::new())).samples().to_vec()).collect();
+    assert_ne!(later_on, later_off, "released from its sample");
+    // A note placed after the release's sample is not released by it: it
+    // sounds as one placed at that sample of a block with no release.
+    let mut after = Instruments::default();
+    assert!(after.start(start(1)));
+    let mut plain = Instruments::default();
+    assert!(plain.start(start(1)));
+    let note = vec![Placed { offset: AT + 1, message: Message::Channel(NOTE_ON) }];
+    let with_release = after.render(&Render { release: Some(AT), ..placed(1, 1, note.clone()) });
+    let without = plain.render(&placed(1, 1, note));
+    assert_eq!(with_release.samples(), without.samples(), "the note after the release sounds on");
+    assert!(without.samples().iter().any(|&sample| sample != 0) || plain.render(&render(1, 2, Vec::new())).samples().iter().any(|&sample| sample != 0));
 }

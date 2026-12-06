@@ -1,17 +1,20 @@
 /*! nt {"api": 3, "keys": ["z", "x", "c", "v", "b", "n", "m"], "pointer": "move", "tick": 1} */
-// neoteletext-common api/examples/a04-synthd.audio.ts (branch script-api-v3, 11065bf), as
-// JavaScript: its non-null assertions removed.
-// synthD: one monophonic voice played legato with glide (controller 65) and the bend wheel at two octaves.
-const voyager = nt.sound.channels[0].start("synthd", { controls: [{ controller: 65, value: 127 }] });
-voyager.bendRange(24);
-const stage = voyager.watch({ value: "envelopeStage" });
+// neoteletext-common api/examples/a04-synthd.audio.ts (branch audio-model, d359eb7), as
+// JavaScript: its types removed.
+// synthd: one voice played legato with glide that glides (the GLIDE switch and knob together, SD-16), the bend at two
+// octaves, the pointer's width the bend's whole travel.
+const moog = nt.sound.channels[0].start("synthd");
+moog.glide(6000); // the GLIDE knob, 0 to 16,383
+moog.bendRange(24);
+const stage = moog.watch("envelopeStage");
+const scale = ["C2", "D2", "E2", "F2", "G2", "A2", "B2"];
 nt.addEventListener("keydown", (event) => {
-  const key = "zxcvbnm".indexOf(event.key);
-  if (key >= 0 && !event.repeat) voyager.noteOn(36 + [0, 2, 4, 5, 7, 9, 11][key], 100);
+  const key = scale["zxcvbnm".indexOf(event.key)];
+  if (key !== undefined && !event.repeat) moog.noteOn(key);
 });
 nt.addEventListener("keyup", (event) => {
-  const key = "zxcvbnm".indexOf(event.key);
-  if (key >= 0) voyager.noteOff(36 + [0, 2, 4, 5, 7, 9, 11][key]);
+  const key = scale["zxcvbnm".indexOf(event.key)];
+  if (key !== undefined) moog.noteOff(key);
 });
-nt.addEventListener("pointermove", (event) => voyager.bend(Math.round((event.x / 960) * 16383)));
+nt.addEventListener("pointermove", (event) => moog.bend(event.x / 480 - 1));
 nt.addEventListener("tick", () => nt.log(stage.value));

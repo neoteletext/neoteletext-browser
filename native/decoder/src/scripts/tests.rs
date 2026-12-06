@@ -807,6 +807,7 @@ fn a_context_is_told_the_sounds_announced_and_hears_only_its_own_voices() {
         fade_ms: neoteletext_audio::MIN_FADE_MS,
         duck: 0,
         local: 0,
+        at: 0,
     };
     fixture.answer(Batch { sound: Some(vec![play]), ..Batch::new(asked[0].sequence) });
     written(&mut fixture.out);

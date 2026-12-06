@@ -9,11 +9,12 @@
 //! meters (`protocol::instruments`).
 //!
 //! The sound helper drives it a block at a time, just in time (RULE-62):
-//! each request carries the MIDI messages queued for that block, so a
-//! message waits at most one block, as it did when the instruments were
-//! rendered in the sound helper's own audio thread (REQ-6535 item 2). It
-//! answers every request in order, so the sound helper reads each answer
-//! as it comes.
+//! each request carries the messages due in that block, each with the
+//! sample it takes effect at (script-api.md section 3.5.3), and the block
+//! is rendered in segments split at those samples, so a message lands on
+//! its own sample rather than at the block's start. It answers every
+//! request in the order asked, so the sound helper may ask for every
+//! device's block before it waits for any (DEC-7888 item 3).
 //!
 //! An effect (neoteletext-common `docs/audio/effects.md`, the engine's
 //! DEC-7769) is a local sound here too: the tape echo, the hall reverb and
@@ -46,19 +47,11 @@ use neoteletext_audio_instruments::effects::{self, MOST_EFFECT_BYTES};
 use neoteletext_audio_instruments::local::Local;
 use neoteletext_audio_instruments::midi::{Banks, Instrument, Message, MeterStage};
 use neoteletext_audio_instruments::watch;
+pub use protocol::instruments::MAX_INSTRUMENTS;
 use protocol::instruments::{
-    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, PartMeter, Render, Start, TAP_CHANNELS, ToInstruments, read_to_instruments,
-    write_from_instruments,
+    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, Message as Placed, PartMeter, Render, Start, TAP_CHANNELS, ToInstruments,
+    read_to_instruments, write_from_instruments,
 };
-
-/// The most instruments held at once. A process serves the views of one
-/// channel identity (DEC-7773 item 2), and every tab a browser has
-/// (`protocol::MAX_TABS`) may show the same channel, so it is every audio
-/// channel (`neoteletext_audio::CHANNELS`) of every tab: the most local
-/// sounds the sound helper can hold open for one identity. A start beyond
-/// it is refused, so the sound helper cannot be made to grow this process
-/// without bound.
-pub const MAX_INSTRUMENTS: usize = protocol::MAX_TABS * CHANNELS as usize;
 /// The most one held instrument costs: itself, made in place over no
 /// memory of its own (19,984 bytes on x86-64 Linux, 6 December 2026), and
 /// its banks at their bound, which it keeps for its program changes. Its
@@ -155,49 +148,65 @@ impl Instruments {
         true
     }
 
-    /// Renders the next block of a local sound (RULE-62): every MIDI message
-    /// queued for it, in arrival order, then every note released if asked
-    /// (an effect's memory emptied behind its fade besides), then the
-    /// block, an effect's from the taps the request brought, and each
-    /// part's meter and the sound's channel masks after it. A number not
-    /// held renders silence.
+    /// Renders the next block of a local sound (RULE-62, script-api.md
+    /// section 3.5.3) in segments: up to each placed message's offset, then
+    /// the message, in the order given; every note released at the
+    /// release's offset, after the messages placed at or before it (an
+    /// effect's memory emptied behind its fade besides); an effect from the
+    /// taps the request brought, each segment from its own part of them;
+    /// and each part's meter and the sound's channel masks after the block.
+    /// A system exclusive message is checked against the family's
+    /// interface again (`watch::accepts`) and passed over unless it takes
+    /// it. A number not held renders silence.
     #[must_use]
     pub fn render(&mut self, render: &Render) -> Block {
         let mut block = Block::silent(render.sequence, render.samples);
         let Some(held) = self.held.get_mut(&render.local) else { return block };
-        let Held { instrument, banks, .. } = &mut **held;
+        let Held { instrument, banks, family, variant, .. } = &mut **held;
         let banks = banks_of(banks);
-        for &[status, data1, data2] in &render.midi {
-            let _ = instrument.channel_message(status, data1, data2, &banks);
+        let count = block.count;
+        let taps: [&[i16]; effects::CHANNELS] = core::array::from_fn(|channel| render.taps.channel(channel, count));
+        let mut done = 0_usize;
+        let mut release = render.release.map(usize::from);
+        let segment = |instrument: &mut Sound, samples: &mut [i16], from: usize, to: usize| {
+            let to = to.min(count);
+            if let Some(out) = samples.get_mut(from..to) {
+                let parts: [&[i16]; effects::CHANNELS] =
+                    core::array::from_fn(|channel| taps.get(channel).and_then(|tap| tap.get(from..to)).unwrap_or_default());
+                instrument.render_effect(&parts, out);
+            }
+            to.max(from)
+        };
+        for placed in &render.placed {
+            let offset = usize::from(placed.offset);
+            if let Some(at) = release.filter(|&at| at < offset) {
+                done = segment(instrument, &mut block.samples, done, at);
+                instrument.release_all();
+                release = None;
+            }
+            done = segment(instrument, &mut block.samples, done, offset);
+            match &placed.message {
+                Placed::Channel([status, data1, data2]) => {
+                    let _ = instrument.channel_message(*status, *data1, *data2, &banks);
+                }
+                Placed::SystemExclusive(bytes) => {
+                    if watch::accepts(*family, *variant, &Message::SystemExclusive(bytes)) {
+                        let _ = instrument.system_exclusive(bytes, &banks);
+                    }
+                }
+            }
         }
-        if render.release {
+        if let Some(at) = release {
+            done = segment(instrument, &mut block.samples, done, at);
             instrument.release_all();
         }
-        if let Some(samples) = block.samples.get_mut(..block.count) {
-            let taps: [&[i16]; effects::CHANNELS] = core::array::from_fn(|channel| render.taps.channel(channel, block.count));
-            instrument.render_effect(&taps, samples);
-        }
+        let _ = segment(instrument, &mut block.samples, done, count);
         block.masks = ChannelMasks { reads: instrument.reads(), take: instrument.take() };
         for (meter, part) in block.meters.iter_mut().zip(0_u8..) {
             let read = instrument.meter(part);
             *meter = PartMeter { stage: read.stage.code(), level: read.level, voices: read.voices };
         }
         block
-    }
-
-    /// Gives a local sound one system exclusive message from a script
-    /// (RULE-63's `LocalSystemExclusive`, script-api.md section 2.3 item
-    /// 2): checked here a third time against the family's own interface
-    /// (`watch::accepts`), and passed over unless it takes it. Whether it
-    /// was given. A number not held gives nothing.
-    pub fn system_exclusive(&mut self, local: u32, bytes: &[u8]) -> bool {
-        let Some(held) = self.held.get_mut(&local) else { return false };
-        let Held { instrument, banks, family, variant, .. } = &mut **held;
-        if !watch::accepts(*family, *variant, &Message::SystemExclusive(bytes)) {
-            return false;
-        }
-        let _ = instrument.system_exclusive(bytes, &banks_of(banks));
-        true
     }
 
     /// Forgets a local sound's instrument, and frees an effect's memory.
@@ -251,11 +260,6 @@ pub fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
             ToInstruments::Render(render) => FromInstruments::Block(instruments.render(&render)),
             ToInstruments::End { local } => {
                 instruments.end(local);
-                continue;
-            }
-            // No answer: the sound helper's reader thread does not wait.
-            ToInstruments::SystemExclusive { local, bytes } => {
-                let _ = instruments.system_exclusive(local, &bytes);
                 continue;
             }
         };

@@ -117,7 +117,7 @@ fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel), 100);
     host.open(opening(ContextId::Page), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host
 }
 
@@ -525,7 +525,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     )));
     // Redefined, with nothing else staged: the step still commits, and
     // every drawing that calls it shows it as it now is.
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &square(14, 3))), first);
     let batch = host.take_batch(2, &[]);
     assert_eq!(String::from_utf8_lossy(batch.regis.as_ref().unwrap()), "@:AW(I3)F(V[+14,+0]V[+0,+14]V[-14,+0]V[+0,-14])@;D(C)");
@@ -536,7 +536,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     // macrograph moves twenty right, and a line to -5,3 after it, and
     // after text that follows it, lands where a line the renderer draws
     // to that place lands. A body itself has no position of its own.
-    host.begin_step(2, true);
+    host.begin_step(2);
     let mut after_call = vec![P::CALL.number(), second, P::LINE_TO.number(), -5, 3];
     after_call.extend(plain("ab"));
     after_call.extend_from_slice(&[P::LINE_TO.number(), -6, -4]);
@@ -558,7 +558,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     // where it left it. Defined again to end elsewhere it is refused,
     // naming the caller, and nothing changes; to look different and end
     // the same, it is taken.
-    host.begin_step(3, true);
+    host.begin_step(3);
     let budget = host.budget(ContextId::Page);
     match call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &[P::MOVE_BY.number(), 30, 0]) {
         Reply::Type(message) => assert!(message.starts_with("drawing 1 calls this macrograph"), "{message}"),
@@ -574,7 +574,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &[P::MOVE_BY.number(), 20, 0, P::DOT.number()])), second);
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &[P::MOVE_BY.number(), 20, 0, P::CALL.number(), first])), second);
     assert!(receiver.take(&host.take_batch(10, &[])));
-    host.begin_step(4, true);
+    host.begin_step(4);
     // A handle is the context's own macrograph of this page, or a TypeError.
     for forged in [0, 5, -1, MACROGRAPH_HANDLE_BASE - 2, MACROGRAPH_HANDLE_BASE - 26, i32::MIN, drawing] {
         assert!(matches!(call_ints(&mut host, PAGE, Op::RG_DEFINE, &[drawing], &[P::CALL.number(), forged]), Reply::Type(_)), "{forged}");
@@ -596,7 +596,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &[P::MOVE_TO.number(), 5, 5])), first);
     // The bounds: the renderer's 26 macrographs and their bytes, for both
     // contexts together (the channel's share of 2 is withdrawn).
-    host.begin_step(3, true);
+    host.begin_step(3);
     for _ in 2..MACROGRAPHS - 2 {
         handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]));
     }
@@ -620,7 +620,7 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     // A page left takes its macrographs with it.
     host.close(ContextId::Page);
     host.open(opening(ContextId::Page), 200);
-    host.begin_step(5, true);
+    host.begin_step(5);
     assert!(matches!(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &[P::DOT.number()]), Reply::Type(_)));
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()])), MACROGRAPH_HANDLE_BASE - 26);
 }
@@ -643,7 +643,7 @@ fn a_refused_commit_puts_the_macrographs_back() {
     // The step: the macrograph defined again as 320 lines of 29,000
     // pixels, nine million work units for each of the twelve drawings
     // that call it, which is more than one repaint may cost.
-    host.begin_step(1, true);
+    host.begin_step(1);
     // It ends where it began, as the small one does, so it may stand in
     // for it under the drawings that call it.
     let dear: Vec<i32> = (0..160).flat_map(|_| [P::LINE_BY.number(), 29_000, 0, P::LINE_BY.number(), -29_000, 0]).collect();
@@ -658,7 +658,7 @@ fn a_refused_commit_puts_the_macrographs_back() {
     // The macrograph is the small one again, here and in the validator;
     // the one made in the step is gone.
     assert_eq!(macrograph_bytes(&host.budget(ContextId::Page)), macrograph_bytes(&budget_before), "the macrographs are counted as before the step");
-    host.begin_step(2, true);
+    host.begin_step(2);
     assert!(matches!(call_ints(&mut host, PAGE, Op::RG_DEFINE, &[first], &[P::CALL.number(), extra]), Reply::Type(_)));
     assert!(matches!(host.call(PAGE, Op::RG_SET.number(), &[made[0], Property::X.number(), 1], Payload::None), Reply::Type(_)));
     // Twelve drawings calling the small macrograph commit: with the dear

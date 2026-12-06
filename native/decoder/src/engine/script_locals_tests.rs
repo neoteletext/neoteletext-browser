@@ -1,6 +1,7 @@
-//! A script's local sounds and watch lists as the decoder carries them
-//! out (script-api.md version 3, sections 3.5.2 to 3.5.9; TODO-7831): a
-//! child of `engine` so that the tests reach its receiver's state.
+//! A script's devices and watch lists as the decoder carries them out
+//! (script-api.md version 3, sections 3.5.2 to 3.5.10; TODO-7831,
+//! DEC-7904): a child of `engine` so that the tests reach its receiver's
+//! state.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic, reason = "tests")]
 
 use super::*;
@@ -19,6 +20,12 @@ const HALL_REVERB: u8 = 23;
 /// A note on, on MIDI channel 1, and the key it presses.
 const NOTE_ON: u8 = 0x90;
 const KEY: u8 = 60;
+/// A ramp the operations take.
+const FADE: u16 = neoteletext_audio::MIN_FADE_MS;
+/// Half a second, in the time offsets' tenths of a millisecond.
+const HALF_SECOND_AT: u16 = 5_000;
+/// The same in milliseconds, on the decoder's clock.
+const HALF_SECOND_MS: u64 = 500;
 
 fn start(local: u16, channel: u8, code: u8) -> SoundOperation {
     SoundOperation::LocalStart {
@@ -28,12 +35,17 @@ fn start(local: u16, channel: u8, code: u8) -> SoundOperation {
         code,
         variant: 0,
         gain: 100,
-        fade_ms: neoteletext_audio::MIN_FADE_MS,
+        fade_ms: FADE,
         duck: 0,
         option: 0,
         split: 0,
         setup: Vec::new(),
+        at: 0,
     }
+}
+
+fn note(local: u16, at: u16) -> SoundOperation {
+    SoundOperation::Midi { local, status: NOTE_ON, data1: KEY, data2: 100, at }
 }
 
 fn apply(engine: &mut Engine, operations: &[SoundOperation]) -> Vec<Audio> {
@@ -41,54 +53,148 @@ fn apply(engine: &mut Engine, operations: &[SoundOperation]) -> Vec<Audio> {
     engine.take_sounds()
 }
 
-/// A start reaches the sound helper as a page's local sound, and its
-/// messages as that sound's; a message to a local id no script holds, or
-/// one the family does not take, sends nothing.
+/// The watch item of whether `KEY` sounds on the device `local`.
+fn key_of(local: u16) -> WatchItem {
+    WatchItem { target: WatchTarget::Local(local), space: SPACE_SYNTH, b: 0, c: CLASS_NOTE.into(), d: KEY.into() }
+}
+
+/// A start reaches the sound helper as a device keyed by its local id,
+/// and its messages as that device's; a message to a local id no script
+/// holds, or one the family does not take, sends nothing.
 #[test]
-fn a_local_sound_starts_and_takes_only_its_familys_messages() {
+fn a_device_starts_and_takes_only_its_familys_messages() {
     let mut engine = Engine::new();
     let started = apply(&mut engine, &[start(7, 1, SYNTH7)]);
-    assert!(matches!(started.as_slice(), [Audio::Local { channel: 1, start }] if start.family == SYNTH7), "{started:?}");
-    let note = apply(&mut engine, &[SoundOperation::Midi { local: 7, status: NOTE_ON, data1: KEY, data2: 100 }]);
-    assert_eq!(note, vec![Audio::LocalMidi { channel: 1, status: NOTE_ON, data1: KEY, data2: 100 }]);
-    assert_eq!(apply(&mut engine, &[SoundOperation::Midi { local: 8, status: NOTE_ON, data1: KEY, data2: 100 }]), Vec::new(), "a foreign local id");
+    assert!(matches!(started.as_slice(), [Audio::Local { channel: 1, device: 7, at: 0, start }] if start.family == SYNTH7), "{started:?}");
+    let sent = apply(&mut engine, &[note(7, 0)]);
+    assert_eq!(sent, vec![Audio::LocalMidi { channel: 1, device: 7, at: 0, status: NOTE_ON, data1: KEY, data2: 100 }]);
+    assert_eq!(apply(&mut engine, &[note(8, 0)]), Vec::new(), "a foreign local id");
     // synth7 takes no ASID register data.
-    let register_data = SoundOperation::SystemExclusive { local: 7, bytes: vec![0x2D, 0x4E, 0, 0, 0, 0, 0xF7] };
+    let register_data = SoundOperation::SystemExclusive { local: 7, bytes: vec![0x2D, 0x4E, 0, 0, 0, 0, 0xF7], at: 0 };
     assert_eq!(apply(&mut engine, &[register_data]), Vec::new(), "a message the family refuses");
     // A stop of the channel ends it: its id is no longer live.
-    assert_ne!(apply(&mut engine, &[SoundOperation::Stop { channel: 1, fade_ms: neoteletext_audio::MIN_FADE_MS }]), Vec::new());
-    assert_eq!(apply(&mut engine, &[SoundOperation::Midi { local: 7, status: NOTE_ON, data1: KEY, data2: 100 }]), Vec::new());
+    assert_ne!(apply(&mut engine, &[SoundOperation::Stop { channel: 1, fade_ms: FADE, at: 0 }]), Vec::new());
+    assert_eq!(apply(&mut engine, &[note(7, 0)]), Vec::new());
 }
 
-/// Section 3.5.2 and EFX-9: a third instrument at once is refused, and
-/// told as a refused start (event 25); an effect is not counted.
+/// DEC-7904 item 14: there is no count of devices. A third instrument
+/// starts (`MOST_LOCAL_SOUNDS`, 2, refused it before), and nothing is
+/// refused.
 #[test]
-fn a_start_past_the_instruments_at_once_is_refused_and_an_effect_is_not_counted() {
+fn a_third_instrument_starts_for_there_is_no_count_of_devices() {
     let mut engine = Engine::new();
     let _ = apply(&mut engine, &[start(1, 0, SYNTH7), start(2, 1, SYNTHD)]);
-    assert_eq!(apply(&mut engine, &[start(3, 2, SYNTH53)]), Vec::new());
-    assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), vec![SoundReport::Refused { channel: 2, local: 3, what: Refusal::Start }]);
-    let effect = apply(&mut engine, &[start(4, 2, HALL_REVERB)]);
-    assert!(matches!(effect.as_slice(), [Audio::Local { channel: 2, start }] if start.family == HALL_REVERB), "{effect:?}");
+    let third = apply(&mut engine, &[start(3, 2, SYNTH53)]);
+    assert!(matches!(third.as_slice(), [Audio::Local { channel: 2, device: 3, start, .. }] if start.family == SYNTH53), "{third:?}");
+    let effect = apply(&mut engine, &[start(4, 3, HALL_REVERB)]);
+    assert!(matches!(effect.as_slice(), [Audio::Local { channel: 3, device: 4, start, .. }] if start.family == HALL_REVERB), "{effect:?}");
+    assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), Vec::new());
 }
 
-/// Section 3.5.7: a watch list's values are read as RULE-27 and RULE-28
-/// read them, of a channel or of a local sound by its id; when the
-/// scripts stop for good, what they played is stopped and nothing of
-/// theirs is watched.
+/// DEC-7904 item 6: two devices on one channel both play, each reached by
+/// its own device number, and the first is the one a rule reaches
+/// (section 3.5.2). Before, the second start replaced the first.
+#[test]
+fn two_devices_on_one_channel_both_reach_the_sound_helper() {
+    let mut engine = Engine::new();
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
+    let sent = apply(&mut engine, &[note(7, 0), note(8, 0)]);
+    assert_eq!(
+        sent,
+        vec![
+            Audio::LocalMidi { channel: 1, device: 7, at: 0, status: NOTE_ON, data1: KEY, data2: 100 },
+            Audio::LocalMidi { channel: 1, device: 8, at: 0, status: NOTE_ON, data1: KEY, data2: 100 },
+        ]
+    );
+    assert_eq!(engine.heard.first_device(1), Some(7), "a rule reaches the first device started");
+    // Ending one leaves the other, and the channel, playing.
+    let ended = apply(&mut engine, &[SoundOperation::LocalStop { local: 7, fade_ms: FADE, at: 0 }]);
+    assert_eq!(ended, vec![Audio::LocalEnd { channel: 1, device: 7, fade_ms: FADE, at: 0 }]);
+    assert_eq!(apply(&mut engine, &[note(7, 0)]), Vec::new(), "the ended device is no longer live");
+    assert_eq!(apply(&mut engine, &[note(8, 0)]).len(), 1, "the other plays on");
+    assert_eq!(engine.heard.first_device(1), Some(8));
+}
+
+/// Section 3.5.3: a step whose operations carry a time sends the anchor
+/// first, and each operation carries its offset; a step with none sends
+/// no anchor.
+#[test]
+fn time_offsets_are_carried_after_one_anchor() {
+    let mut engine = Engine::new();
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7)]);
+    let gain = SoundOperation::Gain { channel: 1, gain: 50, fade_ms: FADE, at: HALF_SECOND_AT };
+    let sent = apply(&mut engine, &[note(7, HALF_SECOND_AT), gain]);
+    assert_eq!(
+        sent,
+        vec![
+            Audio::Anchor,
+            Audio::LocalMidi { channel: 1, device: 7, at: HALF_SECOND_AT, status: NOTE_ON, data1: KEY, data2: 100 },
+            Audio::Gain { channel: 1, gain: 50, fade_ms: FADE, at: HALF_SECOND_AT },
+        ]
+    );
+    assert!(!apply(&mut engine, &[note(7, 0)]).contains(&Audio::Anchor));
+}
+
+/// Section 3.5.8: a tracked value reads what the device has at that
+/// moment, so a note sent half a second ahead is read at its time and not
+/// before; a clear drops what is scheduled, and is sent as `LocalClear`.
+#[test]
+fn a_tracked_value_follows_its_message_at_its_time_and_a_clear_drops_it() {
+    let mut engine = Engine::new();
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), SoundOperation::Watch { context: ContextId::Page, items: vec![key_of(7)] }]);
+    let _ = apply(&mut engine, &[note(7, HALF_SECOND_AT)]);
+    let read = |engine: &Engine| engine.script_audio_values(ContextId::Page).unwrap().values;
+    engine.tick_audio(HALF_SECOND_MS - 1);
+    assert_eq!(read(&engine), vec![0], "not before its time");
+    engine.tick_audio(HALF_SECOND_MS);
+    assert_eq!(read(&engine), vec![1], "at its time");
+    // Another half second on, a note scheduled and then cleared never
+    // reaches the tracker.
+    let off = SoundOperation::Midi { local: 7, status: 0x80, data1: KEY, data2: 0, at: HALF_SECOND_AT };
+    let _ = apply(&mut engine, &[off]);
+    let cleared = apply(&mut engine, &[SoundOperation::Clear { local: 7 }]);
+    assert_eq!(cleared, vec![Audio::LocalClear { channel: 1, device: 7 }]);
+    engine.tick_audio(2 * HALF_SECOND_MS);
+    assert_eq!(read(&engine), vec![1], "the cleared note off never took effect");
+}
+
+/// Section 3.5.10: a refusal or a step of the render budget's ladder is
+/// told with the device's local id; a start refused and a device stopped
+/// by the ladder end it, the other steps leave it playing.
+#[test]
+fn a_refusal_is_told_with_its_device() {
+    let mut engine = Engine::new();
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
+    engine.script_device_refused(1, 8, Refusal::Voices);
+    engine.script_device_refused(1, 7, Refusal::Stopped);
+    assert_eq!(
+        engine.script_sound_state().take_refusals(usize::MAX),
+        vec![SoundReport::Refused { channel: 1, local: 8, what: Refusal::Voices }, SoundReport::Refused { channel: 1, local: 7, what: Refusal::Stopped }]
+    );
+    assert_eq!(apply(&mut engine, &[note(7, 0)]), Vec::new(), "stopped by the ladder");
+    assert_eq!(apply(&mut engine, &[note(8, 0)]).len(), 1, "fewer voices, still playing");
+    // A channel no script played on is not a script's to hear of.
+    engine.script_device_refused(2, 0, Refusal::Queue);
+    assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), Vec::new());
+}
+
+/// Section 3.5.8: a watch list's values are read as RULE-27 and RULE-28
+/// read them, of a channel or of a device by its id; when the scripts
+/// stop for good, what they played is stopped and nothing of theirs is
+/// watched.
 #[test]
 fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
     let mut engine = Engine::new();
     let items = vec![
         WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_PLAYING, c: 0, d: 0 },
         WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_LOCAL, c: 0, d: 0 },
-        WatchItem { target: WatchTarget::Local(7), space: SPACE_SYNTH, b: 0, c: CLASS_NOTE.into(), d: KEY.into() },
-        WatchItem { target: WatchTarget::Local(9), space: SPACE_SYNTH, b: 0, c: CLASS_NOTE.into(), d: KEY.into() },
+        key_of(7),
+        key_of(9),
     ];
     let _ = apply(&mut engine, &[SoundOperation::Watch { context: ContextId::Page, items }]);
     assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, vec![0, 0, 0, 0]);
     assert_eq!(engine.script_audio_values(ContextId::Channel), None, "the channel context watches nothing");
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), SoundOperation::Midi { local: 7, status: NOTE_ON, data1: KEY, data2: 100 }]);
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), note(7, 0)]);
     assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, vec![1, 1, 1, 0], "a local id no script holds reads nothing");
     engine.script_sound_stopped();
     let stopped = engine.take_sounds();
@@ -104,10 +210,10 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
 #[test]
 fn a_start_the_trusted_core_would_refuse_is_not_sent() {
     let mut engine = Engine::new();
-    let SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, setup, .. } = start(5, 1, SYNTH53) else {
+    let SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, setup, at, .. } = start(5, 1, SYNTH53) else {
         panic!("a start is a start")
     };
-    let past = SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, split: 252, setup };
+    let past = SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, split: 252, setup, at };
     assert_eq!(apply(&mut engine, core::slice::from_ref(&past)), Vec::new());
     assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), vec![SoundReport::Refused { channel: 1, local: 5, what: Refusal::Start }]);
     let batch = protocol::script::Batch { sound: Some(vec![past]), ..protocol::script::Batch::default() };

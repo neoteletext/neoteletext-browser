@@ -66,7 +66,7 @@ fn words(program: &[i32]) -> Vec<u8> {
 fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
     let Reply::Int(drawing) = host.call(PAGE, Op::RG_DRAWING.number(), &DRAWING, Payload::None) else { return };
     let mut stream = host.take_batch(0, &[]).regis.unwrap_or_default();
-    host.begin_step(1, true);
+    host.begin_step(1);
     let mut program = Vec::new();
     if before & 1 != 0 {
         program.extend_from_slice(&[RegisPaint::INK.number(), i32::from(before % 16), RegisPaint::LINE_TO.number(), -7, 9]);
@@ -177,7 +177,7 @@ fuzz_target!(|data: &[u8]| {
     let renderer = if selector & 1 == 0 { Renderer::Regis } else { Renderer::Naplps };
     let mut host = Host::new();
     host.open(opening(renderer), 10);
-    host.begin_step(0, true);
+    host.begin_step(0);
     if renderer == Renderer::Regis {
         regis(&mut host, before, fragment);
     } else {

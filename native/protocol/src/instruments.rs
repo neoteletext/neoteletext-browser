@@ -16,18 +16,28 @@
 //! most [`TAP_CHANNELS`] of them), and a block carries back which it wants
 //! next and which channels' direct sound it replaces ([`ChannelMasks`]).
 //!
+//! A render request carries each message due in its block with the sample
+//! it is placed at (script-api.md section 3.5.3, gap M2): its offset from
+//! the block's first sample, so that the instrument process renders the
+//! block in segments split at those offsets and a message scheduled to a
+//! tenth of a millisecond is heard at its own sample, not at the next
+//! block's start. A script's system exclusive message is placed the same
+//! way, among the channel messages, through the same reader.
+//!
 //! The framing is the other pipes' (`framing.rs`), with a bound of its own
 //! for each direction, far below theirs. A render request is written on
-//! the sound helper's audio thread, which never allocates, so it is
-//! encoded into a buffer of fixed size ([`encode_render`]).
+//! the sound helper's audio thread, which never allocates, so its placed
+//! messages are gathered into a buffer of fixed size ([`PlacedBytes`]) and
+//! the request is encoded into another ([`encode_render`]).
 
 use std::io::{self, Read, Write};
 
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_rules::limits::MAX_PART;
 
-use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, check_instrument, check_midi};
+use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, check_instrument, check_midi};
 use crate::framing::HEADER_BYTES;
+use crate::script::batch::whole_system_exclusive;
 use crate::{Fields, ProtocolError, write_frame};
 
 #[cfg(test)]
@@ -37,10 +47,33 @@ mod tests;
 /// milliseconds"): the mixer's `LOCAL_BLOCK_SAMPLES`, which the sound
 /// helper asserts this equals. A request asks for 1 to this many.
 pub const MAX_BLOCK_SAMPLES: usize = 128;
-/// The most MIDI messages waiting for one local sound's next block
-/// (RULE-62, REQ-6535 item 2: "a queue of 256"): all of them go with that
-/// block's request.
-pub const MAX_QUEUED_MIDI: usize = 256;
+/// The bytes of the messages one render request places (script-api.md
+/// section 3.5.3): a whole tick's sound commands of one view
+/// (`SOUND_COMMAND_BUDGET`, RULE-52 item 5), every one a channel message
+/// due in the same block, and one largest system exclusive message besides.
+/// What is due past it waits in the sound helper's queue for the next
+/// block's request, a block later. It replaces the count of 256 messages
+/// (`MAX_QUEUED_MIDI`, DEC-7904 item 14): the queue is bounded in bytes
+/// now (`audio::MOST_SCHEDULED_BYTES`), and a request by what it can carry.
+pub const MAX_PLACED_BYTES: usize = crate::rules::SOUND_COMMAND_BUDGET as usize * PLACED_CHANNEL_BYTES + PLACED_EXCLUSIVE_HEADER + MAX_LOCAL_SYSTEM_EXCLUSIVE;
+/// One placed channel message: its offset, its status and two data bytes.
+const PLACED_CHANNEL_BYTES: usize = 1 + MIDI_BYTES;
+/// A placed system exclusive message before its bytes: its offset, the
+/// `0xF0` that tells it from a channel message, and its length.
+const PLACED_EXCLUSIVE_HEADER: usize = 1 + 1 + 2;
+/// The byte that begins a system exclusive message, and tells a placed
+/// one from a channel message, whose status is below it (MIDI 1.0
+/// Detailed Specification, table I).
+const SYSTEM_EXCLUSIVE: u8 = 0xF0;
+/// The most instruments one instrument process holds at once. A process
+/// serves the views of one channel identity (DEC-7773 item 2), and every
+/// tab a browser has (`MAX_TABS`) may show the same channel, so it is every
+/// audio channel of every tab. It bounds the process's memory, not what a
+/// page may play: several devices on one channel (DEC-7904 item 6) share
+/// it, and the render budget (DEC-7888) bounds their time. It also bounds
+/// the requests the sound helper has waiting on one process at once, one
+/// for each of its devices.
+pub const MAX_INSTRUMENTS: usize = crate::MAX_TABS * CHANNELS as usize;
 /// The parts a meter is read for: 0 to the rule table's `MAX_PART`
 /// (RULE-33 item 1).
 pub const METER_PARTS: usize = MAX_PART as usize + 1;
@@ -70,10 +103,9 @@ const SAMPLE_BYTES: usize = 2;
 const KIND_START: u8 = 1;
 const KIND_RENDER: u8 = 2;
 const KIND_END: u8 = 3;
-/// One system exclusive message for a local sound (RULE-63's
-/// `LocalSystemExclusive`, N2), after the kinds the instrument process
-/// sends.
-const KIND_SYSTEM_EXCLUSIVE: u8 = 6;
+// 6 was a system exclusive message sent at once, outside a block's
+// request: such a message is placed in its block now, as a channel
+// message is.
 const KIND_STARTED: u8 = 4;
 const KIND_BLOCK: u8 = 5;
 
@@ -81,15 +113,19 @@ const KIND_BLOCK: u8 = 5;
 /// bank count, every bank after its four-byte length, and the setup block.
 const MAX_START_PAYLOAD: usize = 4 + 4 + 1 + MOST_BANKS * (4 + MAX_BANK_IMAGE) + MAX_LOCAL_SETUP;
 /// A render request's fixed fields: the local sound's number, the
-/// sequence, the release flag, the samples asked for, the message count
-/// and the tap mask.
+/// sequence, the release, the samples asked for, the placed messages'
+/// length in bytes and the tap mask.
 const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 2 + 2 + 1;
-/// A render request's largest payload: its fixed fields, every MIDI
-/// message queued, and a whole block of every channel's taps.
-const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_QUEUED_MIDI * MIDI_BYTES + TAP_CHANNELS * MAX_BLOCK_SAMPLES * SAMPLE_BYTES;
+/// A render request's largest payload: its fixed fields, its placed
+/// messages, and a whole block of every channel's taps.
+const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_PLACED_BYTES + TAP_CHANNELS * MAX_BLOCK_SAMPLES * SAMPLE_BYTES;
 /// The most bytes the sound helper may write in one message.
-const MAX_TO_INSTRUMENTS: usize = MAX_START_PAYLOAD;
-const _: () = assert!(MAX_TO_INSTRUMENTS >= MAX_RENDER_PAYLOAD && MAX_TO_INSTRUMENTS <= crate::MAX_PAYLOAD);
+const MAX_TO_INSTRUMENTS: usize = if MAX_START_PAYLOAD > MAX_RENDER_PAYLOAD { MAX_START_PAYLOAD } else { MAX_RENDER_PAYLOAD };
+const _: () = assert!(MAX_TO_INSTRUMENTS <= crate::MAX_PAYLOAD);
+// The placed messages' length is a 16-bit field, and an offset a byte.
+const _: () = assert!(MAX_PLACED_BYTES <= u16::MAX as usize && MAX_BLOCK_SAMPLES <= u8::MAX as usize);
+// A release's offset is carried as one more than itself, 0 for none.
+const _: () = assert!(MAX_BLOCK_SAMPLES < u8::MAX as usize);
 /// A block's largest payload: the sequence, the count, the samples, the
 /// meters and the two channel masks.
 const MAX_BLOCK_PAYLOAD: usize = 4 + 2 + MAX_BLOCK_SAMPLES * SAMPLE_BYTES + METER_PARTS * METER_BYTES + 2;
@@ -161,9 +197,32 @@ fn names(mask: u8, channel: usize) -> bool {
     u32::try_from(channel).ok().and_then(|channel| mask.checked_shr(channel)).is_some_and(|bits| bits & 1 == 1)
 }
 
-/// The next block of a local sound (RULE-62): its waiting MIDI messages,
-/// in arrival order, then every note released if `release`, then the
-/// block rendered.
+/// One message a render request places: a channel voice message as
+/// RULE-21 allows it, or one whole system exclusive message from a script
+/// (RULE-63's `LocalSystemExclusive`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// A status and two data bytes.
+    Channel([u8; 3]),
+    /// The bytes after the `0xF0`: one whole message, at most
+    /// [`MAX_LOCAL_SYSTEM_EXCLUSIVE`]. The instrument process checks it
+    /// against the family's interface again (`watch::accepts`).
+    SystemExclusive(Vec<u8>),
+}
+
+/// A message and the sample of its block it takes effect at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// From the block's first sample, below the samples asked for.
+    pub offset: u8,
+    /// The message.
+    pub message: Message,
+}
+
+/// The next block of a local sound (RULE-62, script-api.md section
+/// 3.5.3): the block rendered in segments, each message applied at its
+/// offset in the order given, and every note released at the release's
+/// offset, after the messages placed at or before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Render {
     /// The local sound.
@@ -171,14 +230,14 @@ pub struct Render {
     /// The request's number, which its block carries back, so that a block
     /// that came too late is told from the one awaited.
     pub sequence: u32,
-    /// Every note is released before the block: the sound was stopped,
-    /// replaced or paused (RULE-60).
-    pub release: bool,
+    /// Every note is released at this offset: the sound was stopped,
+    /// ended, replaced or paused (RULE-60, script-api.md section 3.5.2).
+    pub release: Option<u8>,
     /// The samples asked for, 1 to [`MAX_BLOCK_SAMPLES`].
     pub samples: usize,
-    /// The rule MIDI messages waiting, at most [`MAX_QUEUED_MIDI`], each a
-    /// status and two data bytes as RULE-21 allows.
-    pub midi: Vec<[u8; 3]>,
+    /// The messages, their offsets never decreasing and each below
+    /// `samples`, at most [`MAX_PLACED_BYTES`] as written.
+    pub placed: Vec<Placed>,
     /// The taps of the channels the effect asked for, `samples` of each:
     /// boxed, since a render is read and written whole only off the audio
     /// thread, which encodes its own on its stack ([`encode_render`]).
@@ -196,17 +255,6 @@ pub enum ToInstruments {
     End {
         /// The local sound.
         local: u32,
-    },
-    /// One system exclusive message for a local sound, from a script
-    /// (RULE-63's `LocalSystemExclusive`): the instrument process checks
-    /// it against the family's interface again (`watch::accepts`) and
-    /// gives it to the instrument (`Local::system_exclusive`).
-    SystemExclusive {
-        /// The local sound.
-        local: u32,
-        /// The bytes after the `0xF0`: one whole message, at most
-        /// [`crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE`].
-        bytes: Vec<u8>,
     },
 }
 
@@ -300,20 +348,152 @@ impl Cursor<'_> {
     }
 }
 
+/// The messages of one render request, placed and encoded as they are
+/// gathered, in a buffer of fixed size: the sound helper's audio thread
+/// gathers them without allocating (REQ-6535). Each is checked as it is
+/// put; one that does not fit is refused and left to the caller.
+pub struct PlacedBytes {
+    bytes: [u8; MAX_PLACED_BYTES],
+    length: usize,
+    /// The offset of the last message put: offsets never decrease.
+    last_offset: u8,
+}
+
+impl Default for PlacedBytes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlacedBytes {
+    /// None placed.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bytes: [0; MAX_PLACED_BYTES], length: 0, last_offset: 0 }
+    }
+
+    /// Forgets every message put.
+    pub const fn clear(&mut self) {
+        self.length = 0;
+        self.last_offset = 0;
+    }
+
+    /// Whether none is placed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// The encoded messages.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.length).unwrap_or_default()
+    }
+
+    /// The offset of the last message put, if any.
+    #[must_use]
+    pub const fn last_offset(&self) -> Option<u8> {
+        if self.length == 0 { None } else { Some(self.last_offset) }
+    }
+
+    fn put(&mut self, offset: u8, parts: &[&[u8]]) -> Result<(), ProtocolError> {
+        if usize::from(offset) >= MAX_BLOCK_SAMPLES || (self.length != 0 && offset < self.last_offset) {
+            return Err(ProtocolError::BadValue("message offset"));
+        }
+        let mut cursor = Cursor { bytes: &mut self.bytes, at: self.length };
+        let mut put = || -> Result<(), ProtocolError> {
+            cursor.put(&[offset])?;
+            parts.iter().try_for_each(|part| cursor.put(part))
+        };
+        // Nothing of a message that does not fit is kept.
+        put()?;
+        self.length = cursor.at;
+        self.last_offset = offset;
+        Ok(())
+    }
+
+    /// Places a channel voice message at `offset`.
+    ///
+    /// # Errors
+    /// When it does not fit, its offset is before the last or past a
+    /// block, or RULE-21 does not allow it.
+    pub fn push_channel(&mut self, offset: u8, [status, data1, data2]: [u8; 3]) -> Result<(), ProtocolError> {
+        check_midi(status, data1, data2)?;
+        self.put(offset, &[&[status, data1, data2]])
+    }
+
+    /// Places a system exclusive message at `offset`: `bytes` after its
+    /// `0xF0`.
+    ///
+    /// # Errors
+    /// When it does not fit, its offset is before the last or past a
+    /// block, or it is not one whole message within its bound.
+    pub fn push_system_exclusive(&mut self, offset: u8, bytes: &[u8]) -> Result<(), ProtocolError> {
+        if !whole_system_exclusive(bytes) || bytes.len() > MAX_LOCAL_SYSTEM_EXCLUSIVE {
+            return Err(ProtocolError::BadValue("local system exclusive"));
+        }
+        let length = u16::try_from(bytes.len()).map_err(|_| ProtocolError::TooLong(bytes.len()))?;
+        self.put(offset, &[&[SYSTEM_EXCLUSIVE], &length.to_be_bytes(), bytes])
+    }
+
+    /// Places `message` at `offset`.
+    ///
+    /// # Errors
+    /// As [`PlacedBytes::push_channel`] and
+    /// [`PlacedBytes::push_system_exclusive`].
+    pub fn push(&mut self, offset: u8, message: &Message) -> Result<(), ProtocolError> {
+        match message {
+            Message::Channel(channel) => self.push_channel(offset, *channel),
+            Message::SystemExclusive(bytes) => self.push_system_exclusive(offset, bytes),
+        }
+    }
+}
+
+/// Reads placed messages, each checked: offsets never decreasing and below
+/// `samples`, channel messages as RULE-21 allows, system exclusive
+/// messages whole and within their bound.
+fn read_placed(bytes: &[u8], samples: usize) -> Result<Vec<Placed>, ProtocolError> {
+    let mut fields = Fields::new(bytes);
+    let mut placed = Vec::new();
+    let mut last = 0_u8;
+    while fields.remaining() != 0 {
+        let offset = fields.u8()?;
+        if usize::from(offset) >= samples || offset < last {
+            return Err(ProtocolError::BadValue("message offset"));
+        }
+        last = offset;
+        let lead = fields.u8()?;
+        let message = if lead == SYSTEM_EXCLUSIVE {
+            let length = usize::from(fields.u16()?);
+            let bytes = fields.take(length)?;
+            if !whole_system_exclusive(bytes) || bytes.len() > MAX_LOCAL_SYSTEM_EXCLUSIVE {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            Message::SystemExclusive(bytes.to_vec())
+        } else {
+            let [data1, data2] = fields.array()?;
+            check_midi(lead, data1, data2)?;
+            Message::Channel([lead, data1, data2])
+        };
+        placed.push(Placed { offset, message });
+    }
+    Ok(placed)
+}
+
 /// Encodes a render request into `out`, framed, without allocating: for the
 /// sound helper's audio thread. Returns the bytes written.
 ///
 /// # Errors
 /// When a field is out of its bounds: no samples or more than
-/// [`MAX_BLOCK_SAMPLES`], more than [`MAX_QUEUED_MIDI`] messages, a
-/// message RULE-21 does not allow, or a tap mask past [`TAP_MASK_ALL`].
+/// [`MAX_BLOCK_SAMPLES`], a message or the release placed at or past the
+/// samples asked for, or a tap mask past [`TAP_MASK_ALL`].
 pub fn encode_render(
     out: &mut RenderBytes,
     local: u32,
     sequence: u32,
-    release: bool,
+    release: Option<u8>,
     samples: usize,
-    midi: &[[u8; 3]],
+    placed: &PlacedBytes,
     taps: &TapBlock,
 ) -> Result<usize, ProtocolError> {
     if samples == 0 || samples > MAX_BLOCK_SAMPLES {
@@ -322,35 +502,27 @@ pub fn encode_render(
     if taps.mask & !TAP_MASK_ALL != 0 {
         return Err(ProtocolError::BadValue("tap mask"));
     }
-    if midi.len() > MAX_QUEUED_MIDI {
-        return Err(ProtocolError::BadValue("queued midi"));
-    }
-    for &[status, data1, data2] in midi {
-        check_midi(status, data1, data2)?;
+    if placed.last_offset().into_iter().chain(release).any(|offset| usize::from(offset) >= samples) {
+        return Err(ProtocolError::BadValue("message offset"));
     }
     let tap_channels = usize::try_from(taps.mask.count_ones()).map_err(|_| ProtocolError::BadValue("tap mask"))?;
     let tap_bytes = tap_channels.checked_mul(samples).and_then(|count| count.checked_mul(SAMPLE_BYTES)).ok_or(ProtocolError::TooLong(usize::MAX))?;
-    let payload = midi
-        .len()
-        .checked_mul(MIDI_BYTES)
-        .and_then(|bytes| bytes.checked_add(RENDER_FIXED_PAYLOAD))
-        .and_then(|bytes| bytes.checked_add(tap_bytes))
-        .ok_or(ProtocolError::TooLong(usize::MAX))?;
+    let messages = placed.as_bytes();
+    let payload = messages.len().checked_add(RENDER_FIXED_PAYLOAD).and_then(|bytes| bytes.checked_add(tap_bytes)).ok_or(ProtocolError::TooLong(usize::MAX))?;
     let length = u32::try_from(payload).map_err(|_| ProtocolError::TooLong(payload))?;
     let samples = u16::try_from(samples).map_err(|_| ProtocolError::BadValue("block samples"))?;
-    let count = u16::try_from(midi.len()).map_err(|_| ProtocolError::BadValue("queued midi"))?;
+    let placed_length = u16::try_from(messages.len()).map_err(|_| ProtocolError::TooLong(messages.len()))?;
+    let release = release.map_or(0, |offset| offset.saturating_add(1));
     let mut cursor = Cursor { bytes: out, at: 0 };
     cursor.put(&[KIND_RENDER])?;
     cursor.put(&length.to_be_bytes())?;
     cursor.put(&local.to_be_bytes())?;
     cursor.put(&sequence.to_be_bytes())?;
-    cursor.put(&[u8::from(release)])?;
+    cursor.put(&[release])?;
     cursor.put(&samples.to_be_bytes())?;
-    cursor.put(&count.to_be_bytes())?;
+    cursor.put(&placed_length.to_be_bytes())?;
     cursor.put(&[taps.mask])?;
-    for message in midi {
-        cursor.put(message)?;
-    }
+    cursor.put(messages)?;
     for channel in 0..TAP_CHANNELS {
         for sample in taps.channel(channel, usize::from(samples)) {
             cursor.put(&sample.to_le_bytes())?;
@@ -384,22 +556,20 @@ pub fn write_to_instruments(out: &mut dyn Write, message: &ToInstruments) -> Res
             KIND_START
         }
         ToInstruments::Render(render) => {
-            let mut bytes = [0_u8; MAX_RENDER_BYTES];
-            let written = encode_render(&mut bytes, render.local, render.sequence, render.release, render.samples, &render.midi, &render.taps)?;
+            // Off the audio thread: both buffers on the heap.
+            let mut placed = Box::new(PlacedBytes::new());
+            for message in &render.placed {
+                placed.push(message.offset, &message.message)?;
+            }
+            let mut bytes = vec![0_u8; MAX_RENDER_BYTES].into_boxed_slice();
+            let fixed: &mut RenderBytes = (&mut *bytes).try_into().map_err(|_| ProtocolError::TooLong(MAX_RENDER_BYTES))?;
+            let written = encode_render(fixed, render.local, render.sequence, render.release, render.samples, &placed, &render.taps)?;
             out.write_all(bytes.get(..written).unwrap_or_default())?;
             return Ok(());
         }
         ToInstruments::End { local } => {
             payload.extend_from_slice(&local.to_be_bytes());
             KIND_END
-        }
-        ToInstruments::SystemExclusive { local, bytes } => {
-            if !crate::script::batch::whole_system_exclusive(bytes) {
-                return Err(ProtocolError::BadValue("local system exclusive"));
-            }
-            payload.extend_from_slice(&local.to_be_bytes());
-            payload.extend_from_slice(bytes);
-            KIND_SYSTEM_EXCLUSIVE
         }
     };
     write_frame(out, kind, &payload)
@@ -435,23 +605,20 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
         KIND_RENDER => {
             let local = fields.u32()?;
             let sequence = fields.u32()?;
-            let release = fields.flag("release")?;
+            let release = fields.u8()?.checked_sub(1);
             let samples = usize::from(fields.u16()?);
-            if samples == 0 || samples > MAX_BLOCK_SAMPLES {
+            if samples == 0 || samples > MAX_BLOCK_SAMPLES || release.is_some_and(|offset| usize::from(offset) >= samples) {
                 return Err(ProtocolError::BadValue("block samples"));
             }
-            let count = fields.count_u16(MAX_QUEUED_MIDI, "queued midi")?;
+            let placed_length = usize::from(fields.u16()?);
+            if placed_length > MAX_PLACED_BYTES {
+                return Err(ProtocolError::BadValue("placed messages"));
+            }
             let mask = fields.u8()?;
             if mask & !TAP_MASK_ALL != 0 {
                 return Err(ProtocolError::BadValue("tap mask"));
             }
-            let mut midi = Vec::with_capacity(count);
-            for _ in 0..count {
-                let message: [u8; MIDI_BYTES] = fields.array()?;
-                let [status, data1, data2] = message;
-                check_midi(status, data1, data2)?;
-                midi.push(message);
-            }
+            let placed = read_placed(fields.take(placed_length)?, samples)?;
             let mut taps = Box::new(TapBlock { mask, ..TapBlock::NONE });
             for (channel, tap) in taps.samples.iter_mut().enumerate() {
                 if names(mask, channel) {
@@ -460,17 +627,9 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
                     }
                 }
             }
-            ToInstruments::Render(Render { local, sequence, release, samples, midi, taps })
+            ToInstruments::Render(Render { local, sequence, release, samples, placed, taps })
         }
         KIND_END => ToInstruments::End { local: fields.u32()? },
-        KIND_SYSTEM_EXCLUSIVE => {
-            let local = fields.u32()?;
-            let bytes = fields.rest();
-            if !crate::script::batch::whole_system_exclusive(bytes) {
-                return Err(ProtocolError::BadValue("local system exclusive"));
-            }
-            ToInstruments::SystemExclusive { local, bytes: bytes.to_vec() }
-        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;

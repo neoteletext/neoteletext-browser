@@ -733,7 +733,8 @@ fn the_specifications_page_example_runs_and_matches_its_kept_pictures() {
                     flags: 0,
                     fade_ms: neoteletext_audio::MIN_FADE_MS,
                     duck: 0,
-                    local: 0
+                    local: 0,
+                    at: 0
                 }],
                 "the caption's painted plays sound 1"
             );

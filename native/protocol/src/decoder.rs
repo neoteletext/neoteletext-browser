@@ -186,6 +186,8 @@ pub enum ToDecoder {
     SoundRefused {
         /// The audio channel, 0 to 3.
         audio_channel: u8,
+        /// The device: 0 the channel's own, or a script's local id.
+        device: u16,
         /// Why.
         what: crate::script::Refusal,
     },
@@ -665,11 +667,13 @@ fn push_rules_to_decoder(payload: &mut Vec<u8>, message: &ToDecoder) -> Result<u
             payload.extend_from_slice(&[*audio_channel, *number]);
             kinds::KIND_CUE_HEARD
         }
-        ToDecoder::SoundRefused { audio_channel, what } => {
+        ToDecoder::SoundRefused { audio_channel, device, what } => {
             if *audio_channel >= neoteletext_audio::CHANNELS {
                 return Err(ProtocolError::BadValue("audio channel"));
             }
-            payload.extend_from_slice(&[*audio_channel, what.code()]);
+            payload.push(*audio_channel);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.push(what.code());
             kinds::KIND_SOUND_REFUSED
         }
         ToDecoder::FramePhase(phase) => crate::rules::push_frame_phase(payload, *phase).map(|()| kinds::KIND_FRAME_PHASE)?,
@@ -697,11 +701,11 @@ fn read_rules_to_decoder(kind: u8, fields: &mut Fields<'_>) -> Result<ToDecoder,
             ToDecoder::CueHeard { audio_channel, number }
         }
         kinds::KIND_SOUND_REFUSED => {
-            let (audio_channel, what) = (fields.u8()?, crate::script::Refusal::of(fields.u8()?)?);
+            let (audio_channel, device, what) = (fields.u8()?, fields.u16()?, crate::script::Refusal::of(fields.u8()?)?);
             if audio_channel >= neoteletext_audio::CHANNELS {
                 return Err(ProtocolError::BadValue("audio channel"));
             }
-            ToDecoder::SoundRefused { audio_channel, what }
+            ToDecoder::SoundRefused { audio_channel, device, what }
         }
         kinds::KIND_FRAME_PHASE => ToDecoder::FramePhase(crate::rules::read_frame_phase(fields)?),
         _ => ToDecoder::RulesQuery { page: crate::rules::read_page_sub(fields)?, identifier: fields.u32()? },

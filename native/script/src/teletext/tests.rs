@@ -60,7 +60,7 @@ fn host_in(language: &str) -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, Renderer::Teletext, language), 1);
     host.open(opening(ContextId::Page, Renderer::Teletext, language), 1);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     host
 }
@@ -583,7 +583,7 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     // review's flashing page.
     let mut changes: Vec<u64> = vec![0];
     for tick in 1..=3 * TICKS_PER_SECOND {
-        host.begin_step(tick, true);
+        host.begin_step(tick);
         let asked = if tick % 2 == 0 { 0x000 } else { 0xFFF };
         assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[16, asked]), Reply::Undefined, "nothing throws");
         if batch(&mut host).teletext_settings.is_some() {
@@ -607,9 +607,9 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     assert_eq!(first.teletext_settings.unwrap().colours, vec![(16, 5)], "the define and five sets; the sixth waits");
     let page = first.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap();
     assert_eq!(page.next_due, Some(TICKS_PER_SECOND));
-    host.begin_step(TICKS_PER_SECOND - 1, true);
+    host.begin_step(TICKS_PER_SECOND - 1);
     assert_eq!(batch(&mut host).teletext_settings, None);
-    host.begin_step(TICKS_PER_SECOND, true);
+    host.begin_step(TICKS_PER_SECOND);
     let later = batch(&mut host);
     assert_eq!(later.teletext_settings.unwrap().colours, vec![(16, 6)]);
     assert_eq!(later.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap().next_due, None);
@@ -744,7 +744,7 @@ fn measure_languages_and_level_are_every_contexts_and_drawing_is_the_pages() {
 
     let mut regis = Host::new();
     regis.open(opening(ContextId::Page, Renderer::Regis, ENGLISH), 1);
-    regis.begin_step(0, true);
+    regis.begin_step(0);
     assert!(matches!(call(&mut regis, Op::TT_LEVEL, &[]), Reply::Type(_)));
     assert!(matches!(call(&mut regis, Op::TT_CLEAR, &[1, 23]), Reply::Type(_)));
     // The page's state goes with its context, and a new page starts blank.

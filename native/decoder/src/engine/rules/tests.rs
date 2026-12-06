@@ -323,7 +323,7 @@ fn a_key_plays_the_local_sound_the_moment_it_arrives() {
     play_local(&mut engine);
     let sounds = engine.take_sounds();
     assert!(
-        matches!(sounds.as_slice(), [Audio::LocalBank { channel: CHANNEL, index: 0, .. }, Audio::Local { channel: CHANNEL, start }]
+        matches!(sounds.as_slice(), [Audio::LocalBank { channel: CHANNEL, index: 0, .. }, Audio::Local { channel: CHANNEL, device: 0, at: 0, start }]
             if start.family == SYNTH106 && start.setup == [0, 0xC0, 0]),
         "{sounds:?}"
     );
@@ -331,7 +331,11 @@ fn a_key_plays_the_local_sound_the_moment_it_arrives() {
     run(&mut engine, after(tick));
     // Between two ticks: the note leaves at once, with no tick run.
     let produced = input(&mut engine, OPEN, 3, key(KeyAction::Press, 'a'), after(tick) + 1_000);
-    assert_eq!(produced.first(), Some(&FromDecoder::Audio(Audio::LocalMidi { channel: CHANNEL, status: 0x90, data1: 60, data2: 100 })), "{produced:?}");
+    assert_eq!(
+        produced.first(),
+        Some(&FromDecoder::Audio(Audio::LocalMidi { channel: CHANNEL, device: 0, at: 0, status: 0x90, data1: 60, data2: 100 })),
+        "{produced:?}"
+    );
     let produced = input(&mut engine, OPEN, 4, key(KeyAction::Release, 'a'), after(tick) + 2_000);
     assert_eq!(midi(&produced), [(0x80, 60)]);
 }
@@ -1358,7 +1362,7 @@ fn an_effects_play_gives_the_sound_helper_its_local_start() {
         engine.finish();
         let sounds = engine.take_sounds();
         assert!(
-            matches!(sounds.as_slice(), [Audio::Local { channel: EFFECT_CHANNEL, start }]
+            matches!(sounds.as_slice(), [Audio::Local { channel: EFFECT_CHANNEL, device: 0, at: 0, start }]
                 if start.family == codec.code() && start.setup == SETUP && start.variant == 0),
             "{codec:?}: {sounds:?}"
         );

@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use crate::limits::{
     CONTEXTS, MAX_BATCH_BYTES, MAX_CONSECUTIVE_FAILURES, MAX_HOST_STATE_BYTES, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_LABEL_BYTES, MAX_LISTEN_KINDS,
     MAX_LOG_CHARS, MAX_LOG_LEVEL, MAX_LOG_LINES, MAX_NAVIGATIONS_PER_SECOND, MAX_RANDOM_BYTES, MAX_SCRIPT_BYTES, MAX_TIMER_TICKS, MAX_TITLE_BYTES,
-    MAX_URL_BYTES, MAX_WATCHED, MOST_LOCAL_SOUNDS, QUICKJS_HEAP_BYTES, SOUND_COMMAND_BUDGET, TICKS_PER_SECOND,
+    MAX_URL_BYTES, MAX_WATCHED, MOST_SCHEDULED_BYTES, QUICKJS_HEAP_BYTES, SOUND_COMMAND_BUDGET, TICKS_PER_SECOND,
 };
 use neoteletext_core::types::SoundName;
 use protocol::script::batch::{ContextState, LogLine, SoundOperation, Verdict, Watch};
@@ -248,7 +248,6 @@ pub fn percent(used: core::time::Duration, limit: core::time::Duration) -> u32 {
 }
 
 /// The host's state for one container.
-#[expect(clippy::struct_excessive_bools, reason = "four facts about the tab and the step, each read where it is named")]
 pub struct Host {
     contexts: [Option<ContextHost>; CONTEXTS],
     /// The shared store: keys and their values as JSON text (section 3.6).
@@ -273,8 +272,6 @@ pub struct Host {
     clock_ms: u64,
     clock_tick: u64,
     zone_minutes: i16,
-    sound_allowed: bool,
-    sound_refusal_logged: bool,
     /// The loads asked and not yet answered, with the context of each
     /// (version 2).
     loads_in_flight: Vec<(u16, ContextId)>,
@@ -439,8 +436,6 @@ impl Host {
             clock_ms: 0,
             clock_tick: 0,
             zone_minutes: 0,
-            sound_allowed: false,
-            sound_refusal_logged: false,
             loads_in_flight: Vec::new(),
             last_load: 0,
             stream: None,
@@ -483,7 +478,6 @@ impl Host {
             self.clock_tick = self.tick;
         }
         self.zone_minutes = open.zone_minutes;
-        self.sound_allowed |= open.flags.sound_allowed;
         self.teletext.open(&open);
         let context = open.context;
         self.naplps.open(&open);
@@ -542,11 +536,10 @@ impl Host {
 
     /// Begins a step at the presentation tick `tick`: the per-step counts
     /// start again, and notes due are released.
-    pub fn begin_step(&mut self, tick: u64, sound_allowed: bool) {
+    pub fn begin_step(&mut self, tick: u64) {
         self.tick = self.tick.max(tick);
         self.web.begin_step(self.tick);
         self.sound_step = 0;
-        self.sound_allowed |= sound_allowed;
         self.naplps.begin_step(self.tick);
         self.teletext.begin_step(self.tick);
         self.ui_begin_step();
@@ -559,12 +552,6 @@ impl Host {
         // Note offs come first and count against the step's sound
         // commands, so that a batch never holds more than the budget.
         self.sound_step_begun();
-    }
-
-    /// Whether sound was just allowed by this step, to tell the contexts.
-    #[must_use]
-    pub const fn sound_allowed(&self) -> bool {
-        self.sound_allowed
     }
 
     /// Sets whether the tab is hidden.
@@ -680,9 +667,9 @@ impl Host {
             | EventKind::SOUND_ENDED
             | EventKind::FAULT
             | EventKind::UI
-            | EventKind::SOUND_ALLOWED
             | EventKind::SOUND_LOADED
             | EventKind::STREAM_STATE
+            | EventKind::SOUND_REFUSED
             | EventKind::RG_COMMIT_FAILED
             | EventKind::CLOSE
             | EventKind::SHARED
@@ -1096,6 +1083,10 @@ impl Host {
             Op::SOUND_GAIN
             | Op::SYNTH_SYSEX
             | Op::SOUND_WATCH
+            | Op::SOUND_CLEAR
+            | Op::PATCH_PACK
+            | Op::PATCH_UNPACK
+            | Op::SOUND_BUDGET
             | Op::SOUND_PLAY
             | Op::SOUND_STOP
             | Op::SYNTH_START
@@ -1241,7 +1232,6 @@ impl Host {
                 text(page)
             }
             Info::HIDDEN => Reply::Int(i32::from(self.hidden)),
-            Info::SOUND_ALLOWED => Reply::Int(i32::from(self.sound_allowed)),
             Info::API => Reply::Int(i32::from(held.open.api)),
             Info::SCRIPT_URL => text(&held.open.script_url),
             Info::LANGUAGE => text(&held.open.language),
@@ -1458,7 +1448,7 @@ impl Host {
     pub fn budget(&self, context: ContextId) -> String {
         let held = self.context(context);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let (watched, instruments) = self.audio.budget(context);
+        let (metered, scheduled) = self.audio.budget(context);
         // Timers and listeners have no count of their own (REQ-7743: they
         // are charged at their size against hostBytes); their limit is null.
         let entries: [(&str, u64, Option<u64>); 16] = [
@@ -1470,8 +1460,8 @@ impl Host {
             ("requests", count(self.web.budget().0), Some(count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED))),
             ("sockets", count(self.web.budget().1), Some(count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS))),
             ("soundCommands", count(self.sound_step), Some(count(SOUND_COMMAND_BUDGET))),
-            ("watchedValues", count(watched), Some(count(MAX_WATCHED))),
-            ("localSounds", count(instruments), Some(count(MOST_LOCAL_SOUNDS))),
+            ("meteredValues", count(metered), Some(count(MAX_WATCHED))),
+            ("scheduledBytes", count(scheduled), Some(count(MOST_SCHEDULED_BYTES))),
             ("callbackPercent", u64::from(self.figures.callback_percent), Some(PERCENT)),
             ("callbackPercentMax", u64::from(self.figures.callback_percent_max), Some(PERCENT)),
             ("stepPercentMax", u64::from(self.figures.step_percent_max), Some(PERCENT)),

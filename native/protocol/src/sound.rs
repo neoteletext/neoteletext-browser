@@ -116,15 +116,18 @@ pub enum FromSound {
         /// Microseconds.
         microseconds: u32,
     },
-    /// The instrument process refused a local sound's start, or the sound
-    /// helper dropped messages past `MAX_QUEUED_MIDI` for one (script-api.md
-    /// section 3.5.9; never [`crate::script::Refusal::Budget`], which is the
-    /// trusted core's own).
+    /// The instrument process refused a device's start, the sound helper
+    /// dropped scheduled messages past `MOST_SCHEDULED_BYTES` for one, or
+    /// the render budget's ladder acted on the view (script-api.md section
+    /// 3.5.10, event 25's reasons; never [`crate::script::Refusal::Budget`],
+    /// which is the trusted core's own).
     LocalRefused {
         /// The view's channel.
         channel: u32,
         /// The audio channel, 0 to 3.
         audio_channel: u8,
+        /// The device: 0 the channel's own, or a script's local id.
+        device: u16,
         /// Why.
         what: crate::script::Refusal,
     },
@@ -231,10 +234,12 @@ pub fn write_from_sound(out: &mut dyn Write, message: &FromSound) -> Result<(), 
             payload.extend_from_slice(&microseconds.to_be_bytes());
             KIND_SPENT
         }
-        FromSound::LocalRefused { channel, audio_channel, what } => {
+        FromSound::LocalRefused { channel, audio_channel, device, what } => {
             check_local_refused(*audio_channel, *what)?;
             payload.extend_from_slice(&channel.to_be_bytes());
-            payload.extend_from_slice(&[*audio_channel, what.code()]);
+            payload.push(*audio_channel);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.push(what.code());
             KIND_LOCAL_REFUSED
         }
     };
@@ -264,9 +269,9 @@ pub fn read_from_sound(input: &mut dyn Read) -> Result<Option<FromSound>, Protoc
         }
         KIND_SPENT => FromSound::Spent { channel: fields.u32()?, microseconds: fields.u32()? },
         KIND_LOCAL_REFUSED => {
-            let (channel, audio_channel, what) = (fields.u32()?, fields.u8()?, crate::script::Refusal::of(fields.u8()?)?);
+            let (channel, audio_channel, device, what) = (fields.u32()?, fields.u8()?, fields.u16()?, crate::script::Refusal::of(fields.u8()?)?);
             check_local_refused(audio_channel, what)?;
-            FromSound::LocalRefused { channel, audio_channel, what }
+            FromSound::LocalRefused { channel, audio_channel, device, what }
         }
         other => return Err(ProtocolError::UnknownKind(other)),
     };

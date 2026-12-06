@@ -79,7 +79,6 @@ fn opening(context: ContextId, input: &mut Bytes<'_>) -> ContextOpen {
             // With it, the web's operations ask (work package W2).
             network: flags & 64 != 0,
             from_disk: false,
-            sound_allowed: flags & 16 != 0,
             // With it, a stream may be opened (version 2, section 3.5).
             stream: flags & 1 != 0,
         },
@@ -109,7 +108,7 @@ fuzz_target!(|data: &[u8]| {
     host.open(opening(ContextId::Channel, &mut input), 10);
     host.open(opening(ContextId::Page, &mut input), 10);
     let mut tick = 0_u64;
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     for _ in 0..MAX_COMMANDS {
         if input.0.is_empty() {
             break;
@@ -117,7 +116,7 @@ fuzz_target!(|data: &[u8]| {
         match input.byte() % 16 {
             0 => {
                 tick += u64::from(input.byte() % 70);
-                host.begin_step(tick, input.byte() & 1 != 0);
+                host.begin_step(tick);
             }
             1 => {
                 // Whatever the calls were, what leaves is a message the

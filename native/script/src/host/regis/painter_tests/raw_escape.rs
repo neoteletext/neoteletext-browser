@@ -153,7 +153,7 @@ fn a_raw_call_of_the_context_s_own_macrograph_commits_and_another_context_s_is_r
     assert!(receiver.take(&batch));
     assert_eq!([receiver.pixel(105, 100), receiver.pixel(115, 100)], [2, 0]);
     // A macrograph a drawing calls raw keeps where it leaves the position.
-    host.begin_step(1, true);
+    host.begin_step(1);
     match call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[page], &[P::LINE_BY.number(), 30, 0]) {
         Reply::Type(message) => assert!(message.starts_with("drawing 1 calls this macrograph"), "{message}"),
         other => panic!("{other:?}"),

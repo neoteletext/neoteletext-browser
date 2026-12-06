@@ -48,7 +48,7 @@ fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, true), 100);
     host.open(opening(ContextId::Page, true), 100);
-    host.begin_step(0, false);
+    host.begin_step(0);
     host
 }
 

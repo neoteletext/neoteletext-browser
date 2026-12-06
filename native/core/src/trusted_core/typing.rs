@@ -165,8 +165,10 @@ impl Core {
                     self.tell(channel, protocol::decoder::ToDecoder::RuleInput { page, sequence, input });
                 }
                 // The open page for its table, or the pause (RULE-111 case
-                // 4): the view's local sounds are silenced, their
-                // instruments kept, while it is paused.
+                // 4): the decoder stops evaluating the page. Its sound
+                // plays on, as a hidden tab's does in a web browser
+                // (DEC-7746 item 2, TODO-7757 step 2): the tab's mute is
+                // the viewer's control of it.
                 Send::RulesPage { channel, page } => {
                     // The scripts of the page left hear `navigate` first
                     // (script-api.md section 4.2).
@@ -192,7 +194,6 @@ impl Core {
                     if page.is_some() {
                         self.tell_frame_phase(channel);
                     }
-                    self.tell_sound(&protocol::sound::ToSound::Audio { channel, audio: protocol::audio::Audio::Pause(page.is_none()) });
                 }
                 Send::ConnectionEnded { channel } => self.tell(channel, protocol::decoder::ToDecoder::ConnectionEnded),
                 Send::Interface(state) => {

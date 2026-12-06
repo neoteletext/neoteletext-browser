@@ -49,7 +49,7 @@ fn a_tone_plays_through_the_confined_sound_helper() {
         ToSound::Audio { channel: 1, audio: Audio::Samples { sound: SOUND, first: 0, pcm: tone } },
         ToSound::Audio {
             channel: 1,
-            audio: Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 20, looped: false, duck_percent: 100, after_current: false },
+            audio: Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 20, looped: false, duck_percent: 100, after_current: false, at: 0 },
         },
     ] {
         write_to_sound(&mut input, &message).unwrap();

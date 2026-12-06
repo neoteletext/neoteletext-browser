@@ -26,8 +26,7 @@ use neoteletext::script_gate::{
     Navigation, VERDICT_DEADLINE,
 };
 use neoteletext_input::event::{Action, KeyCode, MouseAction, Point};
-use protocol::decoder::ToDecoder;
-use protocol::decoder::script::{PointerClaim, ScriptOrder};
+use protocol::decoder::script::PointerClaim;
 use protocol::interaction::{Intent, TouchPhase};
 use protocol::rules::{Key, KeyAsk, KeyAsks, KeyKind, PageSub};
 
@@ -148,7 +147,7 @@ fuzz_target!(|data: &[u8]| {
                 {
                     for one in &given {
                         assert!(
-                            matches!(one, Given::Default(_) | Given::Decoder(ToDecoder::Script(ScriptOrder::SoundAllowed))),
+                            matches!(one, Given::Default(_)),
                             "{key:?} with {mods:#04x} is the browser's, but the gate gave {one:?}"
                         );
                     }

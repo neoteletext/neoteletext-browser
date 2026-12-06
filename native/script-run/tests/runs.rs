@@ -19,7 +19,7 @@ fn busy() -> String {
         setTimeout(() => console.log("timer at", nt.now(), Date.now()), 250);
         let ticks = 0;
         nt.addEventListener("tick", (event) => {{ ticks++; if (event.tick % 20 === 0) console.log("tick", event.tick, Math.random()); }});
-        nt.addEventListener("keydown", (event) => {{ console.log("key", event.key, ticks); nt.sound.channels[0].start("synthd").note(60, {{ ticks: 20 }}); }});
+        nt.addEventListener("keydown", (event) => {{ console.log("key", event.key, ticks); nt.sound.channels[0].start("synthd").note(60, {{ length: 333 }}); }});
         nt.addEventListener("close", () => console.log("closing after", ticks));
         "#
     )

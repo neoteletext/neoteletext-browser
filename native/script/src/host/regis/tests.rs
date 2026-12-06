@@ -47,7 +47,7 @@ fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, Renderer::Regis), 100);
     host.open(opening(ContextId::Page, Renderer::Regis), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host
 }
 
@@ -254,7 +254,7 @@ fn a_drawing_stages_its_fourteen_attributes_and_one_commit() {
     assert_eq!(receiver.terminal.parent(3), Some(1));
     assert_eq!(receiver.terminal.drawing_position(1), Some((240, 9)));
     // A step that staged nothing sends nothing.
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(sent(&mut host), "");
 }
 
@@ -330,7 +330,7 @@ fn a_stale_foreign_or_forged_handle_is_a_type_error() {
     // A page left takes its handles with it, whatever their numbers.
     host.close(ContextId::Page);
     host.open(opening(ContextId::Page, Renderer::Regis), 200);
-    host.begin_step(1, true);
+    host.begin_step(1);
     let again = drawing(&mut host);
     assert_eq!(again, HANDLE_NUMBERS + 1, "a new page's handles are a new generation's");
     mistypes(&mut host, |host| set(host, 3, Property::X, 1));
@@ -344,7 +344,7 @@ fn a_stale_foreign_or_forged_handle_is_a_type_error() {
 fn the_channel_context_draws_only_in_the_overlay_within_its_share() {
     let mut host = Host::new();
     host.open(opening(ContextId::Page, Renderer::Teletext), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     assert!(matches!(call(&mut host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 1]), Reply::Type(_)), "a teletext page has no ReGIS drawings");
     let mut host = self::host();
     let channel = |host: &mut Host, op: Op, ints: &[i32]| host.call(CHANNEL, op.number(), ints, Payload::None);
@@ -365,9 +365,9 @@ fn the_channel_context_draws_only_in_the_overlay_within_its_share() {
     assert_eq!(call(&mut host, Op::RG_CLEAR, &[]), Reply::Text("0:1".into()));
     assert!(sent(&mut host).ends_with("D(S1(X0))D(K1)D(C)"));
     // With no other context's drawings, `clear` is `D(Z)`.
-    host.begin_step(1, true);
+    host.begin_step(1);
     host.close(ContextId::Channel);
-    host.begin_step(2, true);
+    host.begin_step(2);
     let (one, two) = (drawing(&mut host), drawing(&mut host));
     assert_eq!(call(&mut host, Op::RG_CLEAR, &[]), Reply::Text(format!("0:{},{}", one % HANDLE_NUMBERS, two % HANDLE_NUMBERS)));
     assert!(sent(&mut host).ends_with("D(Z)D(C)"));
@@ -408,7 +408,7 @@ fn tables_held_to_their_bounds() {
         // Commit as the table grows, so that one step's output stays small.
         if handles.len() % 256 == 0 {
             assert!(host.take_batch(1, &[]).regis.is_some());
-            host.begin_step(u64::try_from(handles.len()).unwrap(), true);
+            host.begin_step(u64::try_from(handles.len()).unwrap());
         }
     };
     assert!(handles.len() > 2_048, "{} drawings", handles.len());
@@ -422,7 +422,7 @@ fn tables_held_to_their_bounds() {
         handles.push(drawing(&mut host));
         if at % 256 == 255 {
             assert!(host.take_batch(1, &[]).regis.is_some());
-            host.begin_step(u64::try_from(at).unwrap(), true);
+            host.begin_step(u64::try_from(at).unwrap());
         }
     }
     // A chain of MAX_DRAWING_DEPTH, and no more.
@@ -446,13 +446,13 @@ fn tables_held_to_their_bounds() {
     // Animation state: any drawing holds it and cycles (the renderer
     // withdrew MAX_ANIMATED_DRAWINGS and MAX_CYCLING_OBJECTS); one step's
     // batch carries MAX_ANIMATE_OPERATIONS operations.
-    host.begin_step(3000, true);
+    host.begin_step(3000);
     for handle in &handles[..MAX_ANIMATE_OPERATIONS] {
         assert_eq!(call(&mut host, Op::RG_ANIMATE, &[*handle, i32::from(code::CYCLE), 0, 3, 10, 0]), Reply::Undefined);
     }
     refuses(&mut host, "MAX_ANIMATE_OPERATIONS", |host| call(host, Op::RG_ANIMATE, &[handles[0], i32::from(code::STOP_CYCLE), 0, 0, 0, 0]));
     assert_eq!(host.take_batch(3, &[]).animate.unwrap().len(), MAX_ANIMATE_OPERATIONS);
-    host.begin_step(3001, true);
+    host.begin_step(3001);
     for handle in &handles[MAX_ANIMATE_OPERATIONS..2 * MAX_ANIMATE_OPERATIONS] {
         assert_eq!(call(&mut host, Op::RG_ANIMATE, &[*handle, i32::from(code::FRAME), 2, 0, 0, 0]), Reply::Undefined);
     }
@@ -500,7 +500,7 @@ fn animation_operations_are_the_receivers_and_held_to_their_ranges() {
         ]
     );
     assert!(host.budget(ContextId::Page).contains("\"cycling\":{\"used\":1,"));
-    host.begin_step(1, true);
+    host.begin_step(1);
     host.regis_reports(&Step { cycle_ended: vec![1], ..Step::default() });
     assert!(host.budget(ContextId::Page).contains("\"cycling\":{\"used\":0,"));
     assert_eq!(animate(&mut host, code::STOP_CYCLE, [0, 0, 0, 0]), Reply::Undefined);
@@ -527,12 +527,12 @@ fn painted_is_watched_and_bounds_are_the_steps_report() {
     assert_eq!(host.take_batch(1, &[]).watch.unwrap().painted.unwrap(), (1..=32).collect::<Vec<i32>>());
     assert!(host.listens_to(ContextId::Page, 5, EventKind::PAINTED), "the report is given to the context that listens");
     // A drawing removed is no longer watched.
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(call(&mut host, Op::RG_REMOVE, &[handles[0]]), Reply::Text("1:1".into()));
     assert_eq!(listen(&mut host, handles[MAX_WATCHED_PAINTINGS], 1), Reply::Undefined);
     assert_eq!(host.take_batch(2, &[]).watch.unwrap().painted.unwrap(), (2..=33).collect::<Vec<i32>>());
     // Bounds: only a tracked drawing's, only as reported.
-    host.begin_step(2, true);
+    host.begin_step(2);
     assert_eq!(set(&mut host, handles[1], Property::TRACK, 1), Reply::Undefined);
     let report = |handle: i32| Bounds { handle, x: 3, y: 4, width: 50, height: 60 };
     host.regis_reports(&Step { bounds: vec![report(2), report(3), report(9999)], ..Step::default() });
@@ -576,7 +576,7 @@ fn colours_are_named_entries_in_hls() {
         }
     }
     // Fifteen names, and no sixteenth.
-    host.begin_step(100, true);
+    host.begin_step(100);
     for at in 3..REGIS_COLOURS {
         assert_eq!(define(&mut host, &format!("c{at}"), &[0, 0, 0]), Reply::Int(i32::try_from(at).unwrap()));
     }
@@ -627,7 +627,7 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     let mut host = host();
     let mut written = Vec::new();
     for tick in 0..120_u64 {
-        host.begin_step(tick, true);
+        host.begin_step(tick);
         assert_eq!(call(&mut host, Op::RG_COLOUR_SET, &[3, 0, i32::try_from(tick % 100).unwrap(), 50]), Reply::Undefined);
         if let Some(bytes) = host.take_batch(1, &[]).regis {
             written.push((tick, String::from_utf8(bytes).unwrap()));
@@ -637,12 +637,12 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     assert_eq!(ticks, vec![0, 1, 2, 3, 4, 5, 60, 61, 62, 63, 64, 65]);
     assert_eq!(written[6].1, "S(M3(H0L60S50))", "the latest value is the one written");
     // A value held back is written when the rate allows, with no further call.
-    host.begin_step(120, true);
+    host.begin_step(120);
     assert_eq!(host.take_batch(1, &[]).regis.map(|bytes| String::from_utf8(bytes).unwrap()).as_deref(), Some("S(M3(H0L19S50))"));
-    host.begin_step(121, true);
+    host.begin_step(121);
     assert_eq!(call(&mut host, Op::RG_COLOUR_SET, &[3, 7, 7, 7]), Reply::Undefined);
     for tick in 121..126 {
-        host.begin_step(tick, true);
+        host.begin_step(tick);
         let _ = host.take_batch(1, &[]);
         assert_eq!(call(&mut host, Op::RG_COLOUR_SET, &[3, 7, 7, 7]), Reply::Undefined);
     }
@@ -754,7 +754,7 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
                 let batch = host.take_batch(1, &[]);
                 assert!(batch.regis.as_ref().is_some_and(|bytes| bytes.len() <= MAX_BATCH_BYTES));
                 tick += 1;
-                host.begin_step(tick, true);
+                host.begin_step(tick);
             }
             Reply::Range(message) => {
                 let bound = if message.starts_with("MAX_DRAWING_CONTENT_BYTES: ") { "MAX_DRAWING_CONTENT_BYTES" } else { "MAX_HOST_STATE_BYTES" };
@@ -771,7 +771,7 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
     assert!(host.budget(ContextId::Page).contains(&format!("\"contentBytes\":{{\"used\":{},\"limit\":{MAX_DRAWING_CONTENT_BYTES}}}", defined * size)));
     // Redefining replaces: a small definition frees the room of a large one.
     let _ = host.take_batch(1, &[]);
-    host.begin_step(tick + 1, true);
+    host.begin_step(tick + 1);
     assert_eq!(call_ints(&mut host, Op::RG_DEFINE, &[handles[0]], &[RegisPaint::DOT.number()]), Reply::Undefined);
     let last = *handles.last().unwrap();
     assert_eq!(call_ints(&mut host, Op::RG_DEFINE, &[last], &big), Reply::Undefined);
@@ -781,7 +781,7 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
     assert!(host.budget(ContextId::Page).contains(&format!("\"contentBytes\":{{\"used\":{},", (defined - 2) * size + 3)));
     // The channel context draws on the same room: what the page freed.
     let _ = host.take_batch(1, &[]);
-    host.begin_step(tick + 2, true);
+    host.begin_step(tick + 2);
     let theirs = made(host.call(CHANNEL, Op::RG_DRAWING.number(), &[0, 0, 3, 0, 0, 0, -1, 1], Payload::None));
     let program = words(&big);
     assert_eq!(host.call(CHANNEL, Op::RG_DEFINE.number(), &[theirs], Payload::Ints(&program)), Reply::Undefined);
@@ -866,7 +866,7 @@ fn each_commit_error_caught_at_the_host() {
         assert_eq!(call(&mut host, Op::LISTEN, &[i32::from(u16::try_from(handles[22]).unwrap()), EventKind::PAINTED.number(), 1]), Reply::Undefined);
         let mut receiver = Receiver::new();
         assert!(receiver.take(&host.take_batch(1, &[])));
-        host.begin_step(1, true);
+        host.begin_step(1);
         let tables = format!("{:?}{:?}{:?}", host.regis.drawings, host.regis.colours, host.regis.contents);
         // The step: changes of every kind, then the cause.
         let new = drawing(&mut host);
@@ -908,7 +908,7 @@ fn each_commit_error_caught_at_the_host() {
         assert!(host.listens_to(ContextId::Page, 23, EventKind::PAINTED), "{error:?}: what was listened for on a drawing that is back is listened for again");
         // The next step commits, here and at the receiver, which was sent
         // nothing of the refused one.
-        host.begin_step(2, true);
+        host.begin_step(2);
         assert_eq!(set(&mut host, handles[21], Property::X, 7), Reply::Undefined);
         let next = host.take_batch(3, &[]);
         assert_eq!(next.regis.as_deref(), Some(b"D(S22(X7))D(C)".as_slice()), "{error:?}: {:?}", next.log);
@@ -954,7 +954,7 @@ fn what_is_counted_as_held_covers_what_is_held() {
         let batch = host.take_batch(1, &[]);
         assert_eq!(batch.log, None, "no commit is refused");
         *tick += 1;
-        host.begin_step(*tick, true);
+        host.begin_step(*tick);
     };
     // Drawings, each with a label and sixteen frames, until they hold half
     // the host's bytes, leaving the other half for their contents (the
@@ -1022,11 +1022,11 @@ fn what_is_counted_as_held_covers_what_is_held() {
 fn a_page_left_ends_its_stream() {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, Renderer::Regis), 100);
-    host.begin_step(0, true);
+    host.begin_step(0);
     let channel = |host: &mut Host, op: Op, ints: &[i32]| host.call(CHANNEL, op.number(), ints, Payload::None);
     let first = made(channel(&mut host, Op::RG_DRAWING, &[0, 0, 3, 0, 0, 0, -1, 1]));
     assert!(host.take_batch(1, &[]).regis.is_some());
-    host.begin_step(1, true);
+    host.begin_step(1);
     host.regis_reports(&Step {
         events: vec![Event { kind: Carried::PageHide, numbers: [0x100, 0, 0, 0], payload: Vec::new() }],
         flags: StepFlags::default(),
@@ -1083,13 +1083,13 @@ fn the_hosts_part_of_a_step_that_moves_every_drawing_is_measured() {
         handles.push(made(call(&mut host, Op::RG_DRAWING, &[0, master, 2, (at * 13) % 790, (at * 7) % 470, 0, -1, 1])));
         if at % 256 == 255 {
             let _ = host.take_batch(1, &[]);
-            host.begin_step(u64::try_from(at).unwrap(), true);
+            host.begin_step(u64::try_from(at).unwrap());
         }
     }
     let _ = host.take_batch(1, &[]);
     let (mut reads, mut writes, mut commit, mut batch, mut bytes) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, 0);
     for step in 0..STEPS {
-        host.begin_step(10_000 + u64::from(step), true);
+        host.begin_step(10_000 + u64::from(step));
         let began = Instant::now();
         let mut xs = Vec::with_capacity(handles.len());
         for handle in &handles {
@@ -1130,7 +1130,7 @@ fn many_drawings_are_set_in_one_call_as_each_alone_would_be() {
     let mut host = host();
     let handles: Vec<i32> = (0..4).map(|_| drawing(&mut host)).collect();
     let _ = host.take_batch(1, &[]);
-    host.begin_step(1, true);
+    host.begin_step(1);
     let many = |host: &mut Host, property: Property, handles: &[i32], values: &[i32]| {
         call_ints(host, Op::RG_SET_MANY, &[property.number()], &[handles, values].concat())
     };
@@ -1145,14 +1145,14 @@ fn many_drawings_are_set_in_one_call_as_each_alone_would_be() {
     // With no property: a handle, a property and a value for each
     // change, a drawing's changes together as one `D(S n(…))`; a later
     // change of the same attribute in the call stands.
-    host.begin_step(5, true);
+    host.begin_step(5);
     let (x, y) = (Property::X.number(), Property::Y.number());
     let triples = [handles[0], x, 640, handles[0], y, 280, handles[1], x, 3, handles[1], x, 0, handles[2], x, -5];
     assert_eq!(call_ints(&mut host, Op::RG_SET_MANY, &[0], &triples), Reply::Undefined);
     assert_eq!(sent(&mut host), "D(S1(X640,Y280))D(S2(X3,X0))D(C)");
     mistypes(&mut host, |host| call_ints(host, Op::RG_SET_MANY, &[0], &[handles[0], x]));
     mistypes(&mut host, |host| call_ints(host, Op::RG_SET_MANY, &[0], &[handles[0], Property::LAYER.number(), 2]));
-    host.begin_step(2, true);
+    host.begin_step(2);
     let theirs = made(host.call(CHANNEL, Op::RG_DRAWING.number(), &[0, 0, 3, 0, 0, 0, -1, 1], Payload::None));
     // One bad entry refuses the whole call, by its place.
     for (property, bad_handles, bad_values) in [
@@ -1204,7 +1204,7 @@ fn defining_a_drawing_that_asks_the_renderer_for_the_position_is_measured() {
             assert_eq!(call_ints(host, Op::RG_DEFINE, &[one], program), Reply::Undefined);
             if at % 100 == 99 {
                 let _ = host.take_batch(1, &[]);
-                host.begin_step(u64::from(at), true);
+                host.begin_step(u64::from(at));
             }
         }
         began.elapsed() / DEFINITIONS
@@ -1231,7 +1231,7 @@ fn the_news_that_the_page_before_was_left_takes_nothing_of_the_new_pages_drawing
     // and draws.
     host.close(ContextId::Page);
     host.open(opening(ContextId::Page, Renderer::Regis), 200);
-    host.begin_step(1, true);
+    host.begin_step(1);
     let square = drawing(&mut host);
     assert_ne!(square, before, "a new page's handles are of its own generation");
     assert!(matches!(channel(&mut host, Op::RG_SET, &[clock, Property::X.number(), 1]), Reply::Type(_)), "the channel's drawing went with the page before");
@@ -1249,7 +1249,7 @@ fn the_news_that_the_page_before_was_left_takes_nothing_of_the_new_pages_drawing
     assert!(Receiver::new().take(&batch), "a receiver that begins the new page's stream commits its first step");
     // A page left with no page context since is the channel's page: its
     // stream ends with it.
-    host.begin_step(3, true);
+    host.begin_step(3);
     host.close(ContextId::Page);
     host.regis_reports(&Step {
         events: vec![Event { kind: Carried::PageHide, numbers: [0x1A0, 0, 0, 0], payload: Vec::new() }],

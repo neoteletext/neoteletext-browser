@@ -145,6 +145,7 @@ impl Reports {
                 SoundOperation::Stop { channel, .. } => self.set_voice(channel, Voice::Idle),
                 SoundOperation::LocalStart { .. }
                 | SoundOperation::LocalStop { .. }
+                | SoundOperation::Clear { .. }
                 | SoundOperation::Midi { .. }
                 | SoundOperation::SystemExclusive { .. }
                 | SoundOperation::Gain { .. }

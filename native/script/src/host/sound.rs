@@ -1,5 +1,6 @@
-//! Version 3's sound (script-api.md section 3.5; rdm DEC-7830, TODO-7831):
-//! operations 22 to 24 and 30 to 39 of section 10.2.
+//! Version 3's sound (script-api.md section 3.5; rdm DEC-7830 as DEC-7904
+//! revises it, TODO-7831): operations 22 to 28 and 30 to 39 of section
+//! 10.2.
 //!
 //! Every message a script sends a local sound is checked here, at the
 //! call, by the engine's own interface of the family
@@ -9,7 +10,12 @@
 //! register data is written by the chip's own encoder
 //! (`synth6581::interface::RegisterData`). The decoder checks all of it
 //! again before it leaves (section 2.3 item 2). The one rate bound is the
-//! trusted core's `SOUND_COMMAND_BUDGET` a step (section 3.5.1).
+//! trusted core's `SOUND_COMMAND_BUDGET` a step (section 3.5.2).
+//!
+//! Every sending call carries `at`, when after the step its message takes
+//! effect, in the wire's tenths of a millisecond up to the horizon
+//! (section 3.5.3). A note's off beyond the horizon is held here, keyed by
+//! device, part and key, and sent when it comes within it.
 //!
 //! What every device shares is here: channels, local ids, starts, watched
 //! values and the budget. What is particular to a device is the engine's
@@ -19,13 +25,13 @@
 use neoteletext_audio_instruments::effects::interface as effect;
 use neoteletext_audio_instruments::inline;
 use neoteletext_audio_instruments::midi::block::{BlockWriter, WriteError};
-use neoteletext_audio_instruments::midi::{CHANNEL_MASK, ChannelMessage, Message, status};
+use neoteletext_audio_instruments::midi::{CHANNEL_MASK, ChannelMessage, Message, family, status};
 use neoteletext_audio_instruments::synth8::interface::KEY_MODE_SPLIT;
-use neoteletext_audio_instruments::synth6581::interface::{CLOCK_NTSC, MOST_MESSAGE_BYTES, REGISTER_IDS, RegisterData};
+use neoteletext_audio_instruments::synth6581::interface::{self as chip, CLOCK_NTSC, REGISTER_IDS, RegisterData};
 use neoteletext_audio_instruments::watch;
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::table::{CLASS_BEND, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
-use protocol::script::batch::{MIDI_KIND_MASK, MIDI_STATUSES, SoundOperation, WatchItem, WatchTarget};
+use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget, is_metered};
 use protocol::script::sound::{
     LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_PAUSED,
     StreamControl, StreamState,
@@ -34,8 +40,8 @@ use protocol::script::{ContextId, Refusal, SoundReport};
 
 use super::{Host, Ints, Payload, Reply, range, type_error, within};
 use crate::limits::{
-    AUDIO_CHANNELS, CONTEXTS, MAX_DUCK, MAX_FADE_MS, MAX_GAIN, MAX_MIDI_DATA, MAX_PENDING_NOTES, MAX_SOUND_NUMBER, MAX_TIMER_TICKS, MAX_WATCHED, MIDI_CHANNELS,
-    MIN_FADE_MS, MOST_LOCAL_SOUNDS, MOST_SYSTEM_EXCLUSIVE_BYTES, SOUND_COMMAND_BUDGET,
+    AT_UNITS_PER_MS, AUDIO_CHANNELS, CONTEXTS, MAX_DUCK, MAX_FADE_MS, MAX_GAIN, MAX_MIDI_DATA, MAX_SOUND_NUMBER, MAX_WATCH_ITEMS, MAX_WATCHED, MIDI_CHANNELS,
+    MIN_FADE_MS, MOST_AT, MOST_MESSAGE_BYTES, MOST_NOTE_LENGTH_MS, SCHEDULE_HORIZON_MS, SOUND_COMMAND_BUDGET, TICKS_PER_SECOND,
 };
 use crate::link::Context as _;
 use crate::ops::Op;
@@ -79,9 +85,20 @@ pub const KINDS: [Kind; 16] = [
 const SYNTH6581: u8 = neoteletext_audio::Codec::Synth6581.code();
 /// synth8's code: its option byte is its key mode, with a split key.
 const SYNTH8: u8 = neoteletext_audio::Codec::Synth8.code();
-/// The effects' codes (effects.md EFX-1): effects are not counted against
-/// [`MOST_LOCAL_SOUNDS`] (EFX-9).
+/// The effects' codes (effects.md EFX-1).
 const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
+const _: () = assert!(family::SYNTH6581 == SYNTH6581 && family::SYNTH8 == SYNTH8);
+
+mod settings;
+
+/// The wire's time offsets in a second: tenths of a millisecond.
+const AT_UNITS_PER_SECOND: u64 = 1_000 * AT_UNITS_PER_MS as u64;
+const _: () = assert!(MOST_AT as u64 == SCHEDULE_HORIZON_MS as u64 * AT_UNITS_PER_MS as u64);
+/// The longest note in the wire's tenths of a millisecond (operation 34).
+const MOST_NOTE_LENGTH: u64 = MOST_NOTE_LENGTH_MS * AT_UNITS_PER_MS as u64;
+/// The bytes of one setting in a payload: a field number and a value,
+/// each a big-endian u16 (operations 23 form 3, 26 and 27).
+const SETTING_BYTES: usize = 4;
 
 /// What a note's off carries as its release velocity: MIDI 1.0's value
 /// for a sender without one, which `noteOff`'s default also is.
@@ -90,15 +107,19 @@ const NOTE_OFF_VELOCITY: u8 = 64;
 /// IDs once, as an ID and a value (S6581-11).
 const MOST_REGISTER_PAIRS: usize = REGISTER_IDS;
 
-/// The forms operation 23 takes (DEC-7854's record of this build): the
+/// The forms operation 23 takes (section 10.2, DEC-7894 item 6): the
 /// engine encodes each, so that its checks are the family's own.
 const FORM_SYSTEM_EXCLUSIVE: i32 = 0;
 /// A patch in the family's patch form (MIDI-54) for one MIDI channel.
 const FORM_PATCH: i32 = 1;
 /// ASID register writes, as pairs of ID and value.
 const FORM_REGISTERS: i32 = 2;
-/// An effect's setting by its field number and value.
-const FORM_SETTING: i32 = 3;
+/// Settings, as pairs of field number and value, each sent as the one
+/// message its family document names (section 3.5.4).
+const FORM_SETTINGS: i32 = 3;
+/// A CS-80 preset tone (S80-42): waits for the families' packers and the
+/// preset tones' table (gap M4).
+const FORM_PRESET: i32 = 4;
 
 /// The entries of a start's setup list, which the host encodes into the
 /// setup block (operation 32's payload).
@@ -124,8 +145,9 @@ pub(super) struct LoadedKind {
     pub local: bool,
 }
 
-/// A local sound a context started or played: its id, unique in the
-/// container while it lives, its channel and its kind.
+/// A device a context started or played: its id, unique in the
+/// container while it lives, its channel and its kind. Any number share a
+/// channel (DEC-7904 item 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScriptLocal {
     id: u16,
@@ -133,21 +155,34 @@ struct ScriptLocal {
     channel: u8,
     code: u8,
     variant: u8,
-    /// Started before sound was allowed: its start waits in
-    /// [`ScriptAudio::deferred`] (section 3.5.1).
-    deferred: bool,
 }
 
-/// A note waiting for its note off.
+/// A note's off that falls beyond the horizon, held until it comes within
+/// it (section 3.5.3): one a device, part and key, a new note on the key
+/// replacing it, so there are never more than the devices have keys.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PendingNote {
-    /// The presentation tick its note off falls due at.
+    /// When its note off falls due, in the wire's tenths of a millisecond
+    /// of the presentation clock.
     pub due: u64,
     local: u16,
-    /// The note off's status, with the MIDI channel.
+    /// The note off's status, with the MIDI channel: the part.
     status: u8,
     key: u8,
     pub context: ContextId,
+}
+
+/// A message sent with an `at` still ahead, as the budget report's
+/// `scheduledBytes` counts it (section 3.7): its due time, its bytes, and
+/// the device or channel a clear or a stop drops it with.
+#[derive(Debug, Clone, Copy)]
+struct Scheduled {
+    due: u64,
+    bytes: usize,
+    context: ContextId,
+    /// The device, or 0 for a channel's own operation.
+    local: u16,
+    channel: u8,
 }
 
 /// One context's watch list and its values (section 3.5.7).
@@ -165,32 +200,28 @@ struct Watching {
 pub(super) struct ScriptAudio {
     locals: Vec<ScriptLocal>,
     last_local: u16,
-    /// Starts asked before sound was allowed, sent when it is.
-    deferred: Vec<SoundOperation>,
     watching: [Watching; CONTEXTS],
     pub pending_notes: Vec<PendingNote>,
+    scheduled: Vec<Scheduled>,
 }
 
 /// What a checked call sends, and what it changes here when it is sent.
 struct Planned {
     operations: Vec<SoundOperation>,
     reply: Reply,
-    /// A local sound it makes.
+    /// A device it makes.
     made: Option<ScriptLocal>,
-    /// A note off it leaves waiting.
+    /// A note off it leaves held.
     note: Option<PendingNote>,
-    /// Whether it sounds, so that before the viewer's first press it does
-    /// nothing (section 3.5.1).
-    sounds: bool,
-    /// A local sound whose start never left, which it ends here and
-    /// nowhere else, so that a call refused after it was planned changes
-    /// nothing.
-    ends: Option<u16>,
 }
 
 impl Planned {
-    fn one(operation: SoundOperation, sounds: bool) -> Self {
-        Self { operations: vec![operation], reply: Reply::Undefined, made: None, note: None, sounds, ends: None }
+    fn of(operations: Vec<SoundOperation>) -> Self {
+        Self { operations, reply: Reply::Undefined, made: None, note: None }
+    }
+
+    fn one(operation: SoundOperation) -> Self {
+        Self::of(vec![operation])
     }
 }
 
@@ -222,6 +253,26 @@ fn fade_of(value: i32) -> Result<u16, Reply> {
     u16::try_from(value).map_err(|_| range("MAX_FADE_MS", "a fade"))
 }
 
+/// A time offset in the wire's tenths of a millisecond, 0 to the
+/// horizon, or the `RangeError` naming `SCHEDULE_HORIZON_MS` (section
+/// 3.5.3).
+fn at_of(value: i32) -> Result<u16, Reply> {
+    u16::try_from(value).ok().filter(|at| *at <= MOST_AT).ok_or_else(|| {
+        range("SCHEDULE_HORIZON_MS", &format!("a message is scheduled 0 to {SCHEDULE_HORIZON_MS} milliseconds ahead, not {value} tenths of one"))
+    })
+}
+
+/// The presentation clock at `tick`, in the wire's tenths of a
+/// millisecond: the time base of `at` and of held notes.
+pub(super) fn time_of(tick: u64) -> u64 {
+    tick.saturating_mul(AT_UNITS_PER_SECOND).checked_div(TICKS_PER_SECOND).unwrap_or(0)
+}
+
+/// The first presentation tick at which the clock reaches `time`.
+fn tick_of(time: u64) -> u64 {
+    time.saturating_mul(TICKS_PER_SECOND).div_ceil(AT_UNITS_PER_SECOND)
+}
+
 /// A MIDI channel 1 to 16 as the status byte's low four bits.
 fn midi_channel(value: i32) -> Result<u8, Reply> {
     let channel = within(value, 1, MIDI_CHANNELS, "MIDI_CHANNELS", "a MIDI channel")?;
@@ -229,7 +280,7 @@ fn midi_channel(value: i32) -> Result<u8, Reply> {
 }
 
 /// Whether `code` is an effect's.
-fn is_effect(code: u8) -> bool {
+pub(crate) fn is_effect(code: u8) -> bool {
     EFFECT_CODES.contains(&code)
 }
 
@@ -264,7 +315,7 @@ fn register_message(pairs: &[u8]) -> Result<Vec<u8>, Reply> {
         }
         data.set(id, value);
     }
-    let mut out = [0_u8; MOST_MESSAGE_BYTES];
+    let mut out = [0_u8; chip::MOST_MESSAGE_BYTES];
     let length = data.write_midi(&mut out);
     // The message from its `0xF0` on; a script's carries what follows it.
     Ok(out.get(1..length).map(<[u8]>::to_vec).unwrap_or_default())
@@ -279,6 +330,19 @@ fn patch_of(code: u8, variant: u8, bytes: &[u8], channel: u8) -> Result<Vec<Owne
         inline::Refused::Patch => type_error("the family's patch check refused the patch"),
     })?;
     Ok(messages)
+}
+
+/// Settings as pairs of a field number and a value, each a big-endian u16
+/// (operations 23 form 3 and 26).
+fn settings_of(bytes: &[u8]) -> Result<Vec<(u16, i32)>, Reply> {
+    let (whole, rest) = bytes.as_chunks::<SETTING_BYTES>();
+    if !rest.is_empty() {
+        return Err(type_error("settings are pairs of a field number and a value, two bytes each"));
+    }
+    Ok(whole
+        .iter()
+        .map(|&[high, low, value_high, value_low]| (u16::from_be_bytes([high, low]), i32::from(u16::from_be_bytes([value_high, value_low]))))
+        .collect())
 }
 
 /// An effect's setting as its messages (EFX-13): one control change, or
@@ -318,10 +382,10 @@ impl Owned {
         }
     }
 
-    fn operation(self, local: u16) -> SoundOperation {
+    fn operation(self, local: u16, at: u16) -> SoundOperation {
         match self {
-            Self::Channel(ChannelMessage { status, data1, data2 }) => SoundOperation::Midi { local, status, data1, data2 },
-            Self::SystemExclusive(bytes) => SoundOperation::SystemExclusive { local, bytes },
+            Self::Channel(ChannelMessage { status, data1, data2 }) => SoundOperation::Midi { local, status, data1, data2, at },
+            Self::SystemExclusive(bytes) => SoundOperation::SystemExclusive { local, bytes, at },
         }
     }
 }
@@ -368,13 +432,13 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Repl
                 }
                 messages.push(Owned::Channel(ChannelMessage { status: status::CONTROL_CHANGE | channel, data1: controller, data2: value }));
             }
+            // Section 10.2, operation 32's kind 3: a field number and a
+            // value, each two bytes, as form 3 of operation 23, on the
+            // device's first part.
             SETUP_SETTING => {
-                let number = u16::from(reader.byte()?);
+                let number = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
                 let value = i32::from(u16::from_be_bytes([reader.byte()?, reader.byte()?]));
-                if !is_effect(code) {
-                    return Err(type_error("only an effect has settings"));
-                }
-                messages.extend(setting_of(code, number, value, true)?);
+                messages.extend(settings::set_field(code, variant, 0, number, value, true)?);
             }
             SETUP_REGISTERS => {
                 let count = usize::from(reader.byte()?);
@@ -391,20 +455,22 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Repl
 }
 
 impl ScriptAudio {
-    /// The budget report's sound entries for `context` (section 3.7):
-    /// the items it watches and the instruments it has playing, the
-    /// latter counted as the start's `MOST_LOCAL_SOUNDS` check counts them.
+    /// The budget report's sound entries for `context` (section 3.7): its
+    /// metered values, against `MAX_WATCHED` (tracked values are not
+    /// counted, DEC-7904 item 14), and the bytes of the messages it sent
+    /// that are still ahead, against `MOST_SCHEDULED_BYTES`.
     pub(super) fn budget(&self, context: ContextId) -> (usize, usize) {
-        let watched = self.watching.get(context.index()).map_or(0, |watching| watching.items.len());
-        let instruments = self.locals.iter().filter(|local| local.context == context && !is_effect(local.code)).count();
-        (watched, instruments)
+        let metered = self.watching.get(context.index()).map_or(0, |watching| watching.items.iter().filter(|item| is_metered(item)).count());
+        let scheduled = self.scheduled.iter().filter(|one| one.context == context).map(|one| one.bytes).fold(0, usize::saturating_add);
+        let held = self.pending_notes.iter().filter(|note| note.context == context).count().saturating_mul(size_of::<PendingNote>());
+        (metered, scheduled.saturating_add(held))
     }
 
-    /// The live local sound `id` of `context`.
+    /// The live device `id` of `context`.
     fn local(&self, context: ContextId, id: i32) -> Result<ScriptLocal, Reply> {
         let id = u16::try_from(id).ok().filter(|id| *id != 0);
         id.and_then(|id| self.locals.iter().find(|local| local.id == id && local.context == context).copied())
-            .ok_or_else(|| type_error("the local sound is no longer live"))
+            .ok_or_else(|| type_error("the device is no longer live"))
     }
 
     /// A free local id: the next after the last, never 0 and never one
@@ -419,25 +485,26 @@ impl ScriptAudio {
         }
     }
 
-    /// A channel's sound ends: the local sound on it, any start waiting
-    /// for it, and the notes waiting for that sound's note off.
+    /// A channel's sound ends: every device on it, their held note offs
+    /// and what they scheduled (section 3.5.3: nothing sounds after a
+    /// stop).
     fn channel_ended(&mut self, channel: u8) {
         let ended: Vec<u16> = self.locals.iter().filter(|local| local.channel == channel).map(|local| local.id).collect();
         self.locals.retain(|local| local.channel != channel);
-        self.deferred.retain(|operation| !matches!(operation, SoundOperation::LocalStart { channel: on, .. } if *on == channel));
         self.pending_notes.retain(|note| !ended.contains(&note.local));
+        self.scheduled.retain(|one| one.channel != channel);
     }
 
-    /// The local sound `id` ends.
+    /// The device `id` ends.
     fn local_ended(&mut self, id: u16) {
         self.locals.retain(|local| local.id != id);
-        self.deferred.retain(|operation| !matches!(operation, SoundOperation::LocalStart { local, .. } if *local == id));
-        self.pending_notes.retain(|note| note.local != id);
+        self.cleared(id);
     }
 
-    /// Whether `id` is a start still waiting for sound to be allowed.
-    fn is_deferred(&self, id: u16) -> bool {
-        self.locals.iter().any(|local| local.id == id && local.deferred)
+    /// The device `id`'s held note offs and scheduled messages are dropped.
+    fn cleared(&mut self, id: u16) {
+        self.pending_notes.retain(|note| note.local != id);
+        self.scheduled.retain(|one| one.local != id);
     }
 
     /// The bytes held here.
@@ -448,14 +515,30 @@ impl ScriptAudio {
         self.locals
             .len()
             .saturating_mul(size_of::<ScriptLocal>())
-            .saturating_add(self.deferred.iter().map(operation_bytes).fold(0, usize::saturating_add))
             .saturating_add(self.pending_notes.len().saturating_mul(size_of::<PendingNote>()))
+            .saturating_add(self.scheduled.len().saturating_mul(size_of::<Scheduled>()))
             .saturating_add(watching)
     }
 }
 
+/// The device or channel an operation acts on, and its `at`, for the
+/// record of what is scheduled.
+fn scheduled_of(operation: &SoundOperation, locals: &[ScriptLocal]) -> Option<(u16, u8, u16)> {
+    let on = |local: u16, at: u16| locals.iter().find(|held| held.id == local).map(|held| (local, held.channel, at));
+    match *operation {
+        SoundOperation::Play { channel, at, .. } | SoundOperation::Stop { channel, at, .. } | SoundOperation::Gain { channel, at, .. } => {
+            Some((0, channel, at))
+        }
+        SoundOperation::LocalStart { local, channel, at, .. } => Some((local, channel, at)),
+        SoundOperation::Midi { local, at, .. } | SoundOperation::SystemExclusive { local, at, .. } | SoundOperation::LocalStop { local, at, .. } => {
+            on(local, at)
+        }
+        _ => None,
+    }
+}
+
 impl Host {
-    /// Operations 22 to 24 and 30 to 39: checked whole, then counted
+    /// Operations 22 to 28 and 30 to 39: checked whole, then counted
     /// against the step's `SOUND_COMMAND_BUDGET`, then carried out. One
     /// that fails changes nothing and is not counted.
     pub(super) fn sound_operation(
@@ -466,12 +549,38 @@ impl Host {
         payload: Payload<'_>,
         name: Option<SoundName>,
     ) -> Result<Reply, Reply> {
-        // Reading a watched value is no command.
-        if op == Op::SOUND_WATCH && payload == Payload::None {
-            let [index] = ints.exactly()?;
-            let values: &[i32] = self.audio.watching.get(context.index()).map_or(&[], |watching| watching.values.as_slice());
-            let value: Option<&i32> = usize::try_from(index).ok().and_then(|index| values.get(index));
-            return Ok(Reply::Int(value.copied().unwrap_or(0)));
+        // Reading a watched value, the budget, and converting a patch are
+        // no commands (section 10.2).
+        match op {
+            Op::SOUND_WATCH if payload == Payload::None => {
+                let [index] = ints.exactly()?;
+                let values: &[i32] = self.audio.watching.get(context.index()).map_or(&[], |watching| watching.values.as_slice());
+                let value: Option<&i32> = usize::try_from(index).ok().and_then(|index| values.get(index));
+                return Ok(Reply::Int(value.copied().unwrap_or(0)));
+            }
+            Op::SOUND_BUDGET => {
+                let [] = ints.exactly()?;
+                if payload != Payload::None {
+                    return Err(type_error("this sound operation takes no payload"));
+                }
+                return Ok(Reply::Int(i32::try_from(self.sound_step).unwrap_or(i32::MAX)));
+            }
+            Op::PATCH_PACK | Op::PATCH_UNPACK => return Self::patch_conversion(op, ints, payload),
+            // A watch list replaces the context's list and is sent once in
+            // the step's batch; it is no command (section 3.5.8).
+            Op::SOUND_WATCH => {
+                let Payload::Ints(list) = payload else { return Err(type_error("a watch list is an Int32Array")) };
+                let items = self.watch_list(context, list)?;
+                let bytes = items.len().saturating_mul(size_of::<WatchItem>().saturating_add(size_of::<i32>()));
+                self.room(bytes, bytes)?;
+                if let Some(watching) = self.audio.watching.get_mut(context.index()) {
+                    watching.values = vec![0; items.len()];
+                    watching.items = items;
+                    watching.changed = true;
+                }
+                return Ok(Reply::Undefined);
+            }
+            _ => {}
         }
         let planned = self.plan(context, op, ints, payload, name)?;
         let commands = planned.operations.iter().filter(|operation| operation.is_command()).count();
@@ -479,75 +588,114 @@ impl Host {
             return Err(range("SOUND_COMMAND_BUDGET", "the step's sound commands are spent"));
         }
         let bytes = planned.operations.iter().map(operation_bytes).fold(0_usize, usize::saturating_add);
-        self.room(bytes.saturating_add(size_of::<PendingNote>()).saturating_add(size_of::<ScriptLocal>()), bytes)?;
+        let records = planned.operations.len().saturating_mul(size_of::<Scheduled>());
+        self.room(bytes.saturating_add(records).saturating_add(size_of::<PendingNote>()).saturating_add(size_of::<ScriptLocal>()), bytes)?;
         self.sound_step = self.sound_step.saturating_add(commands);
         Ok(self.commit(context, planned))
     }
 
+    /// Operations 26 and 27: a family's patch bytes from settings, and
+    /// settings from them (section 3.5.4).
+    fn patch_conversion(op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
+        let [code, variant] = ints.exactly()?;
+        let kind = u8::try_from(code).ok().zip(u8::try_from(variant).ok()).and_then(|(code, variant)| kind_of(code, variant));
+        let kind = kind.ok_or_else(|| type_error("no such kind (section 3.5.6)"))?;
+        let bytes = bytes_of(payload)?;
+        if op == Op::PATCH_PACK {
+            settings_of(bytes)?;
+            // The packers from named settings are ttxaudio's (gap M4 of
+            // section 3.5.13): nothing is packed here in their place.
+            return Err(type_error("nt.sound.patch.pack waits for the families' packers (gap M4 of section 3.5.13)"));
+        }
+        // The family's own patch check reads the bytes into the messages
+        // they stand for (MIDI-63), and the engine's own tracker reads each
+        // readable field from them (RULE-29): the same reading a page's
+        // rules make of the device.
+        let messages = patch_of(kind.code, kind.variant, bytes, 0)?;
+        let banks = neoteletext_audio_instruments::midi::Banks::none();
+        let mut tracker = watch::Watched::new(kind.code, kind.variant, &banks).ok_or_else(|| type_error("this kind has no settings"))?;
+        for message in &messages {
+            tracker.take(&message.message(), &banks);
+        }
+        let mut out = Vec::with_capacity(tracker.fields().len().saturating_mul(SETTING_BYTES));
+        for number in 0..u16::try_from(tracker.fields().len()).unwrap_or(u16::MAX) {
+            let value = tracker.field(0, number, &banks).unwrap_or(0);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(value).unwrap_or(0).to_be_bytes());
+        }
+        Ok(Reply::Bytes(out))
+    }
+
     /// Carries out a checked and counted call.
     fn commit(&mut self, context: ContextId, planned: Planned) -> Reply {
-        let Planned { operations, reply, made, note, sounds, ends } = planned;
-        if let Some(id) = ends {
-            self.audio.local_ended(id);
-        }
-        // A start before sound is allowed waits for it; anything else that
-        // sounds does nothing and says so once (section 3.5.1).
-        let waits = !self.sound_allowed && operations.iter().any(|operation| matches!(operation, SoundOperation::LocalStart { .. }));
-        if !self.sound_allowed && sounds && !waits {
-            if !self.sound_refusal_logged {
-                self.sound_refusal_logged = true;
-                self.log_line(3, Some(context), "sound does nothing until the viewer has pressed a key or the pointer in this tab");
-            }
-            return if matches!(operations.first(), Some(SoundOperation::Play { .. })) { Reply::Int(0) } else { Reply::Undefined };
-        }
+        let Planned { operations, reply, made, note } = planned;
+        let now = time_of(self.tick);
         for operation in &operations {
             match *operation {
-                SoundOperation::Play { channel, .. } | SoundOperation::LocalStart { channel, .. } => {
+                SoundOperation::Play { channel, .. } => {
+                    // A sampled sound replaces every device on its channel.
                     self.audio.channel_ended(channel);
+                    if let Some(held) = self.context_mut(context) {
+                        held.played |= 1_u8.checked_shl(u32::from(channel)).unwrap_or(0);
+                    }
+                }
+                SoundOperation::LocalStart { channel, .. } => {
                     if let Some(held) = self.context_mut(context) {
                         held.played |= 1_u8.checked_shl(u32::from(channel)).unwrap_or(0);
                     }
                 }
                 SoundOperation::Stop { channel, .. } => self.audio.channel_ended(channel),
                 SoundOperation::LocalStop { local, .. } => self.audio.local_ended(local),
+                SoundOperation::Clear { local } => self.audio.cleared(local),
+                SoundOperation::Midi { local, status, data1, data2, .. } if status & !CHANNEL_MASK == status::NOTE_ON && data2 != 0 => {
+                    // A new note on the key replaces its held off (3.5.3).
+                    let part = status & CHANNEL_MASK;
+                    self.audio.pending_notes.retain(|held| !(held.local == local && held.status & CHANNEL_MASK == part && held.key == data1));
+                }
                 _ => {}
             }
             self.sound_committed(context, operation);
         }
-        if let Some(mut local) = made {
-            local.deferred = waits;
+        if let Some(local) = made {
             self.audio.last_local = local.id;
             self.audio.locals.push(local);
+        }
+        for operation in &operations {
+            if let Some((local, channel, at)) = scheduled_of(operation, &self.audio.locals)
+                && at > 0
+            {
+                let due = now.saturating_add(u64::from(at));
+                self.audio.scheduled.push(Scheduled { due, bytes: operation_bytes(operation), context, local, channel });
+            }
         }
         if let Some(note) = note {
             self.audio.pending_notes.push(note);
         }
-        for operation in operations {
-            match operation {
-                start @ SoundOperation::LocalStart { .. } if waits => self.audio.deferred.push(start),
-                other => self.sound.push(other),
-            }
-        }
+        self.sound.extend(operations);
         reply
     }
 
     /// Checks a call whole and plans what it sends.
     #[expect(clippy::too_many_lines, reason = "one arm for each sound operation of section 10.2's table")]
-    fn plan(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>, name: Option<SoundName>) -> Result<Planned, Reply> {
+    fn plan(&self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>, name: Option<SoundName>) -> Result<Planned, Reply> {
         let channels = AUDIO_CHANNELS.saturating_sub(1);
         let channel_of = |value: i32| within(value, 0, channels, "AUDIO_CHANNELS", "an audio channel");
-        if !matches!(op, Op::SYNTH_START | Op::SYNTH_SYSEX | Op::SYNTH_MIDI | Op::SOUND_WATCH | Op::SOUND_LOAD | Op::STREAM_OPEN) && payload != Payload::None {
+        if !matches!(op, Op::SYNTH_START | Op::SYNTH_SYSEX | Op::SYNTH_MIDI | Op::SOUND_LOAD | Op::STREAM_OPEN) && payload != Payload::None {
             return Err(type_error("this sound operation takes no payload"));
         }
         Ok(match op {
             Op::SOUND_GAIN => {
-                let [channel, gain, fade] = ints.exactly()?;
-                let operation =
-                    SoundOperation::Gain { channel: channel_of(channel)?, gain: within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?, fade_ms: fade_of(fade)? };
-                Planned::one(operation, false)
+                let [channel, gain, fade, at] = ints.exactly()?;
+                let operation = SoundOperation::Gain {
+                    channel: channel_of(channel)?,
+                    gain: within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?,
+                    fade_ms: fade_of(fade)?,
+                    at: at_of(at)?,
+                };
+                Planned::one(operation)
             }
             Op::SOUND_PLAY => {
-                let [channel, sound, gain, flags, fade, duck] = ints.exactly()?;
+                let [channel, sound, gain, flags, fade, duck, at] = ints.exactly()?;
                 let channel = channel_of(channel)?;
                 let sound = within(sound, 1, MAX_SOUND_NUMBER, "MAX_SOUND_NUMBER", "a sound's handle")?;
                 let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
@@ -557,6 +705,7 @@ impl Host {
                     .ok_or_else(|| type_error("a play's flags are loop 1 and after 2"))?;
                 let fade_ms = fade_of(fade)?;
                 let duck = within(duck, 0, MAX_DUCK, "MAX_DUCK", "a ducking step")?;
+                let at = at_of(at)?;
                 let held = self.context(context).ok_or_else(|| type_error("no such context"))?;
                 let loaded = if SCRIPT_SOUND_HANDLES.contains(&sound) {
                     let found = held.loaded.iter().flat_map(|(_, sounds)| sounds).find(|loaded| loaded.handle == sound).copied();
@@ -566,28 +715,28 @@ impl Host {
                 } else {
                     return Err(type_error("the channel announced no such sound, and this context holds no loaded sound of that handle"));
                 };
-                // A local sound of a load is a local sound of this context
-                // (section 3.5.2): its id is the play's answer.
+                // A local sound of a load is a device of this context
+                // (section 3.5.5): its id is the play's answer.
                 let made = loaded.filter(|loaded| loaded.local).map(|loaded| ScriptLocal {
                     id: self.audio.next_id(),
                     context,
                     channel,
                     code: loaded.code,
                     variant: loaded.variant,
-                    deferred: false,
                 });
                 let local = made.map_or(0, |made| made.id);
-                let operation = SoundOperation::Play { context, channel, sound, gain, flags, fade_ms, duck, local };
-                Planned { operations: vec![operation], reply: Reply::Int(i32::from(local)), made, note: None, sounds: true, ends: None }
+                let operation = SoundOperation::Play { context, channel, sound, gain, flags, fade_ms, duck, local, at };
+                Planned { operations: vec![operation], reply: Reply::Int(i32::from(local)), made, note: None }
             }
             Op::SOUND_STOP => {
-                let [channel, fade] = ints.exactly()?;
-                Planned::one(SoundOperation::Stop { channel: channel_of(channel)?, fade_ms: fade_of(fade)? }, false)
+                let [channel, fade, at] = ints.exactly()?;
+                Planned::one(SoundOperation::Stop { channel: channel_of(channel)?, fade_ms: fade_of(fade)?, at: at_of(at)? })
             }
             Op::SYNTH_START => self.plan_start(context, ints, bytes_of(payload)?)?,
             Op::SYNTH_MIDI => {
-                let [local, first, data1, data2] = ints.exactly()?;
+                let [local, first, data1, data2, at] = ints.exactly()?;
                 let sound = self.audio.local(context, local)?;
+                let at = at_of(at)?;
                 let more = bytes_of(payload)?;
                 let (more, rest) = more.as_chunks::<3>();
                 if !rest.is_empty() {
@@ -595,18 +744,18 @@ impl Host {
                 }
                 // Further messages make one call atomic: a program change
                 // after its bank select, or a registered parameter's four
-                // controllers, all sent or none (section 3.5.1).
+                // controllers, all sent or none (section 3.5.2).
                 let mut triples = vec![[first, data1, data2]];
                 triples.extend(more.iter().map(|three| three.map(i32::from)));
                 let mut operations = Vec::with_capacity(triples.len());
                 for [status, data1, data2] in triples {
-                    let status = u8::try_from(status)
-                        .ok()
-                        .filter(|status| MIDI_STATUSES.contains(&(status & MIDI_KIND_MASK)))
-                        .ok_or_else(|| type_error("a MIDI message is a note off, note on, control change, program change or pitch bend"))?;
+                    let status = u8::try_from(status).map_err(|_| type_error("a MIDI message's status is a byte"))?;
                     let data1 = within(data1, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
                     let data2 = within(data2, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
-                    operations.push(SoundOperation::Midi { local: sound.id, status, data1, data2 });
+                    protocol::audio::check_midi(status, data1, data2).map_err(|_| {
+                        type_error("a MIDI message is a note off, note on, key pressure, control change, program change, channel pressure (second byte 0) or pitch bend")
+                    })?;
+                    operations.push(SoundOperation::Midi { local: sound.id, status, data1, data2, at });
                 }
                 // Every message's bytes are checked before any family's rule,
                 // so a byte out of range is the same RangeError whichever
@@ -617,102 +766,103 @@ impl Host {
                         return Err(type_error("the family does not take that message (its document lists what it takes)"));
                     }
                 }
-                Planned { operations, reply: Reply::Undefined, made: None, note: None, sounds: true, ends: None }
+                Planned::of(operations)
             }
-            Op::SYNTH_NOTE => {
-                let [local, channel, key, velocity, ticks] = ints.exactly()?;
-                let sound = self.audio.local(context, local)?;
-                let channel = midi_channel(channel)?;
-                let key = within(key, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a key")?;
-                let velocity = within(velocity, 1, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a note's velocity")?;
-                if !(1..=MAX_TIMER_TICKS).contains(&ticks) {
-                    return Err(range("MAX_TIMER_TICKS", &format!("a note is held for 1 to {MAX_TIMER_TICKS} ticks")));
-                }
-                if self.audio.pending_notes.len() >= MAX_PENDING_NOTES {
-                    return Err(range("MAX_PENDING_NOTES", "as many notes wait for their note off as may"));
-                }
-                let on = ChannelMessage { status: status::NOTE_ON | channel, data1: key, data2: velocity };
-                let off = ChannelMessage { status: status::NOTE_OFF | channel, data1: key, data2: NOTE_OFF_VELOCITY };
-                if !watch::accepts(sound.code, sound.variant, &Message::Channel(on)) || !watch::accepts(sound.code, sound.variant, &Message::Channel(off)) {
-                    return Err(type_error("the family takes no note on that channel"));
-                }
-                let due = self.tick.saturating_add(u64::try_from(ticks).unwrap_or(1));
-                Planned {
-                    operations: vec![SoundOperation::Midi { local: sound.id, status: on.status, data1: key, data2: velocity }],
-                    reply: Reply::Undefined,
-                    made: None,
-                    note: Some(PendingNote { due, local: sound.id, status: off.status, key, context }),
-                    sounds: true,
-                    ends: None,
-                }
-            }
+            Op::SYNTH_NOTE => self.plan_note(context, ints)?,
             Op::SYNTH_STOP => {
-                let [local, fade] = ints.exactly()?;
+                let [local, fade, at] = ints.exactly()?;
                 let sound = self.audio.local(context, local)?;
-                let fade_ms = fade_of(fade)?;
-                if self.audio.is_deferred(sound.id) {
-                    // Its start never left: ending it sends nothing.
-                    return Ok(Planned { operations: Vec::new(), reply: Reply::Undefined, made: None, note: None, sounds: false, ends: Some(sound.id) });
-                }
-                Planned::one(SoundOperation::LocalStop { local: sound.id, fade_ms }, false)
+                Planned::one(SoundOperation::LocalStop { local: sound.id, fade_ms: fade_of(fade)?, at: at_of(at)? })
+            }
+            Op::SOUND_CLEAR => {
+                let [local] = ints.exactly()?;
+                let sound = self.audio.local(context, local)?;
+                Planned::one(SoundOperation::Clear { local: sound.id })
             }
             Op::SYNTH_SYSEX => {
-                let [local, form, first, second] = ints.exactly()?;
+                let [local, form, channel, at] = ints.exactly()?;
                 let sound = self.audio.local(context, local)?;
+                let at = at_of(at)?;
                 let bytes = bytes_of(payload)?;
                 let messages = match form {
                     FORM_SYSTEM_EXCLUSIVE => {
                         if !protocol::script::batch::whole_system_exclusive(bytes) {
                             return Err(range(
-                                "MOST_SYSTEM_EXCLUSIVE_BYTES",
+                                "MOST_MESSAGE_BYTES",
                                 &format!(
-                                    "a system exclusive message is 1 to {MOST_SYSTEM_EXCLUSIVE_BYTES} bytes after its 0xF0, the last 0xF7 and every other 0 to 127"
+                                    "a system exclusive message is 1 to {MOST_MESSAGE_BYTES} bytes after its 0xF0, the last 0xF7 and every other 0 to 127"
                                 ),
                             ));
                         }
                         vec![Owned::SystemExclusive(bytes.to_vec())]
                     }
-                    FORM_PATCH => patch_of(sound.code, sound.variant, bytes, midi_channel(first)?)?,
+                    FORM_PATCH => patch_of(sound.code, sound.variant, bytes, midi_channel(channel)?)?,
                     FORM_REGISTERS if sound.code == SYNTH6581 => vec![Owned::SystemExclusive(register_message(bytes)?)],
-                    FORM_SETTING if is_effect(sound.code) => {
-                        let number = u16::try_from(first).map_err(|_| type_error("the effect has no setting of that number"))?;
-                        setting_of(sound.code, number, second, false)?
+                    FORM_SETTINGS => {
+                        let part = if is_effect(sound.code) { 0 } else { midi_channel(channel)? };
+                        let mut messages = Vec::new();
+                        for (number, value) in settings_of(bytes)? {
+                            messages.extend(settings::set_field(sound.code, sound.variant, part, number, value, false)?);
+                        }
+                        messages
+                    }
+                    FORM_PRESET if sound.code == family::SYNTH80 => {
+                        return Err(type_error("a CS-80 preset tone waits for the families' packers and the preset tones' table (gap M4 of section 3.5.13)"));
                     }
                     _ => return Err(type_error("this kind takes no message of that form")),
                 };
+                if messages.is_empty() {
+                    return Err(type_error("the call sends no message"));
+                }
                 if !messages.iter().all(|message| watch::accepts(sound.code, sound.variant, &message.message())) {
                     return Err(type_error("the family does not take that message (its document lists what it takes)"));
                 }
-                Planned {
-                    operations: messages.into_iter().map(|message| message.operation(sound.id)).collect(),
-                    reply: Reply::Undefined,
-                    made: None,
-                    note: None,
-                    sounds: true,
-                    ends: None,
-                }
-            }
-            Op::SOUND_WATCH => {
-                let Payload::Ints(list) = payload else { return Err(type_error("a watch list is an Int32Array")) };
-                let items = self.watch_list(context, list)?;
-                if let Some(watching) = self.audio.watching.get_mut(context.index()) {
-                    watching.values = vec![0; items.len()];
-                    watching.items = items;
-                    watching.changed = true;
-                }
-                Planned { operations: Vec::new(), reply: Reply::Undefined, made: None, note: None, sounds: false, ends: None }
+                Planned::of(messages.into_iter().map(|message| message.operation(sound.id, at)).collect())
             }
             _ => self.plan_files(context, op, ints, name)?,
         })
     }
 
-    /// Operation 32: a local start, its setup list encoded by the engine
-    /// into the setup block (MIDI-23 at tick 0), every message checked.
+    /// Operation 34: a note on at `at` and its off `length` later. An off
+    /// within the horizon is sent with the on; one beyond it is held here
+    /// until it comes within it (section 3.5.3). Two sound commands either
+    /// way: the held off is counted when it leaves.
+    fn plan_note(&self, context: ContextId, ints: &Ints<'_>) -> Result<Planned, Reply> {
+        let [local, channel, key, velocity, length, at] = ints.exactly()?;
+        let sound = self.audio.local(context, local)?;
+        let channel = midi_channel(channel)?;
+        let key = within(key, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a key")?;
+        let velocity = within(velocity, 1, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a note's velocity")?;
+        let length = u64::try_from(length)
+            .ok()
+            .filter(|length| (1..=MOST_NOTE_LENGTH).contains(length))
+            .ok_or_else(|| range("MOST_NOTE_LENGTH_MS", &format!("a note is held for more than 0 and at most {MOST_NOTE_LENGTH_MS} milliseconds")))?;
+        let at = at_of(at)?;
+        let on = ChannelMessage { status: status::NOTE_ON | channel, data1: key, data2: velocity };
+        let off = ChannelMessage { status: status::NOTE_OFF | channel, data1: key, data2: NOTE_OFF_VELOCITY };
+        if !watch::accepts(sound.code, sound.variant, &Message::Channel(on)) || !watch::accepts(sound.code, sound.variant, &Message::Channel(off)) {
+            return Err(type_error("the family takes no note on that part"));
+        }
+        let mut planned = Planned::one(SoundOperation::Midi { local: sound.id, status: on.status, data1: key, data2: velocity, at });
+        let off_at = u64::from(at).saturating_add(length);
+        if let Some(off_at) = u16::try_from(off_at).ok().filter(|off_at| *off_at <= MOST_AT) {
+            planned.operations.push(SoundOperation::Midi { local: sound.id, status: off.status, data1: key, data2: NOTE_OFF_VELOCITY, at: off_at });
+        } else {
+            let due = time_of(self.tick).saturating_add(off_at);
+            planned.note = Some(PendingNote { due, local: sound.id, status: off.status, key, context });
+        }
+        Ok(planned)
+    }
+
+    /// Operation 32: a device's start, its setup list encoded by the engine
+    /// into the setup block (MIDI-23 at tick 0), every message checked. No
+    /// count of devices (`MOST_LOCAL_SOUNDS` withdrawn, DEC-7904 item 14):
+    /// only the instrument process refuses a start, as event 25.
     fn plan_start(&self, context: ContextId, ints: &Ints<'_>, list: &[u8]) -> Result<Planned, Reply> {
-        let [channel, code, variant, gain, fade, duck, option, split] = ints.exactly()?;
+        let [channel, code, variant, gain, fade, duck, option, split, at] = ints.exactly()?;
         let channel = within(channel, 0, AUDIO_CHANNELS.saturating_sub(1), "AUDIO_CHANNELS", "an audio channel")?;
         let kind = u8::try_from(code).ok().zip(u8::try_from(variant).ok()).and_then(|(code, variant)| kind_of(code, variant));
-        let kind = kind.ok_or_else(|| type_error("no such kind (section 3.5.3)"))?;
+        let kind = kind.ok_or_else(|| type_error("no such kind (section 3.5.6)"))?;
         let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
         let fade_ms = fade_of(fade)?;
         let duck = within(duck, 0, MAX_DUCK, "MAX_DUCK", "a ducking step")?;
@@ -726,14 +876,7 @@ impl Host {
         } else {
             within(split, 0, 0, "SPLIT", "this kind's split")?
         };
-        // Instruments of this context at once; the one it replaces on
-        // its channel is not counted, nor are effects (EFX-9).
-        if !is_effect(kind.code) {
-            let playing = self.audio.locals.iter().filter(|local| local.context == context && local.channel != channel && !is_effect(local.code)).count();
-            if playing >= MOST_LOCAL_SOUNDS {
-                return Err(range("MOST_LOCAL_SOUNDS", "as many instruments of this context play as may"));
-            }
-        }
+        let at = at_of(at)?;
         let messages = setup_messages(kind.code, kind.variant, list)?;
         let mut buffer = vec![0_u8; crate::limits::MOST_BLOCK_BYTES];
         let mut block = BlockWriter::new(&mut buffer);
@@ -746,13 +889,14 @@ impl Host {
         let setup = block.bytes().to_vec();
         let id = self.audio.next_id();
         let operation =
-            SoundOperation::LocalStart { context, local: id, channel, code: kind.code, variant: kind.variant, gain, fade_ms, duck, option, split, setup };
-        let made = ScriptLocal { id, context, channel, code: kind.code, variant: kind.variant, deferred: false };
-        Ok(Planned { operations: vec![operation], reply: Reply::Int(i32::from(id)), made: Some(made), note: None, sounds: true, ends: None })
+            SoundOperation::LocalStart { context, local: id, channel, code: kind.code, variant: kind.variant, gain, fade_ms, duck, option, split, setup, at };
+        let made = ScriptLocal { id, context, channel, code: kind.code, variant: kind.variant };
+        Ok(Planned { operations: vec![operation], reply: Reply::Int(i32::from(id)), made: Some(made), note: None })
     }
 
-    /// Operation 24's list read whole: at most [`MAX_WATCHED`] items of
-    /// RULE-27's and RULE-28's values.
+    /// Operation 24's list read whole: RULE-27's and RULE-28's values, at
+    /// most [`MAX_WATCHED`] metered and [`MAX_WATCH_ITEMS`] in all (section
+    /// 3.5.8; tracked values are not counted, DEC-7904 item 14).
     fn watch_list(&self, context: ContextId, list: &[u8]) -> Result<Vec<WatchItem>, Reply> {
         let (fours, rest) = list.as_chunks::<4>();
         let ints: Vec<i32> = fours.iter().map(|four| i32::from_le_bytes(*four)).collect();
@@ -760,24 +904,24 @@ impl Host {
         if !rest.is_empty() || !left.is_empty() {
             return Err(type_error("a watch list is seven whole numbers an item"));
         }
-        if listed.len() > MAX_WATCHED {
-            return Err(range("MAX_WATCHED", &format!("a context watches at most {MAX_WATCHED} values")));
+        if listed.len() > MAX_WATCH_ITEMS {
+            return Err(range("MAX_WATCH_ITEMS", &format!("a context watches at most {MAX_WATCH_ITEMS} values, metered and tracked")));
         }
         let field = |value: i32, what: &str| u16::try_from(value).map_err(|_| type_error(&format!("a watched value's {what} is 0 to 65,535")));
         let mut items = Vec::with_capacity(listed.len());
         for &[target, number, space, _a, b, c, d] in listed {
             let target = match target {
                 WATCH_CHANNEL => WatchTarget::Channel(within(number, 0, AUDIO_CHANNELS.saturating_sub(1), "AUDIO_CHANNELS", "an audio channel")?),
-                // A local sound that has ended reads 0; another context's
-                // live one is not this context's to watch.
+                // A device that has ended reads 0; another context's live
+                // one is not this context's to watch.
                 WATCH_LOCAL => {
-                    let id = u16::try_from(number).ok().filter(|id| *id != 0).ok_or_else(|| type_error("no such local sound"))?;
+                    let id = u16::try_from(number).ok().filter(|id| *id != 0).ok_or_else(|| type_error("no such device"))?;
                     if self.audio.locals.iter().any(|local| local.id == id && local.context != context) {
-                        return Err(type_error("the local sound is another context's"));
+                        return Err(type_error("the device is another context's"));
                     }
                     WatchTarget::Local(id)
                 }
-                _ => return Err(type_error("a watched value's target is a channel 0 or a local sound 1")),
+                _ => return Err(type_error("a watched value's target is a channel 0 or a device 1")),
             };
             let (b, c, d) = (field(b, "b")?, field(c, "c")?, field(d, "d")?);
             let space = match u8::try_from(space) {
@@ -787,12 +931,15 @@ impl Host {
             };
             items.push(WatchItem { target, space, b, c, d });
         }
+        if items.iter().filter(|item| is_metered(item)).count() > MAX_WATCHED {
+            return Err(range("MAX_WATCHED", &format!("a context watches at most {MAX_WATCHED} metered values (levels, envelopes and voices)")));
+        }
         Ok(items)
     }
 
     /// Version 2's operations 36 to 39: loads and streams.
     fn plan_files(&self, context: ContextId, op: Op, ints: &Ints<'_>, name: Option<SoundName>) -> Result<Planned, Reply> {
-        let mut planned = match op {
+        let planned = match op {
             Op::SOUND_LOAD => {
                 let [] = ints.exactly()?;
                 let name = name.ok_or_else(|| type_error("a load names a sound file"))?;
@@ -803,7 +950,7 @@ impl Host {
                     return Err(range("MAX_SOUND_LOADS_IN_FLIGHT", "as many sound files are loading as may"));
                 }
                 let load = self.last_load.wrapping_add(1).max(1);
-                let mut planned = Planned::one(SoundOperation::Load { context, load, name }, false);
+                let mut planned = Planned::one(SoundOperation::Load { context, load, name });
                 planned.reply = Reply::Int(i32::from(load));
                 planned
             }
@@ -815,7 +962,7 @@ impl Host {
                 if !flying && !held {
                     return Err(type_error("no such load of this context"));
                 }
-                Planned::one(SoundOperation::Release { load }, false)
+                Planned::one(SoundOperation::Release { load })
             }
             Op::STREAM_OPEN => {
                 let [channel, from, gain, flags] = ints.exactly()?;
@@ -832,15 +979,9 @@ impl Host {
                     .filter(|from| *from <= MAX_STREAM_MILLISECONDS)
                     .ok_or_else(|| range("MAX_STREAM_SECONDS", "a stream starts within its length"))?;
                 let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
-                let mut flags =
-                    u8::try_from(flags).ok().filter(|flags| flags & !STREAM_PAUSED == 0).ok_or_else(|| type_error("a stream's flags are paused 1"))?;
-                // Until the viewer has pressed a key or the pointer, a
-                // stream opens paused (section 3.5.8): it may be played then.
-                if !self.sound_allowed {
-                    flags |= STREAM_PAUSED;
-                }
+                let flags = u8::try_from(flags).ok().filter(|flags| flags & !STREAM_PAUSED == 0).ok_or_else(|| type_error("a stream's flags are paused 1"))?;
                 let stream = self.last_stream.wrapping_add(1).max(1);
-                let mut planned = Planned::one(SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, name }, false);
+                let mut planned = Planned::one(SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, name });
                 planned.reply = Reply::Int(i32::from(stream));
                 planned
             }
@@ -860,15 +1001,10 @@ impl Host {
                     StreamControl::Gain => u32::from(within(value, 0, MAX_GAIN, "MAX_GAIN", "a gain")?),
                     StreamControl::Play | StreamControl::Pause | StreamControl::Stop => 0,
                 };
-                // A play sounds; its other controls are allowed, so that a
-                // stream can be stopped before the viewer's first press.
-                Planned::one(SoundOperation::StreamControl { stream, control, value }, control == StreamControl::Play)
+                Planned::one(SoundOperation::StreamControl { stream, control, value })
             }
             _ => return Err(type_error("no such sound operation")),
         };
-        if !matches!(op, Op::STREAM_CONTROL) {
-            planned.sounds = false;
-        }
         Ok(planned)
     }
 
@@ -894,9 +1030,9 @@ impl Host {
         }
     }
 
-    /// Stops what `context` plays (section 3.5.1): every channel it played
-    /// or started a local sound on, its waiting starts and notes, and its
-    /// watch list. These are the host's own operations, not the script's,
+    /// Stops what `context` plays (section 3.5.2's end): every channel it
+    /// played or started a device on, which drops what their devices
+    /// scheduled, its held notes, and its watch list. These are the host's own operations, not the script's,
     /// and are not counted against its budget.
     pub fn release_sound(&mut self, context: ContextId) {
         let Some(held) = self.context_mut(context) else { return };
@@ -912,7 +1048,7 @@ impl Host {
         for channel in 0..u8::try_from(AUDIO_CHANNELS).unwrap_or(0) {
             if channels & 1_u8.checked_shl(u32::from(channel)).unwrap_or(0) != 0 {
                 self.audio.channel_ended(channel);
-                self.sound.push(SoundOperation::Stop { channel, fade_ms: neoteletext_audio::MIN_FADE_MS });
+                self.sound.push(SoundOperation::Stop { channel, fade_ms: neoteletext_audio::MIN_FADE_MS, at: 0 });
             }
         }
         if let Some(watching) = self.audio.watching.get_mut(context.index()) {
@@ -924,21 +1060,31 @@ impl Host {
         }
     }
 
-    /// The note offs that fall due at the step beginning now, and the
-    /// starts that waited for sound to be allowed. Note offs count against
-    /// the step's budget first; one that does not fit waits for the next.
+    /// The held note offs that come within the horizon at the step
+    /// beginning now, each sent at its own time after the step (section
+    /// 3.5.3), and the record of what is scheduled brought up to now. Note
+    /// offs count against the step's budget first; one that does not fit
+    /// waits for the next.
     pub(super) fn sound_step_begun(&mut self) {
-        if self.sound_allowed && !self.audio.deferred.is_empty() {
-            self.sound.append(&mut self.audio.deferred);
-            for local in &mut self.audio.locals {
-                local.deferred = false;
-            }
-        }
-        let now = self.tick;
+        let now = time_of(self.tick);
+        self.audio.scheduled.retain(|one| one.due > now);
         let mut index = 0;
         while let Some(note) = self.audio.pending_notes.get(index).copied() {
-            if note.due <= now && self.sound_step < SOUND_COMMAND_BUDGET {
-                self.sound.push(SoundOperation::Midi { local: note.local, status: note.status, data1: note.key, data2: NOTE_OFF_VELOCITY });
+            let ahead = note.due.saturating_sub(now);
+            if let Some(at) = u16::try_from(ahead).ok().filter(|at| *at <= MOST_AT)
+                && self.sound_step < SOUND_COMMAND_BUDGET
+            {
+                let operation = SoundOperation::Midi { local: note.local, status: note.status, data1: note.key, data2: NOTE_OFF_VELOCITY, at };
+                if let Some(local) = self.audio.locals.iter().find(|local| local.id == note.local) {
+                    self.audio.scheduled.push(Scheduled {
+                        due: note.due,
+                        bytes: operation_bytes(&operation),
+                        context: note.context,
+                        local: note.local,
+                        channel: local.channel,
+                    });
+                }
+                self.sound.push(operation);
                 self.sound_step = self.sound_step.saturating_add(1);
                 self.audio.pending_notes.remove(index);
             } else {
@@ -1009,7 +1155,9 @@ impl Host {
             }
             SoundReport::Refused { local, what, .. } => {
                 let owner = self.audio.locals.iter().find(|held| held.id == *local).map(|held| held.context);
-                if *what == Refusal::Start {
+                // A start refused, or the render budget's ladder stopping
+                // the device, ends it (section 3.5.10).
+                if matches!(what, Refusal::Start | Refusal::Stopped) {
                     self.audio.local_ended(*local);
                 }
                 owner
@@ -1023,8 +1171,27 @@ impl Host {
         self.audio.held_bytes()
     }
 
-    /// The context's notes still waiting, for its next step's time.
+    /// The presentation tick at which the context's first held note off
+    /// comes within the horizon, for its next step's time.
     pub(super) fn next_note_due(&self, context: ContextId) -> Option<u64> {
-        self.audio.pending_notes.iter().filter(|note| note.context == context).map(|note| note.due).min()
+        let due = self.audio.pending_notes.iter().filter(|note| note.context == context).map(|note| note.due).min()?;
+        Some(tick_of(due.saturating_sub(u64::from(MOST_AT))))
+    }
+
+    /// The tab is hidden and its scripts pause (section 3.1's table, until
+    /// TODO-7759 lets them run throttled): its devices keep sounding
+    /// (DEC-7746 item 2), so the held note offs are sent now, at the
+    /// horizon if they fall beyond it, as far as the step's sound command
+    /// budget allows; any past it stay held and leave in the first step
+    /// after the scripts resume, so that no off is lost to the trusted
+    /// core's budget.
+    pub fn sound_pausing(&mut self) {
+        let now = time_of(self.tick);
+        let room = SOUND_COMMAND_BUDGET.saturating_sub(self.sound_step).min(self.audio.pending_notes.len());
+        for note in self.audio.pending_notes.drain(..room) {
+            let at = u16::try_from(note.due.saturating_sub(now)).unwrap_or(MOST_AT).min(MOST_AT);
+            self.sound.push(SoundOperation::Midi { local: note.local, status: note.status, data1: note.key, data2: NOTE_OFF_VELOCITY, at });
+            self.sound_step = self.sound_step.saturating_add(1);
+        }
     }
 }

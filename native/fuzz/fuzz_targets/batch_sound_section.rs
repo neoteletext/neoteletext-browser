@@ -79,7 +79,7 @@ impl Bytes<'_> {
     }
 
     fn operation(&mut self) -> SoundOperation {
-        match self.byte() % 12 {
+        match self.byte() % 13 {
             0 => SoundOperation::Play {
                 context: self.context(),
                 channel: self.byte(),
@@ -89,9 +89,10 @@ impl Bytes<'_> {
                 fade_ms: self.u16(),
                 duck: self.byte(),
                 local: self.local(),
+                at: self.u16(),
             },
-            1 => SoundOperation::Stop { channel: self.byte(), fade_ms: self.u16() },
-            2 => SoundOperation::Gain { channel: self.byte(), gain: self.byte(), fade_ms: self.u16() },
+            1 => SoundOperation::Stop { channel: self.byte(), fade_ms: self.u16(), at: self.u16() },
+            2 => SoundOperation::Gain { channel: self.byte(), gain: self.byte(), fade_ms: self.u16(), at: self.u16() },
             3 | 4 => SoundOperation::LocalStart {
                 context: self.context(),
                 local: self.local(),
@@ -104,10 +105,12 @@ impl Bytes<'_> {
                 option: self.byte() % 4,
                 split: self.byte(),
                 setup: if self.byte() & 1 == 0 { Vec::new() } else { self.bytes() },
+                at: self.u16(),
             },
-            5..=7 => SoundOperation::Midi { local: self.local(), status: self.byte(), data1: self.byte(), data2: self.byte() },
-            8 => SoundOperation::SystemExclusive { local: self.local(), bytes: self.bytes() },
-            9 => SoundOperation::LocalStop { local: self.local(), fade_ms: self.u16() },
+            5..=7 => SoundOperation::Midi { local: self.local(), status: self.byte(), data1: self.byte(), data2: self.byte(), at: self.u16() },
+            8 => SoundOperation::SystemExclusive { local: self.local(), bytes: self.bytes(), at: self.u16() },
+            9 => SoundOperation::LocalStop { local: self.local(), fade_ms: self.u16(), at: self.u16() },
+            11 => SoundOperation::Clear { local: self.local() },
             10 => {
                 let context = self.context();
                 let items = (0..self.byte() % 40)
@@ -178,7 +181,10 @@ fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
                     SoundOperation::LocalStart { local, .. } => {
                         started.insert(*local);
                     }
-                    SoundOperation::Midi { local, .. } | SoundOperation::SystemExclusive { local, .. } | SoundOperation::LocalStop { local, .. } => {
+                    SoundOperation::Midi { local, .. }
+                    | SoundOperation::SystemExclusive { local, .. }
+                    | SoundOperation::LocalStop { local, .. }
+                    | SoundOperation::Clear { local } => {
                         assert!(made == 0 || started.contains(local), "a message to local id {local}, which no start gave, sent {made}");
                     }
                     _ => {}

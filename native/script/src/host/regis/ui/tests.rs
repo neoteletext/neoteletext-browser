@@ -41,7 +41,7 @@ fn host() -> Host {
         },
         200,
     );
-    host.begin_step(0, true);
+    host.begin_step(0);
     host
 }
 

@@ -9,7 +9,7 @@ fn define(samples: u32) -> Audio {
 }
 
 fn start() -> Audio {
-    Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 5, looped: false, duck_percent: 100, after_current: false }
+    Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 }
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn each_audio_channels_stream_is_checked_and_charged_on_its_own() {
     let mut hearing = Hearing::default();
     let stream = |voice| Audio::Stream { channel: voice, sound: SOUND, rate_hz: 8_000 };
     let samples = |voice| Audio::StreamSamples { channel: voice, sound: SOUND, pcm: vec![0; 2] };
-    let start_on = |voice| Audio::Start { channel: voice, sound: SOUND, gain: 50, fade_ms: 5, looped: false, duck_percent: 100, after_current: false };
+    let start_on = |voice| Audio::Start { channel: voice, sound: SOUND, gain: 50, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
     let end = |voice| Audio::EndStream { channel: voice, sound: SOUND };
     assert!(hearing.decoded(1, end(0), 0).is_none(), "no stream to end");
     assert!(hearing.decoded(1, stream(0), 0).is_some());
@@ -126,46 +126,81 @@ fn each_audio_channels_stream_is_checked_and_charged_on_its_own() {
     assert!(hearing.decoded(1, Audio::Forget(SOUND), 0).is_none(), "nothing left to forget");
 }
 
-/// RULE-21, RULE-60, RULE-63 (REQ-6535): a local sound's operations pass
-/// the trusted core's check; at most two local sounds play at once in a
-/// view and a third is refused; a rule's MIDI message goes only to an
-/// audio channel a local sound was started on and not stopped or replaced
-/// since; and a decoder cannot give a watch list.
+/// The start of `device` of family `family` on audio channel `channel`.
+fn device_start(channel: u8, device: u16, family: u8) -> Audio {
+    use protocol::audio::LocalStart;
+    let setup = if family == SYNTH106 { vec![0, 0xC0, 0] } else { Vec::new() };
+    Audio::Local {
+        channel,
+        device,
+        at: 0,
+        start: LocalStart { sound: SOUND, family, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup },
+    }
+}
+
+/// synth106's code and the tape echo's.
+const SYNTH106: u8 = 14;
+const TAPE_ECHO: u8 = 22;
+
+/// RULE-21, RULE-60, RULE-63 (REQ-6535); script-api.md section 3.5.2 and
+/// DEC-7904 items 6 and 14: a device's operations pass the trusted core's
+/// check; any number of devices play, several on one audio channel; a
+/// message, a clear or an end goes only to a device started and not
+/// ended since; and a decoder cannot give a watch list.
 #[test]
-fn local_sounds_are_bounded_and_midi_goes_only_to_one() {
-    use protocol::audio::{LocalStart, WatchSlot};
-    let local = |channel: u8| Audio::Local {
-        channel,
-        start: LocalStart { sound: SOUND, family: 14, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: vec![0, 0xC0, 0] },
-    };
-    let midi = |channel: u8| Audio::LocalMidi { channel, status: 0x90, data1: 60, data2: 100 };
+fn devices_have_no_count_and_messages_go_only_to_a_live_one() {
+    use protocol::audio::WatchSlot;
+    let midi = |channel: u8, device: u16| Audio::LocalMidi { channel, device, at: 0, status: 0x90, data1: 60, data2: 100 };
     let mut hearing = Hearing::default();
-    assert!(hearing.decoded(7, midi(0), 0).is_none(), "no local sound plays there");
+    assert!(hearing.decoded(7, midi(0, 0), 0).is_none(), "no local sound plays there");
     assert!(hearing.decoded(7, Audio::LocalBank { channel: 0, sound: SOUND, index: 0, image: vec![1; 64] }, 0).is_some());
-    assert!(hearing.decoded(7, local(0), 0).is_some());
-    assert!(hearing.decoded(7, midi(0), 0).is_some());
-    assert!(hearing.decoded(7, midi(1), 0).is_none(), "another audio channel");
-    assert!(hearing.decoded(8, midi(0), 0).is_none(), "another view");
-    assert!(hearing.decoded(7, local(1), 0).is_some(), "a second");
-    assert!(hearing.decoded(7, local(2), 0).is_none(), "a third is refused");
-    assert!(hearing.decoded(7, local(1), 0).is_some(), "one started again on its own audio channel is no third");
-    assert!(hearing.decoded(7, Audio::Stop { channel: 0, fade_ms: 5 }, 0).is_some());
-    assert!(hearing.decoded(7, midi(0), 0).is_none(), "stopped: its notes are no longer its page's to play");
-    assert!(hearing.decoded(7, local(2), 0).is_some(), "and there is room for another");
+    assert!(hearing.decoded(7, device_start(0, 0, SYNTH106), 0).is_some());
+    assert!(hearing.decoded(7, midi(0, 0), 0).is_some());
+    assert!(hearing.decoded(7, midi(1, 0), 0).is_none(), "another audio channel");
+    assert!(hearing.decoded(8, midi(0, 0), 0).is_none(), "another view");
+    // MOST_LOCAL_SOUNDS (2) is withdrawn: a third and a fourth instrument
+    // start, two of them beside others on one audio channel.
+    for (channel, device) in [(1, 0), (2, 0), (0, 9), (0, u16::MAX)] {
+        assert!(hearing.decoded(7, device_start(channel, device, SYNTH106), 0).is_some(), "device {device} on {channel}");
+    }
+    assert!(hearing.decoded(7, midi(0, 9), 0).is_some(), "each device on the channel by its number");
+    assert!(hearing.decoded(7, midi(0, 10), 0).is_none(), "a device never started");
+    // One device ends; the channel's others play on.
+    assert!(hearing.decoded(7, Audio::LocalEnd { channel: 0, device: 9, fade_ms: 5, at: 0 }, 0).is_some());
+    assert!(hearing.decoded(7, midi(0, 9), 0).is_none(), "ended");
+    assert!(hearing.decoded(7, Audio::LocalEnd { channel: 0, device: 9, fade_ms: 5, at: 0 }, 0).is_none(), "ended once");
+    assert!(hearing.decoded(7, Audio::LocalClear { channel: 0, device: u16::MAX }, 0).is_some());
+    assert!(hearing.decoded(7, midi(0, 0), 0).is_some());
+    // A stop of the channel ends every device on it.
+    assert!(hearing.decoded(7, Audio::Stop { channel: 0, fade_ms: 5, at: 0 }, 0).is_some());
+    assert!(hearing.decoded(7, midi(0, 0), 0).is_none(), "stopped: its notes are no longer its page's to play");
+    assert!(hearing.decoded(7, midi(0, u16::MAX), 0).is_none(), "and the other device's neither");
+    assert!(hearing.decoded(7, Audio::LocalClear { channel: 0, device: u16::MAX }, 0).is_none());
+    assert!(hearing.decoded(7, midi(1, 0), 0).is_some(), "another channel's device plays on");
     assert!(hearing.decoded(7, Audio::Watch(vec![WatchSlot { channel: 0, kind: 1, part: 0 }]), 0).is_none(), "only the trusted core gives a watch list");
-    // EFX-9: an effect is not counted against MOST_LOCAL_SOUNDS.
-    let effect = |channel: u8| Audio::Local {
-        channel,
-        start: LocalStart { sound: SOUND, family: 22, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() },
-    };
-    assert!(hearing.decoded(7, local(1), 0).is_some(), "two instruments");
-    assert!(hearing.decoded(7, effect(3), 0).is_some(), "and an effect beside them");
-    assert!(hearing.decoded(7, local(0), 0).is_none(), "but no third instrument");
-    // RULE-63's LocalSystemExclusive goes only to an audio channel a local
-    // sound was started on, as a MIDI message does.
-    let system_exclusive = |channel: u8| Audio::LocalSystemExclusive { channel, bytes: vec![0x2D, 0x4C, 0xF7] };
-    assert!(hearing.decoded(7, system_exclusive(2), 0).is_some());
-    assert!(hearing.decoded(7, system_exclusive(0), 0).is_none(), "no local sound on audio channel 0");
+    // An effect starts as any device does.
+    assert!(hearing.decoded(7, device_start(3, 5, TAPE_ECHO), 0).is_some());
+    // RULE-63's LocalSystemExclusive goes only to a live device, as a MIDI
+    // message does.
+    let system_exclusive = |channel: u8, device: u16| Audio::LocalSystemExclusive { channel, device, at: 0, bytes: vec![0x2D, 0x4C, 0xF7] };
+    assert!(hearing.decoded(7, system_exclusive(2, 0), 0).is_some());
+    assert!(hearing.decoded(7, system_exclusive(0, 0), 0).is_none(), "no device on audio channel 0");
+}
+
+/// Section 3.5.3: the anchor of a step's times passes and is no sound
+/// command; an end and a clear are.
+#[test]
+fn the_anchor_is_no_sound_command_and_an_end_and_a_clear_are() {
+    let mut hearing = Hearing::default();
+    assert!(hearing.decoded(7, device_start(0, 1, SYNTH106), 0).is_some());
+    let budget = protocol::rules::SOUND_COMMAND_BUDGET;
+    // The start was one; the clears fill the rest of the tick's budget.
+    for _ in 1..budget {
+        assert!(hearing.decoded(7, Audio::LocalClear { channel: 0, device: 1 }, 0).is_some());
+    }
+    assert_eq!(hearing.decoded(7, Audio::Anchor, 0), Some(ToSound::Audio { channel: 7, audio: Audio::Anchor }), "past the budget, the anchor passes");
+    assert!(hearing.decoded(7, Audio::LocalEnd { channel: 0, device: 1, fade_ms: 5, at: 0 }, 0).is_none(), "an end is counted");
+    assert_eq!(hearing.take_commands_dropped(7), (1, vec![(0, 1)]), "the end's own device");
 }
 
 /// RULE-52 item 5 (REQ-6535): a hostile decoder that writes 10,000 sound
@@ -174,21 +209,21 @@ fn local_sounds_are_bounded_and_midi_goes_only_to_one() {
 /// counted against it, and the next tick has the budget again.
 #[test]
 fn ten_thousand_sound_commands_in_a_tick_pass_only_the_budget() {
-    use protocol::audio::LocalStart;
     const FLOOD: u32 = 10_000;
     let mut hearing = Hearing::default();
-    let local = Audio::Local {
-        channel: 0,
-        start: LocalStart { sound: SOUND, family: 14, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: vec![0, 0xC0, 0] },
-    };
+    let local = device_start(0, 0, SYNTH106);
     assert!(hearing.decoded(7, Audio::LocalBank { channel: 0, sound: SOUND, index: 0, image: vec![1; 64] }, 0).is_some(), "a bank is no sound command");
     assert!(hearing.decoded(7, local, 0).is_some());
-    let midi = |data1: u8| Audio::LocalMidi { channel: 0, status: 0x90, data1, data2: 100 };
+    let midi = |data1: u8| Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0x90, data1, data2: 100 };
     // All within one tick of the presentation clock: microseconds 0 to 9,999.
     let passed = (0..FLOOD).filter(|&at| hearing.decoded(7, midi(u8::try_from(at % 128).unwrap()), u64::from(at)).is_some()).count();
     assert_eq!(u32::try_from(passed).unwrap() + 1, protocol::rules::SOUND_COMMAND_BUDGET, "the Local and the notes share the tick's budget");
-    assert_eq!(hearing.take_commands_dropped(7), (FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET, 0b0001), "every drop was on audio channel 0");
-    assert_eq!(hearing.take_commands_dropped(7), (0, 0), "taken once");
+    assert_eq!(
+        hearing.take_commands_dropped(7),
+        (FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET, vec![(0, 0)]),
+        "every drop was of device 0 on audio channel 0"
+    );
+    assert_eq!(hearing.take_commands_dropped(7), (0, Vec::new()), "taken once");
     assert!(hearing.decoded(7, define(10), 1_000).is_some(), "an operation that is no sound command still passes");
     assert!(hearing.decoded(8, start(), 1_000).is_none() || hearing.take_commands_dropped(8).0 == 0, "another view has a budget of its own");
     let next_tick = neoteletext_core::consts::presentation_tick_due_us(1);

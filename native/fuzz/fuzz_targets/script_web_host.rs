@@ -130,7 +130,7 @@ fuzz_target!(|data: &[u8]| {
     host.open(opening(ContextId::Channel), 1);
     host.open(opening(ContextId::Page), 1);
     let mut tick = 0_u64;
-    host.begin_step(tick, false);
+    host.begin_step(tick);
     for _ in 0..MAX_COMMANDS {
         if input.0.is_empty() {
             break;
@@ -138,7 +138,7 @@ fuzz_target!(|data: &[u8]| {
         match input.byte() % 12 {
             0 => {
                 tick += u64::from(input.byte() % 70);
-                host.begin_step(tick, false);
+                host.begin_step(tick);
             }
             1 => {
                 for message in host.web().take_requests() {

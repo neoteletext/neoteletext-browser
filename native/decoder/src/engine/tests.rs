@@ -667,7 +667,7 @@ fn a_page_sound_is_sent_when_its_page_is_opened() {
     assert!(matches!(sounds.last(), Some(Audio::Start { channel: 1, gain: 70, fade_ms: 20, .. })));
     // Leaving the page fades it out.
     engine.open_page(Some(0x101));
-    assert_eq!(engine.take_sounds(), [Audio::Stop { channel: 1, fade_ms: 5 }]);
+    assert_eq!(engine.take_sounds(), [Audio::Stop { channel: 1, fade_ms: 5, at: 0 }]);
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn a_live_sound_streams_and_fades_two_seconds_after_its_last_block() {
     engine.tick_audio(2_999);
     assert_eq!(engine.take_sounds(), [] as [Audio; 0]);
     engine.tick_audio(3_000);
-    assert_eq!(engine.take_sounds(), [Audio::Stop { channel: 0, fade_ms: neoteletext_audio::LIVE_STALL_FADE_MS }, Audio::Forget(sound)]);
+    assert_eq!(engine.take_sounds(), [Audio::Stop { channel: 0, fade_ms: neoteletext_audio::LIVE_STALL_FADE_MS, at: 0 }, Audio::Forget(sound)]);
 }
 
 /// The engine's decision E.131 and the owner's instruction of 28 October

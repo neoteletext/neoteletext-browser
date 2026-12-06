@@ -33,7 +33,7 @@ pub const MAX_LOG_LEVEL: u8 = crate::script::batch::MAX_LOG_LEVEL;
 const ORDER_CHANNEL: u8 = 1;
 const ORDER_SOURCE: u8 = 2;
 const ORDER_NO_SCRIPT: u8 = 3;
-const ORDER_SOUND_ALLOWED: u8 = 4;
+// 4 was the withdrawn first-press order (DEC-7746 item 1).
 const ORDER_TEXT: u8 = 5;
 const ORDER_WHEEL: u8 = 6;
 const ORDER_POINTER: u8 = 7;
@@ -134,9 +134,6 @@ pub enum ScriptOrder {
     /// The page and sub-code has no script of its own, or its script could
     /// not be loaded: one it was given before is forgotten.
     NoScript(PageSub),
-    /// The viewer has pressed a key or the pointer in the tab: its
-    /// scripts' sound may sound from now on (section 3.5; DEC-7282 item 7).
-    SoundAllowed,
     /// Text the viewer typed, pasted or composed on the open page, for a
     /// script that claims text (section 4.2): the page rule table's input
     /// carries no text, since a table never reads it, but a script's
@@ -528,7 +525,6 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             payload.push(ORDER_NO_SCRIPT);
             crate::rules::push_page_sub(payload, *page)?;
         }
-        ScriptOrder::SoundAllowed => payload.push(ORDER_SOUND_ALLOWED),
         ScriptOrder::Text { sequence, text } => {
             if text.len() > MAX_EVENT_PAYLOAD_BYTES {
                 return Err(ProtocolError::TooLong(text.len()));
@@ -592,7 +588,6 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
         }
         ORDER_SOURCE => ScriptOrder::Source(read_piece(fields)?),
         ORDER_NO_SCRIPT => ScriptOrder::NoScript(crate::rules::read_page_sub(fields)?),
-        ORDER_SOUND_ALLOWED => ScriptOrder::SoundAllowed,
         ORDER_TEXT => ScriptOrder::Text { sequence: fields.u32()?, text: fields.string(MAX_EVENT_PAYLOAD_BYTES, "text")? },
         ORDER_WHEEL => ScriptOrder::Wheel { sequence: fields.u32()?, x: fields.u16()?, y: fields.u16()?, delta_x: fields.i16()?, delta_y: fields.i16()? },
         ORDER_POINTER => {
@@ -772,7 +767,6 @@ mod tests {
             }),
             ScriptOrder::Source(piece),
             ScriptOrder::NoScript(page()),
-            ScriptOrder::SoundAllowed,
             ScriptOrder::Text { sequence: 9, text: "été".into() },
             ScriptOrder::Wheel { sequence: 10, x: 479, y: 12, delta_x: -3, delta_y: 2 },
             ScriptOrder::Pointer(pointer(MAX_POINTERS)),
@@ -893,7 +887,7 @@ mod tests {
         wire[last] = 2;
         assert!(read_from_decoder(&mut wire.as_slice()).is_err());
         let mut wire = Vec::new();
-        write_to_decoder(&mut wire, &ToDecoder::Script(ScriptOrder::SoundAllowed)).unwrap();
+        write_to_decoder(&mut wire, &ToDecoder::Script(ScriptOrder::TabShown(true))).unwrap();
         wire[4] += 1;
         wire.push(0);
         assert!(read_from_core(&mut wire.as_slice()).is_err());

@@ -32,7 +32,7 @@ pub fn opening(context: ContextId) -> ContextOpen {
         level: Level::TwoFive,
         page: 0x100,
         subcode: 0,
-        flags: ContextFlags { sound_allowed: true, ..ContextFlags::default() },
+        flags: ContextFlags::default(),
         tick_divisor: 0,
         language: "en".into(),
         channel_url: CHANNEL.into(),
@@ -93,7 +93,7 @@ pub fn page(source: &str) -> Container {
 
 /// A tick step.
 pub fn tick(sequence: u32, tick: u64) -> Step {
-    Step { sequence, tick, flags: StepFlags { tick: true, sound_allowed: true, ..StepFlags::default() }, ..Step::default() }
+    Step { sequence, tick, flags: StepFlags { tick: true, ..StepFlags::default() }, ..Step::default() }
 }
 
 /// Steps `container` through the ticks `from..to`, giving each batch.

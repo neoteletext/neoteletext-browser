@@ -28,7 +28,7 @@ const PAGES: usize = 256;
 fn probe(pages: usize) -> Probe {
     let mut host = Host::new();
     host.open(common::opening(ContextId::Page), 0);
-    host.begin_step(0, true);
+    host.begin_step(0);
     Probe::new(&[], pages, host).unwrap()
 }
 
@@ -147,7 +147,7 @@ fn every_import_reads_the_clock_and_the_clock_given_is_the_ticks() {
     // The time of day: the context's start, 1,800,000,000 s, in nanoseconds.
     assert_eq!(probe.call(CLOCK, &[0, 0, 64], LIMIT), Ok(Some(0)));
     assert_eq!(u64::from_le_bytes(probe.memory()[64..72].try_into().unwrap()), 1_800_000_000_000_000_000);
-    probe.host().begin_step(60, true);
+    probe.host().begin_step(60);
     assert_eq!(probe.call(CLOCK, &[0, 0, 64], LIMIT), Ok(Some(0)));
     assert_eq!(u64::from_le_bytes(probe.memory()[64..72].try_into().unwrap()), 1_800_000_001_000_000_000);
     assert_eq!(probe.call(CLOCK, &[1, 0, 64], LIMIT), Ok(Some(0)));

@@ -53,7 +53,7 @@ fn opening(context: ContextId) -> ContextOpen {
 fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Page), 1);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     host
 }
@@ -62,7 +62,7 @@ fn host() -> Host {
 fn step(host: &mut Host, tick: u64) -> Batch {
     host.end_callback();
     let batch = host.take_batch(1, &[]);
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     batch
 }

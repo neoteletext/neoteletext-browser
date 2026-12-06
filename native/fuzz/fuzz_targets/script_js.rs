@@ -84,7 +84,6 @@ fn opening(source_bytes: u32) -> ContextOpen {
             text: true,
             network: false,
             from_disk: false,
-            sound_allowed: true,
             stream: false,
         },
         tick_divisor: 1,
@@ -129,7 +128,7 @@ fuzz_target!(init: { prepared(); }, |data: &[u8]| {
         let batch = container.step(&Step {
             sequence: at,
             tick: u64::from(at),
-            flags: StepFlags { tick: true, sound_allowed: true, ..StepFlags::default() },
+            flags: StepFlags { tick: true, ..StepFlags::default() },
             events,
             ..Step::default()
         });

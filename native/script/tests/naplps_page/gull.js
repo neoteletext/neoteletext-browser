@@ -16,7 +16,7 @@ nt.addEventListener("tick", (e) => {
     kites.push(n.actor({ frames: [kiteShape], x: 470, y: 20 + Math.floor(Math.random() * 400), layer: 1 }));
   kites = kites.filter((k) => {
     k.moveBy(-5, 0);
-    if (k.overlaps(gull)) { synth.note(40, { ticks: 20 }); passed = 0; }
+    if (k.overlaps(gull)) { synth.note(40, { length: 333 }); passed = 0; }
     if (k.x < -16) { k.remove(); passed++; return false; }
     return true;
   });

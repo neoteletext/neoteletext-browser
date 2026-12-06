@@ -126,9 +126,20 @@ const CONTEXT_OPEN_FIXED: usize = 256;
 /// The bytes of an event outside its payload: its kind, four numbers and
 /// the payload's length.
 const EVENT_FIXED: usize = 1 + 4 * 4 + 4;
-/// The bytes of a step outside its events: more than its numbers, its
-/// reports at their bounds and its faults take.
+/// The bytes of a step outside its events and its watched values: more
+/// than its numbers, its reports at their bounds and its faults take.
 const STEP_FIXED: usize = 40 * 1024;
+/// The bytes of a step's events at their bounds.
+const STEP_EVENT_BYTES: usize = MAX_STEP_EVENTS * (EVENT_FIXED + MAX_EVENT_PAYLOAD_BYTES);
+/// The bytes of one watched value in a step: a signed 32-bit integer.
+const WATCHED_VALUE_BYTES: usize = 4;
+/// The most values one context watches, metered and tracked together
+/// (script-api.md sections 3.5.8 and 11.2: tracked values are bounded by
+/// the list the context sent and the script's memory, DEC-7904 item 14):
+/// as many as the room a step has beside its events and its other fields
+/// carries for both contexts, so that every step fits one payload.
+pub const MAX_WATCH_ITEMS: usize = (MAX_PAYLOAD - STEP_FIXED - STEP_EVENT_BYTES) / (MAX_AUDIO_VALUE_LISTS * WATCHED_VALUE_BYTES);
+const _: () = assert!(MAX_WATCH_ITEMS >= MAX_WATCHED && MAX_WATCH_ITEMS <= u16::MAX as usize);
 
 // Every message fits one payload.
 const _: () = assert!(
@@ -141,7 +152,7 @@ const _: () = assert!(
         <= MAX_PAYLOAD
 );
 const _: () = assert!(MAX_SOURCE_PIECE_BYTES + 16 <= MAX_PAYLOAD);
-const _: () = assert!(STEP_FIXED + MAX_STEP_EVENTS * (EVENT_FIXED + MAX_EVENT_PAYLOAD_BYTES) <= MAX_PAYLOAD);
+const _: () = assert!(STEP_FIXED + STEP_EVENT_BYTES + MAX_AUDIO_VALUE_LISTS * MAX_WATCH_ITEMS * WATCHED_VALUE_BYTES <= MAX_PAYLOAD);
 const _: () = assert!(
     4 + MAX_WATCHED_PAINTINGS * 4
         + MAX_CYCLE_ENDS * 4
@@ -149,7 +160,7 @@ const _: () = assert!(
         + MAX_SOUND_REPORTS * sound::MAX_REPORT_BYTES
         + MAX_STEP_FAULTS * (8 + MAX_BOUND_NAME_BYTES)
         + 2
-        + MAX_AUDIO_VALUE_LISTS * (1 + 2 + MAX_WATCHED * 4)
+        + MAX_AUDIO_VALUE_LISTS * (1 + 2)
         + 64
         <= STEP_FIXED
 );
@@ -216,10 +227,9 @@ coded! {
     /// An event given to a context: the kinds of the specification's
     /// section 10.3 that a step carries, by their numbers there. The
     /// network's events (30 to 41) are not among them: they reach a script
-    /// host as the web client's messages (`crate::web`). Nor is the
-    /// script host's own event 22, which tells a context that sound is
-    /// allowed: a step says so with [`StepFlags::sound_allowed`], and the
-    /// script host makes the event.
+    /// host as the web client's messages (`crate::web`). Event 22 is
+    /// withdrawn with the first press's rule (DEC-7746 item 1) and not
+    /// reused.
     EventKind, "event kind" {
         /// A tick.
         Tick = 1,
@@ -281,7 +291,7 @@ pub fn is_language_tag(tag: &str) -> bool {
 /// What a context asked for in its manifest and what it is allowed, as
 /// the decoder read and decided them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "seven independent flags of one byte on the wire, each named where it is read")]
+#[expect(clippy::struct_excessive_bools, reason = "independent flags of one byte on the wire, each named where it is read")]
 pub struct ContextFlags {
     /// The pointer's presses.
     pub pointer_press: bool,
@@ -295,33 +305,28 @@ pub struct ContextFlags {
     pub network: bool,
     /// The page was opened from disk.
     pub from_disk: bool,
-    /// The viewer has pressed a key or the pointer in this tab, so the
-    /// context's sound and synthesizers sound from its top level on (the
-    /// specification's section 3.5; DEC-7334 item 17). Until it is so,
-    /// they do nothing.
-    pub sound_allowed: bool,
     /// The manifest's `stream: true` (version 2): the context may stream
     /// sound files (the specification's section 3.1).
     pub stream: bool,
 }
 
 /// The bits of [`ContextFlags`], in its fields' order from bit 0.
-const CONTEXT_FLAG_BITS: u32 = 8;
+const CONTEXT_FLAG_BITS: u32 = 7;
 
 impl ContextFlags {
     fn list(self) -> [bool; CONTEXT_FLAG_BITS as usize] {
-        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.sound_allowed, self.stream]
+        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.stream]
     }
 
     fn of(byte: u8) -> Result<Self, ProtocolError> {
-        let [pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream] = unpack(byte, "context flags")?;
-        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream })
+        let [pointer_press, pointer_move, wheel, text, network, from_disk, stream] = unpack(byte, "context flags")?;
+        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, stream })
     }
 }
 
 /// What a step is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "five independent flags of one byte on the wire, each named where it is read")]
+#[expect(clippy::struct_excessive_bools, reason = "four independent flags of one byte on the wire, each named where it is read")]
 pub struct StepFlags {
     /// A tick of the page's clock, and not input between ticks.
     pub tick: bool,
@@ -331,24 +336,19 @@ pub struct StepFlags {
     pub resumed: bool,
     /// The contexts are closing.
     pub closing: bool,
-    /// The viewer has pressed a key or the pointer in this tab: said in
-    /// every step from the first after it happened, so that the script
-    /// host raises `allowed` on `nt.sound` once and lets sound through
-    /// (the specification's section 3.5; DEC-7334 item 17).
-    pub sound_allowed: bool,
 }
 
 /// The bits of [`StepFlags`], in its fields' order from bit 0.
-const STEP_FLAG_BITS: u32 = 5;
+const STEP_FLAG_BITS: u32 = 4;
 
 impl StepFlags {
     fn list(self) -> [bool; STEP_FLAG_BITS as usize] {
-        [self.tick, self.pausing, self.resumed, self.closing, self.sound_allowed]
+        [self.tick, self.pausing, self.resumed, self.closing]
     }
 
     fn of(byte: u8) -> Result<Self, ProtocolError> {
-        let [tick, pausing, resumed, closing, sound_allowed] = unpack(byte, "step flags")?;
-        Ok(Self { tick, pausing, resumed, closing, sound_allowed })
+        let [tick, pausing, resumed, closing] = unpack(byte, "step flags")?;
+        Ok(Self { tick, pausing, resumed, closing })
     }
 }
 
@@ -657,12 +657,25 @@ coded! {
     /// 10.3, `SOUND_REFUSED`).
     Refusal, "sound refusal" {
         /// The instrument process refused the local sound's start
-        /// (`MOST_LOCAL_SOUNDS`, or `MOST_EFFECT_BYTES` for an effect).
+        /// (`MOST_EFFECT_BYTES` for an effect, or a clockless port's
+        /// capacity): the device is no longer live.
         Start = 1,
-        /// The sound helper dropped messages past `MAX_QUEUED_MIDI`.
+        /// The sound helper dropped scheduled messages past
+        /// `MOST_SCHEDULED_BYTES`.
         Queue = 2,
         /// The trusted core dropped commands past `SOUND_COMMAND_BUDGET`.
         Budget = 3,
+        /// The render budget's ladder (DEC-7888, adopted by DEC-7904 item
+        /// 7) halved the most voices of this device.
+        Voices = 4,
+        /// The ladder rendered this view's devices one 128-sample step
+        /// ahead.
+        Ahead = 5,
+        /// The ladder stopped this device, the view's newest: it is no
+        /// longer live.
+        Stopped = 6,
+        /// The view is back to full after a second under budget.
+        Restored = 7,
     }
 }
 
@@ -684,7 +697,7 @@ pub const MAX_WATCHED: usize = crate::audio::MAX_WATCH_SLOTS;
 pub struct AudioValues {
     /// Whose watch list they answer.
     pub context: ContextId,
-    /// One signed value for each watched value, at most [`MAX_WATCHED`].
+    /// One signed value for each watched value, at most [`MAX_WATCH_ITEMS`].
     pub values: Vec<i32>,
 }
 
@@ -770,7 +783,7 @@ impl Step {
         }
         let lists = &self.audio_values;
         let twice = lists.iter().enumerate().any(|(at, list)| lists.iter().skip(at.saturating_add(1)).any(|other| other.context == list.context));
-        if lists.len() > MAX_AUDIO_VALUE_LISTS || twice || lists.iter().any(|list| list.values.len() > MAX_WATCHED) {
+        if lists.len() > MAX_AUDIO_VALUE_LISTS || twice || lists.iter().any(|list| list.values.len() > MAX_WATCH_ITEMS) {
             return Err(ProtocolError::BadValue("audio values"));
         }
         self.faults.iter().try_for_each(|fault| check_bound_name(&fault.bound))
@@ -829,7 +842,7 @@ impl Step {
         push_count(payload, self.audio_values.len(), MAX_AUDIO_VALUE_LISTS, "audio values")?;
         for list in &self.audio_values {
             payload.push(list.context.code());
-            push_count(payload, list.values.len(), MAX_WATCHED, "audio values")?;
+            push_count(payload, list.values.len(), MAX_WATCH_ITEMS, "audio values")?;
             for value in &list.values {
                 payload.extend_from_slice(&value.to_be_bytes());
             }
@@ -880,7 +893,7 @@ impl Step {
         let mut audio_values = Vec::with_capacity(count);
         for _ in 0..count {
             let context = ContextId::of(fields.u8()?)?;
-            let values = take_handles(fields, MAX_WATCHED, "audio values")?;
+            let values = take_handles(fields, MAX_WATCH_ITEMS, "audio values")?;
             audio_values.push(AudioValues { context, values });
         }
         let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults, audio_values };

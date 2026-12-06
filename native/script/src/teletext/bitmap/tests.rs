@@ -53,7 +53,7 @@ fn host_at(level: Level) -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, level), 1);
     host.open(opening(ContextId::Page, level), 1);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     host
 }

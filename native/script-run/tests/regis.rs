@@ -19,7 +19,7 @@ fn example(script: &str, page: &str, ticks: &str, pictures: &str) -> Output {
     Command::new(PROGRAM)
         .arg("run")
         .arg(manifest.join("../script/tests/regis_page").join(script))
-        .args(["--ticks", ticks, "--sound-allowed", "--png-at", pictures, "--input"])
+        .args(["--ticks", ticks, "--png-at", pictures, "--input"])
         .arg(kept.join("input.txt"))
         .arg("--expect")
         .arg(kept.join("expect"))

@@ -16,7 +16,7 @@ nt.addEventListener("tick", () => {
   if (Math.random() < 0.2 && rocks.length < 12)
     rocks.push(tt.sprite({ frames: [rock], row: 3, column: Math.floor(Math.random() * 38), layer: 1 }));
   for (const r of rocks.splice(0)) {
-    if (r.overlaps(boat)) { over = true; chip.write({ 22: 0x21 }); tt.colours.set(sea, "#400"); }
+    if (r.overlaps(boat)) { over = true; chip.raw.write({ 22: 0x21 }); tt.colours.set(sea, "#400"); }
     if (r.row >= 22) { r.remove(); score++; } else { r.moveBy(1, 0); rocks.push(r); }
   }
   tt.page.put(1, 30, "SCORE " + String(score).padStart(3, "0"), { ink: "white" });
@@ -25,4 +25,4 @@ nt.addEventListener("keydown", (e) => { e.preventDefault(); if (e.key === " " &&
 // ASID register data (S6581-11): voice 1 at 440 Hz on the PAL clock, its
 // envelope, and the volume; the gate is written when the boat is hit.
 const chip = nt.sound.channels[0].start("synth6581");
-chip.write({ 0: 0x44, 1: 0x1d, 4: 0x09, 5: 0xa9, 21: 0x0f });
+chip.raw.write({ 0: 0x44, 1: 0x1d, 4: 0x09, 5: 0xa9, 21: 0x0f });

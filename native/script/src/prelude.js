@@ -55,7 +55,7 @@ function domException(message, name) {
 const HOST_TYPES = new Set([
   "keydown", "keyup", "text", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointercancel",
   "wheel", "focus", "blur", "visibilitychange", "tick", "navigate", "pageshow", "pagehide", "close", "sharedchange",
-  "painted", "cycleend", "cue", "ended", "allowed", "refused", "fault", "error", "unhandledrejection",
+  "painted", "cycleend", "cue", "ended", "refused", "degraded", "fault", "error", "unhandledrejection",
 ]);
 // The host's kind of event behind each type a thing can be listened to
 // for, so that the host is told which things have listeners (LISTEN).
@@ -64,7 +64,7 @@ const KIND_OF_TYPE = {
   pointerdown: EV.POINTER, pointerup: EV.POINTER, pointermove: EV.POINTER, pointerenter: EV.POINTER, pointerleave: EV.POINTER, pointercancel: EV.POINTER,
   wheel: EV.WHEEL, focus: EV.FOCUS, blur: EV.BLUR, visibilitychange: EV.VISIBILITY, tick: EV.TICK, navigate: EV.NAVIGATE,
   pageshow: EV.PAGE_SHOW, pagehide: EV.PAGE_HIDE, close: EV.CLOSE, sharedchange: EV.SHARED, painted: EV.PAINTED, cycleend: EV.CYCLE_END,
-  cue: EV.SOUND_CUE, ended: EV.SOUND_ENDED, allowed: EV.SOUND_ALLOWED, refused: EV.SOUND_REFUSED, fault: EV.FAULT,
+  cue: EV.SOUND_CUE, ended: EV.SOUND_ENDED, refused: EV.SOUND_REFUSED, degraded: EV.SOUND_REFUSED, fault: EV.FAULT,
 };
 
 const trustedEvents = new WeakSet();
@@ -769,32 +769,44 @@ const soundPort = Object.freeze({
   kinds: KINDS,
   midi: MIDI,
   bounds: BOUND,
-  play(channel, sound, gain, flags, fade, duck) { return host(OP.SOUND_PLAY, channel, sound, gain, flags, fade, duck); },
-  stop(channel, fade) { host(OP.SOUND_STOP, channel, fade); },
-  gain(channel, gain, fade) { host(OP.SOUND_GAIN, channel, gain, fade); },
-  start(channel, code, variant, gain, fade, duck, option, split, setup) {
-    return host(OP.SYNTH_START, channel, code, variant, gain, fade, duck, option, split, setup);
+  sidAddresses: SID_ADDRESS,
+  play(channel, sound, gain, flags, fade, duck, at) { return host(OP.SOUND_PLAY, channel, sound, gain, flags, fade, duck, at); },
+  stop(channel, fade, at) { host(OP.SOUND_STOP, channel, fade, at); },
+  gain(channel, gain, fade, at) { host(OP.SOUND_GAIN, channel, gain, fade, at); },
+  start(channel, code, variant, gain, fade, duck, option, split, at, setup) {
+    return host(OP.SYNTH_START, channel, code, variant, gain, fade, duck, option, split, at, setup);
   },
-  send(local, messages) {
+  send(local, messages, at) {
     const [first, ...more] = messages;
-    if (more.length === 0) return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2]);
+    if (more.length === 0) return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2], at);
     const rest = new Uint8Array(more.length * 3);
     more.forEach((message, index) => {
-      for (const [at, value] of message.entries()) {
+      for (const [place, value] of message.entries()) {
         if (!Number.isInteger(value) || value < 0 || value > 0xff) throw new RangeError("MAX_MIDI_DATA: a MIDI data byte is 0 to " + BOUND.MAX_MIDI_DATA);
-        rest[index * 3 + at] = value;
+        rest[index * 3 + place] = value;
       }
     });
-    return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2], rest);
+    return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2], at, rest);
   },
-  note(local, channel, key, velocity, ticks) { host(OP.SYNTH_NOTE, local, channel, key, velocity, ticks); },
-  message(local, form, first, second, bytes) {
-    if (bytes === undefined) host(OP.SYNTH_SYSEX, local, form, first, second);
-    else host(OP.SYNTH_SYSEX, local, form, first, second, bytes);
-  },
-  end(local, fade) { host(OP.SYNTH_STOP, local, fade); },
+  note(local, channel, key, velocity, length, at) { host(OP.SYNTH_NOTE, local, channel, key, velocity, length, at); },
+  message(local, form, channel, at, bytes) { host(OP.SYNTH_SYSEX, local, form, channel, at, bytes); },
+  end(local, fade, at) { host(OP.SYNTH_STOP, local, fade, at); },
+  clear(local) { host(OP.SOUND_CLEAR, local); },
   watch(list) { host(OP.SOUND_WATCH, list); },
   watched(index) { return host(OP.SOUND_WATCH, index); },
+  used() { return host(OP.SOUND_BUDGET); },
+  pack(code, variant, bytes) { return host(OP.PATCH_PACK, code, variant, bytes); },
+  unpack(code, variant, bytes) { return host(OP.PATCH_UNPACK, code, variant, bytes); },
+  now: performanceNow,
+  hidden() { return host(OP.INFO, INFO.HIDDEN) === 1; },
+  // The clocks' pump runs at every tick, outside any scope: one scope's
+  // end must not stop the clocks of the others (section 3.5.3).
+  every(callback) {
+    const id = host(OP.TIMER, 1, 1);
+    timers.set(id, { callback, args: [], repeat: true });
+    return id;
+  },
+  cancel(timer) { clearTimer(timer); },
   kindOfSound(handle) {
     for (const file of loadedFiles.values()) for (const one of file.sounds) if (one.handle === handle) return one.kind;
     return null;
@@ -803,9 +815,11 @@ const soundPort = Object.freeze({
 const devices = soundDevices(soundPort);
 
 class NtSound extends EventTarget {
-  get allowed() { return host(OP.INFO, INFO.SOUND_ALLOWED) === 1; }
   get channels() { return devices.channels; }
   get kinds() { return devices.kinds; }
+  get budget() { return devices.budget; }
+  get patch() { return devices.patch; }
+  clock(options) { return devices.clock(options); }
   load(name) {
     const text = String(name);
     const held = loadedFiles.get(text);
@@ -1055,17 +1069,13 @@ function dispatch(kind, a, b, c, d, payload) {
       event = withFields(new Event("ended"), { channel: a });
       break;
     case EV.SOUND_REFUSED: {
-      // Event 25 (section 3.5.9): a start refused ends its local sound.
-      const REASONS = { 1: "start", 2: "queue", 3: "budget" };
-      devices.refused(a, b, c === 1);
+      // Event 25 (section 3.5.10): a refusal, or a step of the render
+      // budget's ladder; a start refused or a device stopped is no longer live.
+      const reported = devices.reported(a, b, c);
       target = sound;
-      event = withFields(new Event("refused"), { channel: a, reason: REASONS[c] || "start" });
+      event = withFields(new Event(reported.type), reported.fields);
       break;
     }
-    case EV.SOUND_ALLOWED:
-      target = sound;
-      event = new Event("allowed");
-      break;
     case EV.SOUND_LOADED:
       return soundLoaded(a, b, c, payload);
     case EV.STREAM_STATE:

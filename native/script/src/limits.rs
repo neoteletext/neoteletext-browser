@@ -205,25 +205,36 @@ pub const MAX_FADE_MS: i32 = neoteletext_audio::MAX_FADE_MS as i32;
 /// The largest ducking step: the last of EN 300 708 Table 19's, as the
 /// engine's `DUCK_PERCENT` lists them.
 pub const MAX_DUCK: i32 = wide(protocol::script::batch::MAX_DUCK);
-/// The most instruments of one context playing at once, effects not
-/// counted (EFX-9): the engine's `MOST_LOCAL_SOUNDS`, which the trusted
-/// core holds a view to.
-pub const MOST_LOCAL_SOUNDS: usize = neoteletext_audio::MOST_LOCAL_SOUNDS;
 /// The most bytes of a system exclusive message after its `0xF0`: the
-/// engine's `midi::MOST_SYSTEM_EXCLUSIVE_BYTES` (MIDI-27).
-pub const MOST_SYSTEM_EXCLUSIVE_BYTES: usize = neoteletext_audio_instruments::midi::MOST_SYSTEM_EXCLUSIVE_BYTES;
-const _: () = assert!(MOST_SYSTEM_EXCLUSIVE_BYTES == protocol::script::batch::MOST_SYSTEM_EXCLUSIVE_BYTES);
+/// largest any family's interface defines, synth7's 32-voice dump (script-api.md
+/// section 10.6's `MOST_MESSAGE_BYTES`, DEC-7904 item 13). Each family's
+/// own bound is its interface's `accepts`.
+pub const MOST_MESSAGE_BYTES: usize = protocol::script::batch::MOST_MESSAGE_BYTES;
+/// How far ahead a message may be scheduled, in milliseconds (section
+/// 10.6's `SCHEDULE_HORIZON_MS`, DEC-7904 item 14).
+pub const SCHEDULE_HORIZON_MS: u16 = protocol::script::batch::SCHEDULE_HORIZON_MS;
+/// The wire's time offsets are tenths of a millisecond (MIDI-5, MIDI-17).
+pub const AT_UNITS_PER_MS: u16 = protocol::script::batch::AT_UNITS_PER_MS;
+/// The latest time offset, the horizon in the wire's tenths.
+pub const MOST_AT: u16 = protocol::script::batch::MOST_AT;
+/// The longest note `note` holds, in milliseconds: an hour (section
+/// 10.6's `MOST_NOTE_LENGTH_MS`), a bound on a time and not a count.
+pub const MOST_NOTE_LENGTH_MS: u64 = 3_600_000;
+/// The most bytes a view's scheduled messages hold in the sound helper
+/// (section 10.6's `MOST_SCHEDULED_BYTES`), reported in the budget.
+pub const MOST_SCHEDULED_BYTES: usize = protocol::audio::MOST_SCHEDULED_BYTES;
+/// The most values a context watches, metered and tracked together: as
+/// many as a step's message has room for (the protocol's
+/// `MAX_WATCH_ITEMS`); the metered alone are held to [`MAX_WATCHED`].
+pub const MAX_WATCH_ITEMS: usize = protocol::script::MAX_WATCH_ITEMS;
 /// The most bytes of a local start's setup block: one event block
 /// (MIDI-23's `MOST_BLOCK_BYTES`), as RULE-60 carries it.
 pub const MOST_BLOCK_BYTES: usize = neoteletext_audio_instruments::midi::MOST_BLOCK_BYTES;
 const _: () = assert!(MOST_BLOCK_BYTES <= protocol::script::batch::MOST_SETUP_BYTES);
-/// The most values a context watches at once: the rule table's bound on
-/// the page's one watch list (RULE-33's `MAX_WATCHED`).
+/// The most metered values a context watches at once: the rule table's
+/// bound on the page's one watch list (RULE-33's `MAX_WATCHED`); tracked
+/// values are not counted (DEC-7904 item 14).
 pub const MAX_WATCHED: usize = protocol::script::MAX_WATCHED;
-/// The most notes of a container waiting for their note off
-/// (`MAX_PENDING_NOTES`, script-api.md section 3.5.4): each is one held
-/// entry and one sound command when it falls due.
-pub const MAX_PENDING_NOTES: usize = 256;
 /// MIDI's channels, numbered 1 to 16 by MIDI 1.0 and the program protocol
 /// (`server.md` SRV-7); the status byte's low four bits carry n − 1.
 pub const MIDI_CHANNELS: i32 = 16;

@@ -274,7 +274,6 @@ fn opening(
             text: manifest.text,
             network: manifest.network,
             from_disk: subject.from_disk,
-            sound_allowed: options.sound_allowed,
             stream: manifest.stream,
         },
         tick_divisor: manifest.tick,
@@ -296,8 +295,8 @@ fn opening(
 
 /// The step of `tick` from the input script's items; gives what did not
 /// fit and was dropped.
-fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>, sound_allowed: bool) -> (Step, u64, bool) {
-    let mut step = Step { sequence, tick: page_tick, flags: StepFlags { tick: true, sound_allowed, ..StepFlags::default() }, ..Step::default() };
+fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>) -> (Step, u64, bool) {
+    let mut step = Step { sequence, tick: page_tick, flags: StepFlags { tick: true, ..StepFlags::default() }, ..Step::default() };
     let (mut dropped, mut closing) = (0_u64, false);
     step.events.extend(first);
     for item in items {
@@ -369,8 +368,8 @@ impl Running {
             self.stopped.get_or_insert(why);
         }
         for audio in self.screen.take_sounds() {
-            if let Some((channel, what)) = self.speaker.voice(audio) {
-                self.screen.sound_refused(channel, what);
+            if let Some((channel, device, what)) = self.speaker.voice(audio) {
+                self.screen.sound_refused(channel, device, what);
             }
         }
         if let Some(verdicts) = &batch.verdicts {
@@ -540,7 +539,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
     let snapshot_ticks = options.snapshot_ticks();
     let mut files: Vec<Blob> = Vec::new();
     let (mut times, mut events, mut dropped) = (Vec::new(), 0_u64, 0_u64);
-    let (mut sound_allowed, mut hidden, mut page_tick, mut sequence, mut ticks_run) = (options.sound_allowed, false, 0_u64, 0_u32, 0_u64);
+    let (mut hidden, mut page_tick, mut sequence, mut ticks_run) = (false, 0_u64, 0_u32, 0_u64);
     // The keys the scripts were given as down and not yet as up.
     let mut held_keys: Vec<String> = Vec::new();
     let paced = Instant::now();
@@ -555,7 +554,6 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
         running.screen.set_tick(tick);
         let picked: Vec<Item> = input.at(tick).map(|item| running.picked(item)).collect();
         let items: Vec<&Item> = picked.iter().collect();
-        sound_allowed |= items.iter().any(|item| item.is_press());
         let shown_again = items.iter().any(|item| matches!(item, Item::Show));
         let mut closing = false;
         // A hidden tab's scripts are paused: no step, no tick, no timer,
@@ -564,7 +562,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
             for answer in network.answers(tick) {
                 running.link.network(answer);
             }
-            let (mut step, lost, closes) = step_of(sequence, page_tick, &items, first_event.take(), sound_allowed);
+            let (mut step, lost, closes) = step_of(sequence, page_tick, &items, first_event.take());
             let room = MAX_SOUND_REPORTS.saturating_sub(step.sound.len());
             let (audio_values, refused) = running.screen.step_sound(room);
             step.audio_values = audio_values;
@@ -609,7 +607,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
                 let pause = Step {
                     sequence,
                     tick: page_tick.saturating_sub(1),
-                    flags: StepFlags { pausing: true, sound_allowed, ..StepFlags::default() },
+                    flags: StepFlags { pausing: true, ..StepFlags::default() },
                     events: releases,
                     ..Step::default()
                 };

@@ -24,7 +24,7 @@
 //!   pointer release, once for each, and at most
 //!   [`MAX_NAVIGATIONS_PER_SECOND`] are asked in a second.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use interface_core::browser::scripts::may_be_scripts;
@@ -188,10 +188,6 @@ pub struct Gate {
     /// The contacts of a touch screen given to the open page's scripts,
     /// each with its number among the pointers.
     pub contacts: Vec<(u64, u8)>,
-    /// The channels in whose tab the viewer has pressed a key or the
-    /// pointer on a script's page: their scripts may sound (DEC-7282
-    /// item 7).
-    pub acted: BTreeSet<u32>,
     /// When a script of each channel last answered the viewer's key press
     /// or pointer release as heard.
     pub activated: BTreeMap<u32, Instant>,
@@ -231,14 +227,6 @@ impl Gate {
         self.pending.push_back(Pending { sequence, key, awaited, asked: now });
     }
 
-    /// The viewer acted on a script's page of `channel`: its scripts may
-    /// sound from now on (section 3.5; DEC-7282 item 7).
-    fn viewer_acted(&mut self, channel: u32, given: &mut Vec<Given>) {
-        if self.acted.insert(channel) {
-            given.push(Given::Decoder(ToDecoder::Script(ScriptOrder::SoundAllowed)));
-        }
-    }
-
     /// An intent of the viewer for `key`, the open page of the active
     /// tab, whose scripts run and claim `claimed`, while the page has
     /// the keyboard: what its decoder is told for its scripts, and the
@@ -247,7 +235,6 @@ impl Gate {
     pub fn input(&mut self, claimed: &Claimed<'_>, key: PageKey, intent: &Intent, picture: Option<(u16, u16)>, now: Instant) -> Vec<Given> {
         let mut given = Vec::new();
         let text = claimed.asks.text;
-        let channel = key.channel;
         let tell = |order: ScriptOrder| Given::Decoder(ToDecoder::Script(order));
         match intent {
             Intent::Key { action, key: code, mods, text: typed, base } => {
@@ -256,9 +243,6 @@ impl Gate {
                 // modifiers have become; a press is held to what a script
                 // may ever be given, and to what its manifest names.
                 let named = if *action == Action::Press { may_be_scripts(*code, *mods) && keys::names(claimed.asks, *code, *mods) } else { followed };
-                if *action == Action::Press {
-                    self.viewer_acted(channel, &mut given);
-                }
                 if named {
                     self.key(key, claimed.page, (*action, *code, *mods, *base), typed.as_deref(), now, &mut given);
                 }
@@ -381,10 +365,7 @@ impl Gate {
         let Some((x, y)) = at.filter(|_| claim >= PointerClaim::Press) else { return };
         let sequence = self.next_sequence();
         match action {
-            PointerAction::Press => {
-                self.viewer_acted(key.channel, given);
-                self.awaits(sequence, key, Awaited::Press, now, given);
-            }
+            PointerAction::Press => self.awaits(sequence, key, Awaited::Press, now, given),
             PointerAction::Release => self.awaits(sequence, key, Awaited::Release, now, given),
             PointerAction::Move | PointerAction::Gone => {}
         }
@@ -493,14 +474,13 @@ impl Gate {
     /// [`Self::forget_channels`] would look through.
     #[must_use]
     pub fn keeps_channels(&self) -> bool {
-        !(self.acted.is_empty() && self.activated.is_empty() && self.navigations.is_empty())
+        !(self.activated.is_empty() && self.navigations.is_empty())
     }
 
     /// Forgets what is kept for a channel whose scripts no longer run (a
     /// reload makes a new channel), and an action of the viewer's older
     /// than [`ACTIVATION_WINDOW`] at `now`.
     pub fn forget_channels(&mut self, running: &[u32], now: Instant) {
-        self.acted.retain(|channel| running.contains(channel));
         self.activated.retain(|channel, at| running.contains(channel) && now.saturating_duration_since(*at) <= ACTIVATION_WINDOW);
         self.navigations.retain(|channel, _| running.contains(channel));
     }
@@ -572,9 +552,10 @@ mod tests {
         let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false };
         let began = Instant::now();
         let mut gate = Gate::default();
-        // The viewer's first press lets the scripts sound, and that is all
-        // the decoder is told of a key that is the browser's.
-        assert_eq!(gate.input(&claimed, PAGE, &press(back, 0), None, began), vec![Given::Decoder(ToDecoder::Script(ScriptOrder::SoundAllowed))]);
+        // The decoder is told nothing of a key that is the browser's, not
+        // even the viewer's first press (the first press's rule is
+        // withdrawn, DEC-7746 item 1).
+        assert_eq!(gate.input(&claimed, PAGE, &press(back, 0), None, began), Vec::new());
         assert_eq!(keys_given(&gate.input(&claimed, PAGE, &press(a, CONTROL), None, began)), 0);
         assert!(gate.pending.is_empty() && gate.down.is_empty());
 

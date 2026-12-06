@@ -62,7 +62,7 @@ fn host() -> Host {
 
 /// Begins a step at `tick` and a callback of the page context in it.
 fn at(host: &mut Host, tick: u64) {
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
 }
 

@@ -882,15 +882,15 @@ mod tests {
         for message in [
             ToDecoder::ConnectionEnded,
             ToDecoder::CueHeard { audio_channel: 3, number: MAX_CUE },
-            ToDecoder::SoundRefused { audio_channel: 0, what: crate::script::Refusal::Start },
-            ToDecoder::SoundRefused { audio_channel: 3, what: crate::script::Refusal::Budget },
+            ToDecoder::SoundRefused { audio_channel: 0, device: 0, what: crate::script::Refusal::Start },
+            ToDecoder::SoundRefused { audio_channel: 3, device: u16::MAX, what: crate::script::Refusal::Budget },
             ToDecoder::FramePhase(FramePhase { period_us: LEAST_REFRESH_MICROSECONDS, next_in_us: LEAST_REFRESH_MICROSECONDS - 1 }),
             ToDecoder::FramePhase(FramePhase { period_us: MOST_REFRESH_MICROSECONDS, next_in_us: 0 }),
         ] {
             assert_eq!(to_decoder(&message).unwrap(), Some(message));
         }
         assert!(to_decoder(&ToDecoder::CueHeard { audio_channel: 4, number: 0 }).is_err());
-        assert!(to_decoder(&ToDecoder::SoundRefused { audio_channel: 4, what: crate::script::Refusal::Queue }).is_err());
+        assert!(to_decoder(&ToDecoder::SoundRefused { audio_channel: 4, device: 1, what: crate::script::Refusal::Queue }).is_err());
         assert!(to_decoder(&ToDecoder::CueHeard { audio_channel: 0, number: 128 }).is_err());
         assert!(to_decoder(&ToDecoder::FramePhase(FramePhase { period_us: LEAST_REFRESH_MICROSECONDS - 1, next_in_us: 0 })).is_err());
         assert!(to_decoder(&ToDecoder::FramePhase(FramePhase { period_us: MOST_REFRESH_MICROSECONDS + 1, next_in_us: 0 })).is_err());
@@ -1022,6 +1022,7 @@ mod tests {
     /// over the watch list's bound is refused.
     #[test]
     fn metered_and_query_round_trip() {
+        use crate::script::Refusal;
         for values in [vec![], vec![0, 128, 255], vec![9; MAX_WATCH_SLOTS]] {
             let message = FromSound::Metered { channel: 7, values };
             let mut bytes = Vec::new();
@@ -1037,17 +1038,17 @@ mod tests {
         write_from_sound(&mut bytes, &heard).unwrap();
         assert_eq!(read_from_sound(&mut bytes.as_slice()).unwrap(), Some(heard));
         assert!(write_from_sound(&mut Vec::new(), &FromSound::CueHeard { channel: 9, audio_channel: 4, number: 0 }).is_err());
-        // script-api.md section 3.5.9: the sound helper reports a start or
-        // a queue refused on one of the view's audio channels; the budget
-        // is the trusted core's own.
-        for what in [crate::script::Refusal::Start, crate::script::Refusal::Queue] {
-            let refused = FromSound::LocalRefused { channel: 9, audio_channel: 3, what };
+        // script-api.md section 3.5.10: the sound helper reports a start or
+        // a queue refused, or a step of the render ladder, for one device
+        // of the view; the budget is the trusted core's own.
+        for what in [Refusal::Start, Refusal::Queue, Refusal::Voices, Refusal::Ahead, Refusal::Stopped, Refusal::Restored] {
+            let refused = FromSound::LocalRefused { channel: 9, audio_channel: 3, device: 2, what };
             let mut bytes = Vec::new();
             write_from_sound(&mut bytes, &refused).unwrap();
             assert_eq!(read_from_sound(&mut bytes.as_slice()).unwrap(), Some(refused));
         }
-        assert!(write_from_sound(&mut Vec::new(), &FromSound::LocalRefused { channel: 9, audio_channel: 4, what: crate::script::Refusal::Start }).is_err());
-        assert!(write_from_sound(&mut Vec::new(), &FromSound::LocalRefused { channel: 9, audio_channel: 0, what: crate::script::Refusal::Budget }).is_err());
+        assert!(write_from_sound(&mut Vec::new(), &FromSound::LocalRefused { channel: 9, audio_channel: 4, device: 0, what: Refusal::Start }).is_err());
+        assert!(write_from_sound(&mut Vec::new(), &FromSound::LocalRefused { channel: 9, audio_channel: 0, device: 0, what: Refusal::Budget }).is_err());
         let spent = FromSound::Spent { channel: 9, microseconds: u32::MAX };
         let mut bytes = Vec::new();
         write_from_sound(&mut bytes, &spent).unwrap();

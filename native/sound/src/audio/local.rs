@@ -1,46 +1,90 @@
 //! Local sounds (neoteletext-common's `docs/page-rules.md` RULE-60 and
-//! RULE-62): a synthesizer sound with no blocks from the server, whose
-//! instrument is rendered just in time as the mixer asks for its pulled
-//! voice's samples, in blocks of `LOCAL_BLOCK_SAMPLES`. A rule's MIDI
-//! message waits in a small queue and goes with the next block's request,
-//! so it waits at most one block.
+//! RULE-62, script-api.md section 3.5): synthesizer devices with no blocks
+//! from the server, rendered by the instrument process just in time as the
+//! mixer plays their audio channel.
+//!
+//! **Devices on a channel** (script-api.md section 3.5.2, DEC-7904 item 6).
+//! An audio channel holds any number of devices, each by its number:
+//! device 0 is the channel's own local sound, which a page's rules and the
+//! server's records reach and a start of device 0 replaces; every other
+//! number is a script's local id. They are summed into one strip, the
+//! channel's pulled voice, so the channel's gain, fade and ducking act on
+//! their sum and an effect above hears the channel as one source.
+//!
+//! **Rendering ahead of the pull, a step at a time.** At each 128-sample
+//! step of the mix, before the mixer runs, each strip is rendered as far as
+//! the mixer will pull it in that step and no further: every device's block
+//! is asked of its instrument process, then every block gathered (DEC-7888
+//! item 3), summed and held for the mixer's pulls. A strip's first step
+//! asks for the mixer's look-ahead besides, so its blocks fall a few
+//! samples off the steps' edges, and a message sent for "now" is heard
+//! that look-ahead later (REQ-6535: well within a block). An effect is
+//! given the taps of the channels below it from the step before. A view
+//! the render budget has stepped down is asked a step ahead, and gathered
+//! at the next step (DEC-7888 item 4 (b)).
+//!
+//! **Placed messages.** Each message waits in the view's schedule
+//! (`schedule.rs`) until the block of its device that holds its sample is
+//! asked for, and goes with that request at its offset in the block, so
+//! the instrument process applies it at its own sample (gap M2).
 //!
 //! The instruments are not here (DEC-7605, TODO-7590): everything given to
-//! one is untrusted, its bank images, its setup block and every MIDI
-//! message coming from a page's channel through its decoder, and this
-//! helper holds the sound server's socket. They are made, fed and
-//! rendered in the instrument process, confined as a decoder is, through
-//! the link (`link.rs`); a local sound here is that process's number for
-//! it, its queue, and the meters of its last block.
+//! one is untrusted, its bank images, its setup block and every message
+//! from a page's channel, and this helper holds the sound server's socket.
+//! A device here is the instrument process's number for it, its request in
+//! the making, its last block and meters.
 //!
 //! An effect (neoteletext-common `docs/audio/effects.md`, the engine's
-//! DEC-7769) is a local sound made from the audio channels below its own.
-//! Its last block said which channels it wants (`reads`) and which
-//! channels' direct sound it replaces (`take`); each request carries the
-//! mixer's taps of the channels it wants, and the mixer leaves out the
-//! channels it takes. Both are held here to the channels below the
-//! effect's own, whatever the instrument process says: none is read
-//! before the first block, which is silent.
+//! DEC-7769) is a device made from the audio channels below its own. Its
+//! last block said which channels it wants (`reads`) and which channels'
+//! direct sound it replaces (`take`). Both are held here to the channels
+//! below the effect's own, whatever the instrument process says: none is
+//! read before the first block, which is silent.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use neoteletext_audio::CHANNELS;
-use neoteletext_audio_mix::{Mixer, Pull, SoundKey, Taps, meter_level};
+use neoteletext_audio_mix::{LOCAL_BLOCK_SAMPLES, Mixer, PULLED_LOOKAHEAD_SAMPLES, Pull, SoundKey, Taps, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
 use protocol::audio::{LocalStart, MAX_WATCH_SLOTS, WatchSlot};
-use protocol::instruments::{ChannelMasks, MAX_QUEUED_MIDI, METER_PARTS, PartMeter, TAP_CHANNELS, TapBlock};
+use protocol::instruments::{ChannelMasks, MAX_BLOCK_SAMPLES, METER_PARTS, PartMeter, PlacedBytes, TAP_CHANNELS, TapBlock};
 
-use super::link::{Link, Rendered};
+use super::link::{Asked, Gathered, Link};
+use super::resample::MIX_RATE_HZ;
+use super::schedule::{DEVICES, Entry, Schedule, Visit, What};
 
-/// The MIDI messages that wait for a local sound's next block (RULE-62,
-/// REQ-6535 item 2): one arriving at a full queue is dropped and counted.
-/// All of them go with that block's request.
-pub const LOCAL_MIDI_QUEUE: usize = MAX_QUEUED_MIDI;
-/// The buffers running whose local sounds took longer to render than the
-/// time they fill, after which a view's local sounds are stopped (RULE-62).
+/// The buffers running over their time, with the device reporting an
+/// underrun among them, after which the view most over its share has its
+/// local sounds stopped (RULE-62, measured on the thread's total by
+/// DEC-7888 item 5, and charged to a view only for an underrun by
+/// TODO-7757 step 3).
 pub const LOCAL_OVERRUN_BUFFERS: u32 = 8;
 /// The audio channels of a view, as a count of voices.
 pub(super) const VOICES: usize = CHANNELS as usize;
+/// A block of a device, the mixer's pulled block.
+pub(super) const BLOCK: usize = MAX_BLOCK_SAMPLES;
+// The link's block is the mixer's.
+const _: () = assert!(BLOCK == LOCAL_BLOCK_SAMPLES);
+/// A block's samples, as the mix counts them.
+const BLOCK_SAMPLES: u64 = BLOCK as u64;
+/// The last offset in a block.
+const LAST_OFFSET: u64 = BLOCK_SAMPLES - 1;
+/// The samples past a voice's position the mixer pulls before it mixes
+/// that position: a strip's first step renders this much more than a
+/// block.
+const LOOKAHEAD: u64 = PULLED_LOOKAHEAD_SAMPLES as u64;
+/// The samples a strip holds for the mixer: a step's pull with the
+/// look-ahead, a block more for a view rendered ahead, and a block to
+/// spare.
+const HELD_SAMPLES: usize = 4 * BLOCK;
+const _: () = assert!(HELD_SAMPLES >= BLOCK + PULLED_LOOKAHEAD_SAMPLES + BLOCK + BLOCK);
+/// The asks of one step: a strip just begun asks twice, its first pull
+/// reaching past one block by the look-ahead, and a strip behind (after a
+/// late or a busy request) a third time to catch up.
+pub(super) const ROUNDS: usize = 3;
+/// Milliseconds in a second.
+const MILLISECONDS_PER_SECOND: u32 = 1_000;
 
 /// A MIDI note-on's status, its channel in the low four bits.
 #[cfg(feature = "timed-test")]
@@ -48,150 +92,134 @@ const NOTE_ON: u8 = 0x90;
 #[cfg(feature = "timed-test")]
 const STATUS_KIND: u8 = 0xF0;
 
-/// One MIDI channel voice message of a rule: its status and two data bytes.
-type Midi = [u8; 3];
+/// The samples of a fade of `fade_ms`, at the mix's rate.
+fn fade_samples(fade_ms: u16) -> u32 {
+    u32::from(fade_ms).saturating_mul(MIX_RATE_HZ) / MILLISECONDS_PER_SECOND
+}
 
-/// One local sound: the instrument process's number for it, and the
-/// messages waiting for its next block.
-pub(super) struct LocalVoice {
-    /// The mixer's key of its pulled sound.
-    pub(super) key: SoundKey,
+/// Where a device is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Its begin has yet to take effect.
+    Waiting,
+    /// Begun, and an open local sound (RULE-97).
+    Playing,
+    /// Stopped, ended or replaced: its notes ring out as it fades, and it
+    /// is no longer an open local sound.
+    Fading,
+    /// Its fade is over, or it never began: no longer asked, and freed by
+    /// the reader.
+    Finished,
+}
+
+/// One device: the instrument process's number for it, its next request
+/// in the making, and its last block.
+pub(super) struct Device {
+    /// Its number on its audio channel: 0, or a script's local id.
+    pub(super) id: u16,
+    /// This start of it, which its begin names.
+    instance: u32,
     link: Arc<Link>,
     /// The instrument process's number for it.
     local: u32,
-    /// The messages waiting, oldest first, in arrival order.
-    queue: [Midi; LOCAL_MIDI_QUEUE],
-    queue_length: usize,
-    /// Messages that arrived at a full queue.
-    pub(super) dropped: u32,
-    /// A message was dropped since the queue last went with a block, and
-    /// the view was told (script-api.md section 3.5.9): one report for
-    /// each full queue, not one for each message.
-    drop_told: bool,
-    /// Every note is to be released before the next block: the sound was
-    /// stopped or replaced.
-    release: bool,
-    /// It was stopped, or replaced on its audio channel: its notes ring
-    /// out, and it is no longer an open local sound (RULE-97).
-    pub(super) ended: bool,
+    /// The pulled sound it sounds through: its strip's, or the one its
+    /// begin makes its strip's.
+    key: SoundKey,
+    /// Its start's gain, fade and ducking, for the voice its begin starts.
+    start: LocalStart,
+    /// Where it is in its life.
+    stage: Stage,
+    /// The samples of its fade still to come, of how many; with the
+    /// offset in its next block the fade starts at.
+    fade: Option<(u32, u32, usize)>,
+    /// Its notes are released at this offset of its next block.
+    release: Option<u8>,
+    /// The messages placed in its next block.
+    placed: PlacedBytes,
+    /// The taps its next request carries, from the step before.
+    taps: TapBlock,
+    /// The sequence of its block asked for and not yet gathered, and that
+    /// block's samples.
+    outstanding: Option<u32>,
+    asked: usize,
+    /// Its last block.
+    block: [i16; BLOCK],
     /// Each part's meter after its last block (RULE-31).
     meters: [PartMeter; METER_PARTS],
     /// What its last block asked of the mixer: an effect's channels to
     /// read and to take; none for an instrument.
     masks: ChannelMasks,
-    /// Where a note's first sample that is not silence stands (RULE-66).
+    /// The order it was made in among the view's devices: the newest is
+    /// the one the render budget stops (DEC-7888 item 4 (c)).
+    order: u64,
+    /// Microseconds the audio thread waited for it in this device buffer.
+    pub(super) waited_us: u64,
+    /// A note-on went with its last request, and its first sample that is
+    /// not silence is still to come (RULE-66).
     #[cfg(feature = "timed-test")]
-    note: NoteWatch,
+    note_awaited: bool,
 }
 
-/// The timed test's watch for a note's first sample that is not silence
-/// (RULE-66).
-#[cfg(feature = "timed-test")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NoteWatch {
-    /// No note-on waits for its first sample.
-    Idle,
-    /// A note-on was sent and its first sample is still to come.
-    Awaiting,
-    /// The block just rendered holds it.
-    Sounded,
-}
-
-impl LocalVoice {
-    /// The instrument a start names, made and given its setup and the
-    /// banks given for it, in the instrument process; `None` for a family,
-    /// a variant or an option it has no instrument for, or when it did not
+impl Device {
+    /// The device a start names, made and given its setup and the banks
+    /// given for it, in the instrument process; `None` for a family, a
+    /// variant or an option it has no instrument for, or when it did not
     /// answer. This waits for the instrument process, and is called before
     /// the mixers' lock is taken.
-    pub(super) fn new(key: SoundKey, link: &Arc<Link>, start: &LocalStart, banks: Vec<Vec<u8>>) -> Option<Box<Self>> {
+    pub(super) fn new(id: u16, link: &Arc<Link>, start: &LocalStart, banks: Vec<Vec<u8>>) -> Option<Box<Self>> {
         let local = link.start(start, banks)?;
         Some(Box::new(Self {
-            key,
+            id,
+            instance: 0,
             link: Arc::clone(link),
             local,
-            queue: [[0; 3]; LOCAL_MIDI_QUEUE],
-            queue_length: 0,
-            dropped: 0,
-            drop_told: false,
-            release: false,
-            ended: false,
+            key: (0, 0),
+            start: LocalStart { setup: Vec::new(), ..start.clone() },
+            stage: Stage::Waiting,
+            fade: None,
+            release: None,
+            placed: PlacedBytes::new(),
+            taps: TapBlock::NONE,
+            outstanding: None,
+            asked: 0,
+            block: [0; BLOCK],
             meters: [PartMeter::default(); METER_PARTS],
             masks: ChannelMasks::default(),
+            order: 0,
+            waited_us: 0,
             #[cfg(feature = "timed-test")]
-            note: NoteWatch::Idle,
+            note_awaited: false,
         }))
     }
 
-    /// Queues a rule's MIDI message for the next block (RULE-62): whether
-    /// a full queue dropped it, for the first time since the queue last
-    /// went with a block, so that the view is told once.
-    pub(super) fn queue(&mut self, message: Midi) -> bool {
-        if let Some(slot) = self.queue.get_mut(self.queue_length) {
-            *slot = message;
-            self.queue_length = self.queue_length.saturating_add(1);
-            return false;
+    /// Whether it is an open local sound: begun, and not ended.
+    pub(super) const fn live(&self) -> bool {
+        matches!(self.stage, Stage::Playing)
+    }
+
+    /// Whether it is asked for blocks: begun, and its fade not over.
+    const fn rendered(&self) -> bool {
+        matches!(self.stage, Stage::Playing | Stage::Fading)
+    }
+
+    /// Whether it is open or about to begin.
+    const fn open(&self) -> bool {
+        matches!(self.stage, Stage::Waiting | Stage::Playing)
+    }
+
+    /// Ends it at `offset` of its next block: its notes released there,
+    /// and its sound faded out over `fade_ms` from there.
+    pub(super) fn end(&mut self, offset: u8, fade_ms: u16) {
+        if self.stage != Stage::Playing {
+            return;
         }
-        self.dropped = self.dropped.saturating_add(1);
-        !core::mem::replace(&mut self.drop_told, true)
+        self.stage = Stage::Fading;
+        self.release = Some(self.release.map_or(offset, |at| at.min(offset)));
+        let samples = fade_samples(fade_ms).max(1);
+        self.fade = Some((samples, samples, usize::from(offset)));
     }
 
-    /// The link and the instrument process's number for this sound, for a
-    /// message sent outside a block's request.
-    pub(super) fn target(&self) -> (Arc<Link>, u32) {
-        (Arc::clone(&self.link), self.local)
-    }
-
-    /// The sound was stopped or replaced: every note is released before
-    /// the next block, and what waited is forgotten (RULE-60).
-    pub(super) fn release(&mut self) {
-        self.queue_length = 0;
-        self.release = true;
-    }
-
-    /// Whether its instrument process has failed for good.
-    pub(super) fn lost(&self) -> bool {
-        self.link.failed()
-    }
-
-    /// Sends every message waiting, in arrival order, with the request for
-    /// the next block and the taps its last block asked for, and takes the
-    /// block back (RULE-62). On the audio thread: no allocation, and a wait
-    /// bounded by the link's deadline.
-    fn render(&mut self, taps: &Taps<'_>, block: &mut [i16]) {
-        let Self { link, local, queue, queue_length, release, meters, masks, drop_told, .. } = self;
-        let waiting = queue.get(..*queue_length).unwrap_or(&[]);
-        #[cfg(feature = "timed-test")]
-        let note_began = waiting.iter().any(|&[status, _, velocity]| status & STATUS_KIND == NOTE_ON && velocity != 0);
-        let carried = carried_taps(masks.reads, taps, block.len());
-        let rendered = link.render(*local, *release, waiting, &carried, block, meters, masks);
-        match rendered {
-            Rendered::Sent => {
-                *queue_length = 0;
-                *release = false;
-                *drop_told = false;
-            }
-            Rendered::Busy => {}
-            // Its instrument process is gone: nothing it asked holds, so
-            // every channel it took is heard again.
-            Rendered::Lost => {
-                *queue_length = 0;
-                *release = false;
-                *masks = ChannelMasks::default();
-            }
-        }
-        #[cfg(feature = "timed-test")]
-        {
-            if note_began && rendered != Rendered::Busy {
-                self.note = NoteWatch::Awaiting;
-            }
-            if self.note == NoteWatch::Awaiting && block.iter().any(|sample| *sample != 0) {
-                self.note = NoteWatch::Sounded;
-            }
-        }
-    }
-
-    /// One metered value of the instrument after its last block (RULE-31,
-    /// RULE-33).
+    /// One metered value after its last block (RULE-31, RULE-33).
     fn meter(&self, kind: u8, part: u8) -> u8 {
         let meter = self.meters.get(usize::from(part)).copied().unwrap_or_default();
         match kind {
@@ -201,13 +229,108 @@ impl LocalVoice {
             _ => 0,
         }
     }
+
+    /// Asks for its next block, of `samples`, with what is placed in it:
+    /// whether it was asked. On the audio thread.
+    fn ask(&mut self, samples: usize) -> bool {
+        #[cfg(feature = "timed-test")]
+        let note_began = is_note_on(self.placed.as_bytes());
+        match self.link.ask(self.local, self.release, samples, &self.placed, &self.taps) {
+            Asked::Sent(sequence) => {
+                self.outstanding = Some(sequence);
+                self.asked = samples;
+                self.placed.clear();
+                self.release = None;
+                #[cfg(feature = "timed-test")]
+                {
+                    self.note_awaited |= note_began;
+                }
+                true
+            }
+            // Its messages wait for the next request.
+            Asked::Busy => false,
+            // Its instrument process is gone: nothing it asked holds, so
+            // every channel it took is heard again.
+            Asked::Lost => {
+                self.placed.clear();
+                self.release = None;
+                self.masks = ChannelMasks::default();
+                false
+            }
+        }
+    }
+
+    /// Gathers the block it asked for, waiting until `deadline` at most,
+    /// and adds it into `sum` through its fade. On the audio thread.
+    fn gather(&mut self, deadline: Instant, sum: &mut [i32; BLOCK]) {
+        let Some(sequence) = self.outstanding.take() else { return };
+        let started = Instant::now();
+        let Some(block) = self.block.get_mut(..self.asked) else { return };
+        let gathered = self.link.gather(sequence, deadline, block, &mut self.meters, &mut self.masks);
+        self.waited_us = self.waited_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+        if gathered == Gathered::Lost {
+            self.masks = ChannelMasks::default();
+        }
+        for (index, (total, &sample)) in sum.iter_mut().zip(self.block.iter().take(self.asked)).enumerate() {
+            let gain = match &mut self.fade {
+                Some((left, of, from)) if index >= *from => {
+                    let gain = (i64::from(*left), i64::from((*of).max(1)));
+                    *left = left.saturating_sub(1);
+                    Some(gain)
+                }
+                _ => None,
+            };
+            let sample = gain.map_or(i64::from(sample), |(left, of)| i64::from(sample).saturating_mul(left).checked_div(of).unwrap_or(0));
+            *total = total.saturating_add(i32::try_from(sample).unwrap_or(0));
+        }
+        if let Some((left, _, from)) = &mut self.fade {
+            *from = 0;
+            if *left == 0 {
+                self.stage = Stage::Finished;
+            }
+        }
+        #[cfg(feature = "timed-test")]
+        if self.note_awaited && self.block.iter().any(|&sample| sample != 0) {
+            self.note_awaited = false;
+        }
+    }
+}
+
+impl Drop for Device {
+    /// Its instrument is forgotten in the instrument process. A device is
+    /// dropped by the reader of the trusted core, after the mixers' lock is
+    /// let go, never on the audio thread.
+    fn drop(&mut self) {
+        self.link.end(self.local);
+    }
+}
+
+/// Whether placed messages hold a note-on (RULE-66).
+#[cfg(feature = "timed-test")]
+fn is_note_on(placed: &[u8]) -> bool {
+    // Channel messages are four bytes, offset first; a system exclusive
+    // message is passed over by its length.
+    let mut at = 0_usize;
+    while let Some(&lead) = placed.get(at.saturating_add(1)) {
+        if lead == 0xF0 {
+            let high = placed.get(at.saturating_add(2)).copied().unwrap_or(0);
+            let low = placed.get(at.saturating_add(3)).copied().unwrap_or(0);
+            at = at.saturating_add(4).saturating_add(usize::from(u16::from_be_bytes([high, low])));
+        } else {
+            if lead & STATUS_KIND == NOTE_ON && placed.get(at.saturating_add(3)).is_some_and(|&velocity| velocity != 0) {
+                return true;
+            }
+            at = at.saturating_add(4);
+        }
+    }
+    false
 }
 
 /// The taps a request carries: the newest `length` samples of each channel
 /// `reads` names that the voice may read, which are the channels below its
 /// own ([`Taps::may_read`]); the others are not carried.
-fn carried_taps(reads: u8, taps: &Taps<'_>, length: usize) -> TapBlock {
-    let mut carried = TapBlock::NONE;
+fn carried_taps(reads: u8, taps: &Taps<'_>, length: usize, carried: &mut TapBlock) {
+    carried.mask = 0;
     for (channel, samples) in carried.samples.iter_mut().enumerate().take(TAP_CHANNELS) {
         let named = u32::try_from(channel).ok().and_then(|bit| reads.checked_shr(bit)).is_some_and(|bits| bits & 1 == 1);
         if named
@@ -218,33 +341,183 @@ fn carried_taps(reads: u8, taps: &Taps<'_>, length: usize) -> TapBlock {
             carried.mask |= 1 << channel;
         }
     }
-    carried
 }
 
-impl Drop for LocalVoice {
-    /// Its instrument is forgotten in the instrument process. A local
-    /// sound is dropped by the reader of the trusted core, after the
-    /// mixers' lock is let go, never on the audio thread.
-    fn drop(&mut self) {
-        self.link.end(self.local);
+/// One audio channel's devices, summed into the pulled sound the mixer
+/// plays on it, and the samples rendered for the mixer's pulls.
+#[derive(Default)]
+pub(super) struct Strip {
+    /// The pulled sound its devices sound through, once one has begun.
+    pub(super) key: Option<SoundKey>,
+    /// Its devices, oldest first: those still to begin, those playing and
+    /// those fading out.
+    pub(super) devices: Vec<Box<Device>>,
+    /// The mixer's voice was started for it.
+    voice_on: bool,
+    /// The sample of the mix its first sample is played at.
+    first: Option<u64>,
+    /// Samples rendered and held for the mixer, and how many it pulled.
+    held: Held,
+    rendered: u64,
+    pulled: u64,
+    /// The samples of the block its devices were last asked for.
+    asking: usize,
+    /// Its devices' blocks are asked for a step ahead (DEC-7888 item 4
+    /// (b)).
+    pub(super) ahead: bool,
+    /// The timed test's word (RULE-66): a device's first block of a note
+    /// that is not silence is held, for the mixer to pull.
+    #[cfg(feature = "timed-test")]
+    note_held: bool,
+}
+
+/// Samples rendered and not yet pulled, oldest first: a ring of fixed size.
+struct Held {
+    samples: [i16; HELD_SAMPLES],
+    first: usize,
+    length: usize,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self { samples: [0; HELD_SAMPLES], first: 0, length: 0 }
+    }
+}
+
+impl Held {
+    /// Adds a block; what does not fit is dropped, which the strip's
+    /// targets never ask for.
+    fn push(&mut self, block: &[i32]) {
+        for &sample in block {
+            if self.length >= HELD_SAMPLES {
+                return;
+            }
+            let at = self.first.saturating_add(self.length).checked_rem(HELD_SAMPLES).unwrap_or(0);
+            if let Some(place) = self.samples.get_mut(at) {
+                *place = i16::try_from(sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0);
+            }
+            self.length = self.length.saturating_add(1);
+        }
+    }
+
+    /// Takes the oldest samples into `out`; silence for any not rendered.
+    fn take(&mut self, out: &mut [i16]) {
+        for sample in out.iter_mut() {
+            *sample = if self.length == 0 {
+                0
+            } else {
+                let taken = self.samples.get(self.first).copied().unwrap_or(0);
+                self.first = self.first.saturating_add(1).checked_rem(HELD_SAMPLES).unwrap_or(0);
+                self.length = self.length.saturating_sub(1);
+                taken
+            };
+        }
+    }
+}
+
+impl Strip {
+    /// The device that answers for device number `id`: the one begun and
+    /// still open, if any.
+    fn live_mut(&mut self, id: u16) -> Option<&mut Device> {
+        self.devices.iter_mut().map(Box::as_mut).find(|device| device.id == id && device.live())
+    }
+
+    /// Whether any device of it is open or about to begin.
+    pub(super) fn open(&self) -> bool {
+        self.devices.iter().any(|device| device.open())
+    }
+
+    /// The sample of the mix the end of the block it asks for in the step
+    /// ending at `step_end` falls at: what is due before it is placed in
+    /// that block, and only what is already past where it asks for none.
+    fn limit(&self, step_end: u64) -> Option<u64> {
+        let samples = self.request(step_end).map_or(0, |samples| u64::try_from(samples).unwrap_or(0));
+        self.first.map(|first| first.saturating_add(self.rendered).saturating_add(samples))
+    }
+
+    /// The samples of the block its devices are to be asked for in the step
+    /// ending at `step_end`, if it needs one: as much as reaches its target,
+    /// a block at most.
+    fn request(&self, step_end: u64) -> Option<usize> {
+        let wanted = self.target(step_end)?.checked_sub(self.rendered).filter(|&wanted| wanted > 0)?;
+        usize::try_from(wanted.min(BLOCK_SAMPLES)).ok()
+    }
+
+    /// The offset in the block being asked for of the mix's sample `due`;
+    /// 0 for one already past.
+    fn offset(&self, due: u64) -> u8 {
+        let begins = self.first.unwrap_or(due).saturating_add(self.rendered);
+        u8::try_from(due.saturating_sub(begins).min(LAST_OFFSET)).unwrap_or(0)
+    }
+
+    /// The samples the strip is to have rendered for the step ending at
+    /// `step_end`: what the step's pulls need, and a step more for a strip
+    /// asked ahead.
+    fn target(&self, step_end: u64) -> Option<u64> {
+        let ahead = if self.ahead { BLOCK_SAMPLES } else { 0 };
+        Some(self.needed(step_end)?.saturating_add(ahead))
+    }
+
+    /// The samples the pulls of the step ending at `step_end` need: before
+    /// the mixer's first pull, the step's samples from the strip's first,
+    /// with the look-ahead; after, a step more than it has pulled, which
+    /// holds the strip to the mixer however long it waited.
+    fn needed(&self, step_end: u64) -> Option<u64> {
+        let first = self.first?;
+        Some(if self.pulled == 0 { step_end.saturating_sub(first).saturating_add(LOOKAHEAD) } else { self.pulled.saturating_add(BLOCK_SAMPLES) })
+    }
+
+    /// Whether a device of it waits for its block.
+    fn outstanding(&self) -> bool {
+        self.devices.iter().any(|device| device.outstanding.is_some())
+    }
+
+    /// Starts the strip afresh for `key`, its first sample played at mix
+    /// sample `first`: what its old devices still rang is dropped.
+    fn restart(&mut self, key: SoundKey, first: u64) {
+        for device in self.devices.iter_mut().filter(|device| device.stage != Stage::Waiting) {
+            device.stage = Stage::Finished;
+            device.outstanding = None;
+        }
+        self.key = Some(key);
+        self.voice_on = false;
+        self.first = Some(first);
+        self.held = Held::default();
+        self.rendered = 0;
+        self.pulled = 0;
+    }
+
+    /// Ends every device at `offset`, faded over `fade_ms`.
+    fn end_all(&mut self, offset: u8, fade_ms: u16) {
+        for device in &mut self.devices {
+            device.end(offset, fade_ms);
+        }
     }
 }
 
 /// The local sounds of one view, by audio channel, and the banks given for
-/// the one about to start on each.
+/// the device about to start on each.
 #[derive(Default)]
 pub(super) struct Locals {
-    pub(super) voices: [Option<Box<LocalVoice>>; VOICES],
+    pub(super) strips: [Strip; VOICES],
     pub(super) pending_banks: [Vec<Vec<u8>>; VOICES],
-    /// Buffers running whose local sounds overran their time.
-    overruns: u32,
-    /// The page the local sounds belong to is paused (RULE-111 case 4,
-    /// RULE-62): nothing is rendered for them, their notes released and
-    /// their instruments kept.
-    pub(super) paused: bool,
-    /// The timed test's word (RULE-66): a local sound's instrument gave the
-    /// first block of a note that is not silence, and the mixer has yet to
-    /// play its first such sample.
+    /// The order the next device is given.
+    next_order: u64,
+    /// The instance the next device's start is given.
+    next_instance: u32,
+    /// Microseconds the audio thread waited on this view's devices in this
+    /// device buffer (DEC-7888 item 1).
+    pub(super) waited_us: u64,
+    /// The render budget's step for this view (DEC-7888 item 4): 0 at
+    /// full, 1 the most voices halved, 2 rendered ahead, beyond that one
+    /// more device stopped for each.
+    pub(super) step: u8,
+    /// The audio channel and device the view's first step was told of, for
+    /// its restoring.
+    pub(super) stepped: (u8, u16),
+    /// The timed test's word (RULE-66): a device gave the first block of a
+    /// note that is not silence, and the mixer has yet to play its first
+    /// such sample.
     #[cfg(feature = "timed-test")]
     pub(super) note_pulled: bool,
     /// Where in the block of the mix just rendered that first sample is.
@@ -253,58 +526,186 @@ pub(super) struct Locals {
 }
 
 impl Locals {
-    /// Pauses every local sound with its notes released, or lets them
-    /// render again (RULE-111 case 4). A note held when the page was
-    /// paused does not sound on its return.
-    pub(super) fn pause(&mut self, paused: bool) {
-        if paused && !self.paused {
-            for local in self.voices.iter_mut().flatten() {
-                local.release();
+    /// Whether any device is held.
+    pub(super) fn any(&self) -> bool {
+        self.strips.iter().any(|strip| !strip.devices.is_empty())
+    }
+
+    /// The devices open, begun and not ended (RULE-97).
+    pub(super) fn open(&self) -> usize {
+        self.strips.iter().flat_map(|strip| strip.devices.iter()).filter(|device| device.live()).count()
+    }
+
+    /// Whether a device's instrument process has failed for good
+    /// (DEC-7605): its sounds are then stopped and the view told, as for an
+    /// overrun (RULE-62).
+    pub(super) fn lost(&self) -> bool {
+        self.strips.iter().flat_map(|strip| strip.devices.iter()).any(|device| device.live() && device.link.failed())
+    }
+
+    /// Whether the view's devices are held to their time and stepped down
+    /// by the render budget: where a device waits for each buffer
+    /// (DEC-7681).
+    pub(super) fn budgeted(&self) -> bool {
+        self.strips.iter().flat_map(|strip| strip.devices.iter()).any(|device| device.link.overrun_stops())
+    }
+
+    /// Stops every device, its notes released at once (RULE-62's stop).
+    pub(super) fn stop_all(&mut self) {
+        for strip in &mut self.strips {
+            strip.end_all(0, neoteletext_audio::MIN_FADE_MS);
+        }
+    }
+
+    /// Numbers a device about to be held: its order and its instance.
+    pub(super) fn number(&mut self, device: &mut Device) {
+        device.order = self.next_order;
+        self.next_order = self.next_order.saturating_add(1);
+        device.instance = self.next_instance;
+        self.next_instance = self.next_instance.wrapping_add(1);
+    }
+
+    /// Holds `device` on audio channel `voice`, to begin by its key: the
+    /// key it sounds through is `key`. Its instance, for its begin.
+    pub(super) fn hold(&mut self, voice: u8, mut device: Box<Device>, key: SoundKey) -> Result<u32, Box<Device>> {
+        let Some(strip) = self.strips.get_mut(usize::from(voice)) else { return Err(device) };
+        device.key = key;
+        let instance = device.instance;
+        strip.devices.push(device);
+        Ok(instance)
+    }
+
+    /// The key a device about to start on `voice` sounds through, if it
+    /// joins the devices playing there; `None` when it begins the strip
+    /// afresh, through a pulled sound of its own.
+    pub(super) fn joins(&self, voice: u8) -> Option<SoundKey> {
+        let strip = self.strips.get(usize::from(voice))?;
+        if strip.open() { strip.devices.iter().rev().find(|device| device.open()).map(|device| device.key) } else { None }
+    }
+
+    /// A device that never began, its begin dropped: finished.
+    pub(super) fn forget_instance(&mut self, voice: u8, instance: u32) {
+        if let Some(device) = self
+            .strips
+            .get_mut(usize::from(voice))
+            .and_then(|strip| strip.devices.iter_mut().find(|device| device.instance == instance && device.stage == Stage::Waiting))
+        {
+            device.stage = Stage::Finished;
+        }
+    }
+
+    /// Takes every finished device out, for the reader to free after the
+    /// lock is let go.
+    pub(super) fn sweep(&mut self, into: &mut Vec<Box<Device>>) {
+        for strip in &mut self.strips {
+            let mut index = 0;
+            while index < strip.devices.len() {
+                if strip.devices.get(index).is_some_and(|device| device.stage == Stage::Finished && device.outstanding.is_none()) {
+                    into.push(strip.devices.remove(index));
+                } else {
+                    index = index.saturating_add(1);
+                }
             }
         }
-        self.paused = paused;
     }
 
-    /// Queues a rule's or a script's MIDI message for the local sound on
-    /// audio channel `voice` (RULE-62): the refusal to tell the view of,
-    /// once for each full queue.
-    pub(super) fn queue(&mut self, voice: u8, message: Midi) -> Option<(u8, protocol::script::Refusal)> {
-        let local = self.voices.get_mut(usize::from(voice)).and_then(Option::as_mut)?;
-        local.queue(message).then_some((voice, protocol::script::Refusal::Queue))
+    /// The newest open device, for the render budget's stop (DEC-7888 item
+    /// 4 (c)): its audio channel and number.
+    pub(super) fn newest(&self) -> Option<(u8, u16)> {
+        self.strips
+            .iter()
+            .zip(0_u8..)
+            .flat_map(|(strip, voice)| strip.devices.iter().filter(|device| device.live()).map(move |device| (device.order, voice, device.id)))
+            .max()
+            .map(|(_, voice, id)| (voice, id))
     }
 
-    /// Whether any local sound is held.
-    pub(super) fn any(&self) -> bool {
-        self.voices.iter().any(Option::is_some)
+    /// The device the audio thread waited on longest in this buffer: its
+    /// audio channel and number.
+    pub(super) fn costliest(&self) -> Option<(u8, u16)> {
+        self.strips
+            .iter()
+            .zip(0_u8..)
+            .flat_map(|(strip, voice)| strip.devices.iter().filter(|device| device.live()).map(move |device| (device.waited_us, voice, device.id)))
+            .max()
+            .map(|(_, voice, id)| (voice, id))
     }
 
-    /// Whether an open local sound's instrument process has failed for
-    /// good (DEC-7605): its sounds are then stopped and the view told, as
-    /// for an overrun (RULE-62).
-    pub(super) fn lost(&self) -> bool {
-        self.voices.iter().flatten().any(|local| !local.ended && local.lost())
-    }
-
-    /// Notes how long rendering one buffer took against the time it
-    /// fills, when this view has local sounds; true once it overran for
-    /// [`LOCAL_OVERRUN_BUFFERS`] buffers running (RULE-62).
-    pub(super) fn overran(&mut self, took_us: u64, fills_us: u64) -> bool {
-        if !self.any() || took_us <= fills_us {
-            self.overruns = 0;
-            return false;
+    /// Stops the open device `id` of `voice`, its notes released at once
+    /// (DEC-7888 item 4 (c)).
+    pub(super) fn stop_device(&mut self, voice: u8, id: u16) {
+        if let Some(device) = self.strips.get_mut(usize::from(voice)).and_then(|strip| strip.live_mut(id)) {
+            device.end(0, neoteletext_audio::MIN_FADE_MS);
         }
-        self.overruns = self.overruns.saturating_add(1);
-        if self.overruns < LOCAL_OVERRUN_BUFFERS {
-            return false;
+    }
+
+    /// Renders the view's ahead strips' blocks asked a step before: they
+    /// have had a step to come. On the audio thread.
+    pub(super) fn gather_ahead(&mut self) {
+        let mut waited = 0;
+        for strip in self.strips.iter_mut().filter(|strip| strip.ahead && strip.outstanding()) {
+            waited = gather_strip(strip, Instant::now()).saturating_add(waited);
         }
-        self.overruns = 0;
-        true
+        self.waited_us = self.waited_us.saturating_add(waited);
+    }
+
+    /// Takes what falls due for the view's devices before the blocks about
+    /// to be asked for end, and asks every strip that needs samples for
+    /// this step: whether anything was asked. `now` is the mix's sample
+    /// this step begins at. On the audio thread: no allocation.
+    pub(super) fn ask(&mut self, schedule: &mut Schedule, now: u64) -> bool {
+        let step_end = now.saturating_add(BLOCK_SAMPLES);
+        self.place(schedule, now);
+        let mut asked = false;
+        for strip in &mut self.strips {
+            if strip.outstanding() {
+                continue;
+            }
+            let Some(samples) = strip.request(step_end) else { continue };
+            strip.asking = samples;
+            for device in strip.devices.iter_mut().filter(|device| device.rendered()) {
+                asked |= device.ask(samples);
+            }
+        }
+        asked
+    }
+
+    /// Gathers the blocks asked for this step, waiting for each no later
+    /// than its process's deadline from `asked_at`, and holds them for the
+    /// mixer; a strip asked ahead is left for the next step unless this
+    /// step's pulls need its block. On the audio thread.
+    pub(super) fn gather(&mut self, asked_at: Instant, now: u64) {
+        let step_end = now.saturating_add(BLOCK_SAMPLES);
+        let mut waited = 0;
+        for strip in &mut self.strips {
+            if !strip.outstanding() || (strip.ahead && strip.needed(step_end).is_some_and(|needed| strip.rendered >= needed)) {
+                continue;
+            }
+            waited = gather_strip(strip, asked_at).saturating_add(waited);
+        }
+        self.waited_us = self.waited_us.saturating_add(waited);
+    }
+
+    /// Places what falls due for each device in its next request (gap M2):
+    /// every message, begin and end due before the device's block being
+    /// asked for ends, at its offset in that block; a message for a device
+    /// not open when it falls due is dropped.
+    fn place(&mut self, schedule: &mut Schedule, now: u64) {
+        let step_end = now.saturating_add(BLOCK_SAMPLES);
+        // Past every strip's block, and a strip begun in this visit's.
+        let before = self.strips.iter().filter_map(|strip| strip.limit(step_end)).fold(step_end.saturating_add(BLOCK_SAMPLES), u64::max);
+        let strips = &mut self.strips;
+        schedule.visit(before, DEVICES, |entry, exclusive| {
+            let Some(strip) = strips.get_mut(usize::from(entry.voice)) else { return Visit::Done };
+            place_one(strip, entry, exclusive, now, step_end)
+        });
     }
 
     /// The values of a watch list, in its order (RULE-33 item 3): a level
     /// from the mixer's peak of that audio channel's voice since the last
     /// report, the envelope's stage and level and the voice count from the
-    /// local sound's instrument. The count written.
+    /// channel's own device, or its oldest open one (a page's rules reach
+    /// only that one, script-api.md section 3.5.2). The count written.
     pub(super) fn metered(&self, mixer: &mut Mixer, watch: &[WatchSlot], values: &mut [u8; MAX_WATCH_SLOTS]) -> usize {
         // One peak for each audio channel, taken once however many slots
         // read it.
@@ -318,38 +719,191 @@ impl Locals {
                     None => 0,
                 }
             } else {
-                self.voices.get(voice).and_then(Option::as_ref).map_or(0, |local| local.meter(slot.kind, slot.part))
+                self.strips.get(voice).and_then(metered_device).map_or(0, |device| device.meter(slot.kind, slot.part))
             };
             count = count.saturating_add(1);
         }
         count
     }
+
+    /// A channel's start or stop applied as it arrives, for its devices:
+    /// a start of another sound ends them, a stop ends them, each from
+    /// their next block.
+    pub(super) fn settle_now(&mut self, voice: u8, what: What) {
+        let Some(strip) = self.strips.get_mut(usize::from(voice)) else { return };
+        match what {
+            What::Start(start) if strip.key != Some(start.key) => strip.end_all(0, start.fade_ms),
+            What::Stop(fade_ms) => strip.end_all(0, fade_ms),
+            _ => {}
+        }
+    }
+
+    /// Applies what falls due in the mix (`schedule::MIX`) for the voice of
+    /// a begin: the mixer's voice started for the strip, if it is not
+    /// playing it already.
+    pub(super) fn begin_voice(&mut self, voice: u8, instance: u32, mixer: &mut Mixer) {
+        let Some(strip) = self.strips.get_mut(usize::from(voice)) else { return };
+        let Some(device) = strip.devices.iter().find(|device| device.instance == instance && device.rendered()) else { return };
+        if strip.voice_on || strip.key != Some(device.key) {
+            return;
+        }
+        let start = &device.start;
+        let begin = neoteletext_audio_mix::Start {
+            key: device.key,
+            gain: start.gain,
+            fade_ms: start.fade_ms,
+            looped: false,
+            duck_percent: start.duck_percent,
+            after_current: false,
+        };
+        mixer.start(usize::from(voice), begin);
+        strip.voice_on = true;
+    }
+
+    /// The mixer's voice for `voice` no longer plays its strip: a stop, or
+    /// another sound started there.
+    pub(super) fn voice_off(&mut self, voice: u8) {
+        if let Some(strip) = self.strips.get_mut(usize::from(voice)) {
+            strip.voice_on = false;
+        }
+    }
+
+    /// Whether `voice`'s strip has no open device left: an end of its last
+    /// stops the voice.
+    pub(super) fn strip_closed(&self, voice: u8) -> bool {
+        self.strips.get(usize::from(voice)).is_some_and(|strip| strip.voice_on && !strip.open())
+    }
+}
+
+/// The device a watch reads on a strip: device 0 if open, else the oldest
+/// open one.
+fn metered_device(strip: &Strip) -> Option<&Device> {
+    let open = || strip.devices.iter().map(Box::as_ref).filter(|device| device.live());
+    open().find(|device| device.id == 0).or_else(|| open().next())
+}
+
+/// Places one scheduled entry for a device of `strip`, if it falls due in
+/// the block being asked for; `now` and `step_end` are the step's first
+/// mix sample and the one after its last.
+fn place_one(strip: &mut Strip, entry: &Entry, exclusive: &[u8], now: u64, step_end: u64) -> Visit {
+    // A strip with no samples yet takes effect in the mix's own step.
+    let limit = if strip.open() { strip.limit(step_end).unwrap_or(step_end) } else { step_end };
+    if entry.due >= limit {
+        return Visit::Keep;
+    }
+    let offset = strip.offset(entry.due);
+    match entry.what {
+        What::Midi(message) => match strip.live_mut(entry.device) {
+            Some(device) => {
+                if device.placed.push_channel(offset, message).is_ok() {
+                    Visit::Done
+                } else {
+                    Visit::Hold
+                }
+            }
+            None => Visit::Done,
+        },
+        What::Exclusive(_) => match strip.live_mut(entry.device) {
+            Some(device) => {
+                if device.placed.push_system_exclusive(offset, exclusive).is_ok() {
+                    Visit::Done
+                } else {
+                    Visit::Hold
+                }
+            }
+            None => Visit::Done,
+        },
+        What::End(fade_ms) => {
+            if let Some(device) = strip.live_mut(entry.device) {
+                device.end(offset, fade_ms);
+            }
+            Visit::Done
+        }
+        What::Begin(instance) => {
+            let Some(index) = strip.devices.iter().position(|device| device.instance == instance && device.stage == Stage::Waiting) else {
+                return Visit::Done;
+            };
+            let key = strip.devices.get(index).map(|device| device.key);
+            let joins = strip.open() && key.is_some() && key == strip.key && strip.first.is_some();
+            if !joins && let Some(key) = key {
+                strip.restart(key, entry.due.max(now));
+            }
+            let offset = strip.offset(entry.due);
+            // A device of the same number open on the channel is replaced
+            // (script-api.md section 3.5.2: a start of device 0 replaces
+            // it).
+            let id = strip.devices.get(index).map_or(0, |device| device.id);
+            for other in strip.devices.iter_mut().filter(|other| other.id == id && other.live()) {
+                other.end(offset, neoteletext_audio::MIN_FADE_MS);
+            }
+            if let Some(device) = strip.devices.get_mut(index) {
+                device.stage = Stage::Playing;
+            }
+            Visit::Done
+        }
+        // A sound started on the channel replaces its devices; a stop ends
+        // them, each over its own fade.
+        What::Start(start) => {
+            if strip.key != Some(start.key) {
+                strip.end_all(offset, start.fade_ms);
+            }
+            Visit::Done
+        }
+        What::Stop(fade_ms) => {
+            strip.end_all(offset, fade_ms);
+            Visit::Done
+        }
+        What::Gain { .. } | What::Spent => Visit::Done,
+    }
+}
+
+/// Gathers every block a strip's devices were asked for, sums them through
+/// their fades and holds the sum for the mixer: the microseconds waited.
+fn gather_strip(strip: &mut Strip, asked_at: Instant) -> u64 {
+    let mut sum = [0_i32; BLOCK];
+    let mut waited = 0_u64;
+    for device in strip.devices.iter_mut().filter(|device| device.outstanding.is_some()) {
+        let before = device.waited_us;
+        let deadline = asked_at.checked_add(device.link.block_deadline()).unwrap_or(asked_at);
+        device.gather(deadline, &mut sum);
+        waited = waited.saturating_add(device.waited_us.saturating_sub(before));
+        #[cfg(feature = "timed-test")]
+        if !device.note_awaited && device.block.iter().any(|&sample| sample != 0) {
+            strip.note_held = true;
+        }
+    }
+    let samples = strip.asking.min(BLOCK);
+    strip.held.push(sum.get(..samples).unwrap_or_default());
+    strip.rendered = strip.rendered.saturating_add(u64::try_from(samples).unwrap_or(0));
+    waited
 }
 
 impl Pull for Locals {
-    // An instrument makes its own sound and asks for no taps; an effect
-    // is given the taps its last block asked for (effects.md section 2).
+    // The strip's rendered samples, oldest first; an effect's taps for its
+    // next request kept from them (effects.md section 2).
     fn pull(&mut self, voice: usize, key: SoundKey, taps: &Taps<'_>, block: &mut [i16]) {
-        match self.voices.get_mut(voice).and_then(Option::as_mut).filter(|local| local.key == key && !self.paused) {
-            Some(local) => {
-                local.render(taps, block);
-                #[cfg(feature = "timed-test")]
-                {
-                    if local.note == NoteWatch::Sounded {
-                        local.note = NoteWatch::Idle;
-                        self.note_pulled = true;
-                    }
-                }
-            }
-            None => block.fill(0),
+        let Some(strip) = self.strips.get_mut(voice).filter(|strip| strip.key == Some(key)) else {
+            block.fill(0);
+            return;
+        };
+        strip.held.take(block);
+        strip.pulled = strip.pulled.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
+        for device in strip.devices.iter_mut().filter(|device| device.rendered() && device.masks.reads != 0) {
+            carried_taps(device.masks.reads, taps, BLOCK, &mut device.taps);
+        }
+        #[cfg(feature = "timed-test")]
+        if core::mem::take(&mut strip.note_held) {
+            self.note_pulled = true;
         }
     }
 
     // An effect replaces the direct sound of the channels its last block
     // takes (the engine's DEC-7022 item 1); the mixer passes over any bit
-    // not below the voice. A paused view's effect takes nothing, so its
-    // sources are heard as they are.
+    // not below the voice.
     fn take_mask(&mut self, voice: usize, key: SoundKey) -> u8 {
-        self.voices.get(voice).and_then(Option::as_ref).filter(|local| local.key == key && !self.paused).map_or(0, |local| local.masks.take)
+        self.strips
+            .get(voice)
+            .filter(|strip| strip.key == Some(key))
+            .map_or(0, |strip| strip.devices.iter().filter(|device| device.rendered()).fold(0, |take, device| take | device.masks.take))
     }
 }
