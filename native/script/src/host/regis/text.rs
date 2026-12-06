@@ -444,6 +444,58 @@ fn alphabet_zero_code(character: char) -> Option<u8> {
 /// The text command letter, which the strings after it follow (VT
 /// section 7.1).
 const TEXT_COMMAND: u8 = b'T';
+/// The quote `picture_text::regis` writes its strings in; this module's
+/// own are [`QUOTE`] (VT section 1.3.2.3 allows either).
+const DOUBLE_QUOTE: u8 = b'"';
+/// The temporary overlay write control `picture_text::regis` gives the
+/// text command that writes a mark over its letter.
+const OVERLAY_OPTION: &[u8] = b"(W(V))";
+/// The writing style's overlay letter (VT section 3.5).
+const OVERLAY_STYLE: &[u8] = b"V";
+
+/// `written`, text in one or more text commands, with the temporary write
+/// controls `controls` (written without `W(` and `)`) in every one of
+/// them. A text command's own write controls last only to its end (VT
+/// section 7.12; script-api.md section 6.5: "as the `write` option of P,
+/// V, C, T or F, until that command's end"), and text outside printable
+/// ASCII is written as several text commands, one for each alphabet
+/// (TODO-7956 item 3). The command that writes a mark over its letter
+/// keeps its overlay style last, which wins, since a second temporary
+/// write option would end the first ("Another temporary write control
+/// option").
+pub(in crate::host) fn with_write(written: &[u8], controls: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(written.len().saturating_add(controls.len()));
+    let mut quote = None;
+    let mut rest = written;
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        out.push(byte);
+        match quote {
+            // A doubled quote closes the string and opens it again.
+            Some(open) if byte == open => quote = None,
+            None if byte == QUOTE || byte == DOUBLE_QUOTE => quote = Some(byte),
+            None if byte == TEXT_COMMAND => {
+                out.extend_from_slice(b"(W(");
+                out.extend_from_slice(controls);
+                if let Some(after) = rest.strip_prefix(OVERLAY_OPTION) {
+                    out.push(b',');
+                    out.extend_from_slice(OVERLAY_STYLE);
+                    out.extend_from_slice(b"))");
+                    rest = after;
+                } else if let Some(after) = rest.strip_prefix(b"(") {
+                    out.extend_from_slice(b"),");
+                    rest = after;
+                } else {
+                    out.extend_from_slice(b"))");
+                }
+            }
+            // Inside a string, or a byte of a command between them.
+            Some(_) | None => {}
+        }
+    }
+    out
+}
+
 /// The text command selecting alphabet 0 (VT section 7.3), written after
 /// the strings as `picture_text::regis` writes it after its own: it ends
 /// the last string, whose closing quote could otherwise be the first of a
