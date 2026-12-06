@@ -13,9 +13,7 @@
 //! authority.
 
 use neoteletext_audio::{DUCK_PERCENT, MAX_FADE_MS, MIN_FADE_MS};
-use neoteletext_core::consts::{
-    COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH, REMAPPING_MASK, ROWS,
-};
+use neoteletext_core::consts::{COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_NUMBER_BITS, REMAPPING_MASK, ROWS};
 use neoteletext_core::limits::LAST_LAYER;
 /// The most frames a sprite or a NAPLPS object has, and the most sprites
 /// a page has: the engine's, by its names.
@@ -47,14 +45,6 @@ const fn narrow(value: usize) -> u8 {
     assert!(value <= u8::MAX as usize);
     #[expect(clippy::cast_possible_truncation, reason = "the assertion above holds it to 8 bits")]
     let narrowed = value as u8;
-    narrowed
-}
-
-/// `value` as 16 bits, at compile time, as [`narrow`].
-const fn narrow_wide(value: usize) -> u16 {
-    assert!(value <= u16::MAX as usize);
-    #[expect(clippy::cast_possible_truncation, reason = "the assertion above holds it to 16 bits")]
-    let narrowed = value as u16;
     narrowed
 }
 
@@ -114,10 +104,13 @@ pub const MAX_SPRITE_HEIGHT: u8 = narrow(ROWS);
 /// The most NAPLPS objects a sub-page has: the figure of the engine's
 /// `NAPLPS_OBJECTS` record, asserted equal in the tests.
 pub const MAX_NAPLPS_OBJECTS: usize = 64;
-/// The widest NAPLPS object, in dots: the page's raster (RAS-4).
-pub const RASTER_WIDTH: u16 = narrow_wide(PAGE_WIDTH);
+/// The widest NAPLPS object, in dots: the renderer's raster, 960 by 540
+/// (DEC-7715 item 4, DEC-7716 item 2), the figures of the engine's
+/// `NAPLPS_OBJECTS` record, asserted equal in the tests (the library
+/// takes neither crate).
+pub const RASTER_WIDTH: u16 = 960;
 /// The tallest NAPLPS object, in lines.
-pub const RASTER_HEIGHT: u16 = narrow_wide(PAGE_HEIGHT);
+pub const RASTER_HEIGHT: u16 = 540;
 /// The first macro code (ANSI X3.110-1983 section 6.2): 2/0.
 pub const FIRST_MACRO: u8 = 0x20;
 /// The last macro code: 7/15.
