@@ -171,12 +171,19 @@ pub fn picture_layout(image: Rect, contain: bool, keyed: bool) -> RegisLayout {
     }
     // Row 0, the picture and, when shown, row 24, stacked at the
     // picture's width: as large as fits, centred (PAR-31, REQ-6379).
-    let shape = if keyed { REGIS_KEYED_HEIGHT_PER_WIDTH } else { REGIS_HEADED_HEIGHT_PER_WIDTH };
-    let width = image.width().min(image.height() / shape).max(0.0);
-    let (left, top) = ((image.x0 + image.x1 - width) / 2.0, (image.y0 + image.y1 - width * shape) / 2.0);
-    let row = width * ROW_HEIGHT_PER_WIDTH;
+    // Scaled from whole picture lines (the stack is 960 across and 560 or
+    // 580 down), not from the shape's ratio, which is no exact binary
+    // fraction: in a room of the stack's own shape at a whole multiple,
+    // every edge then lies exactly on a whole display pixel, as nearest
+    // sampling at that multiple needs (REQ-6401 item 1).
+    let rows = if keyed { 2.0 } else { 1.0 };
+    let (across, down) = (f64::from(PICTURE_WIDTH), f64::from(PICTURE_HEIGHT) + rows * f64::from(CELL_HEIGHT));
+    let scale = (image.width() / across).min(image.height() / down).max(0.0);
+    let (width, height) = (scale * across, scale * down);
+    let (left, top) = ((image.x0 + image.x1 - width) / 2.0, (image.y0 + image.y1 - height) / 2.0);
+    let row = scale * f64::from(CELL_HEIGHT);
     let header = Rect::new(left, top, left + width, top + row);
-    let middle = top + row + width * REGIS_HEIGHT_PER_WIDTH;
+    let middle = top + row + scale * f64::from(PICTURE_HEIGHT);
     let picture = Rect::new(left, top + row, left + width, middle);
     let keys = keyed.then(|| Rect::new(left, middle, left + width, middle + row));
     RegisLayout { header, picture, keys, stacked: true }
