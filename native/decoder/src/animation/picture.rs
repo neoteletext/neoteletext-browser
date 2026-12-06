@@ -19,15 +19,17 @@ use crate::rules::Picture;
 /// A teletext page's picture in pixels (RULE-13): 40 columns of 12 dots
 /// and 25 rows of 20.
 const TELETEXT_SIZE: (u16, u16) = (interface_core::canvas::PAGE_WIDTH, interface_core::canvas::PAGE_HEIGHT);
-/// A ReGIS picture's size in pixels (RULE-13).
-const REGIS_SIZE: (u16, u16) = (800, 480);
-/// A NAPLPS picture's size in dots: the teletext raster (RULE-13, ANIM-11,
-/// RAS-5).
-const NAPLPS_SIZE: (u16, u16) = (neoteletext_web::records::naplps_objects::RASTER_WIDTH, neoteletext_web::records::naplps_objects::RASTER_HEIGHT);
+/// A ReGIS or NAPLPS picture's size in pixels, the rules world's (RULE-13,
+/// ANIM-11): the 960 by 540 screen of both languages (DEC-7789, DEC-7715),
+/// with a unit of one pixel.
+const PICTURE_SIZE: (u16, u16) = (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT);
 
-const _: () = assert!(REGIS_SIZE.0 as usize == protocol::regis::REGIS_WIDTH && REGIS_SIZE.1 as usize == protocol::regis::REGIS_HEIGHT);
 const _: () = assert!(TELETEXT_SIZE.0 == 480 && TELETEXT_SIZE.1 == 500, "RULE-13: a teletext page is 480 by 500");
-const _: () = assert!(NAPLPS_SIZE.0 == TELETEXT_SIZE.0 && NAPLPS_SIZE.1 == TELETEXT_SIZE.1, "RAS-5: a NAPLPS page's places are the teletext raster's dots");
+const _: () = assert!(PICTURE_SIZE.0 as u32 == regis::SCREEN_WIDTH && PICTURE_SIZE.1 as u32 == regis::SCREEN_HEIGHT, "DEC-7789: the ReGIS renderer's screen");
+const _: () = assert!(
+    PICTURE_SIZE.0 == neoteletext_web::records::naplps_objects::RASTER_WIDTH && PICTURE_SIZE.1 == neoteletext_web::records::naplps_objects::RASTER_HEIGHT,
+    "DEC-7716 item 1: the NAPLPS objects' raster"
+);
 
 /// For each page with a rule table, the presentation tick its page tick
 /// 0 fell on (ANIM-1: a page's rule tick 0 falls on a clock tick). The
@@ -98,8 +100,7 @@ impl<'a> PagePicture<'a> {
 impl Picture for PagePicture<'_> {
     fn size(&self) -> (u16, u16) {
         match self.kind {
-            Kind::Regis(_) => REGIS_SIZE,
-            Kind::Naplps(_) => NAPLPS_SIZE,
+            Kind::Regis(_) | Kind::Naplps(_) => PICTURE_SIZE,
             Kind::Teletext(..) => TELETEXT_SIZE,
         }
     }

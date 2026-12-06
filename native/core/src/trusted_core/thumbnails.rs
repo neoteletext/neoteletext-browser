@@ -123,7 +123,7 @@ fn thumbnail_image(image: protocol::decoder::SnapshotImage) -> Option<ThumbnailI
         protocol::decoder::SnapshotImage::Frame { palette, screen, indices } => {
             protocol::frame::encode(&palette, screen, &indices, None).map(ThumbnailImage::Frame)
         }
-        protocol::decoder::SnapshotImage::Regis(picture) => picture.whole().then_some(ThumbnailImage::Regis(picture)),
+        protocol::decoder::SnapshotImage::Regis(picture) => picture.complete().then_some(ThumbnailImage::Regis(picture)),
     }
 }
 

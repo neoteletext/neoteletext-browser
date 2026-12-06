@@ -41,49 +41,38 @@ pub const SCREEN_BORDER: u16 = CELL_WIDTH;
 /// How much larger a page with its screen is than its image, both ways.
 pub const SCREEN_SCALE: f64 = (PAGE_WIDTH as f64 + 2.0 * SCREEN_BORDER as f64) / PAGE_WIDTH as f64;
 
-/// A ReGIS picture's width in pixels (the VT340's screen; the ReGIS
-/// renderer's DEC-6296).
-pub const REGIS_WIDTH: u16 = 800;
-/// A ReGIS picture's height in pixels.
-pub const REGIS_HEIGHT: u16 = 480;
-/// The colours of a ReGIS picture: each pixel is one of sixteen.
+/// A picture's width in pixels, in either language: the owner's DEC-7789
+/// (a ReGIS page's screen is always 960 by 540) and DEC-7715 (a NAPLPS
+/// page's raster is always 960 by 540), the ReGIS renderer's
+/// `SCREEN_WIDTH` and the NAPLPS renderer's `RASTER_WIDTH`, which the
+/// decoder asserts equal: this crate does not depend on the renderers.
+pub const PICTURE_WIDTH: u16 = 960;
+/// A picture's height in pixels, in either language: the ReGIS
+/// renderer's `SCREEN_HEIGHT` and the NAPLPS renderer's `RASTER_HEIGHT`.
+pub const PICTURE_HEIGHT: u16 = 540;
+/// The colours of a picture: each pixel is one of sixteen.
 pub const REGIS_COLOURS: usize = 16;
-/// A picture drawn by the ReGIS renderer (DEC-6335) is 800 by 480 pixels,
-/// wider for its height than a page's image, so it is drawn across the
-/// image's whole width and this many of its 500 lines, which keeps the
-/// picture's own proportions (480 dots to 288 lines is 800 to 480).
-pub const REGIS_LINES: u16 = 288;
-/// The image's line a ReGIS picture's top row is drawn on: the picture is
-/// centred down the image.
-pub const REGIS_TOP_LINE: u16 = (PAGE_HEIGHT - REGIS_LINES) / 2;
+/// A picture contained in the teletext page's image (REQ-6363) is drawn
+/// across the image's whole width and this many of its 500 lines, which
+/// keeps the picture's own proportions: 480 dots to 270 lines is 960 to
+/// 540.
+#[allow(clippy::cast_possible_truncation, reason = "270, from the sizes asserted below")]
+pub const PICTURE_LINES: u16 = (PAGE_WIDTH as u32 * PICTURE_HEIGHT as u32 / PICTURE_WIDTH as u32) as u16;
+const _: () = assert!((PAGE_WIDTH as u32 * PICTURE_HEIGHT as u32).is_multiple_of(PICTURE_WIDTH as u32), "the band keeps the picture's proportions exactly");
+const _: () = assert!(PICTURE_LINES == 270 && PICTURE_TOP_LINE == 115, "REQ-6363: 270 lines from line 115");
+/// The image's line a contained picture's top row is drawn on: the
+/// picture is centred down the image.
+pub const PICTURE_TOP_LINE: u16 = (PAGE_HEIGHT - PICTURE_LINES) / 2;
 
-/// The lines of the teletext raster a NAPLPS page's display area is drawn
-/// on: 460, teletext rows 1 to 23 (the owner's DEC-6857, REQ-5819 version
-/// 2; neoteletext-common's `naplps-raster.md` RAS-11). The NAPLPS
-/// renderer's `naplps::limits::DISPLAY_LINES`, which the decoder asserts
-/// equal: this crate does not depend on the renderer.
-pub const NAPLPS_DISPLAY_LINES: u16 = 460;
-/// The raster's line a NAPLPS display area's top row is drawn on: the
-/// first line of teletext row 1, so rows 0 and 24 are the teletext page's
-/// own and wholly outside the picture (DEC-6857 item 2). The renderer's
-/// `naplps::limits::DISPLAY_FIRST_LINE`, asserted equal in the decoder.
-pub const NAPLPS_TOP_LINE: u16 = CELL_HEIGHT;
-const _: () = assert!(
-    NAPLPS_TOP_LINE + NAPLPS_DISPLAY_LINES == PAGE_HEIGHT - CELL_HEIGHT && NAPLPS_DISPLAY_LINES.is_multiple_of(CELL_HEIGHT),
-    "DEC-6857: the display area is rows 1 to 23 exactly"
-);
-
-/// The language a page's picture is drawn in, which says its size: which
-/// renderer made it.
+/// The language a page's picture is drawn in: which renderer made it.
+/// Both draw on the same 960 by 540 screen (DEC-7789, DEC-7715).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PictureLanguage {
-    /// ReGIS (DEC-6335): 800 by 480 pixels, the VT340's screen.
+    /// ReGIS (DEC-6335), on the screen of DEC-7789.
     #[default]
     Regis,
-    /// NAPLPS, ANSI X3.110-1983 (the NAPLPS renderer's REQ-6408): the
-    /// teletext raster itself, 480 by 500, the page's display area on
-    /// lines 20 to 479 (rows 1 to 23) and rows 0 and 24 the teletext
-    /// page's (REQ-5819, DEC-6857).
+    /// NAPLPS, ANSI X3.110-1983 (the NAPLPS renderer's REQ-6408), on the
+    /// raster of DEC-7715.
     Naplps,
 }
 
@@ -91,19 +80,13 @@ impl PictureLanguage {
     /// The picture's width in pixels.
     #[must_use]
     pub const fn width(self) -> u16 {
-        match self {
-            Self::Regis => REGIS_WIDTH,
-            Self::Naplps => PAGE_WIDTH,
-        }
+        PICTURE_WIDTH
     }
 
     /// The picture's height in pixels.
     #[must_use]
     pub const fn height(self) -> u16 {
-        match self {
-            Self::Regis => REGIS_HEIGHT,
-            Self::Naplps => PAGE_HEIGHT,
-        }
+        PICTURE_HEIGHT
     }
 
     /// The picture's pixels.
@@ -113,44 +96,17 @@ impl PictureLanguage {
     }
 }
 
-/// The widest picture of any language: what a pointer's pixel is below
-/// before the picture it is on is known.
-pub const PICTURE_MAX_WIDTH: u16 = if REGIS_WIDTH > PAGE_WIDTH { REGIS_WIDTH } else { PAGE_WIDTH };
-/// The tallest picture of any language.
-pub const PICTURE_MAX_HEIGHT: u16 = if REGIS_HEIGHT > PAGE_HEIGHT { REGIS_HEIGHT } else { PAGE_HEIGHT };
-
-/// Where the parts of a page drawn as a picture in `language` sit in its
-/// image drawn in `image`. A NAPLPS picture is the teletext raster
-/// (REQ-5819), so it fills the image as a teletext page does, whatever the
-/// fit; row 0 of its teletext page is drawn on the raster's lines 0 to 19
-/// and the row of coloured-key prompts, when shown, on lines 480 to 499,
-/// where the teletext page has them: both wholly outside the picture's
-/// display area, lines 20 to 479, which neither covers (renderer parity
-/// PAR-31, DEC-6857 item 2). A ReGIS picture is laid out by
-/// [`regis_layout`].
-#[must_use]
-pub fn picture_layout(language: PictureLanguage, image: Rect, contain: bool, keyed: bool) -> RegisLayout {
-    match language {
-        PictureLanguage::Regis => regis_layout(image, contain, keyed),
-        PictureLanguage::Naplps => {
-            let row = image.height() / f64::from(ROWS);
-            let keys = keyed.then(|| Rect::new(image.x0, image.y1 - row, image.x1, image.y1));
-            RegisLayout { header: Rect::new(image.x0, image.y0, image.x1, image.y0 + row), picture: image, keys, stacked: false }
-        }
-    }
-}
-
-/// Where a ReGIS picture sits in a page's image drawn in `image`.
+/// Where a picture sits in a page's image drawn in `image`, contained to
+/// the teletext page (REQ-6363).
 #[must_use]
 pub fn regis_within(image: Rect) -> Rect {
     let line = image.height() / f64::from(PAGE_HEIGHT);
-    let top = image.y0 + line * f64::from(REGIS_TOP_LINE);
-    Rect::new(image.x0, top, image.x1, top + line * f64::from(REGIS_LINES))
+    let top = image.y0 + line * f64::from(PICTURE_TOP_LINE);
+    Rect::new(image.x0, top, image.x1, top + line * f64::from(PICTURE_LINES))
 }
 
-/// A ReGIS picture's height for each unit of its width: 480 rows to 800
-/// pixels.
-pub const REGIS_HEIGHT_PER_WIDTH: f64 = REGIS_HEIGHT as f64 / REGIS_WIDTH as f64;
+/// A picture's height for each unit of its width: 540 rows to 960 pixels.
+pub const REGIS_HEIGHT_PER_WIDTH: f64 = PICTURE_HEIGHT as f64 / PICTURE_WIDTH as f64;
 
 /// Where a ReGIS picture sits when it is contained in `area` (REQ-6363):
 /// as large as fits at its own shape, limited by whichever of the width
@@ -164,9 +120,11 @@ pub fn regis_contained(area: Rect) -> Rect {
     Rect::new(left, top, left + width, top + height)
 }
 
-/// A teletext row's height for each unit of its page's width: 20 dots to
-/// 480.
-pub const ROW_HEIGHT_PER_WIDTH: f64 = CELL_HEIGHT as f64 / PAGE_WIDTH as f64;
+/// The height of the teletext row drawn above or below a picture for each
+/// unit of the picture's width (layout H2, DEC-7716 item 9, DEC-7792 item
+/// 10): one text row of the picture, 20 lines, at the picture's 960
+/// pixels, the row's 40 cells at double width.
+pub const ROW_HEIGHT_PER_WIDTH: f64 = CELL_HEIGHT as f64 / PICTURE_WIDTH as f64;
 
 /// The height for each unit of width of a contained ReGIS picture with its
 /// teletext page's row 0 above it (renderer parity PAR-31): the picture's,
@@ -204,7 +162,7 @@ pub struct RegisLayout {
 /// width; contained to the teletext page, the picture is in its band and
 /// the row where the teletext page has it.
 #[must_use]
-pub fn regis_layout(image: Rect, contain: bool, keyed: bool) -> RegisLayout {
+pub fn picture_layout(image: Rect, contain: bool, keyed: bool) -> RegisLayout {
     if !contain {
         let row = image.height() / f64::from(ROWS);
         let keys = keyed.then(|| Rect::new(image.x0, image.y1 - row, image.x1, image.y1));

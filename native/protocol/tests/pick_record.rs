@@ -5,7 +5,7 @@
 //! not tell the interface of its targets, which ended the browser.
 
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
-use protocol::regis::{MAX_PICK_ORIGINS, PickOrigin, PictureLanguage, REGIS_COLOURS, REGIS_PACKED, REGIS_PIXELS, RegisArea, RegisPick, RegisPicture};
+use protocol::regis::{MAX_PICK_ORIGINS, PICTURE_PACKED, PICTURE_PIXELS, PickOrigin, PictureLanguage, REGIS_COLOURS, RegisArea, RegisPick, RegisPicture};
 
 /// The drawings the hostile record names: more than `MAX_PICK_ORIGINS`.
 const DRAWINGS: u16 = 2000;
@@ -26,7 +26,7 @@ fn picture() -> RegisPicture {
         number: 1,
         base: 0,
         area: RegisArea::whole(language),
-        packed: vec![0; REGIS_PACKED],
+        packed: vec![0; PICTURE_PACKED],
     }
 }
 
@@ -72,7 +72,7 @@ fn a_pick_record_naming_drawings_with_no_origin_is_refused_by_the_writer() {
 /// the renderer's own pick reports nothing there, and the record is sent.
 #[test]
 fn a_record_made_from_pixels_names_only_drawings_with_an_origin() {
-    let mut record = vec![0_u16; REGIS_PIXELS];
+    let mut record = vec![0_u16; PICTURE_PIXELS];
     record[100..200].fill(7);
     record[300..400].fill(9);
     let pick = RegisPick::of(&record, [(7, 0, 0)].into_iter(), PictureLanguage::Regis);
@@ -88,6 +88,6 @@ fn a_record_made_from_pixels_names_only_drawings_with_an_origin() {
 /// exactly, and name more drawings than a record may have origins.
 #[test]
 fn the_hostile_record_covers_a_picture_and_names_more_than_the_origins_bound() {
-    assert_eq!(usize::from(DRAWINGS) * usize::from(RUN), REGIS_PIXELS);
+    assert_eq!(usize::from(DRAWINGS) * usize::from(RUN), PICTURE_PIXELS);
     assert!(usize::from(DRAWINGS) > MAX_PICK_ORIGINS);
 }

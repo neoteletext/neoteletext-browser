@@ -228,7 +228,7 @@ fn every_message_to_the_interface_round_trips() {
                 number: 4,
                 base: 0,
                 area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
-                packed: vec![0x3A; crate::regis::REGIS_PACKED],
+                packed: vec![0x3A; crate::regis::PICTURE_PACKED],
             },
         },
         ToInterface::Settings(settings::SettingsView {
@@ -648,7 +648,7 @@ fn thumbnails_and_thumbnail_round_trip_within_their_bounds() {
         number: 1,
         base: 0,
         area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
-        packed: vec![0x3A; crate::regis::REGIS_PACKED],
+        packed: vec![0x3A; crate::regis::PICTURE_PACKED],
     };
     for message in [
         ToInterface::Thumbnail { channel: 3, page: 0x100, sub: 0, image: ThumbnailImage::Frame(vec![1, 2, 3]) },

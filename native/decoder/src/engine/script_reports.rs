@@ -14,7 +14,6 @@ use protocol::script::teletext::control_cell;
 use super::Engine;
 use super::script::{ScriptPage, cell_at};
 use crate::animation::Counters;
-use crate::scripts::limits::NAPLPS_TOP_LINE;
 
 /// What is under the pointer on a script's page (section 4.4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,9 +131,9 @@ impl Engine {
                 ScriptHit { things, at: place, local }
             }
             Renderer::Naplps => {
-                // Canvas dots: the raster's line less the top line's
-                // height (section 4.4; TODO-7383 item 2(b)).
-                let place = (i32::from(x), i32::from(y).saturating_sub(NAPLPS_TOP_LINE));
+                // Dots of the 960 by 540 raster, which the canvas is
+                // whole (DEC-7716 item 1).
+                let place = (i32::from(x), i32::from(y));
                 let bounds = first.and_then(|handle| self.script_thing(at, handle)).and_then(|state| state.bounds);
                 let local = bounds.map_or(place, |bounds| (i32::from(x).saturating_sub(bounds.left), i32::from(y).saturating_sub(bounds.top)));
                 ScriptHit { things, at: place, local }

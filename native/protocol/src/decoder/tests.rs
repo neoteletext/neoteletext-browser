@@ -22,7 +22,7 @@ fn a_long_title_is_cut_on_a_character_boundary() {
 
 /// A ReGIS picture with one pixel that is not colour 0.
 fn regis_picture() -> crate::regis::RegisPicture {
-    let mut packed = vec![0; crate::regis::REGIS_PACKED];
+    let mut packed = vec![0; crate::regis::PICTURE_PACKED];
     packed[9] = 0x3A;
     let mut palette = [[0; 3]; crate::regis::REGIS_COLOURS];
     palette[3] = [51, 204, 51];
@@ -64,7 +64,7 @@ fn a_regis_part_that_does_not_fit_is_refused() {
 
 /// A pick record of one drawing under the picture's first twenty pixels.
 fn regis_pick() -> crate::regis::RegisPick {
-    let mut record = vec![0_u16; crate::regis::REGIS_PIXELS];
+    let mut record = vec![0_u16; crate::regis::PICTURE_PIXELS];
     record[..20].fill(12);
     crate::regis::RegisPick::of(&record, [(12, -5, 3)].into_iter(), crate::regis::PictureLanguage::Regis)
 }

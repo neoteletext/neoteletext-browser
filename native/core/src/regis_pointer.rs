@@ -263,7 +263,7 @@ impl Pointing {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test reports a failure by panicking, and indexes data it built to a known size")]
 
-    use protocol::regis::{PictureLanguage, REGIS_PIXELS, REGIS_WIDTH, RegisPick};
+    use protocol::regis::{PICTURE_PIXELS, PICTURE_WIDTH, PictureLanguage, RegisPick};
 
     use super::*;
 
@@ -274,8 +274,8 @@ mod tests {
     /// 199 and drawing 13 over columns 300 to 399, of rows 100 to 199,
     /// after `commits` commits.
     fn records(commits: u32) -> PickRecords {
-        let mut record = vec![0_u16; REGIS_PIXELS];
-        for row in record.chunks_mut(REGIS_WIDTH).skip(100).take(100) {
+        let mut record = vec![0_u16; PICTURE_PIXELS];
+        for row in record.chunks_mut(PICTURE_WIDTH).skip(100).take(100) {
             row[100..200].fill(12);
             row[300..400].fill(13);
         }
@@ -422,7 +422,7 @@ mod tests {
 mod small_targets {
     #![allow(clippy::indexing_slicing, reason = "a test indexes the record it built to a known size")]
 
-    use protocol::regis::{REGIS_PIXELS, REGIS_WIDTH};
+    use protocol::regis::{PICTURE_PIXELS, PICTURE_WIDTH};
 
     use super::*;
 
@@ -432,9 +432,9 @@ mod small_targets {
     /// `column` of rows 100 to 199, for each (number, column) given, the
     /// later drawn over the earlier.
     fn columns(drawings: &[(u16, usize)]) -> PickRecords {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for &(number, column) in drawings {
-            for row in record.chunks_mut(REGIS_WIDTH).skip(100).take(100) {
+            for row in record.chunks_mut(PICTURE_WIDTH).skip(100).take(100) {
                 row[column] = number;
             }
         }

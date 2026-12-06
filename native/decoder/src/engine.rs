@@ -200,6 +200,9 @@ pub struct Engine {
     /// The channel's log lines read since they were last taken, at most
     /// [`MAX_LOGS_HELD`] (the engine's REQ-INP-026).
     logs: Vec<ChannelLog>,
+    /// The retired picture record types the developer console has been
+    /// told of, at most the three there are.
+    retired_told: Vec<neoteletext_web::records::RetiredPicture>,
     /// Pages whose content was compared to tell whether it changed: the
     /// tests count them.
     #[cfg(test)]
@@ -337,6 +340,7 @@ impl Engine {
             full_told: false,
             script_names: Vec::new(),
             logs: Vec::new(),
+            retired_told: Vec::new(),
             #[cfg(test)]
             digests: 0,
             audio,

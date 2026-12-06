@@ -485,8 +485,8 @@ fn the_screen_is_one_cell_of_the_page_as_drawn() {
 /// above the multiple, since a page cannot be larger than its room.
 #[test]
 fn a_width_within_a_twentieth_above_a_whole_multiple_is_held_at_it() {
-    use crate::canvas::{REGIS_WIDTH, STICK_SHARE, sticky_width};
-    for actual in [f64::from(PAGE_WIDTH), f64::from(REGIS_WIDTH)] {
+    use crate::canvas::{PICTURE_WIDTH, STICK_SHARE, sticky_width};
+    for actual in [f64::from(PAGE_WIDTH), f64::from(PICTURE_WIDTH)] {
         for scale in [1.0, 2.0] {
             for multiple in [1_u32, 2, 3] {
                 let exact = f64::from(multiple) * actual / scale;
@@ -524,9 +524,9 @@ fn image_alone(wall: &mut Wall, width: f64, scale: f64) -> Rect {
 /// is held at the teletext page's multiples.
 #[test]
 fn the_page_alone_is_held_at_whole_multiples_as_its_room_grows() {
-    use crate::canvas::{REGIS_WIDTH, STICK_SHARE};
+    use crate::canvas::{PICTURE_WIDTH, STICK_SHARE};
     let key = pages(1)[0].key;
-    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(REGIS_WIDTH)), (Some(true), f64::from(PAGE_WIDTH))] {
+    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(PICTURE_WIDTH)), (Some(true), f64::from(PAGE_WIDTH))] {
         for scale in [1.0, 2.0] {
             let mut wall = Wall::new();
             if let Some(naplps) = picture {
@@ -646,7 +646,7 @@ fn a_picture_page_without_its_picture_stands_in_black_in_the_pictures_place() {
         wall.draw(&mut canvas, PANEL, &pages, None, 10_000);
         let place = |key| wall.drawn.iter().find(|drawn| drawn.key == key).map(|drawn| (drawn.rect, drawn.image)).unwrap();
         let (rect, image) = place(picture);
-        let expected = if contained { crate::canvas::regis_layout(image, true, false).picture } else { regis_within(image) };
+        let expected = if contained { crate::canvas::picture_layout(image, true, false).picture } else { regis_within(image) };
         assert!(same(expected.height() / expected.width(), REGIS_HEIGHT_PER_WIDTH), "the picture's own shape: {expected:?}");
         assert!(canvas.fills.contains(&(expected, BLACK)), "black in the picture's place, contained {contained}: {:?}", canvas.fills);
         assert!(!canvas.fills.contains(&(rect, WINDOW)), "no teletext-shaped frame for the picture page");

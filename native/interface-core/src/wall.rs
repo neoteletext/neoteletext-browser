@@ -303,14 +303,16 @@ impl Wall {
     /// The width a page open alone is drawn at, with its screen, when its
     /// room allows `width`, and the whole multiple of its actual size it is
     /// then held at, if any (REQ-6387): the image inside the screen is what
-    /// is measured, 800 pixels across for a page drawn in ReGIS and the
-    /// teletext page's dots for any other.
+    /// is measured, the picture's 960 pixels across for a page drawn in
+    /// ReGIS or NAPLPS (DEC-7716 item 11) and the teletext page's dots for
+    /// any other.
     pub(crate) fn held_width(&self, key: Option<PageKey>, width: f64) -> (f64, Option<u32>) {
-        use crate::canvas::{PAGE_WIDTH, REGIS_WIDTH, SCREEN_SCALE, sticky_width};
+        use crate::canvas::{PAGE_WIDTH, PICTURE_WIDTH, SCREEN_SCALE, sticky_width};
         // A teletext page drawn wider by the correction has no whole
         // number of pixels across; held, its height is the whole multiple.
-        let regis = key.and_then(|key| self.picture_language(key)) == Some(crate::canvas::PictureLanguage::Regis);
-        let actual = if regis { f64::from(REGIS_WIDTH) } else { f64::from(PAGE_WIDTH) * self.shape.stretch() };
+        // A picture's units are square: the correction is not applied.
+        let picture = key.and_then(|key| self.picture_language(key)).is_some();
+        let actual = if picture { f64::from(PICTURE_WIDTH) } else { f64::from(PAGE_WIDTH) * self.shape.stretch() };
         let (image, held) = sticky_width(width / SCREEN_SCALE, actual, self.device_scale);
         (if held.is_some() { image * SCREEN_SCALE } else { width }, held)
     }
@@ -346,18 +348,19 @@ impl Wall {
 
     /// The point of a page's image at which its teletext page, drawn
     /// across the whole image, has the cell under `point`: the point
-    /// itself, but for a ReGIS picture laid out with its row of prompts
-    /// beneath it (`RegisLayout::grid_point`).
+    /// itself, but for a picture laid out with its header row above and
+    /// its row of prompts beneath it (`RegisLayout::grid_point`).
     #[must_use]
     pub fn grid_point(&self, key: PageKey, image: Rect, point: Point) -> Option<Point> {
         if !self.pictures.contains(&key) {
             return Some(point);
         }
-        crate::canvas::regis_layout(image, true, self.keyed.contains(&key)).grid_point(image, point)
+        crate::canvas::picture_layout(image, true, self.keyed.contains(&key)).grid_point(image, point)
     }
 
     /// The height for each unit of width `key` is laid out at when open:
-    /// a contained ReGIS picture's own, else the shape every page has.
+    /// a contained picture's own with its rows (layout H2), else the shape
+    /// every page has.
     pub(crate) fn open_shape(&self, key: Option<PageKey>) -> f64 {
         match key.filter(|key| self.pictures.contains(key)) {
             Some(key) if self.keyed.contains(&key) => crate::canvas::REGIS_KEYED_HEIGHT_PER_WIDTH,

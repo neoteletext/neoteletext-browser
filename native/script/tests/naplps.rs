@@ -16,7 +16,6 @@
 
 mod naplps_drawn;
 
-use naplps::limits::DISPLAY_FIRST_LINE;
 use naplps::{Event, Rounding, dot_steps, multi_value_operand};
 use naplps_drawn::{HEIGHT, Program, WIDTH, draw, lit, opening, paint, paint_as, pixel};
 use neoteletext_script::host::naplps::Fault;
@@ -32,15 +31,14 @@ const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 /// The six-byte operand of the canvas dot (`x`, `y`), as RAS-2 writes it.
 fn dot(x: i64, y: i64, out: &mut Vec<u8>) {
-    let (across, up) = dot_steps(x, y + i64::from(DISPLAY_FIRST_LINE), 1, 6, Rounding::Nearest);
+    let (across, up) = dot_steps(x, y, 1, 6, Rounding::Nearest);
     multi_value_operand(across, up, 6, out);
 }
 
 /// The difference of two dots' operands, as a relative operand.
 fn between(from: (i64, i64), to: (i64, i64), out: &mut Vec<u8>) {
-    let top = i64::from(DISPLAY_FIRST_LINE);
-    let a = dot_steps(from.0, from.1 + top, 1, 6, Rounding::Nearest);
-    let b = dot_steps(to.0, to.1 + top, 1, 6, Rounding::Nearest);
+    let a = dot_steps(from.0, from.1, 1, 6, Rounding::Nearest);
+    let b = dot_steps(to.0, to.1, 1, 6, Rounding::Nearest);
     multi_value_operand(b.0 - a.0, b.1 - a.1, 6, out);
 }
 
@@ -698,10 +696,9 @@ fn a_faulty_program_is_refused_whole() {
 fn every_allowed_place_is_one_an_operand_holds() {
     use neoteletext_script::host::naplps::limits::{MAX_X, MAX_Y, MIN_X, MIN_Y};
     let full = 1_i64 << 17;
-    let top = i64::from(DISPLAY_FIRST_LINE);
     for (x, y) in [(MIN_X, MIN_Y), (MAX_X, MAX_Y), (MIN_X, MAX_Y), (MAX_X, MIN_Y)] {
-        let (across, up) = dot_steps(i64::from(x), i64::from(y) + top, 1, 6, Rounding::Nearest);
-        let (next_across, next_up) = dot_steps(i64::from(x) + i64::from(x.signum()), i64::from(y) + top + i64::from(y.signum()), 1, 6, Rounding::Nearest);
+        let (across, up) = dot_steps(i64::from(x), i64::from(y), 1, 6, Rounding::Nearest);
+        let (next_across, next_up) = dot_steps(i64::from(x) + i64::from(x.signum()), i64::from(y) + i64::from(y.signum()), 1, 6, Rounding::Nearest);
         assert!((-full..full).contains(&across) && (-full..full).contains(&up), "({x}, {y})");
         // Not held: one dot further out is a different value, or is the range's own end.
         assert!(across != next_across || across == -full, "({x}, {y}) across");

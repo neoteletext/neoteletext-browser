@@ -3,20 +3,16 @@
 //! sub-page's records in order, and its picture, sent when it changed as
 //! a ReGIS picture is.
 //!
-//! NAPLPS (ANSI X3.110-1983) draws on a unit screen whose visible part is
-//! 1 wide by 25/32 high. NeoTeletext draws it on its teletext raster (the
-//! owner's DEC-6853 and DEC-6857; neoteletext-common's `naplps-raster.md`
-//! RAS-11): the canvas is the renderer's receiver canvas, 480 by 460
-//! dots, placed on the raster's lines 20 to 479, exactly teletext rows 1
-//! to 23, and the picture the browser's processes carry is the whole
-//! raster, 480 by 500, rows 0 and 24 in the page's own background colour
-//! (`Terminal::screen_colour`) where the teletext page beneath draws
-//! nothing (DEC-6512). The 40 NAPLPS text columns are the raster's
-//! 12-dot columns, so a pointer's dot of the picture is a dot of the
-//! teletext page and its cell the teletext page's cell.
+//! NAPLPS (ANSI X3.110-1983) draws on a unit screen. NeoTeletext draws a
+//! NAPLPS page on its own raster of 960 by 540 dots (the owner's DEC-7715;
+//! DEC-7716 items 1 to 3), whose visible height is 9/16 of the unit
+//! screen: the canvas is the renderer's receiver canvas, the whole raster,
+//! and it is the picture the browser's processes carry. The teletext
+//! page's rows 0 and 24 are drawn by the interface above and below it
+//! (layout H2, DEC-7716 item 9).
 //!
 //! Every place NeoTeletext defines on a NAPLPS page is a dot of that
-//! raster (DEC-6853, RAS-4, RAS-5): an object's rectangle, its moves, its
+//! raster (DEC-7716 item 1): an object's rectangle, its moves, its
 //! bounds, a rule table's rectangles and the pointer's place. The renderer
 //! takes objects in dots and gives their bounds in dots, so the decoder
 //! passes both through unchanged, and the pick record holds each object's
@@ -56,9 +52,9 @@
 
 use std::collections::BTreeMap;
 
-use interface_core::canvas::{NAPLPS_DISPLAY_LINES, NAPLPS_TOP_LINE, PAGE_HEIGHT, PAGE_WIDTH, PictureLanguage};
-use naplps::limits::{DISPLAY_FIRST_LINE, DISPLAY_LINES, RASTER_HEIGHT, RASTER_WIDTH, RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH};
-use naplps::{Animation, Canvas, Look, Object, Pace, Player, StrokeFont, Terminal};
+use interface_core::canvas::{PICTURE_HEIGHT, PICTURE_WIDTH, PictureLanguage};
+use naplps::limits::{RASTER_HEIGHT, RASTER_WIDTH, RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH};
+use naplps::{Animation, Canvas, Look, Object, Pace, Player, StrokeFont, Terminal, UnitScreenView};
 use neoteletext_rules::animate::Operation;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
 use neoteletext_rules::limits::MAX_POINTER_OBJECTS;
@@ -74,21 +70,20 @@ use crate::work_meter::Meter;
 
 /// The colour map's address bits: sixteen entries, the picture's colours.
 const PALETTE_BITS: u32 = 4;
-/// The canvas: the renderer's receiver canvas, the raster's full width
-/// and its 460 lines of rows 1 to 23 (RAS-11). The renderer draws at this
-/// size: one canvas pixel is one dot of the raster, so the teletext sets'
-/// 12 by 20 glyphs draw dot for dot and the picture message stays the
-/// raster's.
+/// The canvas: the renderer's receiver canvas, the whole 960 by 540
+/// raster (DEC-7716 item 1), in NeoTeletext's view of the unit screen
+/// (item 3). One canvas pixel is one dot of the raster, so the teletext
+/// sets' 12 by 20 glyphs draw dot for dot.
 pub(crate) const WIDTH: usize = RECEIVER_CANVAS_WIDTH as usize;
 /// See [`WIDTH`].
 pub(crate) const HEIGHT: usize = RECEIVER_CANVAS_HEIGHT as usize;
-/// The picture carried: the teletext raster.
+/// The picture carried: the raster.
 const PICTURE: PictureLanguage = PictureLanguage::Naplps;
-/// The raster's line the canvas's first line is drawn on: row 0's 20
-/// lines lie above it.
-const TOP: usize = DISPLAY_FIRST_LINE as usize;
-/// The raster places are dots of: 480 by 500 (RAS-4).
-const RASTER: (u16, u16) = (PAGE_WIDTH, PAGE_HEIGHT);
+/// The canvas's view of the unit screen: its height, 9/16, is the
+/// raster's (DEC-7716 item 3).
+const VIEW: UnitScreenView = UnitScreenView::NEOTELETEXT;
+/// The raster places are dots of: 960 by 540 (DEC-7716 item 1).
+const RASTER: (u16, u16) = (PICTURE_WIDTH, PICTURE_HEIGHT);
 /// The most sub-pages whose NAPLPS is kept, as for ReGIS: one more, and
 /// the one fed longest ago is forgotten.
 pub const MAX_NAPLPS_PAGES: usize = crate::regis::MAX_REGIS_PAGES;
@@ -144,17 +139,15 @@ fn repaint_of(repaints: &mut BTreeMap<u16, Meter>, page: u16) -> &mut Meter {
 }
 
 const _: () = assert!((1 << PALETTE_BITS) == REGIS_COLOURS);
-// RAS-11: the interface's figures, which it has without the renderer, are
-// the renderer's own, and the canvas with rows 0 and 24 is the raster.
+// DEC-7716 item 1: the interface's figures, which it has without the
+// renderer, are the renderer's own, and the canvas is the whole raster.
 const _: () = assert!(
-    NAPLPS_DISPLAY_LINES as u32 == DISPLAY_LINES
-        && NAPLPS_TOP_LINE as u32 == DISPLAY_FIRST_LINE
-        && RECEIVER_CANVAS_WIDTH == RASTER_WIDTH
-        && PAGE_WIDTH as u32 == RASTER_WIDTH
-        && PAGE_HEIGHT as u32 == RASTER_HEIGHT
+    RECEIVER_CANVAS_WIDTH == RASTER_WIDTH
+        && RECEIVER_CANVAS_HEIGHT == RASTER_HEIGHT
+        && PICTURE_WIDTH as u32 == RASTER_WIDTH
+        && PICTURE_HEIGHT as u32 == RASTER_HEIGHT
         && WIDTH == PICTURE.width() as usize
-        && RASTER_HEIGHT as usize == PICTURE.height() as usize
-        && TOP + HEIGHT + TOP == PICTURE.height() as usize
+        && HEIGHT == PICTURE.height() as usize
 );
 
 /// One sub-page's NAPLPS.
@@ -302,7 +295,7 @@ impl Page {
             let _ = terminal.set_teletext_set(number, set.clone());
         }
         let (width, height) = (u32::try_from(WIDTH).ok()?, u32::try_from(HEIGHT).ok()?);
-        let mut canvas = Canvas::new(width, height).ok()?;
+        let mut canvas = Canvas::new(width, height, VIEW).ok()?;
         // A sheet defines macros, DRCS characters and textures; it draws
         // nothing, and a WAIT in it delays nothing.
         if let Some(sheet) = sheet {
@@ -317,7 +310,7 @@ impl Page {
             terminal,
             objects: Vec::new(),
             canvas,
-            presented: Canvas::new(width, height).ok()?,
+            presented: Canvas::new(width, height, VIEW).ok()?,
             player,
             changed: true,
             fed: 0,
@@ -358,20 +351,6 @@ impl Page {
     fn newly_stopped_composing(&mut self) -> bool {
         let (_, stopped) = self.terminal.compose_work();
         stopped && !core::mem::replace(&mut self.stopped.composing, true)
-    }
-
-    /// The picture as the browser's processes carry it, one byte a pixel:
-    /// the teletext raster, the picture presented on its lines 20 to 479
-    /// and rows 0 and 24 in the colour the page last cleared its display
-    /// to, its own background (RAS-11, DEC-6667 item 4), which the
-    /// teletext page's own rows are drawn over (PAR-31).
-    fn pixels(&self) -> Vec<u8> {
-        let mut pixels = vec![self.terminal.screen_colour(); PICTURE.pixels()];
-        let start = TOP.saturating_mul(WIDTH);
-        if let Some(display) = pixels.get_mut(start..start.saturating_add(WIDTH.saturating_mul(HEIGHT))) {
-            display.copy_from_slice(self.presented.pixels());
-        }
-        pixels
     }
 
     /// Gives the terminal all the sub-page's objects, defined in raster
@@ -1348,10 +1327,13 @@ impl NaplpsPages {
             Self::note(&mut self.notes, key, text);
         }
         let _ = held.terminal.take_damage();
-        let (pixels, palette) = (held.pixels(), held.palette());
+        let palette = held.palette();
         let figures = Figures { commits: held.records, work: held.bytes, language: PICTURE };
         let pick = held.pick();
-        let (mut parts, pick_changed) = parts_to_send(&mut held.sent, same_sub, &pixels, palette, &pick, crate::parts::Changed::Unknown, figures)?;
+        // The canvas presented is the whole raster (DEC-7716 item 1): it
+        // is compared and sent as it stands, with no copy of its own.
+        let pixels = held.presented.pixels();
+        let (mut parts, pick_changed) = parts_to_send(&mut held.sent, same_sub, pixels, palette, &pick, crate::parts::Changed::Unknown, figures)?;
         self.sent_sub.insert(key.0, key.1);
         let more = parts.split_off(1);
         Some(Drawn { page: key.0, sub: key.1, picture: parts.pop()?, pick: pick_changed.then_some(pick), more })
@@ -1428,7 +1410,7 @@ mod tests {
             pages.read(&record(0x100, 1, 0, b"\x0e\x20\x50\x40\x3e\x48\x0fHHHH"));
             let drawn = pages.take(0x100, Some(0)).unwrap();
             let screen = pages.pages.get(&(0x100, 0)).unwrap().terminal.screen_colour();
-            unpack(&drawn.picture.packed).iter().filter(|&&pixel| pixel != screen).count()
+            unpack(&drawn.joined().unwrap().packed).iter().filter(|&&pixel| pixel != screen).count()
         };
         let compiled_in = inked(None);
         let dot = StrokeFont::parse("[primary]\n48 0 6 3,4,3,4\n").unwrap();
@@ -1436,15 +1418,13 @@ mod tests {
         assert!(chosen < compiled_in, "the chosen font's H, a dot, is drawn: {chosen} against {compiled_in}");
     }
 
-    /// RAS-11, DEC-6857 (REQ-6408 item 5): a sub-page's records draw a
-    /// picture of the teletext raster, 480 by 500, whose lines 20 to 479
-    /// are the 480 by 460 NAPLPS canvas, with text drawn in the font built
-    /// in, and whose rows 0 and 24 are the colour the page cleared its
-    /// display to; it is NAPLPS's, with no pick record's
-    /// objects; more bytes are sent as the parts that changed, and a new
-    /// generation starts again.
+    /// DEC-7716 items 1 and 12 (REQ-6408 item 5): a sub-page's records
+    /// draw a picture of the whole 960 by 540 raster, sent whole as its two
+    /// bands, with text drawn in the font built in; it is NAPLPS's, with no
+    /// pick record's objects; more bytes are sent as the parts that
+    /// changed, and a new generation starts again.
     #[test]
-    fn records_draw_a_picture_of_the_teletext_raster() {
+    fn records_draw_a_picture_of_the_960_by_540_raster() {
         let mut pages = NaplpsPages::default();
         assert!(!pages.has(0x100));
         // RESET clearing the display to the drawing colour (010 in bits 4
@@ -1454,26 +1434,29 @@ mod tests {
         assert!(pages.has(0x100));
         let drawn = pages.take(0x100, Some(0)).unwrap();
         assert!(drawn.picture.whole() && drawn.picture.language == PictureLanguage::Naplps);
-        assert_eq!(drawn.picture.area, RegisArea { x: 0, y: 0, width: 480, height: 500 }, "the teletext raster");
+        assert_eq!(drawn.picture.area, RegisArea::first_band(PICTURE), "the raster's first band");
+        assert_eq!(drawn.more.len(), 1, "and its second");
         assert_eq!(drawn.pick, Some(RegisPick::default()), "no object is named anywhere");
-        let pixels = unpack(&drawn.picture.packed);
-        let line = |y: usize| &pixels[y * 480..(y + 1) * 480];
+        let joined = drawn.joined().unwrap();
+        assert_eq!(joined.area, RegisArea { x: 0, y: 0, width: 960, height: 540 }, "the whole raster");
+        let pixels = unpack(&joined.packed);
+        let line = |y: usize| &pixels[y * WIDTH..(y + 1) * WIDTH];
         let screen = pages.pages.get(&(0x100, 0)).unwrap().terminal.screen_colour();
         assert_ne!(screen, 0, "the page cleared its display to another colour than nominal black");
-        assert!((0..20).chain(480..500).all(|y| line(y).iter().all(|&pixel| pixel == screen)), "rows 0 and 24 are the page's background colour");
         // The text is drawn at the cursor's place after RESET, the
-        // display's bottom left (section 5.3.2.9): in its last 23.1 lines,
-        // which on the raster end at line 479.
-        let inked_lines: Vec<usize> = (0..500).filter(|&y| line(y).iter().any(|&pixel| pixel != screen)).collect();
-        assert!(inked_lines.iter().all(|&y| (480 - 24..480).contains(&y)), "the canvas ends at line 479: {inked_lines:?}");
-        let inked = pixels[20 * 480..480 * 480].iter().filter(|&&pixel| pixel != screen).count();
+        // display's bottom left (section 5.3.2.9): in the default field's
+        // 5/128 of the unit screen, 37.5 lines, which end at the raster's
+        // last line.
+        let inked_lines: Vec<usize> = (0..HEIGHT).filter(|&y| line(y).iter().any(|&pixel| pixel != screen)).collect();
+        assert!(inked_lines.iter().all(|&y| (HEIGHT - 38..HEIGHT).contains(&y)), "the canvas ends at line 539: {inked_lines:?}");
+        let inked = pixels.iter().filter(|&&pixel| pixel != screen).count();
         assert!(inked > 50, "the text is drawn, in the font built in: {inked} pixels");
         assert!(pages.take(0x100, Some(0)).is_none(), "nothing changed since");
 
         pages.read(&record(0x100, 1, 12, b" there"));
         let more = pages.take(0x100, Some(0)).unwrap();
         assert!(!more.picture.whole() && more.pick.is_none(), "a part, and the pick record as before");
-        assert!(more.picture.area != RegisArea::default() && more.picture.area.pixels() < 480 * 500 / 10, "{:?}", more.picture.area);
+        assert!(more.picture.area != RegisArea::default() && more.picture.area.pixels() < WIDTH * HEIGHT / 10, "{:?}", more.picture.area);
         assert_eq!((more.picture.commits, more.picture.work), (2, 18));
 
         pages.read(&record(0x100, 1, 99, b"lost"));
@@ -1483,23 +1466,23 @@ mod tests {
         assert_eq!((again.picture.commits, again.picture.work), (1, 5), "a new generation starts the picture again");
     }
 
-    /// RAS-11 (DEC-6857): a fill of the unit screen past its top draws
-    /// exactly the raster's lines 20 to 479, rows 1 to 23, each across;
-    /// rows 0 and 24 are left to the teletext page.
+    /// DEC-7716 items 1 to 3: a fill of the unit screen past its top
+    /// draws every line of the 960 by 540 raster, each across: the raster
+    /// is the canvas, with no first line and no rows of the teletext page.
     #[test]
-    fn a_naplps_picture_is_drawn_on_lines_20_to_479_and_no_other() {
+    fn a_naplps_picture_is_drawn_on_every_line_of_the_raster() {
         let mut pages = NaplpsPages::default();
         // SELECT COLOR entry 2, POINT SET at the origin, RECTANGLE filled by
         // (255, 255) 256ths, three bytes (sections 5.3.2.5, 5.3.3.1, 5.3.3.4);
         // a command is drawn when the next begins, so SELECT COLOR again.
         pages.read(&record(0x100, 1, 0, &[0x0e, 0x3e, 0x48, 0x24, 0x40, 0x40, 0x40, 0x31, 0x5b, 0x7f, 0x7f, 0x3e, 0x40]));
-        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed);
+        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed);
         let screen = pages.pages.get(&(0x100, 0)).unwrap().terminal.screen_colour();
-        let line = |y: usize| &pixels[y * 480..(y + 1) * 480];
-        let inked: Vec<usize> = (0..500).filter(|&y| line(y).iter().any(|&pixel| pixel != screen)).collect();
-        assert_eq!(inked, (20..480).collect::<Vec<_>>(), "the first drawn line is 20 and the last 479");
-        // The far corner, 255/256 across, is dot 478 (478.1 of 480).
-        assert!((20..480).all(|y| line(y)[..=478].iter().all(|&pixel| pixel != screen)), "every line of rows 1 to 23 is drawn across");
+        let line = |y: usize| &pixels[y * WIDTH..(y + 1) * WIDTH];
+        let inked: Vec<usize> = (0..HEIGHT).filter(|&y| line(y).iter().any(|&pixel| pixel != screen)).collect();
+        assert_eq!(inked, (0..HEIGHT).collect::<Vec<_>>(), "the first drawn line is 0 and the last 539");
+        // The far corner, 255/256 across, is 956.25 of 960 dots.
+        assert!((0..HEIGHT).all(|y| line(y)[..=955].iter().all(|&pixel| pixel != screen)), "every line is drawn across");
     }
 
     /// An object of 48 by 40 raster dots at the dot (240, 250).
@@ -1526,7 +1509,7 @@ mod tests {
         }
     }
 
-    /// RAS-4 (DEC-6853): an object placed at raster dots is drawn on
+    /// DEC-7716 item 1: an object placed at raster dots is drawn on
     /// exactly those dots, picked on exactly those dots, its bounds read
     /// back as the same dots, and `objects_at` takes the same dots: nothing
     /// is converted anywhere.
@@ -1535,14 +1518,14 @@ mod tests {
         let mut pages = NaplpsPages::default();
         pages.read(&record(0x100, 1, 0, b"A"));
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![Object { shown: false, ..square(7, "") }]);
-        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed);
-        let covered: Vec<(usize, usize)> = (0..500).flat_map(|y| (0..480).map(move |x| (x, y))).filter(|&(x, y)| pixels[y * 480 + x] == 3).collect();
+        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed);
+        let covered: Vec<(usize, usize)> = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| pixels[y * WIDTH + x] == 3).collect();
         let expected: Vec<(usize, usize)> = (250..290).flat_map(|y| (240..288).map(move |x| (x, y))).collect();
         assert_eq!(covered, expected, "the hidden region's cover lies on dots 240 to 287 of lines 250 to 289");
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![square(7, "")]);
         let pick = pages.take(0x100, Some(0)).unwrap().pick.unwrap();
         let picked: Vec<(usize, usize)> =
-            (0..500).flat_map(|y| (0..480).map(move |x| (x, y))).filter(|&(x, y)| pick.at(PictureLanguage::Naplps, x, y).drawing == 7).collect();
+            (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| pick.at(PictureLanguage::Naplps, x, y).drawing == 7).collect();
         assert_eq!(picked, expected, "picked on exactly its dots");
         let state = pages.target_state(0x100, Some(0), 7).unwrap();
         assert_eq!((state.x, state.y), (240, 250));
@@ -1553,27 +1536,26 @@ mod tests {
         assert_eq!(pages.objects_at(0x100, Some(0), 287, 289, &mut found), 1, "its last dot");
         assert_eq!(pages.objects_at(0x100, Some(0), 288, 289, &mut found), 0, "past its right edge");
         assert_eq!(pages.objects_at(0x100, Some(0), 240, 290, &mut found), 0, "past its bottom");
-        assert_eq!(pages.objects_at(0x100, Some(0), 480, 250, &mut found), 0, "past the raster");
+        assert_eq!(pages.objects_at(0x100, Some(0), 960, 250, &mut found), 0, "past the raster");
     }
 
-    /// RAS-4 with DEC-6856 item 3: an object reaching into row 0 is drawn
-    /// only on the display area, but its bounds are cut to the raster, so
-    /// a dot of row 0 within them picks it and a rule there finds it.
+    /// DEC-7716 item 1: an object at the raster's top is drawn and picked
+    /// from its first line: the raster has no rows of the teletext page.
     #[test]
-    fn an_object_reaching_row_0_is_drawn_below_it_and_picked_on_it() {
+    fn an_object_at_the_rasters_top_is_drawn_and_picked_from_line_0() {
         let mut pages = NaplpsPages::default();
         pages.read(&record(0x100, 1, 0, b"A"));
         let top = Object { x: 120, y: 0, width: 24, height: 40, ..square(7, "") };
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![Object { shown: false, ..top.clone() }]);
-        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed);
-        let lines: Vec<usize> = (0..500).filter(|&line| pixels[line * 480 + 130] == 3).collect();
-        assert_eq!(lines, (20..40).collect::<Vec<_>>(), "drawn on row 1 only: nothing over row 0");
+        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed);
+        let lines: Vec<usize> = (0..HEIGHT).filter(|&line| pixels[line * WIDTH + 130] == 3).collect();
+        assert_eq!(lines, (0..40).collect::<Vec<_>>(), "drawn from line 0");
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![top]);
         let pick = pages.take(0x100, Some(0)).unwrap().pick.unwrap();
-        let picked: Vec<usize> = (0..500).filter(|&line| pick.at(PictureLanguage::Naplps, 130, line).drawing == 7).collect();
-        assert_eq!(picked, (0..40).collect::<Vec<_>>(), "picked on its bounds, row 0 included");
+        let picked: Vec<usize> = (0..HEIGHT).filter(|&line| pick.at(PictureLanguage::Naplps, 130, line).drawing == 7).collect();
+        assert_eq!(picked, lines, "picked on exactly the lines drawn");
         let mut found = [0; MAX_POINTER_OBJECTS];
-        assert_eq!(pages.objects_at(0x100, Some(0), 130, 10, &mut found), 1, "a dot of row 0");
+        assert_eq!(pages.objects_at(0x100, Some(0), 130, 0, &mut found), 1, "a dot of the first line");
         assert_eq!(pages.target_state(0x100, Some(0), 7).unwrap().bounds, Some(Bounds { left: 120, top: 0, right: 144, bottom: 40 }));
     }
 
@@ -1587,12 +1569,12 @@ mod tests {
         let cell_row = Object { x: 0, y: 140, width: 64, height: 20, ..square(7, "") };
         // Hidden, a region shows its cover; shown, it is picked.
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![Object { shown: false, ..cell_row.clone() }]);
-        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed);
-        let lines: Vec<usize> = (0..500).filter(|&line| pixels[line * 480 + 10] == 3).collect();
+        let pixels = unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed);
+        let lines: Vec<usize> = (0..HEIGHT).filter(|&line| pixels[line * WIDTH + 10] == 3).collect();
         assert_eq!(lines, (140..160).collect::<Vec<_>>(), "drawn on raster lines 140 to 159");
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![cell_row]);
         let pick = pages.take(0x100, Some(0)).unwrap().pick.unwrap();
-        let picked: Vec<usize> = (0..500).filter(|&line| pick.at(PictureLanguage::Naplps, 10, line).drawing == 7).collect();
+        let picked: Vec<usize> = (0..HEIGHT).filter(|&line| pick.at(PictureLanguage::Naplps, 10, line).drawing == 7).collect();
         assert_eq!(picked, lines, "picked on exactly the lines drawn");
         let state = pages.target_state(0x100, Some(0), 7).unwrap();
         assert_eq!(state.bounds, Some(Bounds { left: 0, top: 140, right: 64, bottom: 160 }), "its bounds in raster dots");
@@ -1617,13 +1599,13 @@ mod tests {
         let Some(drawn) = pages.take(0x100, Some(0)) else { return false };
         for part in core::iter::once(&drawn.picture).chain(&drawn.more) {
             let pixels = unpack(&part.packed);
+            // A whole picture begins with its first band (DEC-7716 item 12).
             if part.whole() {
-                *picture = pixels;
-                continue;
+                *picture = vec![0; PICTURE.pixels()];
             }
             let (left, across) = (usize::from(part.area.x), usize::from(part.area.width));
             for (row, line) in pixels.chunks_exact(across.max(1)).enumerate().take(usize::from(part.area.height)) {
-                let start = (usize::from(part.area.y) + row) * 480 + left;
+                let start = (usize::from(part.area.y) + row) * WIDTH + left;
                 picture[start..start + across].copy_from_slice(line);
             }
         }
@@ -1660,7 +1642,7 @@ mod tests {
             let mut pages = NaplpsPages::default();
             pages.read(&record(0x100, 1, 0, &stream));
             pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![button(frame)]);
-            unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed)
+            unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed)
         };
         let (normal, hover, pressed) = (drawn_with(0x21), drawn_with(0x22), drawn_with(0x23));
         assert!(normal != hover && hover != pressed && normal != pressed, "the three looks differ");
@@ -1713,7 +1695,7 @@ mod tests {
         let drawn = |bytes: &[u8]| {
             let mut pages = NaplpsPages::default();
             pages.read(&record(0x100, 1, 0, bytes));
-            unpack(&pages.take(0x100, Some(0)).unwrap().picture.packed)
+            unpack(&pages.take(0x100, Some(0)).unwrap().joined().unwrap().packed)
         };
         let greek = drawn(b"\x1b\x28\x21\x31D");
         // The same bytes on a terminal given the engine's delta alone.
@@ -1721,12 +1703,11 @@ mod tests {
         let mut set = BitmapSet::new(12, 20).unwrap();
         set.set_glyph(0x44, &delta).unwrap();
         terminal.set_teletext_set(17, set).unwrap();
-        let mut canvas = Canvas::new(480, 460).unwrap();
+        let mut canvas = Canvas::new(RECEIVER_CANVAS_WIDTH, RECEIVER_CANVAS_HEIGHT, VIEW).unwrap();
         let _ = terminal.feed(&mut canvas, b"\x1b\x28\x21\x31D");
         let _ = terminal.finish(&mut canvas);
-        let display = &greek[20 * 480..480 * 480];
         assert!(canvas.pixels().iter().any(|&pixel| pixel != 0), "the delta draws");
-        assert_eq!(display, canvas.pixels(), "the engine's Greek glyph, as the renderer draws it");
+        assert_eq!(greek, canvas.pixels(), "the engine's Greek glyph, as the renderer draws it");
         assert_ne!(greek, drawn(b"D"), "not the primary set's D");
     }
 

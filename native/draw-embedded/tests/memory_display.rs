@@ -142,7 +142,7 @@ fn a_regis_and_a_naplps_picture_are_drawn_where_their_layout_puts_them() {
         screen.set_picture(key, language, &palette, &indices).unwrap();
         let place = Rect::new(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT));
         assert!(screen.page(key, place));
-        let layout = picture_layout(language, place, true, false);
+        let layout = picture_layout(place, true, false);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "places on the display, inside it")]
         let at = |screen: &Screen<Memory>, x: f64, y: f64| screen.target.pixels[(y as u32 * WIDTH + x as u32) as usize];
         let [red, green, blue] = palette[15];

@@ -95,7 +95,10 @@ impl Engine {
             return Err(SnapshotRefusal::Rejected);
         }
         let image = match self.take_pictures(page, Some(drawn), self.now_us()) {
-            (Some(regis), _) | (None, Some(regis)) => SnapshotImage::Regis(regis.picture),
+            // Taken whole for the snapshot, the bands it was drawn in are
+            // joined: a snapshot's picture has no pick record and fits one
+            // message (DEC-7716 item 12).
+            (Some(regis), _) | (None, Some(regis)) => SnapshotImage::Regis(regis.joined().ok_or(SnapshotRefusal::PictureFailed)?),
             (None, None) => {
                 let (palette, screen, indices) = render(&original, self.config());
                 SnapshotImage::Frame { palette, screen, indices }

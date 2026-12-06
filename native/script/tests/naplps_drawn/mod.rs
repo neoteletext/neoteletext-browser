@@ -79,7 +79,7 @@ pub fn terminal() -> Terminal {
 
 /// A blank canvas.
 pub fn canvas() -> Canvas {
-    Canvas::new(WIDTH, HEIGHT).unwrap()
+    Canvas::new(WIDTH, HEIGHT, naplps::UnitScreenView::NEOTELETEXT).unwrap()
 }
 
 /// `bytes` drawn whole, every WAIT passed over.

@@ -96,7 +96,7 @@ fn drawn(page: u16, naplps: bool, data: &[u8]) -> Vec<u8> {
     engine.feed_whole(true, true, &picture_stream(page, 0, naplps, data));
     let (regis, naplps_drawn) = engine.take_pictures(page, None, 0);
     let drawn = if naplps { naplps_drawn } else { regis }.unwrap_or_else(|| panic!("page {page:x} drew nothing"));
-    unpack(&drawn.picture.packed)
+    unpack(&drawn.joined().unwrap().packed)
 }
 
 /// `bytes` with every occurrence of `part` taken out.

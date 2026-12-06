@@ -33,7 +33,7 @@ use neoteletext_rules::animate::Operation;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
 use neoteletext_rules::table::{Target, TargetKind};
 use neoteletext_web::records::regis::RegisRecord;
-use protocol::regis::{PictureLanguage, REGIS_COLOURS, RegisPick, RegisPicture, RegisViewer};
+use protocol::regis::{PictureLanguage, REGIS_COLOURS, RegisArea, RegisPick, RegisPicture, RegisViewer};
 use regis::limits::MAX_WATCHED_PAINTINGS;
 use regis::{Event, Font, ForcedLook, Pace, Picture, RepaintBudget, Replay, Rgb, Screen, Terminal, ViewerState};
 
@@ -582,8 +582,42 @@ pub struct Drawn {
     /// Its pick record, when it differs from the last one sent.
     pub pick: Option<RegisPick>,
     /// Further parts of the same repaint, each laid over the one before:
-    /// the other areas that changed, when they lie apart.
+    /// the other areas that changed, when they lie apart, and the bands
+    /// after the first of an area taller than a band (DEC-7716 item 12).
     pub more: Vec<RegisPicture>,
+}
+
+impl Drawn {
+    /// The whole picture it carries in bands, in one, as a snapshot sends
+    /// it: `None` unless it begins a whole picture and its parts are that
+    /// picture's bands, top to bottom.
+    #[must_use]
+    pub fn joined(&self) -> Option<RegisPicture> {
+        let first = &self.picture;
+        if !first.whole() {
+            return None;
+        }
+        let whole = RegisArea::whole(first.language);
+        let mut packed = first.packed.clone();
+        let (mut bottom, mut number) = (first.area.y.saturating_add(first.area.height), first.number);
+        for part in &self.more {
+            if part.base != number || part.area.x != 0 || part.area.width != whole.width || part.area.y != bottom {
+                return None;
+            }
+            packed.extend_from_slice(&part.packed);
+            (bottom, number) = (bottom.saturating_add(part.area.height), part.number);
+        }
+        (bottom == whole.height).then_some(RegisPicture {
+            commits: first.commits,
+            work: first.work,
+            language: first.language,
+            palette: first.palette,
+            number: first.number,
+            base: 0,
+            area: whole,
+            packed,
+        })
+    }
 }
 
 /// A sub-page's drawing links, whole: its page, its sub-code, and each
@@ -1213,7 +1247,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test reports a failure by panicking, and indexes data it built to a known size")]
 
     use neoteletext_core::types::{PageAddress, SubCode};
-    use protocol::regis::{REGIS_HEIGHT, REGIS_WIDTH, RegisArea, unpack};
+    use protocol::regis::{PICTURE_HEIGHT, PICTURE_WIDTH, unpack};
 
     use crate::parts::changed_areas;
 
@@ -1232,10 +1266,10 @@ mod tests {
         pages.read(&record(0x100, 1, 0, first));
         pages.read(&record(0x100, 1, u32::try_from(first.len()).unwrap(), b"D(S1(X100,Y50,I1),C)"));
         let drawn = pages.take(0x100, Some(0), 0).unwrap();
-        let pixels = unpack(&drawn.picture.packed);
-        assert_eq!(pixels[10 * REGIS_WIDTH + 20], 7, "the base");
+        let pixels = unpack(&drawn.joined().unwrap().packed);
+        assert_eq!(pixels[10 * PICTURE_WIDTH + 20], 7, "the base");
         assert!(drawn.picture.work >= 21 + 20, "the base's line and the drawing's are both counted");
-        assert_eq!(pixels[50 * REGIS_WIDTH + 110], 3, "the numbered drawing");
+        assert_eq!(pixels[50 * PICTURE_WIDTH + 110], 3, "the numbered drawing");
         assert_eq!(drawn.picture.commits, 1);
         assert!(drawn.picture.work > 0);
         let picked = drawn.pick.unwrap().at(PictureLanguage::Regis, 110, 50);
@@ -1310,7 +1344,7 @@ mod tests {
         assert!(pages.take(0x100, None, 0).is_none(), "a generation joined part way through is not drawn");
         pages.read(&record(0x100, 3, 0, b"P[10,10]V[30,10]"));
         let drawn = pages.take(0x100, None, 0).unwrap();
-        assert_eq!(unpack(&drawn.picture.packed)[10 * REGIS_WIDTH + 20], 7);
+        assert_eq!(unpack(&drawn.joined().unwrap().packed)[10 * PICTURE_WIDTH + 20], 7);
     }
 
     /// A page with several sub-pages drawn in ReGIS shows the one on
@@ -1330,7 +1364,7 @@ mod tests {
         pages.read(&sub(2, b"P[10,20]V[30,20]"));
         let drawn = pages.take(0x101, Some(2), 0).unwrap();
         assert_eq!(drawn.sub, 2);
-        assert_eq!(unpack(&drawn.picture.packed)[20 * REGIS_WIDTH + 20], 7);
+        assert_eq!(unpack(&drawn.joined().unwrap().packed)[20 * PICTURE_WIDTH + 20], 7);
         assert_eq!(pages.take(0x101, Some(1), 0).unwrap().sub, 1);
     }
 
@@ -1424,7 +1458,7 @@ mod tests {
         let mut pages = RegisPages::default();
         pages.read(&record(0x100, 1, 0, scene.as_bytes()));
         let at = |pages: &mut RegisPages| {
-            pages.take(0x100, Some(0), 0).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[50 * REGIS_WIDTH + 100])
+            pages.take(0x100, Some(0), 0).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[50 * PICTURE_WIDTH + 100])
         };
         assert_eq!(at(&mut pages), Some(3));
         pages.set_viewer(0x100, 0, RegisViewer { hovered: 1, pressed: 0, typing: true });
@@ -1455,11 +1489,11 @@ mod tests {
         pages.read(&record(0x100, 1, 0, scene.as_bytes()));
         // The pixel of the cursor's row at a column, in the picture taken at a time, if one was made.
         let cursor_pixel = |pages: &mut RegisPages, now: u64, column: usize| {
-            pages.take(0x100, Some(0), now).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[200 * REGIS_WIDTH + column])
+            pages.take(0x100, Some(0), now).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[200 * PICTURE_WIDTH + column])
         };
         // The cursor's pixel in the picture taken at a time, if one was made.
         let cursor_at = |pages: &mut RegisPages, now: u64| {
-            pages.take(0x100, Some(0), now).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[200 * REGIS_WIDTH + 80])
+            pages.take(0x100, Some(0), now).map(|_| pages.pages.get(&(0x100, 0)).unwrap().picture.canvas().pixels()[200 * PICTURE_WIDTH + 80])
         };
         assert_eq!(cursor_at(&mut pages, 0), Some(3));
         pages.set_cursor(0x100, 0, 2);
@@ -1549,15 +1583,15 @@ mod tests {
             let area = picture.area;
             let part = unpack(&picture.packed);
             if picture.whole() {
-                assert_eq!(area, RegisArea::whole(PictureLanguage::Regis));
-                self.pixels = part;
+                assert_eq!(area, RegisArea::first_band(PictureLanguage::Regis), "a whole picture begins with its first band");
+                self.pixels = vec![0; PICTURE_WIDTH * PICTURE_HEIGHT];
             } else {
                 assert_eq!(picture.base, self.number, "a part of the picture held");
-                let (left, across) = (usize::from(area.x), usize::from(area.width));
-                for (row, line) in part.chunks_exact(across.max(1)).enumerate().take(usize::from(area.height)) {
-                    let start = (usize::from(area.y) + row) * REGIS_WIDTH + left;
-                    self.pixels[start..start + across].copy_from_slice(line);
-                }
+            }
+            let (left, across) = (usize::from(area.x), usize::from(area.width));
+            for (row, line) in part.chunks_exact(across.max(1)).enumerate().take(usize::from(area.height)) {
+                let start = (usize::from(area.y) + row) * PICTURE_WIDTH + left;
+                self.pixels[start..start + across].copy_from_slice(line);
             }
             self.number = picture.number;
         }
@@ -1687,22 +1721,22 @@ mod tests {
     /// to send apart are one.
     #[test]
     fn the_changed_areas_hold_every_differing_pixel_and_lie_apart() {
-        let old = vec![0_u8; REGIS_WIDTH * REGIS_HEIGHT];
-        assert_eq!(changed_areas(&old, &old, REGIS_WIDTH), []);
+        let old = vec![0_u8; PICTURE_WIDTH * PICTURE_HEIGHT];
+        assert_eq!(changed_areas(&old, &old, PICTURE_WIDTH), []);
         let mut new = old.clone();
-        new[7 * REGIS_WIDTH + 13] = 1;
-        new[9 * REGIS_WIDTH + 20] = 1;
-        assert_eq!(changed_areas(&old, &new, REGIS_WIDTH), [RegisArea { x: 12, y: 7, width: 10, height: 3 }], "rows near each other are one area");
-        new[400 * REGIS_WIDTH + 799] = 2;
+        new[7 * PICTURE_WIDTH + 13] = 1;
+        new[9 * PICTURE_WIDTH + 20] = 1;
+        assert_eq!(changed_areas(&old, &new, PICTURE_WIDTH), [RegisArea { x: 12, y: 7, width: 10, height: 3 }], "rows near each other are one area");
+        new[400 * PICTURE_WIDTH + 799] = 2;
         assert_eq!(
-            changed_areas(&old, &new, REGIS_WIDTH),
+            changed_areas(&old, &new, PICTURE_WIDTH),
             [RegisArea { x: 12, y: 7, width: 10, height: 3 }, RegisArea { x: 798, y: 400, width: 2, height: 1 }]
         );
         // A changed pixel every twenty rows: more areas than are sent apart.
         let mut striped = old.clone();
-        for row in (0..REGIS_HEIGHT).step_by(20) {
-            striped[row * REGIS_WIDTH + 100] = 3;
+        for row in (0..PICTURE_HEIGHT).step_by(20) {
+            striped[row * PICTURE_WIDTH + 100] = 3;
         }
-        assert_eq!(changed_areas(&old, &striped, REGIS_WIDTH), [RegisArea { x: 100, y: 0, width: 2, height: 461 }]);
+        assert_eq!(changed_areas(&old, &striped, PICTURE_WIDTH), [RegisArea { x: 100, y: 0, width: 2, height: 461 }]);
     }
 }

@@ -182,7 +182,7 @@ impl Core {
 mod tests {
     use protocol::ToInterface;
     use protocol::decoder::FromDecoder;
-    use protocol::regis::{PictureLanguage, REGIS_COLOURS, REGIS_PIXELS, REGIS_WIDTH, RegisArea, RegisPick, RegisPicture};
+    use protocol::regis::{PICTURE_PIXELS, PICTURE_WIDTH, PictureLanguage, REGIS_COLOURS, RegisArea, RegisPick, RegisPicture};
 
     use super::super::test_support::{core_watched, sent_to_interface};
     use super::*;
@@ -198,9 +198,9 @@ mod tests {
         let channel = core.session.active_tab().unwrap().channel.id;
         let key = PageKey { channel, page: 0x100 };
         core.intent(protocol::ToCore::Opened(Some(key))).unwrap();
-        let mut record = vec![0_u16; REGIS_PIXELS];
-        record[20 * REGIS_WIDTH + 600] = 5;
-        record[100 * REGIS_WIDTH + 30] = 3;
+        let mut record = vec![0_u16; PICTURE_PIXELS];
+        record[20 * PICTURE_WIDTH + 600] = 5;
+        record[100 * PICTURE_WIDTH + 30] = 3;
         let pick = RegisPick::of(&record, [(5, 0, 0), (3, 0, 0)].into_iter(), PictureLanguage::Regis);
         let language = PictureLanguage::Regis;
         let picture = RegisPicture {
@@ -211,7 +211,7 @@ mod tests {
             number: 1,
             base: 0,
             area: RegisArea::whole(language),
-            packed: vec![0; REGIS_PIXELS / 2],
+            packed: vec![0; PICTURE_PIXELS / 2],
         };
         core.decoded(channel, FromDecoder::Regis { page: key.page, sub: 0, picture, pick: Some(pick) }).unwrap();
         core.decoded(channel, FromDecoder::RegisLinks { page: key.page, sub: 0, links: vec![(3, "200".into())] }).unwrap();

@@ -46,7 +46,7 @@ impl Browser {
         let (key, image) = self.wall.open()?;
         let language = self.picture_language(key)?;
         let keyed = self.regis_keyed().contains(&key);
-        Some((key, language, picture_layout(language, image, self.regis_contained(), keyed).picture))
+        Some((key, language, picture_layout(image, self.regis_contained(), keyed).picture))
     }
 
     /// The pointer pressed (`true`) or let go on `pixel` of the open page's
@@ -156,7 +156,7 @@ mod tests {
         browser.set_regis(key, 0, 1, PictureLanguage::Regis);
         browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
         let (_, image) = browser.wall.open().unwrap();
-        let picture = picture_layout(PictureLanguage::Regis, image, contain, false).picture;
+        let picture = picture_layout(image, contain, false).picture;
         let _ = browser.take_outputs();
         (browser, key, picture)
     }

@@ -177,7 +177,7 @@ impl PickRecords {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test reports a failure by panicking, and indexes data it built to a known size")]
 
-    use protocol::regis::{REGIS_PIXELS, REGIS_WIDTH};
+    use protocol::regis::{PICTURE_PIXELS, PICTURE_WIDTH};
 
     use super::*;
 
@@ -187,8 +187,8 @@ mod tests {
     /// kept with the picture shown, for the sub-page shown only.
     #[test]
     fn the_drawing_under_a_pixel_is_read_from_the_record_kept() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
-        record[240 * REGIS_WIDTH + 400] = 9;
+        let mut record = vec![0_u16; PICTURE_PIXELS];
+        record[240 * PICTURE_WIDTH + 400] = 9;
         let mut records = PickRecords::default();
         assert_eq!(records.under(KEY, 0, (400, 240)), None, "not a page drawn in ReGIS");
         records.hold(KEY, 0, 7, PictureLanguage::Regis, Some(RegisPick::of(&record, [(9, 390, 200)].into_iter(), PictureLanguage::Regis)));
@@ -207,14 +207,14 @@ mod tests {
     /// wraps onto the next row spanning the picture's width.
     #[test]
     fn a_pick_records_targets_are_its_drawings_rectangles_in_reading_order() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for row in 100..110 {
-            record[row * REGIS_WIDTH + 300..row * REGIS_WIDTH + 320].fill(4);
-            record[row * REGIS_WIDTH + 10..row * REGIS_WIDTH + 20].fill(9);
+            record[row * PICTURE_WIDTH + 300..row * PICTURE_WIDTH + 320].fill(4);
+            record[row * PICTURE_WIDTH + 10..row * PICTURE_WIDTH + 20].fill(9);
         }
-        record[50 * REGIS_WIDTH + 700] = 2;
+        record[50 * PICTURE_WIDTH + 700] = 2;
         // Drawing 6 ends one row and begins the next.
-        record[(200 * REGIS_WIDTH) - 3..(200 * REGIS_WIDTH) + 2].fill(6);
+        record[(200 * PICTURE_WIDTH) - 3..(200 * PICTURE_WIDTH) + 2].fill(6);
         let mut records = PickRecords::default();
         assert_eq!(records.targets(KEY), None);
         let origins = [(4, 0, 0), (9, 0, 0), (2, 0, 0), (6, 0, 0)];
@@ -229,9 +229,9 @@ mod tests {
     /// column 401 of the picture could not be named at all.
     #[test]
     fn a_drawing_one_pixel_wide_is_hit_at_its_column_and_missed_beside_it() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for row in 100..200 {
-            record[row * REGIS_WIDTH + 401] = 5;
+            record[row * PICTURE_WIDTH + 401] = 5;
         }
         let mut records = PickRecords::default();
         records.hold(KEY, 0, 1, PictureLanguage::Regis, Some(RegisPick::of(&record, [(5, 401, 100)].into_iter(), PictureLanguage::Regis)));

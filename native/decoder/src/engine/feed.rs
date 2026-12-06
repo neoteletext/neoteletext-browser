@@ -34,6 +34,23 @@ pub(super) const MAX_LOGS_HELD: usize = 64;
 /// names at most the engine's `MAX_SCRIPT_PAGES` scripts.
 pub(super) const MAX_SCRIPT_NAMES_HELD: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
 
+/// Tells the developer console, once for each retired type, that a
+/// picture record of a type retired with the screens before 960 by 540
+/// was refused, and what converts it (DEC-7716 item 8, DEC-7792 item 8):
+/// the engine's reader refuses it as it refuses a damaged record, and
+/// the sub-page is shown as its teletext page.
+fn note_retired(told: &mut Vec<neoteletext_web::records::RetiredPicture>, logs: &mut Vec<ChannelLog>, picture: neoteletext_web::records::RetiredPicture) {
+    if told.contains(&picture) || logs.len() >= MAX_LOGS_HELD {
+        return;
+    }
+    told.push(picture);
+    logs.push(ChannelLog {
+        level: interface_core::console::Level::Warning,
+        page: None,
+        text: format!("a picture record of retired type {} was refused: {}", picture.kind(), picture.message()),
+    });
+}
+
 /// Keeps a log line read, within [`MAX_LOGS_HELD`].
 fn keep_log(logs: &mut Vec<ChannelLog>, line: &neoteletext_formats::log::LogLine<'_>, page: Option<PageAddress>) {
     use neoteletext_formats::log::LogLevel;
@@ -202,6 +219,7 @@ impl Engine {
                             self.pictures.record_links(*page, *sub, links);
                         }
                     }
+                    neoteletext_web::records::Read::Retired { picture, .. } => note_retired(&mut self.retired_told, &mut self.logs, picture),
                     _ => {}
                 }
             }
@@ -287,6 +305,9 @@ impl Engine {
         let mut reader = core::mem::replace(&mut self.fetched_records, neoteletext_web::records::RecordReader::new());
         for (packet, _) in items {
             let read = reader.push(packet);
+            if let neoteletext_web::records::Read::Retired { picture, .. } = read {
+                note_retired(&mut self.retired_told, &mut self.logs, picture);
+            }
             if let Some(Taken::Change(held @ (Held::Stream { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Sheet { .. }))) = Taken::of(&read) {
                 self.apply_held(vec![held]);
             }

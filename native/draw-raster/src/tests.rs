@@ -434,7 +434,7 @@ fn a_page_with_an_index_outside_its_palette_is_refused() {
 /// colour 7 from `lit.0` for `lit.2` pixels on row `lit.1`.
 #[allow(clippy::arithmetic_side_effects, reason = "a test's own sizes and places, far inside usize")]
 fn regis_packed(lit: Option<(usize, usize, usize)>) -> Vec<u8> {
-    let (across, down) = (usize::from(interface_core::canvas::REGIS_WIDTH), usize::from(interface_core::canvas::REGIS_HEIGHT));
+    let (across, down) = (usize::from(interface_core::canvas::PICTURE_WIDTH), usize::from(interface_core::canvas::PICTURE_HEIGHT));
     let mut pixels = vec![0_u8; across * down];
     if let Some((x, y, count)) = lit {
         pixels[y * across + x..][..count].fill(7);
