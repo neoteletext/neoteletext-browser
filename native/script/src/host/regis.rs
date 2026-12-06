@@ -43,6 +43,7 @@ use crate::ops::{EventKind, Op, Property, RegisField};
 
 mod colour;
 pub(super) mod painter;
+mod raw;
 mod ui;
 
 pub(super) use ui::Components;
@@ -1158,7 +1159,11 @@ impl Host {
         let mut pen = self.regis.pen.take().unwrap_or_else(|| Box::new(Pen::new()));
         let language = self.context(context).map_or("", |held| held.open.language.as_str());
         let regis = &self.regis;
-        let setting = Setting { language, letter: &|handle| regis.macrograph_index(context, handle).map(Regis::macrograph_letter), macrograph };
+        let owns = |letter: u8| {
+            let index = usize::from(letter.wrapping_sub(FIRST_MACROGRAPH_LETTER));
+            regis.macrographs.get(index).and_then(Option::as_ref).is_some_and(|held| held.owner == context)
+        };
+        let setting = Setting { language, letter: &|handle| regis.macrograph_index(context, handle).map(Regis::macrograph_letter), macrograph, owns: &owns };
         let written = painter::encode(program, &setting, &mut pen);
         self.regis.pen = Some(pen);
         written
@@ -1919,5 +1924,6 @@ impl Host {
 /// The `RangeError` or `TypeError` that refuses the program whole.
 pub fn painter_contents(program: &[i32], language: &str, macrograph: bool) -> Result<Vec<u8>, Reply> {
     let mut pen = Pen::new();
-    painter::encode(program, &Setting { language, letter: &|_| Ok(FIRST_MACROGRAPH_LETTER), macrograph }, &mut pen).map(|(written, _)| written)
+    let owns = |letter: u8| letter == FIRST_MACROGRAPH_LETTER;
+    painter::encode(program, &Setting { language, letter: &|_| Ok(FIRST_MACROGRAPH_LETTER), macrograph, owns: &owns }, &mut pen).map(|(written, _)| written)
 }

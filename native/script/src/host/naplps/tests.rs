@@ -893,3 +893,6 @@ fn components_are_refused_by_the_casts_bound_and_change_nothing() {
     // The channel context has no backdrop to paint components on.
     assert_type(&host.call(CHANNEL, Op::UI_CREATE.number(), &[1, 22, 30, 6, 1], Payload::Text(br#"{"text":"x"}"#)));
 }
+
+/// The raw escape at the host (section 7.3, "Raw NAPLPS"; REQ-7711).
+mod raw_escape;

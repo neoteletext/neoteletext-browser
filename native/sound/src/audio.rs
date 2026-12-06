@@ -406,6 +406,9 @@ impl Mixers {
         let fills_us = frames.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(u64::from(self.rate_hz)).unwrap_or(0);
         let unheard_after = usize::try_from(self.rate_hz.checked_div(UNHEARD_PER_SECOND).unwrap_or(0)).unwrap_or(usize::MAX);
         let mut overran = None;
+        // Local sounds are held to their buffers' time only where a device
+        // waits for each buffer (RULE-62, DEC-7681).
+        let overrun_stops = self.link.as_ref().is_some_and(|link| link.overrun_stops());
         for (&number, channel) in self.channels.iter_mut().filter(|(_, channel)| channel.mixer.active()) {
             let Channel { mixer, locals, heard, silent_frames, spent_us, .. } = channel;
             // Every view is timed (REQ-6626); one with local sounds is held
@@ -441,7 +444,7 @@ impl Mixers {
             // as one that overran (DEC-7605), and its sounds end, so it is
             // told once; one view a buffer, as only one is told.
             let lost = overran.is_none() && locals.lost();
-            if locals.overran(took_us, fills_us) || lost {
+            if (overrun_stops && locals.overran(took_us, fills_us)) || lost {
                 // Stopped with all notes released, and reported (RULE-62).
                 for (voice, local) in locals.voices.iter_mut().enumerate() {
                     if let Some(local) = local {

@@ -90,6 +90,7 @@ readonly FILE_ALLOWANCES=(
     native/confine/src/windows/instance.rs
     native/confine/src/windows/security_tests.rs
     native/confine/tests/escape_macos.rs
+    native/confine/tests/executable_memory_macos.rs
     native/confine/tests/instance.rs
     native/confine/tests/probe.rs
     native/confine/tests/wayland_display.rs
@@ -153,6 +154,8 @@ readonly FILE_ALLOWANCES=(
     native/launcher/tests/x11_not_supported.rs
     native/protocol/src/timed_test.rs
     native/release-identity/build.rs
+    native/script-code/build.rs
+    native/script-code/tests/image.rs
     native/script-host/tests/deadline.rs
     native/script-host/tests/process.rs
     native/script-run/src/files.rs
@@ -365,16 +368,25 @@ readonly CORE_NETWORK_CRATES='cookie_store|h2|h3|hyper|hyper-util|publicsuffix|q
 # Requirement 1.3 (REQ-661): no crate in any program's tree executes or
 # interprets code from outside. Each is a crate a program could run a
 # script, a WebAssembly module or a web page with. One is allowed in one
-# place (the owner's DEC-7246 and DEC-7256; the security review's finding
-# S-11, TODO-7277 item 3): wasmi, in the tree of the script library and
-# the programs built on it alone, named in SCRIPT_PACKAGES. Every other
-# package of the workspace, the trusted core, the fetcher, the decoder,
-# the interface and the broker among them, is held to having none.
+# place (the owner's DEC-7246 and DEC-7693 version 2; DEC-7699 item 4; the
+# security review's finding S-11, TODO-7277 item 3): wasmtime, which runs
+# the browser's own QuickJS module and nothing else, in the tree of the
+# script library, its compiled code and the programs built on them alone,
+# named in SCRIPT_PACKAGES. Every other package of the workspace, the
+# trusted core, the fetcher, the decoder, the interface and the broker
+# among them, is held to having none. wasmi, the interpreter it replaced,
+# stays in the list, so that it cannot come back unnoticed.
 readonly INTERPRETER_CRATES='boa_engine|deno_core|dyon|gluon|hlua|js-sandbox|ketos|koto|mlua|mun_runtime|pyo3|quickjs|quickjs-rs|rhai|rlua|rquickjs|rune|rustpython-vm|servo|starlark|steel-core|tauri|v8|wasm3|wasmer|wasmi|wasmtime|webkit2gtk|webview2-com|wry'
 # The packages that may hold the script engine's interpreter, and the one
 # interpreter they may hold.
-readonly SCRIPT_PACKAGES=(neoteletext-script neoteletext-script-host neoteletext-script-run)
-readonly SCRIPT_INTERPRETER='wasmi'
+readonly SCRIPT_PACKAGES=(neoteletext-script neoteletext-script-code neoteletext-script-host neoteletext-script-run)
+readonly SCRIPT_INTERPRETER='wasmtime'
+# DEC-7699 item 4 (TODO-7702 step 7): the module is compiled when the
+# browser is built, by a build dependency of neoteletext-script-code
+# alone, so no program that ships links a compiler of WebAssembly that a
+# compromised script process could drive: neither Cranelift, nor Winch,
+# nor wasmtime's bridges to them.
+readonly COMPILER_CRATES='cranelift-codegen|winch-codegen|wasmtime-internal-cranelift|wasmtime-internal-winch'
 # Requirement 2.2 (REQ-663): no engine crate the browser uses brings a
 # user interface or graphics toolkit; those are the interface's alone.
 readonly TOOLKIT_CRATES='cairo-rs|cocoa|druid|eframe|egui|embedded-graphics|femtovg|fltk|fontique|gdk|gdk4|glib|glow|glutin|gtk|gtk4|iced|minifb|objc2-app-kit|pango|parley|sdl2|slint|smithay-client-toolkit|softbuffer|tao|tiny-skia|vello|vello_cpu|vello_hybrid|wayland-client|wgpu|winit|x11rb|xilem'
@@ -392,7 +404,7 @@ tree_names() { tree_packages "$@" | sed 's/ .*//' | sort -u; }
 engine_names() { tree_packages "$@" | sed -n 's/^\([^ ]*\) v[^ ]* (\(https\|file\):.*/\1/p' | sort -u; }
 
 check_dependency_trees() {
-    step "the trusted core's engine crates, no instrument in the sound helper, and no interpreter or toolkit where none may be (requirements 1.3, 2.2 and 3.2)"
+    step "the trusted core's engine crates, no instrument in the sound helper, no interpreter or toolkit where none may be, and no compiler in a shipped program (requirements 1.3, 2.2 and 3.2; DEC-7699 item 4)"
     local found crate
     found="$(engine_names -p neoteletext | tr '\n' ' ' | sed 's/ $//')"
     [[ "$found" == "$CORE_ENGINE_CRATES" ]] || fail "the trusted core links the engine crates \"$found\", not the \"$CORE_ENGINE_CRATES\" DEC-2355 permits"
@@ -414,6 +426,17 @@ check_dependency_trees() {
     for crate in "${SCRIPT_PACKAGES[@]}"; do
         found="$(tree_names -p "$crate" | grep -xE "$INTERPRETER_CRATES" | tr '\n' ' ' | sed 's/ $//' || true)"
         [[ "$found" == "$SCRIPT_INTERPRETER" ]] || fail "the script package $crate holds the interpreters \"$found\", not exactly \"$SCRIPT_INTERPRETER\""
+    done
+    # Every program a release script builds, by its normal dependencies
+    # alone: what is linked into it, not what builds it.
+    local script program
+    local -a programs
+    for script in scripts/release/build-macos.sh scripts/release/build-linux.sh scripts/release/build-windows.ps1; do
+        programs=()
+        for program in $(release_programs "$script"); do programs+=(-p "$program"); done
+        [[ ${#programs[@]} -gt 0 ]] || fail "no list of programs found in $script"
+        found="$( (cd native && cargo tree --quiet --locked -e normal --target all --prefix none -f '{p}' "${programs[@]}") | sed 's/ .*//' | sort -u | grep -xE "$COMPILER_CRATES" | tr '\n' ' ' | sed 's/ $//' || true)"
+        [[ -z "$found" ]] || fail "a program $script ships links a WebAssembly compiler, which only the build may (DEC-7699 item 4): $found"
     done
     for crate in $(engine_names --workspace); do
         found="$(tree_names -p "$crate" | grep -xE "$TOOLKIT_CRATES" || true)"
@@ -570,7 +593,7 @@ $found"
 # same SHA-256 of the build and of the committed file; the build script
 # itself refuses a module that holds a bulk-memory instruction, and fails,
 # never skips, when a tool it needs is missing.
-readonly SCRIPT_FUZZ_TARGETS=(script_host_ops script_teletext_ops script_bitmap_ops script_imports script_js painter_programs script_url_resolve script_web_host script_web_answers script_manifest script_batch_apply ui_options)
+readonly SCRIPT_FUZZ_TARGETS=(script_host_ops script_teletext_ops script_bitmap_ops script_imports script_js painter_programs script_url_resolve script_web_host script_web_answers script_manifest script_batch_apply ui_options script_raw_escape)
 check_script_engine_committed() {
     step "the script engine's committed module has its recorded SHA-256, and its fuzz targets exist (TODO-7277)"
     native/script/qjs/build.sh --committed

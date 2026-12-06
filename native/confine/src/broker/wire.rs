@@ -20,8 +20,35 @@ use crate::LocalTime;
 pub struct Exit {
     /// It ended successfully.
     pub success: bool,
-    /// How, in the system's words.
+    /// How, in the system's words, or its parent's when its parent ended
+    /// it for its memory.
     pub text: String,
+    /// Its parent ended it for holding more memory than its bound
+    /// (DEC-7828): on macOS, where the broker holds the bound from
+    /// outside.
+    pub past_memory_bound: bool,
+}
+
+impl Exit {
+    /// How a helper ended, from its status and whether its parent ended
+    /// it for its memory.
+    #[must_use]
+    pub fn of(status: std::process::ExitStatus, stop: Option<crate::MemoryStop>) -> Self {
+        /// Bytes in a mebibyte, for what is reported.
+        const MEBIBYTE: u64 = 1024 * 1024;
+        match stop {
+            Some(stop) => Self {
+                success: false,
+                text: format!(
+                    "ended by its parent for holding {} MiB, past its memory bound of {} MiB ({status})",
+                    stop.held.div_ceil(MEBIBYTE),
+                    stop.bound / MEBIBYTE
+                ),
+                past_memory_bound: true,
+            },
+            None => Self::from(status),
+        }
+    }
 }
 
 impl fmt::Display for Exit {
@@ -32,7 +59,7 @@ impl fmt::Display for Exit {
 
 impl From<std::process::ExitStatus> for Exit {
     fn from(status: std::process::ExitStatus) -> Self {
-        Self { success: status.success(), text: status.to_string() }
+        Self { success: status.success(), text: status.to_string(), past_memory_bound: false }
     }
 }
 
@@ -410,6 +437,7 @@ pub fn encode_reply(reply: &Reply) -> io::Result<Vec<u8>> {
         Reply::Done => KIND_DONE,
         Reply::Exited(exit) => {
             payload.push(u8::from(exit.success));
+            payload.push(u8::from(exit.past_memory_bound));
             push_text(&mut payload, &exit.text)?;
             KIND_EXITED
         }
@@ -466,7 +494,8 @@ pub fn decode_reply(kind: u8, payload: Vec<u8>) -> io::Result<Reply> {
         KIND_DONE => Reply::Done,
         KIND_EXITED => {
             let success = fields.u8()? == 1;
-            Reply::Exited(Exit { success, text: fields.text()? })
+            let past_memory_bound = fields.u8()? == 1;
+            Reply::Exited(Exit { success, text: fields.text()?, past_memory_bound })
         }
         KIND_FAILED => Reply::Failed(fields.text()?),
         KIND_TIME => {
@@ -551,7 +580,8 @@ mod tests {
         for reply in [
             Reply::Spawned { id: 3, report: "sandbox-exec".into() },
             Reply::Done,
-            Reply::Exited(Exit { success: false, text: "signal: 9".into() }),
+            Reply::Exited(Exit { success: false, text: "signal: 9".into(), past_memory_bound: false }),
+            Reply::Exited(Exit { success: false, text: "ended by its parent for holding 129 MiB".into(), past_memory_bound: true }),
             Reply::Source(vec![1, 2, 3]),
             Reply::Failed("no".into()),
             Reply::Time(LocalTime { utc: 1_792_656_300, offset: 39_600 }),

@@ -19,7 +19,7 @@ const fn wide(byte: u8) -> i32 {
 pub const MAX_SCRIPT_BYTES: usize = protocol::script::MAX_SCRIPT_BYTES;
 
 /// The WebAssembly linear memory one container's QuickJS may grow to: the
-/// container's memory cap, enforced by the interpreter's store limits
+/// container's memory cap, enforced by the engine's store limits
 /// (DEC-7256; one container holds both contexts).
 pub const WASM_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// QuickJS's own heap limit inside that memory, below it so that a script
@@ -27,47 +27,16 @@ pub const WASM_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// the container refuses to grow.
 pub const QUICKJS_HEAP_BYTES: i32 = 48 * 1024 * 1024;
 /// QuickJS's stack limit, below the 1 MiB stack the module is linked with
-/// (`qjs/build.sh`, `STACK_BYTES`), so deep recursion throws a
-/// `RangeError` in the script before the WebAssembly stack runs out.
+/// (`qjs/build.sh`, `STACK_BYTES`), so that recursion QuickJS sees never
+/// runs out of the module's own stack. The engine's native bound,
+/// [`MAX_WASM_STACK_BYTES`], is reached first on every processor, so
+/// recursion without end stops the container (DEC-7699 item 7).
 pub const QUICKJS_STACK_BYTES: i32 = 768 * 1024;
-/// The deepest the WebAssembly interpreter's own call stack may grow, in
-/// calls: QuickJS recurses in C for each JavaScript call, and this holds
-/// a recursion that QuickJS's check misses.
-pub const WASM_MAX_RECURSION: usize = 16 * 1024;
-
-/// The fuel the interpreter is given at a time, after which it stops and
-/// the clock is read (script-api.md section 3.2 rule 5(a)). Fuel is how
-/// the interpreter is made to stop; the clock is the limit, because fuel
-/// is not time. Measured on chunko on 22 November 2026 by the crate's
-/// `tests/measure.rs`, which prints the figures: `QuickJS`'s loop over
-/// bytecode spends about 600 million units a millisecond (wasmi charges
-/// the loop's large block whole at each instruction of the script), and
-/// loops inside `QuickJS`'s own C and the C library (filling a typed
-/// array, searching a string, sorting) about 5 million. This much is
-/// therefore spent in about 7 microseconds of plain JavaScript and in
-/// under a millisecond of the slowest work found; stopping and going on
-/// so often costs under a tenth of a script's speed. The specification's
-/// value, 1,000,000,000, is the most this may be: it is two milliseconds
-/// of bytecode and a fifth of a second of a C loop, which is the overrun
-/// the security review measured.
-pub const FUEL_SLICE: u64 = 4_000_000;
-/// The fuel the interpreter is charged for each byte a WebAssembly
-/// bulk-memory instruction would copy, were one ever to run: one unit a
-/// byte, against wasmi's own one unit for 64 bytes. The module holds no
-/// such instruction and the engine refuses one that does, so this is the
-/// fallback script-api.md section 3.2 rule 5(a) keeps in place.
-pub const BULK_BYTES_PER_FUEL: u32 = 1;
-/// What the interpreter charges for translating and validating a
-/// function on its first call, in fuel a byte: nothing. wasmi's own
-/// charges (7 and 2) are taken in one piece when a function is first
-/// called, and where a slice has less fuel left than that it ends the
-/// call with an error that cannot be resumed (wasmi 2.0.2,
-/// `engine/code_map`), which would stop a container for nothing it did.
-/// The work is bounded without fuel: each function is translated once,
-/// and the largest, QuickJS's interpreter loop, takes about 2 ms.
-pub const FUEL_PER_BYTE_TRANSLATED: u32 = 0;
-/// See [`FUEL_PER_BYTE_TRANSLATED`].
-pub const FUEL_PER_BYTE_VALIDATED: u32 = 0;
+/// The most native stack the module's compiled code may use under one
+/// entry, past which it traps and the container stops (`Stop::Stack`):
+/// the engine's own bound, set where the engine is configured (DEC-7699
+/// item 7).
+pub use neoteletext_script_code::MAX_WASM_STACK_BYTES;
 
 /// The longest a context's top level may run before the container is
 /// stopped (DEC-7256).
@@ -87,14 +56,14 @@ pub const CLOSE_TIME_LIMIT: Duration = Duration::from_millis(50);
 /// How far past its limit a callback or a top level may be before the
 /// watchdog thread ends the process (rule 5(b)).
 pub const WATCHDOG_GRACE: Duration = Duration::from_millis(10);
-/// The most an entry may run past its limit before the container's own
-/// clock checks stop it, on a machine with a processor free for it: the
-/// longest piece of work between two reads of the clock (a slice of
-/// [`FUEL_SLICE`] fuel, [`HOST_COPY_CHECK_BYTES`] copied, a mebibyte of
-/// memory added, one function translated on its first call) with room
-/// over. The stated worst case the security review asked for (finding
-/// S-04, TODO-7270 item 4): the crate's tests hold every limit to it,
-/// and the watchdog's grace is no shorter.
+/// The most an entry may run past its limit before it is stopped, on a
+/// machine with a processor free for it: the longest piece of work
+/// between two checks (the watchdog waking at the deadline and the
+/// compiled code reaching its next epoch check, [`HOST_COPY_CHECK_BYTES`]
+/// copied by a host call, a mebibyte of memory added) with room over. The
+/// stated worst case the security review asked for (finding S-04,
+/// TODO-7270 item 4): the crate's tests hold every limit to it, and the
+/// watchdog's grace is no shorter.
 pub const TIME_CHECK_MARGIN: Duration = Duration::from_millis(10);
 const _: () = assert!(TIME_CHECK_MARGIN.as_nanos() <= WATCHDOG_GRACE.as_nanos());
 /// The longest a container may take to be made: the module instantiated,
@@ -299,8 +268,6 @@ pub const MAX_STEP_FAULTS: usize = protocol::script::MAX_STEP_FAULTS;
 // The step and second budgets are budgets of whole callbacks, so each is
 // at least nothing and the second's holds several steps'.
 const _: () = assert!(STEP_TIME_BUDGET.as_nanos() < SECOND_TIME_BUDGET.as_nanos() && SECOND_TIME_BUDGET.as_nanos() < 1_000_000_000);
-// The spec's ceiling on the fuel slice.
-const _: () = assert!(FUEL_SLICE <= 1_000_000_000);
 // A result always fits the shim's buffer, and a payload a result.
 const _: () = assert!(MAX_HOST_BYTES <= MAX_RESULT_BYTES && MAX_ERROR_BYTES <= MAX_RESULT_BYTES && MAX_RANDOM_BYTES <= MAX_RESULT_BYTES);
 // QuickJS's heap fits the container's memory with room for the module's

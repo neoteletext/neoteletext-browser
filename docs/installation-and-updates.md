@@ -201,11 +201,13 @@ A launcher release replaces `bin/` by `renameat2(…, RENAME_EXCHANGE)`, measure
 - **fontconfig** is loaded at run time (`fontique`'s `fontconfig-dlopen`), so a machine without it still starts.
 - **ALSA's library** is linked by the sound helper's own output stream (`sound-output`, DEC-7168) and cannot be loaded later, so it is linked only by the sound helper, `neoteletext-sound` (decision 55). The interface starts without it, and where it is missing the sound helper fails to start and the browser runs silent (requirement 16.6).
 
-**Signing:** Linux has no platform signature. Each release file carries a detached Ed25519 signature by the release key (section 5), which the launcher checks with `ring`, already in the browser.
+**Signing:** Linux has no platform signature. Each release file carries a detached Ed25519 signature by the release key (section 5), which the launcher checks with `ring`, already in the browser. **Decided, not yet built:** from the first key ceremony every release signature is a pair, Ed25519 and ML-DSA-87 over the same bytes, both required, checked with aws-lc-rs in place of ring (`post-quantum.md`; DEC-7820, DEC-7823; built under TODO-7821).
 
 **Systems.** Any x86-64 distribution with the C library 2.28 or later and a Wayland session: the browser does not run under X11, and says so on standard error and on the desktop (DEC-7604, `sandboxing.md` section 9.11). arm64 when there is a machine to build and test on. Every sandbox layer is required (decision 58): Linux 6.10 or later with Landlock, and unprivileged user namespaces allowed for the browser, which a default Ubuntu from 24.04 allows only through an AppArmor profile installed with root; how a per-user install meets that is open (`sandboxing.md` section 8.3).
 
 ## 5. Two signatures, by keys held apart
+
+**Post-quantum, decided 6 December 2026 and not yet built** (`post-quantum.md`; DEC-7820, DEC-7823; built under TODO-7821): every Ed25519 signature named in this section, the release key's and The Update Framework's roles alike, becomes a pair of Ed25519 and ML-DSA-87 signatures over the same bytes, and a check passes only when both verify; the first key ceremony makes both keys of every role. No release key or root exists yet, so nothing is migrated.
 
 A version runs only if two independent checks pass:
 
@@ -299,7 +301,7 @@ A script per step, run by the owner, as the gates are (no continuous integration
 2. **Platform-sign:**
    - macOS: `codesign` with the hardened runtime, `notarytool submit --wait`, `stapler staple`.
    - Windows: `signtool` with the hardware module, then the release key signs the manifest (`neoteletext-release sign-windows`, decision 92).
-   - Linux: the Ed25519 release key signs each file and the manifest.
+   - Linux: the Ed25519 release key signs each file and the manifest (from the first key ceremony, the Ed25519 and ML-DSA-87 release keys together, DEC-7823).
 3. **Check what the launcher will check:** run each platform's acceptance check (section 5) on the signed files, and the launcher-unchanged check (section 7). The check also reads the identity the launcher was built with, from its identity mark (`release_identity::IDENTITY_MARK`), and refuses a test identity unless `--test-identity` says this is a test; every release script refuses to run while `NEOTELETEXT_RELEASE_IDENTITY` is set unless its first argument is `--test` (`-Test` on Windows), an empty variable is no identity, `sign-linux`, `sign-windows`, `publish.sh` and `timestamp.sh` refuse a key in a file (`file:`) for a production release, and `publish.sh` runs the check on every platform's version first (finding F-24).
 4. **Sign the release:** the targets key adds the files (gzip-compressed) and the manifests to the targets metadata, then snapshot and timestamp are signed. The keys are plugged in for this step only.
 5. **Upload:** targets first, then the snapshot, then the timestamp, so a client never sees metadata naming files that are not there yet.

@@ -1,8 +1,9 @@
 //! The script library's core (work package F2 of
 //! `neoteletext-common/docs/script-api.md`; DEC-7262, DEC-7246, DEC-7256,
 //! DEC-7287): a channel's JavaScript runs in QuickJS compiled to
-//! WebAssembly ([`machine`]), interpreted by wasmi under a memory cap and
-//! wall-clock limits, in a [`container`] holding a channel context and a
+//! WebAssembly ([`machine`]), compiled to machine code when the browser is
+//! built and run by wasmtime under a memory cap and time limits, in a
+//! [`container`] holding a channel context and a
 //! page context, and reaches its host only through one flat call
 //! ([`host`], [`ops`]): whole numbers and at most one bounded string or
 //! typed array. The API it sees is `nt` version [`API_VERSION`], whose

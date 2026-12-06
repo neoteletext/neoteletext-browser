@@ -786,7 +786,12 @@ fn programs_made_by_chance_are_refused_or_written_as_naplps_the_renderer_reads()
                     text(&mut chance, &mut words);
                 }
                 Paint::TEXT_AT => {
-                    words.extend([number(&mut chance, 200), number(&mut chance, 200), 1 + number(&mut chance, 30), 1 + number(&mut chance, 30)]);
+                    words.extend([
+                        number(&mut chance, 200),
+                        number(&mut chance, 200),
+                        number(&mut chance, 30).saturating_add(1),
+                        number(&mut chance, 30).saturating_add(1),
+                    ]);
                     words.extend((0..4).map(|_| number(&mut chance, 4)));
                     words.extend((0..2).map(|_| number(&mut chance, 2)));
                     words.push(0);

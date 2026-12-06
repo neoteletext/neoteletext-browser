@@ -72,7 +72,7 @@ pub use linux::scheduling;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use macos::{probe, probe_command};
-pub use process::{Input, Output, Process};
+pub use process::{Input, MemoryStop, Output, Process};
 pub use role::{
     DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, WEB_CLIENT_ARGUMENT, WEB_CLIENT_MEMORY_BYTES,
 };

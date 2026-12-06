@@ -65,22 +65,32 @@ const BLOCKS_WAITING: usize = MISSES_BEFORE_GIVING_UP as usize + 1;
 /// time, and a start that is not answered in its time fails the link.
 const STARTS_WAITING: usize = 1;
 
-/// How long the link waits for its answers.
+/// How long the link waits for its answers, and whether a buffer's own
+/// time is a deadline too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deadlines {
     /// For one block, on the audio thread.
     pub block: Duration,
     /// For an instrument to be made.
     pub start: Duration,
+    /// Whether a view whose local sounds take longer to render than the
+    /// buffers they fill, for [`LOCAL_OVERRUN_BUFFERS`] running, is
+    /// stopped (RULE-62): only where a device waits for each buffer
+    /// (DEC-7681). Where none does, rendering slowly costs no one a
+    /// buffer, and stopping the sounds would make what is rendered depend
+    /// on the machine's load.
+    pub overrun_stops: bool,
 }
 
 impl Deadlines {
-    /// The browser's: a device buffer for a block, a second for a start.
-    pub const SHIPPED: Self = Self { block: BLOCK_DEADLINE, start: START_DEADLINE };
+    /// The browser's: a device buffer for a block, a second for a start,
+    /// and a view that overruns its buffers stopped.
+    pub const SHIPPED: Self = Self { block: BLOCK_DEADLINE, start: START_DEADLINE, overrun_stops: true };
     /// For rendering that no device waits for (`neoteletext-script-run`'s
     /// file) and for tests on a loaded machine: a block may take as long
-    /// as a start, so a slow build never turns a note into silence.
-    pub const PATIENT: Self = Self { block: START_DEADLINE, start: START_DEADLINE };
+    /// as a start, and a view is never stopped for overrunning, so a slow
+    /// build never turns a note into silence.
+    pub const PATIENT: Self = Self { block: START_DEADLINE, start: START_DEADLINE, overrun_stops: false };
 }
 
 /// The sound helper's end of the link.
@@ -139,6 +149,13 @@ impl Link {
         let watched = Arc::downgrade(&link);
         std::thread::spawn(move || read_replies(replies, &started_sender, &blocks_sender, &watched));
         link
+    }
+
+    /// Whether a view whose local sounds overrun their buffers is stopped
+    /// ([`Deadlines::overrun_stops`]).
+    #[must_use]
+    pub(super) fn overrun_stops(&self) -> bool {
+        self.deadlines.overrun_stops
     }
 
     /// Whether the link has failed for good.

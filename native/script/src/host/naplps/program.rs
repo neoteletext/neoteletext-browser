@@ -116,6 +116,8 @@ calls! {
     STAMP = 34,
     /// `wait(tenths)`.
     WAIT = 35,
+    /// `raw(bytes)`: a count, then that many bytes, each a word (REQ-7711).
+    RAW = 36,
 }
 
 /// The calls as the table the prelude is given: `const NP = {...}`.

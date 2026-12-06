@@ -8,16 +8,19 @@ mod common;
 use std::time::Duration;
 
 use common::{Opens as _, all_lines, claim, key, limited, lines, opening, tick, timed, view, with_events};
-use neoteletext_script::LinkError;
 use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, SECOND_TIME_BUDGET, STEP_TIME_BUDGET, TICKS_PER_SECOND, TIME_CHECK_MARGIN};
 use neoteletext_script::ops::KeyBit;
+use neoteletext_script::{Container, LinkError, Settings, TimeLimits};
 use protocol::script::{ContextId, EventKind, FailReason};
 
 /// How many turns of a script's busy loop take about `target` on this
 /// machine now: measured by running the loop at a top level, since a
 /// script has no clock to stop itself by.
 fn turns_for(target: Duration) -> u64 {
-    const PROBE_TURNS: u64 = 20_000;
+    // About 40 ms of compiled code on chunko (6 December 2026): long
+    // enough that the time a container takes to open, which is taken
+    // away, does not drown it. Under wasmi 20,000 turns were as long.
+    const PROBE_TURNS: u64 = 1_000_000;
     let burn = |turns: u64| {
         let mut container = limited();
         let source = format!("(function () {{ let x = 0; for (let j = 0; j < {turns}; j++) {{ x += j; }} }})();");
@@ -89,6 +92,30 @@ fn busy_timers_are_held_to_the_step_and_stopped_by_the_second() {
         // budget: no tick was heard after the first.
         assert!(!log.iter().any(|line| line.starts_with("tick 1 ")), "{log:?}");
         assert!(matches!(container.step(&tick(999, 999)), Err(LinkError::Stopped(FailReason::Time, _))));
+    });
+}
+
+/// DEC-7699 item 6 (TODO-7702 step 2): an entry's deadline is its own limit
+/// or what is left of the second's budget, whichever is less, so a
+/// callback cannot run on past the second's budget before the host
+/// notices. Here a second's budget of 100 ms under a callback limit of a
+/// second: the endless callback is stopped at the second's budget, for
+/// time, with the second's budget named, where before it ran its whole
+/// second.
+#[test]
+fn a_callback_is_stopped_at_what_is_left_of_the_seconds_budget() {
+    common::unless_starved(|| {
+        let second = Duration::from_millis(100);
+        let time = TimeLimits { callback: Duration::from_secs(1), step: Duration::from_secs(1), second, ..TimeLimits::default() };
+        let mut container = Container::new(common::engine(), &Settings { time, watchdog: None }, 600).unwrap();
+        let mut open = opening(ContextId::Page);
+        claim(&mut open, &[]);
+        container.open_with(open, b"nt.addEventListener('tick', () => { for (;;) {} });").unwrap();
+        let (batch, took) = timed(|| container.step(&tick(0, 0)));
+        let batch = batch.unwrap();
+        assert_eq!(view(&batch).states[0].stopped, Some(FailReason::Time));
+        assert!(lines(&batch).iter().any(|line| line.starts_with("SECOND_TIME_BUDGET: ")), "{:?}", lines(&batch));
+        assert!(took.running <= second + TIME_CHECK_MARGIN, "the step ran {took:?}, past the second's budget of {second:?}");
     });
 }
 

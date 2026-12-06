@@ -359,7 +359,7 @@ impl Core {
         let decoder = host.decoder;
         std::thread::spawn(move || {
             let _ = host.child.kill();
-            let exit = host.child.wait().unwrap_or_else(|error| Exit { success: false, text: error.to_string() });
+            let exit = host.child.wait().unwrap_or_else(|error| Exit { success: false, text: error.to_string(), past_memory_bound: false });
             let _ = events.send(Event::ScriptHostExited(channel, decoder, exit));
         });
     }
@@ -369,7 +369,12 @@ impl Core {
         if self.scripts.stopped.contains_key(&channel) || self.decoders.get(&channel).map(Decoder::generation) != Some(decoder) {
             return;
         }
-        if ended_by_its_watchdog(exit) {
+        if exit.past_memory_bound {
+            // On macOS the broker holds the script host's memory from
+            // outside and ends it past its bound (DEC-7828): the stop is
+            // the memory limit's, as a limit the kernel holds is.
+            self.scripts_stopped(channel, FailReason::Memory, &format!("the script host passed its memory bound and was ended ({exit})"), true);
+        } else if ended_by_its_watchdog(exit) {
             self.scripts_stopped(channel, FailReason::Time, "a script ran past its time limit and its process was ended by its watchdog", true);
         } else {
             self.scripts_stopped(channel, FailReason::Link, &format!("the script host ended ({exit})"), true);

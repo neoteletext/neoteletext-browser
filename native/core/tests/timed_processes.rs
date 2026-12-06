@@ -21,7 +21,11 @@
 //! broker looks for a Wayland display (DEC-7604), which nothing draws on;
 //! and the person's sound server, by a private `PipeWire` whose only output
 //! is a null sink, with its hardware monitors off, so that nothing reaches
-//! the person's own server or sound card. The part between the compositor
+//! the person's own server or sound card. It serves `PulseAudio`'s protocol
+//! too (`pipewire-pulse`), as a desktop's does: the sound helper opens
+//! ALSA's `default`, which is `PipeWire`'s plug-in where `pipewire-alsa` is
+//! installed and `PulseAudio`'s where `libasound2-plugins` is instead, and
+//! that one finds no server without `PulseAudio`'s socket (TODO-7625). The part between the compositor
 //! and the interface is not timed: the clock starts where the reader of
 //! the interface's pipe in the trusted core reads the key.
 //!
@@ -68,9 +72,12 @@ const PAGE: &str = "800";
 /// The address the fetcher may reach, as `--allow-local-ips` gives it.
 const LOCAL: &str = "127.0.0.1";
 /// The private sound server's programs.
-const SOUND_SERVER_TOOLS: [&str; 4] = ["pipewire", "wireplumber", "pw-cli", "wpctl"];
+const SOUND_SERVER_TOOLS: [&str; 5] = ["pipewire", "pipewire-pulse", "wireplumber", "pw-cli", "wpctl"];
 /// `PipeWire`'s socket in its runtime folder (`PW_DEFAULT_REMOTE`).
 const PIPEWIRE_SOCKET: &str = "pipewire-0";
+/// `PulseAudio`'s socket in its runtime folder, where `pipewire-pulse`
+/// listens and the `PulseAudio` client looks (`pulse-client.conf(5)`).
+const PULSE_SOCKET: &str = "pulse/native";
 /// The null sink, the private server's one output: it plays nothing
 /// anywhere, and the server's graph paces it as a device would be.
 const NULL_SINK: &str = "{ factory.name=support.null-audio-sink node.name=timed node.description=timed media.class=Audio/Sink object.linger=true \
@@ -161,7 +168,7 @@ impl Folders {
         let _ = std::fs::remove_dir_all(&runtime);
         std::fs::DirBuilder::new().mode(RUNTIME_MODE).create(&runtime).unwrap();
         let runtime = Runtime(runtime);
-        for socket in [PIPEWIRE_SOCKET, WAYLAND] {
+        for socket in [PIPEWIRE_SOCKET, PULSE_SOCKET, WAYLAND] {
             let path = runtime.0.join(socket);
             assert!(path.as_os_str().len() <= MOST_SOCKET_PATH, "{} is too long for a socket", path.display());
         }
@@ -231,9 +238,23 @@ fn until_status(folders: &Folders, what: &str, found: impl Fn(&str) -> bool) {
     }
 }
 
-/// The private `PipeWire`, with `WirePlumber` to link the sound helper's
-/// stream, and a null sink as its one output, the default.
-fn sound_server(folders: &Folders) -> [Killed; 2] {
+/// Waits for `program`'s socket `name` in the private runtime folder,
+/// within [`SOUND_SERVER_WITHIN`].
+fn until_socket(folders: &Folders, program: &str, name: &str) {
+    let socket = folders.runtime.0.join(name);
+    let deadline = Instant::now() + SOUND_SERVER_WITHIN;
+    while !socket.exists() {
+        assert!(Instant::now() < deadline, "the private {program} made no socket {name} within {SOUND_SERVER_WITHIN:?}");
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The private `PipeWire`, with its `PulseAudio` server, `WirePlumber` to
+/// link the sound helper's stream, and a null sink as its one output, the
+/// default. The `PulseAudio` server's socket is there before the browser
+/// starts, as the sound helper's own root mounts back only the sockets it
+/// finds at its start (`confine`'s `runtime.rs`).
+fn sound_server(folders: &Folders) -> [Killed; 3] {
     for tool in SOUND_SERVER_TOOLS {
         assert!(Command::new(tool).arg("--version").output().is_ok(), "the test needs PipeWire's {tool}, which is not installed");
     }
@@ -245,19 +266,16 @@ fn sound_server(folders: &Folders) -> [Killed; 2] {
         Killed::new(child)
     };
     let pipewire = start("pipewire");
-    let socket = folders.runtime.0.join(PIPEWIRE_SOCKET);
-    let deadline = Instant::now() + SOUND_SERVER_WITHIN;
-    while !socket.exists() {
-        assert!(Instant::now() < deadline, "the private PipeWire made no socket within {SOUND_SERVER_WITHIN:?}");
-        std::thread::sleep(POLL);
-    }
+    until_socket(folders, "PipeWire", PIPEWIRE_SOCKET);
+    let pulse = start("pipewire-pulse");
+    until_socket(folders, "pipewire-pulse", PULSE_SOCKET);
     let wireplumber = start("wireplumber");
     until_status(folders, "WirePlumber answers", |_| true);
     let made = folders.environment(&mut Command::new("pw-cli")).args(["create-node", "adapter", NULL_SINK]).output().unwrap();
     assert!(made.status.success(), "the null sink was not made: {}", String::from_utf8_lossy(&made.stderr));
     // The default sink is marked `*` in the list.
     until_status(folders, "the null sink is the default output", |status| status.lines().any(|line| line.contains('*') && line.contains(NULL_SINK_NAME)));
-    [pipewire, wireplumber]
+    [pipewire, pulse, wireplumber]
 }
 
 /// One of the timed test's marks: the process, what it marks, the

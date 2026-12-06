@@ -307,11 +307,11 @@ impl Server {
                 self.outputs.remove(id);
                 if let Some(mut helper) = self.alive.remove(id) {
                     match helper.wait() {
-                        Ok(status) => Reply::Exited(Exit::from(status)),
+                        Ok(status) => Reply::Exited(Exit::of(status, helper.memory_stop())),
                         Err(error) => Reply::Failed(error.to_string()),
                     }
                 } else if self.lock().started.iter().any(|helper| helper.id == *id) {
-                    Reply::Exited(Exit { success: true, text: String::from(REPORT) })
+                    Reply::Exited(Exit { success: true, text: String::from(REPORT), past_memory_bound: false })
                 } else {
                     Reply::Failed(String::from("no such helper"))
                 }

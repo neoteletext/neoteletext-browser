@@ -23,8 +23,8 @@ use protocol::script::sprites::SCRIPT_OBJECT_PAGE;
 use protocol::script::{ContextFlags, ContextId, ContextOpen, FromScriptHost, Level, Renderer, read_to_decoder};
 
 thread_local! {
-    // One engine for the whole run: each engine leaks its page store, one
-    // per process by design (the `engine` target says the same). It is
+    // One engine for the whole run, as the `engine` target keeps: its page
+    // store is leaked, one per process by design. It is
     // made before the first input (the `init` below), so that the leak
     // detector, which counts what each input allocates and does not free,
     // never takes the store for an input's leak; and it is never dropped,

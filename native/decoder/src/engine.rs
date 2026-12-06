@@ -6,9 +6,8 @@ use std::time::Instant as Clock;
 
 use interface_core::canvas::{PAGE_HEIGHT, PAGE_WIDTH};
 use interface_core::channel::PAGES;
-use neoteletext_audio::receiver::Receiver;
 use neoteletext_audio::{LEVEL_B_MINIMUM, ReceiverLimits};
-use neoteletext_core::acq::{Decoder, EnhancementPacket, EnhancementStore, EnhancementSubPage, StoredPage};
+use neoteletext_core::acq::{Decoder, StoredPage};
 use neoteletext_core::config::Config;
 use neoteletext_core::consts::COLUMNS;
 use neoteletext_core::consts::{ENHANCEMENT_PACKETS_LEVEL_35, MAGAZINES, MOT_PACKETS};
@@ -50,6 +49,7 @@ mod snapshot;
 mod snapshot_tests;
 #[cfg(test)]
 mod sprite_pixel_tests;
+mod storage;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -205,7 +205,7 @@ pub struct Engine {
     /// its lanes, the receiver is about 270 KB, and an engine moved by
     /// value in an unoptimised build overflowed a test thread's 2 MB
     /// stack.
-    audio: Box<Receiver<'static, AUDIO_OBJECTS, AUDIO_RECORDS>>,
+    audio: Box<storage::AudioReceiver>,
     /// Voice operations waiting to be sent.
     sounds: Vec<Audio>,
     /// The `LT` and `LK` lines of every page file read.
@@ -274,6 +274,16 @@ pub struct Engine {
     animation: animation::Animated,
 }
 
+impl Drop for Engine {
+    /// Gives the engine's storage to the next engine made in this thread
+    /// (TODO-7448). The decoder left in its place has no store, so making
+    /// it allocates nothing.
+    fn drop(&mut self) {
+        let decoder = core::mem::replace(&mut self.decoder, Decoder::new(&mut [], Config::default()));
+        storage::Storage::take_back(decoder, &mut self.audio).give_back();
+    }
+}
+
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
@@ -293,17 +303,14 @@ impl Engine {
     pub fn with_store(store_pages: usize) -> Self {
         let store_pages = store_pages.clamp(1, MAX_STORE_PAGES);
         // One store for the life of the process, as the engine's sessions
-        // do; a bigger one needs a new process (decision 47).
-        let slots: &'static mut [StoredPage] = Box::leak(vec![StoredPage::EMPTY; store_pages].into_boxed_slice());
-        let sub_pages = Box::leak(vec![EnhancementSubPage::EMPTY; ENHANCEMENT_SUB_PAGES].into_boxed_slice());
-        let packets = Box::leak(vec![EnhancementPacket::EMPTY; ENHANCEMENT_PACKETS].into_boxed_slice());
-        let decoder = Decoder::with_enhancement_store(slots, EnhancementStore::new(sub_pages, packets), Config::default());
+        // do; a bigger one needs a new process (decision 47). An engine
+        // dropped gives it to the next made in its thread (TODO-7448).
+        let (decoder, audio) = storage::Storage::take(store_pages).lend();
         // Detection decides the format; page files are encoded into
         // packets, so they take the same path as broadcasts.
         let reader = AutoReader::new(AutoConfig { encode_pages: true, ..AutoConfig::default() });
         let pushed_pages = AutoReader::new(AutoConfig { format: Some(Format::Tti), encode_pages: true, ..AutoConfig::default() });
         let pushed_packets = AutoReader::new(AutoConfig { format: Some(Format::T42(T42Variant::Plain)), ..AutoConfig::default() });
-        let arena: &'static mut [u8] = Box::leak(vec![0_u8; AUDIO_ARENA].into_boxed_slice());
         Self {
             decoder,
             reader,
@@ -325,7 +332,7 @@ impl Engine {
             logs: Vec::new(),
             #[cfg(test)]
             digests: 0,
-            audio: Box::new(Receiver::new(arena)),
+            audio,
             sounds: Vec::new(),
             #[cfg(feature = "links")]
             lines: links::Lines::default(),

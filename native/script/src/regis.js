@@ -265,6 +265,20 @@
       if (typeof string !== "string") throw new TypeError("text takes a string");
       return this.#push(RG_PAINT.TEXT, ...textOptions(options), ...stringWords(textLanguage(options)), ...stringWords(string));
     }
+    // A fragment of ReGIS commands written as it stands (section 6.3,
+    // "Raw ReGIS"): the host reads it with the renderer's own reader and
+    // refuses it whole on the first rule it breaks.
+    raw(text) {
+      if (typeof text !== "string") throw new TypeError("raw takes a string of ReGIS commands");
+      if (!this.#open) throw new TypeError("the painter is used only inside draw");
+      // A long fragment is pushed word by word: spread into a call, its
+      // code points could pass the engine's bound on a call's arguments.
+      const words = stringWords(text);
+      if (this.#words.length + 1 + words.length > RG_BOUND.MAX_PAINTER_WORDS) throw new RangeError("MAX_PAINTER_WORDS: a drawing's painter program is too long");
+      this.#words.push(RG_PAINT.RAW);
+      for (const word of words) this.#words.push(word);
+      return this;
+    }
     call(macrograph) {
       const handle = macrographHandle.get(macrograph);
       if (handle === undefined) throw new TypeError("call takes a Macrograph");

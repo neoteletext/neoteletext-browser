@@ -87,7 +87,7 @@ fn get(host: &mut Host, handle: i32, field: i32) -> Reply {
 /// with no macrograph to call.
 fn encode_plain(program: &[i32]) -> Result<Vec<u8>, Reply> {
     let mut pen = Pen::new();
-    painter::encode(program, &Setting { language: "en", letter: &|_| Err(type_error("not a macrograph")), macrograph: false }, &mut pen)
+    painter::encode(program, &Setting { language: "en", letter: &|_| Err(type_error("not a macrograph")), macrograph: false, owns: &|_| false }, &mut pen)
         .map(|(written, _)| written)
 }
 

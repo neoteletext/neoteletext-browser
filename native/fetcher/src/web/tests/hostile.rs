@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use protocol::web::{
@@ -52,16 +52,27 @@ fn resident() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kib| kib * 1024)
 }
 
+/// Held while a measurement of the process's memory lives, so that two
+/// floods never run at once in one process: `cargo test`, which the Linux
+/// host's gate runs, keeps a crate's tests in one process, where three
+/// floods side by side each saw the others' memory (about 300 MiB, against
+/// a third of that alone).
+static MEASURING: Mutex<()> = Mutex::new(());
+
 /// The most resident memory seen while it lives, sampled every few
 /// milliseconds on a thread of its own.
 struct Peak {
     before: Option<u64>,
     most: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Peak {
     fn start() -> Self {
+        // A test that panicked while measuring leaves the lock poisoned;
+        // the next measurement still takes its turn.
+        let turn = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
         let (most, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let (seen, stopped) = (Arc::clone(&most), Arc::clone(&stop));
         std::thread::spawn(move || {
@@ -72,7 +83,7 @@ impl Peak {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        Self { before: resident(), most, stop }
+        Self { before: resident(), most, stop, _turn: turn }
     }
 
     /// Asserts the memory grew by no more than the slack, and says by how

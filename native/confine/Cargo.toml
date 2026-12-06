@@ -58,10 +58,11 @@ windows-sys = { version = "=0.52.0", features = [
 ] }
 
 # The Windows tests also make a mount point, as a compromised core would
-# (check C6 of the security review of 3 December 2026): the same crate,
-# one feature more, for the tests alone.
+# (check C6 of the security review of 3 December 2026), and executable
+# memory, as a compromised script host would (TODO-7703): the same crate,
+# two features more, for the tests alone.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "=0.52.0", features = ["Win32_System_Ioctl"] }
+windows-sys = { version = "=0.52.0", features = ["Win32_System_Ioctl", "Win32_System_Memory"] }
 
 # As the Dock menu's and the web opener's crates: unsafe code is denied,
 # not forbidden, and allowed only in the Linux, Unix and Windows modules,

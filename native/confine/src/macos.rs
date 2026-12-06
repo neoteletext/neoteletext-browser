@@ -238,19 +238,21 @@ const SOUND_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.cfprefsd.agent\"))
 ";
 
-/// A process's own side: the broker confined it at its start.
-/// A script host, a decoder and a web client also hold their own memory
-/// to their role's bound (`script-api.md` section 11.1; TODO-7601),
-/// which no profile can say; whether macOS enforces it is not verified
-/// (TODO-7292).
-pub(crate) fn apply(role: Role) -> Result<Report, String> {
+/// A process's own side: the broker confined it at its start. A script
+/// host, a decoder and a web client sets no limit on its own memory, as
+/// it does on Linux: macOS 15.6 refuses `RLIMIT_DATA` and `RLIMIT_AS`
+/// below the process's virtual size, about 392 GiB on Apple silicon, and
+/// a limit on addresses refuses wasmtime's guard pages (measured 6
+/// December 2026, `docs/sandboxing.md` section 17.3). The broker that
+/// started it holds its role's bound from outside instead
+/// (`unix::memory_bound`, DEC-7828).
+pub(crate) fn apply(role: Role) -> Report {
     let mut report = Report { layers: vec![String::from("sandbox-exec, by its parent")] };
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    if let Some(bytes) = role.memory_limit(&arguments) {
-        crate::unix::limit_memory(bytes).map_err(|error| format!("cannot limit its memory: {error}"))?;
-        report.layers.push(String::from("memory limit"));
+    if role.memory_limit(&arguments).is_some() {
+        report.layers.push(String::from(crate::unix::MEMORY_BOUND_LAYER));
     }
-    Ok(report)
+    report
 }
 
 /// The command that runs a program under `spawn`'s profile, as a helper is

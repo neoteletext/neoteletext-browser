@@ -779,6 +779,44 @@ fn a_stored_synth6581_sound_streams_in_order_and_ends() {
     assert_eq!(last_samples, sounds.len() - 2, "the stream ends after its last samples");
 }
 
+/// REQ-6415 and the engine's DEC-7154: a stored synth303 sound (codec 20)
+/// naming a bank for family 20 is rendered by the engine's synth303 in
+/// the decoder process as it plays, and given to the sound helper as a
+/// stream, as every other family's is; a decoder built without the
+/// feature `synth303` ignores the codec and streams nothing.
+#[test]
+fn a_stored_synth303_sound_streams_from_its_bank() {
+    use neoteletext_audio::encode::{Command, Sound as Writer, packets};
+    use neoteletext_audio_instruments::midi::status;
+    use neoteletext_audio_instruments::synth303::Patch;
+    /// The bank's handle, the sound's, and the key: A2, 110 Hz (S303-5), struck accented (S303-3).
+    const BANK: u8 = 2;
+    const SOUND: u8 = 3;
+    const KEY: u8 = 45;
+    const ACCENTED: u8 = 127;
+    let bank = Writer::bank(BANK, 1, neoteletext_audio::Codec::Synth303, &Patch::DEFAULT.to_bytes()).unwrap();
+    let blocks = vec![vec![0, status::NOTE_ON, KEY, ACCENTED], Vec::new(), Vec::new()];
+    let mut stored = Writer::events(SOUND, 1, neoteletext_audio::Codec::Synth303, &blocks).unwrap();
+    stored.banks = vec![BANK];
+    let play =
+        Command { channel: 1, sequence: 1, operation: 1, handle: SOUND, generation: 1, gain: 100, fade_ms: 0, flags: 0, duck: 0, page: None, music: None };
+    let mut records = vec![bank.object_record().unwrap()];
+    records.extend(bank.data_records());
+    records.push(stored.object_record().unwrap());
+    records.extend(stored.data_records());
+    records.push(play.record());
+    let mut engine = Engine::new();
+    engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+    engine.finish();
+    let sounds = engine.take_sounds();
+    let sound = Sound { handle: SOUND, generation: 1 };
+    assert_eq!(sounds.first(), Some(&Audio::Stream { channel: 1, sound, rate_hz: 48_000 }), "{sounds:?}");
+    let pcm: Vec<i16> =
+        sounds.iter().flat_map(|audio| if let Audio::StreamSamples { channel: 1, pcm, .. } = audio { pcm.clone() } else { Vec::new() }).collect();
+    assert!(pcm.iter().any(|sample| sample.unsigned_abs() > 500), "synth303 sounds");
+    assert_eq!(sounds.last(), Some(&Audio::EndStream { channel: 1, sound }), "{:?}", sounds.last());
+}
+
 /// Decision 114: an Opus sound (the engine's codec 2, decision E.124) is
 /// decoded in the decoder process and given to the sound helper as samples
 /// at 48 kHz, stored and live alike.
@@ -1195,4 +1233,21 @@ fn the_audio_receiver_reports_its_sizes_and_meets_level_b() {
     assert_eq!(limits, ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS });
     assert_eq!(limits, AUDIO_LIMITS);
     assert!(limits.meets(&LEVEL_B_MINIMUM), "{limits:?} against {LEVEL_B_MINIMUM:?}");
+}
+
+/// TODO-7448: an engine dropped gives its storage to the next engine made
+/// in its thread, so a thread that makes engines one after another, as a
+/// fuzz target or a test drawing snapshots does, leaks one store, not one
+/// an engine; and the next engine starts with nothing of the last.
+#[test]
+fn engines_made_one_after_another_leak_one_store() {
+    let page = PageAddress::from_mpp(0x100).unwrap();
+    let first = engine_with(TTI);
+    assert!(first.decoder.store().contains(page));
+    let slots = first.decoder.store().pages().as_ptr();
+    drop(first);
+    let second = Engine::new();
+    assert_eq!(second.decoder.store().pages().as_ptr(), slots, "the first engine's store, lent again");
+    assert!(!second.decoder.store().contains(page), "and emptied");
+    assert!(second.render(0x100).is_none());
 }

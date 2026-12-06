@@ -155,8 +155,13 @@ objects="$work/objects"
 rm -rf "$objects" "$built"
 mkdir -p "$objects"
 # The source paths are mapped away so the module does not carry this
-# machine's folders.
-common=(--target=wasm32-wasip1 --sysroot="$sysroot" -O2 -std=gnu11 $NO_BULK_MEMORY
+# machine's folders. QuickJS's internal assertions are compiled out
+# (`NDEBUG`, C11 section 7.2): they cost 3 to 7 per cent of a script's
+# cycles (the performance analysis of December 2026; DEC-7699 item 8,
+# TODO-7701 step 1). The container's bounds never rested on them: what a
+# failed assertion would have stopped stays inside the module's own
+# memory, which the engine's sandbox and the host's checks bound.
+common=(--target=wasm32-wasip1 --sysroot="$sysroot" -O2 -std=gnu11 -DNDEBUG $NO_BULK_MEMORY
     -D_GNU_SOURCE -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS
     "-ffile-prefix-map=$work=." "-ffile-prefix-map=$here=." "-I$quickjs")
 for source in "$here/shim.c" "$quickjs/quickjs.c" "$quickjs/libregexp.c" "$quickjs/libunicode.c" "$quickjs/dtoa.c"; do
