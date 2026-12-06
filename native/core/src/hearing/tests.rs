@@ -194,3 +194,30 @@ fn ten_thousand_sound_commands_in_a_tick_pass_only_the_budget() {
     let next_tick = neoteletext_core::consts::presentation_tick_due_us(1);
     assert!(hearing.decoded(7, midi(60), next_tick).is_some(), "the next tick has the budget again");
 }
+
+/// A decoder replaced by a larger one (TODO-7903): the sound helper lets
+/// go of what the old one defined, the tab stays muted, the new decoder
+/// is told the page open, and what the old one held is no longer charged,
+/// so the new one may define its sounds again under the same names.
+#[test]
+fn a_replaced_decoder_lets_its_sounds_go_and_the_new_one_is_told_the_page() {
+    let mut hearing = Hearing::default();
+    let page = Some(PageKey { channel: 4, page: 0x113 });
+    assert_eq!(hearing.open(Some(4), page), [Send::Decoder(4, ToDecoder::Opened(Some(0x113)))]);
+    assert!(hearing.mute(4, true).is_some());
+    let whole = u32::try_from(MAX_HELD_SAMPLES).unwrap();
+    assert!(hearing.decoded(4, define(whole), 0).is_some());
+    assert_eq!(
+        hearing.decoder_replaced(4),
+        [
+            Send::Sound(ToSound::Audio { channel: 4, audio: Audio::Reset }),
+            Send::Sound(ToSound::Audio { channel: 4, audio: Audio::Mute(true) }),
+            Send::Decoder(4, ToDecoder::Opened(Some(0x113))),
+        ]
+    );
+    assert!(hearing.muted(4), "still muted");
+    assert!(hearing.decoded(4, start(), 0).is_none(), "the old decoder's sound is gone");
+    assert!(hearing.decoded(4, define(whole), 0).is_some(), "and no longer charged");
+    assert_eq!(hearing.open(Some(4), page), [], "the page open is still known");
+    assert_eq!(hearing.decoder_replaced(5), [], "a channel never heard has nothing to let go of");
+}
