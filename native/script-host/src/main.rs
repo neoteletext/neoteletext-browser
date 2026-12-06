@@ -70,9 +70,6 @@ fn run() -> Result<End, String> {
         eprintln!("neoteletext-script-host: the system gives no processor time for this process, so its scripts' limits are counted on the wall clock");
     }
     let engine = Engine::new().map_err(|stop| format!("the script engine's module does not load: {stop}"))?;
-    // The prelude's bytecode now, while the opening is still arriving,
-    // and not within the first context's opening (rdm TODO-7386).
-    engine.prelude(neoteletext_script::ops::Parts::ALL).map_err(|stop| format!("the script engine's prelude does not compile: {stop}"))?;
     // Every container is given the watchdog that ends the process: it
     // advances the epoch at each deadline, and holds the limits where no
     // epoch reaches, in the host's own code (section 3.2 rule 5(b);

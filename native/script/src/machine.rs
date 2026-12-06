@@ -415,6 +415,27 @@ fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
 /// The prelude with one choice of its parts, as QuickJS's bytecode.
 type Compiled = (Parts, Arc<[u8]>);
 
+/// The prelude's bytecode for one choice of parts: the program's own,
+/// built in and read where it lies, or compiled for the engine and shared.
+#[derive(Debug, Clone)]
+pub enum PreludeBytecode {
+    /// [`PRELUDE_BYTECODE`] or [`PRELUDE_LOCAL_BYTECODE`]: never copied,
+    /// so every script host shares its pages with the others.
+    Built(&'static [u8]),
+    /// Compiled the first time its parts were asked for.
+    Compiled(Arc<[u8]>),
+}
+
+impl core::ops::Deref for PreludeBytecode {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Built(bytes) => bytes,
+            Self::Compiled(bytes) => bytes,
+        }
+    }
+}
+
 /// The name the prelude is compiled under, which its errors' stacks show.
 const PRELUDE_NAME: &str = "nt:prelude";
 
@@ -469,8 +490,9 @@ impl Engine {
     /// The prelude with `parts` as QuickJS's bytecode. With every part, or
     /// every part but the network's, as the script host and the runner open
     /// every context, it is [`PRELUDE_BYTECODE`] or
-    /// [`PRELUDE_LOCAL_BYTECODE`], made when the browser was built, and
-    /// nothing is compiled (TODO-7704 steps 1 and 2). Any other choice of parts, which
+    /// [`PRELUDE_LOCAL_BYTECODE`], made when the browser was built, read
+    /// where it lies in the program and never copied, and nothing is
+    /// compiled (TODO-7704 steps 1, 2 and 6). Any other choice of parts, which
     /// only the measurements ask for, is compiled the first time it is
     /// asked for and kept (rdm TODO-7386), once for the engine, in a
     /// container of its own that is then thrown away.
@@ -482,20 +504,21 @@ impl Engine {
     ///
     /// # Errors
     /// When the prelude does not compile, which is a fault of the build.
-    pub fn prelude(&self, parts: Parts) -> Result<Arc<[u8]>, Stop> {
+    pub fn prelude(&self, parts: Parts) -> Result<PreludeBytecode, Stop> {
+        match parts {
+            Parts::ALL => return Ok(PreludeBytecode::Built(PRELUDE_BYTECODE)),
+            Parts::LOCAL => return Ok(PreludeBytecode::Built(PRELUDE_LOCAL_BYTECODE)),
+            _ => {}
+        }
         // A thread that panicked while holding the list left it whole: an
         // entry is pushed complete or not at all.
         let mut preludes = self.preludes.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, bytecode)) = preludes.iter().find(|(kept, _)| *kept == parts) {
-            return Ok(Arc::clone(bytecode));
+            return Ok(PreludeBytecode::Compiled(Arc::clone(bytecode)));
         }
-        let bytecode: Arc<[u8]> = match parts {
-            Parts::ALL => PRELUDE_BYTECODE.into(),
-            Parts::LOCAL => PRELUDE_LOCAL_BYTECODE.into(),
-            _ => self.compile_prelude(parts)?.into(),
-        };
+        let bytecode: Arc<[u8]> = self.compile_prelude(parts)?.into();
         preludes.push((parts, Arc::clone(&bytecode)));
-        Ok(bytecode)
+        Ok(PreludeBytecode::Compiled(bytecode))
     }
 
     /// The prelude with `parts` compiled now, by this module, to QuickJS's

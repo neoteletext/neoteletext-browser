@@ -435,3 +435,92 @@ fn a_script_hosts_start_and_memory_are_measured_and_its_limit_is_the_kernels() {
     link.shutdown();
     assert!(child.wait().unwrap().success());
 }
+
+/// The proportional set size, private memory and anonymous memory of the
+/// process `pid` in KiB, from its `smaps_rollup`.
+#[cfg(target_os = "linux")]
+fn memory_of(pid: u32) -> (u64, u64, u64) {
+    let private = kibibytes(pid, "smaps_rollup", "Private_Dirty:") + kibibytes(pid, "smaps_rollup", "Private_Clean:");
+    (kibibytes(pid, "smaps_rollup", "Pss:"), private, kibibytes(pid, "smaps_rollup", "Anonymous:"))
+}
+
+/// The kernel's memory charged to this test's cgroup in KiB (cgroup v2's
+/// `memory.stat` field `kernel`), when the test runs in a cgroup of its own, such
+/// as `systemd-run --user --scope`, as DEC-7263 measured.
+#[cfg(target_os = "linux")]
+fn kernel_kibibytes() -> Option<u64> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let stat = std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.stat")).ok()?;
+    let bytes: u64 = stat.lines().find_map(|line| line.strip_prefix("kernel "))?.parse().ok()?;
+    Some(bytes / 1024)
+}
+
+/// DEC-7263's method, measured again for the wasmtime script host
+/// (TODO-7704 step 6): 1, 2, 4 and 8 script hosts at once, each with one
+/// page that counts its ticks and logs every tenth, run for 600 ticks; a
+/// tab's cost is the growth of the total proportional set size from one
+/// process to eight, divided by seven. `NT_SCRIPT_HOST` names another
+/// build of the program to measure, `NT_NETWORK=1` gives the page the
+/// network. Run in a release build, in a cgroup of its own for the
+/// kernel's memory, as with:
+///
+/// ```text
+/// systemd-run --user --scope cargo test --release -p neoteletext-script-host --test process what_a_tab_costs_in_memory -- --ignored --nocapture
+/// ```
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn what_a_tab_costs_in_memory() {
+    use std::process::{Command, Stdio};
+    const TICKS: u32 = 600;
+    let program = std::env::var_os("NT_SCRIPT_HOST").unwrap_or_else(|| env!("CARGO_BIN_EXE_neoteletext-script-host").into());
+    let network = std::env::var_os("NT_NETWORK").is_some_and(|value| value == "1");
+    let source = b"let n = 0; nt.addEventListener('tick', () => { if (++n % 10 === 0) console.log('tick ' + n); });";
+    let mut totals = Vec::new();
+    for count in [1_u64, 2, 4, 8] {
+        let mut hosts = Vec::new();
+        for _ in 0..count {
+            let mut child = Command::new(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let pid = child.id();
+            let mut link = ProcessLink::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            let mut open = opening_of(ContextId::Page, source);
+            open.tick_divisor = 1;
+            open.flags.network = network;
+            let began = Instant::now();
+            link.open(open, source).unwrap();
+            link.step(tick(1, 0)).unwrap();
+            let started = began.elapsed();
+            for sequence in 2..=TICKS {
+                link.step(tick(sequence, u64::from(sequence))).unwrap();
+            }
+            hosts.push((child, link, pid, started));
+        }
+        let kernel = kernel_kibibytes();
+        let (mut pss, mut private, mut anonymous) = (0, 0, 0);
+        for (_, _, pid, _) in &hosts {
+            let (one_pss, one_private, one_anonymous) = memory_of(*pid);
+            pss += one_pss;
+            private += one_private;
+            anonymous += one_anonymous;
+        }
+        let starts: Vec<Duration> = hosts.iter().map(|host| host.3).collect();
+        println!(
+            "{count} script hosts: PSS {pss} KiB in all, private {} KiB and anonymous {} KiB each on average, kernel {kernel:?} KiB in the cgroup; \
+             open to first batch {starts:?}",
+            private / count,
+            anonymous / count
+        );
+        totals.push((pss, kernel));
+        for (mut child, mut link, _, _) in hosts {
+            link.shutdown();
+            assert!(child.wait().unwrap().success());
+        }
+    }
+    let (first, last) = (totals[0], totals[3]);
+    println!(
+        "a tab costs {} KiB of PSS (from one script host to eight, divided by seven); kernel {:?} KiB",
+        (last.0 - first.0) / 7,
+        last.1.zip(first.1).map(|(eight, one)| (eight.saturating_sub(one)) / 7)
+    );
+}
