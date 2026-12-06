@@ -227,6 +227,27 @@ impl Hearing {
         self.channels.get_mut(&channel).map_or(0, |heard| core::mem::take(&mut heard.commands_dropped))
     }
 
+    /// `channel`'s decoder was replaced by a new one, which holds no sound
+    /// and was told no page (the trusted core's `grow_decoder`): what the
+    /// old one had the sound helper hold is let go of, as for a channel
+    /// gone, and the new one is told the page open, without which its
+    /// audio receiver starts no page's sound (the engine's REQ-AUD-012,
+    /// TODO-7903). The tab stays muted if it was.
+    pub fn decoder_replaced(&mut self, channel: u32) -> Vec<Send> {
+        let Some(heard) = self.channels.remove(&channel) else { return Vec::new() };
+        self.held = self.held.saturating_sub(heard.held);
+        self.channels.insert(channel, Heard { opened: heard.opened, muted: heard.muted, ..Heard::default() });
+        let mut sends = vec![Send::Sound(ToSound::Audio { channel, audio: Audio::Reset })];
+        // The sound helper's reset forgets the mute with the rest.
+        if heard.muted {
+            sends.push(Send::Sound(ToSound::Audio { channel, audio: Audio::Mute(true) }));
+        }
+        if heard.opened.is_some() {
+            sends.push(Send::Decoder(channel, ToDecoder::Opened(heard.opened)));
+        }
+        sends
+    }
+
     /// `channel` has no decoder any more (its tab closed or moved on, or
     /// the decoder ended): its sounds go.
     pub fn channel_gone(&mut self, channel: u32) -> Vec<Send> {

@@ -92,44 +92,8 @@ impl Core {
                 self.generation = self.generation.wrapping_add(1);
                 let pages = self.store_pages.get(id).copied().unwrap_or(FIRST_STORE_PAGES);
                 let mut decoder = start_decoder(self.broker()?, *id, self.generation, pages, self.events.clone())?;
-                // A new decoder is told that its sound does not reach the
-                // viewer, when it does not, before any page it is given can
-                // play one (page-rules.md RULE-27).
-                if !self.sound_heard(*id) {
-                    let _ = decoder.tell(&ToDecoder::SoundHeard(false));
-                }
-                // The scripts its predecessor was given (script-api.md
-                // section 12.5), before the pages that name them: a
-                // restarted decoder keeps its pages' scripts, and asks for
-                // none it was given.
-                for message in self.scripts_for_new_decoder(*id, self.generation) {
-                    let _ = decoder.tell(&message);
-                }
-                for message in self.sleep.kept(*id) {
-                    let _ = decoder.tell(message);
-                }
+                self.introduce(*id, &mut decoder);
                 self.note(Level::Info, Some(*id), &format!("decoder: confined: {}", decoder.report()));
-                // A new decoder is told which of its pages is the open page
-                // of the active tab, whose table it evaluates (RULE-58).
-                #[cfg(feature = "interaction")]
-                if let Some(page) = self.typing.rules_open(*id) {
-                    let _ = decoder.tell(&ToDecoder::RulesPage(Some(page)));
-                }
-                // And how the viewer has drawings painted, when not as a
-                // decoder begins (animation.md ANIM-15).
-                if !self.settings.paint_gradually {
-                    let _ = decoder.tell(&ToDecoder::PaintGradually(false));
-                }
-                // And whether the platform asks for reduced motion, when it
-                // does (renderer parity PAR-33).
-                if self.reduced_motion {
-                    let _ = decoder.tell(&ToDecoder::ReducedMotion(true));
-                }
-                // And the fonts the viewer chose for pictures, when not
-                // those compiled in (renderer parity PAR-35).
-                for message in self.fonts.messages() {
-                    let _ = decoder.tell(&message);
-                }
                 self.rules_decoder_gone(*id);
                 // A new decoder has sent no frame: a rectangle is laid only
                 // over one it sent (ANIM-5).
@@ -168,6 +132,50 @@ impl Core {
             self.load();
         }
         Ok(())
+    }
+
+    /// Tells `decoder`, just started for channel `id`, what its channel's
+    /// decoder must know before its first page: whether its sound is
+    /// heard, its scripts, what its predecessor was given, the open page
+    /// of the rules, and the viewer's drawing settings and fonts.
+    fn introduce(&mut self, id: u32, decoder: &mut Decoder) {
+        // A new decoder is told that its sound does not reach the
+        // viewer, when it does not, before any page it is given can
+        // play one (page-rules.md RULE-27).
+        if !self.sound_heard(id) {
+            let _ = decoder.tell(&ToDecoder::SoundHeard(false));
+        }
+        // The scripts its predecessor was given (script-api.md
+        // section 12.5), before the pages that name them: a
+        // restarted decoder keeps its pages' scripts, and asks for
+        // none it was given.
+        for message in self.scripts_for_new_decoder(id, self.generation) {
+            let _ = decoder.tell(&message);
+        }
+        for message in self.sleep.kept(id) {
+            let _ = decoder.tell(message);
+        }
+        // A new decoder is told which of its pages is the open page
+        // of the active tab, whose table it evaluates (RULE-58).
+        #[cfg(feature = "interaction")]
+        if let Some(page) = self.typing.rules_open(id) {
+            let _ = decoder.tell(&ToDecoder::RulesPage(Some(page)));
+        }
+        // And how the viewer has drawings painted, when not as a
+        // decoder begins (animation.md ANIM-15).
+        if !self.settings.paint_gradually {
+            let _ = decoder.tell(&ToDecoder::PaintGradually(false));
+        }
+        // And whether the platform asks for reduced motion, when it
+        // does (renderer parity PAR-33).
+        if self.reduced_motion {
+            let _ = decoder.tell(&ToDecoder::ReducedMotion(true));
+        }
+        // And the fonts the viewer chose for pictures, when not
+        // those compiled in (renderer parity PAR-35).
+        for message in self.fonts.messages() {
+            let _ = decoder.tell(&message);
+        }
     }
 
     /// A new decoder has the channel's file to read from its start.
@@ -213,18 +221,19 @@ impl Core {
         }
         self.generation = self.generation.wrapping_add(1);
         let mut decoder = start_decoder(self.broker()?, id, self.generation, pages, self.events.clone())?;
-        // The larger decoder is given the scripts the smaller one held,
-        // before the pages that name them.
-        for message in self.scripts_for_new_decoder(id, self.generation) {
-            let _ = decoder.tell(&message);
-        }
-        for message in self.sleep.kept(id) {
-            let _ = decoder.tell(message);
-        }
+        // The larger decoder is told all that a decoder started for the
+        // channel is, and the pages shown.
+        self.introduce(id, &mut decoder);
         if self.showing == Some(id) {
             let _ = decoder.tell(&ToDecoder::Showing(self.shown_pages.clone()));
         }
         self.decoders.insert(id, decoder);
+        // Its audio receiver holds nothing of the smaller one's, and is
+        // told the page open, without which it starts no page's sound
+        // (REQ-AUD-012, TODO-7903).
+        let sends = self.hearing.decoder_replaced(id);
+        self.deliver(sends);
+        self.tell_frame_phase(id);
         self.rewind_source(id);
         self.load();
         Ok(())
