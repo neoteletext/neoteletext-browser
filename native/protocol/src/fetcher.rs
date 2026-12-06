@@ -117,8 +117,8 @@ pub enum Origin {
     FetchedPackets,
     /// Fetched as T42 packets: a piece of a page file too large for one
     /// message, that more pieces of the same file follow (the browser's
-    /// DEC-6817). The last piece is [`Origin::FetchedPackets`]: a NAPLPS
-    /// stream the file carries is complete only then (TODO-7945).
+    /// DEC-6817). The last piece is [`Origin::FetchedPackets`]: a ReGIS or
+    /// NAPLPS stream the file carries is complete only then (TODO-7945).
     FetchedPacketsPiece,
     /// A WebSocket binary message: whole 42-byte packets.
     PushedPackets,

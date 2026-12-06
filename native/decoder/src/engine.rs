@@ -227,11 +227,12 @@ pub struct Engine {
     /// packets after them in pieces of one message (the browser's
     /// DEC-6817), and a record may lie across two pieces.
     fetched_records: neoteletext_web::records::RecordReader,
-    /// The NAPLPS streams the fetched packet file being read has carried,
-    /// each its page, sub-code and generation, ended when the file's last
-    /// piece has been read (TODO-7945). Held to the sub-pages the NAPLPS
-    /// store keeps: one fed before them has been forgotten there.
-    fetched_naplps: Vec<(u16, u16, u16)>,
+    /// The ReGIS and NAPLPS streams the fetched packet file being read
+    /// has carried, each its language, page, sub-code and generation,
+    /// ended when the file's last piece has been read (TODO-7945). Held to
+    /// the sub-pages the two stores keep: one fed before them has been
+    /// forgotten there.
+    fetched_streams: Vec<(crate::animation::frames::Language, u16, u16, u16)>,
     /// The sub-pages the channel draws in ReGIS (DEC-6335).
     regis: crate::regis::RegisPages,
     /// The sub-pages the channel draws in NAPLPS (DEC-6407).
@@ -354,7 +355,7 @@ impl Engine {
             lines: links::Lines::default(),
             records: neoteletext_web::records::RecordReader::new(),
             fetched_records: neoteletext_web::records::RecordReader::new(),
-            fetched_naplps: Vec::new(),
+            fetched_streams: Vec::new(),
             regis: crate::regis::RegisPages::default(),
             naplps: crate::naplps::NaplpsPages::default(),
             receiver_rows: BTreeMap::new(),

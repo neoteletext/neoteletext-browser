@@ -449,6 +449,85 @@ fn a_naplps_picture_drawn_again_from_its_source_is_ended_again() {
     assert!(unpack(&again.packed) == unpack(&first.packed), "ended again at the same byte");
 }
 
+/// A sub-page file of a static channel: page 100's teletext packets, then
+/// its ReGIS stream `bytes` as one record.
+fn regis_file(bytes: &[u8]) -> Vec<u8> {
+    let mut file = tti(b"PN,10000\nSC,0000\nPS,8000\nOL,1,A picture page\n\n");
+    file.extend(regis(PAGE, 1, 0, bytes));
+    file
+}
+
+/// A ReGIS stream whose last command, text in colour 3, is complete only
+/// with the byte after it: the renderer's reader holds a quoted string
+/// after its closing quote until the next byte says it is not a doubled
+/// quote, and acts on it then or at `Terminal::finish`.
+const REGIS_ENDING_IN_TEXT: &[u8] = b"W(I3)P[100,100]T(S4)'MMMM'";
+
+/// TODO-7945 for ReGIS: the engine's `neottx render` ends a ReGIS stream
+/// with `Terminal::finish`, which acts on a string or number that was only
+/// waiting for the byte after it. A static channel's fetched file is the
+/// whole of its sub-page's stream, so the browser ends it when the file
+/// has been read, and its last text is drawn; the snapshot of the same
+/// file draws the same picture. A pushed stream may go on in a later
+/// message, so its last text waits for the next byte, as it would on a
+/// line.
+#[test]
+fn a_fetched_files_regis_stream_is_ended_and_a_pushed_one_waits_for_the_next_byte() {
+    use neoteletext_core::limits::SUBCODE_ANY;
+    use protocol::decoder::SnapshotImage;
+    let file = regis_file(REGIS_ENDING_IN_TEXT);
+    let mut engine = Engine::new();
+    engine.feed_whole(true, false, &file);
+    let mut fetched = Receiver::default();
+    assert!(fetched.regis(&mut engine, 0));
+    assert!(fetched.count(3) > 100, "the fetched file's last text is drawn");
+    let Ok(crate::snapshot::Snapshot { image: SnapshotImage::Regis(snapshot), .. }) = crate::snapshot::draw(PAGE, SUBCODE_ANY, &file) else {
+        panic!("the file's snapshot is its ReGIS picture")
+    };
+    assert!(unpack(&snapshot.packed) == fetched.pixels, "the snapshot path draws what the page path draws");
+
+    let mut engine = Engine::new();
+    engine.feed_whole(true, true, &regis(PAGE, 1, 0, REGIS_ENDING_IN_TEXT));
+    let mut pushed = Receiver::default();
+    assert!(pushed.regis(&mut engine, 0));
+    assert_eq!(pushed.count(3), 0, "a pushed stream's last text waits for the next byte");
+    engine.feed_whole(true, true, &regis(PAGE, 1, REGIS_ENDING_IN_TEXT.len(), b";"));
+    assert!(pushed.regis(&mut engine, 0));
+    assert!(pushed.pixels == fetched.pixels, "the next byte ends it");
+}
+
+/// TODO-7945 for ReGIS, the browser's DEC-6817: a fetched file's ReGIS
+/// stream is ended only with the file's last piece.
+#[test]
+fn a_fetched_files_regis_stream_is_ended_only_with_its_last_piece() {
+    // Inside the closing text.
+    let cut = REGIS_ENDING_IN_TEXT.len() - 2;
+    let mut engine = Engine::new();
+    engine.feed_piece(true, false, &regis_file(&REGIS_ENDING_IN_TEXT[..cut]));
+    let mut pieces = Receiver::default();
+    assert!(pieces.regis(&mut engine, 0));
+    assert_eq!(pieces.count(3), 0, "a piece that more follow does not end the stream");
+    engine.feed_whole(true, false, &regis(PAGE, 1, cut, &REGIS_ENDING_IN_TEXT[cut..]));
+    assert!(pieces.regis(&mut engine, 0));
+    assert!(pieces.count(3) > 100, "ended with the last piece");
+}
+
+/// TODO-7945 for ReGIS, renderer parity PAR-34: a fetched ReGIS picture
+/// drawn again from its kept source is ended again.
+#[cfg(feature = "page-cache")]
+#[test]
+fn a_regis_picture_drawn_again_from_its_source_is_ended_again() {
+    let mut engine = Engine::new();
+    engine.feed_whole(true, false, &regis_file(REGIS_ENDING_IN_TEXT));
+    let first = engine.take_pictures(PAGE, None, 0).0.expect("the fetched file's picture").joined().unwrap();
+    assert!(unpack(&first.packed).iter().map(|&pixel| usize::from(pixel == 3)).sum::<usize>() > 100, "its last text drawn");
+    // Its live terminal goes, as a page closed drops it (RULE-111).
+    engine.regis().forget(PAGE, 0);
+    assert!(!engine.regis().has(PAGE));
+    let again = engine.take_pictures(PAGE, None, 0).0.expect("drawn again from its kept source").joined().unwrap();
+    assert!(unpack(&again.packed) == unpack(&first.packed), "ended again");
+}
+
 /// RULE-26, ANIM-6 (REQ-6536): through the picture the rule table's host
 /// is given, a rule's actions hide, show and re-look a ReGIS drawing, and
 /// set its frame; its conditions read the state back; an operation on a

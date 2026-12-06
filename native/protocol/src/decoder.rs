@@ -100,8 +100,9 @@ pub enum ToDecoder {
         /// Pushed by the channel, not fetched.
         pushed: bool,
         /// A piece of a fetched file of packets that more pieces of the
-        /// same file follow (the browser's DEC-6817): its NAPLPS streams
-        /// are complete only with the file's last piece (TODO-7945).
+        /// same file follow (the browser's DEC-6817): its ReGIS and NAPLPS
+        /// streams are complete only with the file's last piece
+        /// (TODO-7945).
         more: bool,
         /// The bytes.
         bytes: Vec<u8>,

@@ -320,8 +320,8 @@ fn page_bytes(page: &neoteletext_web::agent::PageBytes<'_>, actions: &mut Vec<Ac
     match crate::pictured::pieces(packets, matches!(page.source, Source::Page { .. }), page.bytes.to_vec()) {
         Ok(pieces) => {
             // Every piece but the last says more of its file follows: the
-            // decoder ends the file's NAPLPS streams with the last
-            // (TODO-7945), since an instruction may continue across two.
+            // decoder ends the file's ReGIS and NAPLPS streams with the
+            // last (TODO-7945), since a command may continue across two.
             let last = pieces.len().saturating_sub(1);
             actions.extend(
                 pieces

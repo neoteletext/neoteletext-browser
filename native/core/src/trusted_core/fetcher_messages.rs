@@ -65,8 +65,8 @@ impl Core {
             FromFetcher::Page { origin, bytes } => {
                 if bytes.len() <= MAX_WHOLE {
                     let pushed = matches!(origin, Origin::PushedPackets);
-                    // A piece of a page file that more follow: its NAPLPS
-                    // streams end with the last (TODO-7945).
+                    // A piece of a page file that more follow: its ReGIS
+                    // and NAPLPS streams end with the last (TODO-7945).
                     let more = matches!(origin, Origin::FetchedPacketsPiece);
                     self.tell(channel, ToDecoder::Whole { packets: origin.packets(), pushed, more, bytes });
                 }
