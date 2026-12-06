@@ -12,7 +12,9 @@
 const tt = nt.teletext;
 const ITEMS = ["Tides", "Weather", "Ferries", "Harbour cam"];
 const FIRST_ROW = 4;
-ITEMS.forEach((text, i) => tt.page.put(FIRST_ROW + 2 * i, 3, text, { foreground: "white" }));
+// The lines carry no colour attribute of their own: an Alpha White in column 2 is Set-After and would act from
+// column 3, after the object's yellow, and hide it (Table 26).
+ITEMS.forEach((text, i) => tt.page.put(FIRST_ROW + 2 * i, 3, text));
 tt.defineObject("highlight", {
   type: "active",
   triplets: [

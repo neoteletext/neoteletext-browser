@@ -142,13 +142,11 @@ fn example_t05_invokes_an_active_local_object() {
     assert_eq!(defined_at(&written, invoked), Some(TripletFunction::ObjectDefinition { usage, kind: ObjectKind::Active, number }));
     assert_read_back(&receiver, &written);
     // The engine draws the object from column 2 of row 4 to the end of
-    // the row: its blue background holds over the Level 1 text "Tides",
-    // but its yellow foreground does not, because the line's own Alpha
-    // White in column 2 is Set-After and acts from column 3, after the
-    // object's Foreground Colour there (Table 26; Annex A.7).
+    // the row: yellow on blue over the Level 1 text "Tides", which
+    // carries no colour attribute of its own to undo it (Table 26).
     let grid = receiver.grid();
-    assert_eq!((grid.cells[4][3].foreground, grid.cells[4][3].background), (7, 4));
-    assert_eq!((grid.cells[4][39].foreground, grid.cells[4][39].background), (7, 4));
+    assert_eq!((grid.cells[4][3].foreground, grid.cells[4][3].background), (3, 4));
+    assert_eq!((grid.cells[4][39].foreground, grid.cells[4][39].background), (3, 4));
     assert_eq!((grid.cells[6][3].foreground, grid.cells[6][3].background), (7, 0));
 }
 
@@ -158,9 +156,7 @@ fn example_t05_invokes_an_active_local_object() {
 #[test]
 fn example_t06_reaches_the_side_panel_through_an_origin_modifier() {
     let (batch, log, receiver) = run_example(include_bytes!("teletext/examples/t06.js"));
-    // The example's double-height title needs two attribute cells before
-    // column 1, where there is one (section 5.1 rule 3).
-    assert_eq!(log, vec!["REFUSED RangeError TELETEXT_ATTRIBUTE_CELL", "TRIPLETS 51 of 208"]);
+    assert_eq!(log, vec!["TRIPLETS 51 of 208"]);
     let written = written(&batch);
     let number = ObjectNumber(4);
     assert_eq!(
@@ -201,9 +197,7 @@ fn example_t06_reaches_the_side_panel_through_an_origin_modifier() {
 #[test]
 fn example_t07_remaps_and_writes_an_accent_over_its_fallback() {
     let (batch, log, receiver) = run_example(include_bytes!("teletext/examples/t07.js"));
-    // The example's title with a background needs three attribute cells
-    // before column 1, where there is one (section 5.1 rule 3).
-    assert_eq!(log, vec!["REFUSED RangeError TELETEXT_ATTRIBUTE_CELL", "LEVEL 2.5"]);
+    assert_eq!(log, vec!["LEVEL 2.5"]);
     let written = written(&batch);
     assert_eq!(written, vec![triplet(43, 0b00100, 1), triplet(4, 0b10010, 0x65), triplet(63, TERMINATION, NO_OBJECTS_FOLLOW)]);
     assert_read_back(&receiver, &written);
@@ -216,6 +210,8 @@ fn example_t07_remaps_and_writes_an_accent_over_its_fallback() {
     // At Level 2.5 the cyan line's spacing colour 6 draws entry 16 + 6;
     // at Level 1 it is CLUT 0's cyan, entry 6.
     assert_eq!(receiver.grid().cells[3][2].foreground, 22);
+    // The title's red and blue are CLUT 2 entry 1 and CLUT 3 entry 4.
+    assert_eq!((receiver.grid().cells[1][3].foreground, receiver.grid().cells[1][3].background), (17, 28));
     assert_eq!(receiver.grid_at(PresentationLevel::Level1).cells[3][2].foreground, 6);
     // The Level 1 page keeps "Cafe".
     let row: Vec<u8> = batch.teletext_rows.iter().flatten().find(|row| row.row == 3).unwrap().codes[1..5].to_vec();

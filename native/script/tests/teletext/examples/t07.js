@@ -14,13 +14,9 @@ tt.page.settings({ colourTableRemapping: { foregroundClut: 2, backgroundClut: 3 
 tt.colourMap.set(16 + 1, "#f60"); // what "red" text shows at 2.5: orange
 tt.colourMap.set(16 + 6, "#6cf"); // "cyan": a paler blue
 tt.colourMap.set(24 + 4, "#013"); // "blue" backgrounds: a deep navy
-// As the example has it, this put needs more attribute cells before column 1 than the one there is (section 5.1
-// rule 3), so the host refuses it; the round-trip test keeps the call and checks the refusal.
-try {
-  tt.page.put(1, 1, "HARBOUR CAFE", { foreground: "red", background: "blue" });
-} catch (error) {
-  nt.log(`REFUSED ${error.name} ${error.message.split(":")[0]}`);
-}
+// Column 3: a background takes three attribute cells before the text, its colour, New Background and the
+// foreground (section 5.1 rule 3).
+tt.page.put(1, 3, "HARBOUR CAFE", { foreground: "red", background: "blue" });
 tt.page.put(3, 1, "Cafe open 07:00", { foreground: "cyan" });
 tt.enhancement.put(3, 1, "Café", { fallback: "Cafe" });
 nt.log(`LEVEL ${tt.level}`);

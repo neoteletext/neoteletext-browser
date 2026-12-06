@@ -24,11 +24,6 @@ tt.enhancement.program([
   { function: "originModifier", rowOffset: 0, columnOffset: 40 },
   { function: "passiveObjectInvocation", object: { source: "local", id: "tides" } },
 ]);
-// As the example has it, this put needs more attribute cells before column 1 than the one there is (section 5.1
-// rule 3), so the host refuses it; the round-trip test keeps the call and checks the refusal.
-try {
-  tt.page.put(1, 1, "HARBOUR", { foreground: "yellow", size: "double-height" });
-} catch (error) {
-  nt.log(`REFUSED ${error.name} ${error.message.split(":")[0]}`);
-}
+// Column 2: the yellow and the double height each take an attribute cell before the text (section 5.1 rule 3).
+tt.page.put(1, 2, "HARBOUR", { foreground: "yellow", size: "double-height" });
 nt.log(`TRIPLETS ${tt.enhancement.cost().used} of ${tt.enhancement.cost().limit}`);
