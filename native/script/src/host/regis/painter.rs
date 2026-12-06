@@ -42,9 +42,9 @@ use regis::{Screen, Terminal};
 use super::super::{Reply, range, type_error};
 use crate::limits::MAX_LANGUAGE_BYTES;
 use crate::limits::regis::{
-    ITALIC_ANGLES, MAX_ARC_DEGREES, MAX_CELL_SIDE, MAX_COORDINATE, MAX_FILL_VERTICES, MAX_PATTERN_BITS, MAX_PATTERN_MULTIPLIER, MAX_PLANES, MAX_POINTS,
-    MAX_STANDARD_PATTERN, MAX_TEXT_CHARS, MAX_TEXT_HEIGHT, MAX_TEXT_SIZE, MAX_TILT, MIN_COORDINATE, OPTION_NOT_GIVEN, PIXEL_VECTOR_DIRECTIONS, REGIS_COLOURS,
-    REGIS_MAX_CONTENTS_BYTES, TILT_STEP,
+    ITALIC_ANGLES, MAX_ARC_DEGREES, MAX_CELL_SIDE, MAX_COORDINATE, MAX_DRAWING_CONTENT_BYTES, MAX_FILL_VERTICES, MAX_PATTERN_BITS, MAX_PATTERN_MULTIPLIER,
+    MAX_PLANES, MAX_POINTS, MAX_STANDARD_PATTERN, MAX_TEXT_CHARS, MAX_TEXT_HEIGHT, MAX_TEXT_SIZE, MAX_TILT, MIN_COORDINATE, OPTION_NOT_GIVEN,
+    PIXEL_VECTOR_DIRECTIONS, REGIS_COLOURS, TILT_STEP,
 };
 use crate::ops::RegisPaint;
 
@@ -788,7 +788,7 @@ impl<'a> Encoder<'a> {
                 // by the renderer's own reader, then written after a `;`
                 // that puts the receiver's interpreter where the reader
                 // started, at command level with no command in force.
-                let text = words.string(REGIS_MAX_CONTENTS_BYTES, "REGIS_MAX_CONTENTS_BYTES")?;
+                let text = words.string(MAX_DRAWING_CONTENT_BYTES, "MAX_DRAWING_CONTENT_BYTES")?;
                 if self.setting.macrograph {
                     return Err(type_error("raw: a macrograph's body holds no raw ReGIS, since it runs wherever it is called"));
                 }
@@ -824,8 +824,11 @@ impl<'a> Encoder<'a> {
                 self.ask(start)?;
             }
         }
-        if self.out.len() > REGIS_MAX_CONTENTS_BYTES {
-            return Err(range("REGIS_MAX_CONTENTS_BYTES", "a drawing's contents are at most 65,536 bytes"));
+        if self.out.len() > MAX_DRAWING_CONTENT_BYTES {
+            return Err(range(
+                "MAX_DRAWING_CONTENT_BYTES",
+                &format!("a drawing's contents are at most {MAX_DRAWING_CONTENT_BYTES} bytes, the renderer's for all of them"),
+            ));
         }
         Ok(())
     }

@@ -5,7 +5,7 @@
 //! - **a component is a group of numbered drawings** under one top-level
 //!   drawing in the scene layer, which carries its label. They are the
 //!   page's drawings, on the page's own table: they count against
-//!   `REGIS_MAX_DRAWINGS` and `REGIS_MAX_TOTAL_CONTENTS_BYTES` with the
+//!   `MAX_DRAWING_RECORD_BYTES` and `MAX_DRAWING_CONTENT_BYTES` with the
 //!   script's, and a component the page has no room for is refused by
 //!   that bound's name with nothing changed;
 //! - **what changes is an attribute wherever one will do.** A component

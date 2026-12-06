@@ -10,7 +10,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use neoteletext_script::host::regis_painter_contents;
-use neoteletext_script::limits::regis::REGIS_MAX_CONTENTS_BYTES;
+use neoteletext_script::limits::regis::MAX_DRAWING_CONTENT_BYTES;
 
 /// Language tags: the default, others the engine knows, and none.
 const LANGUAGES: [&str; 4] = ["en", "de", "", "zz-qq-not-a-tag-at-all"];
@@ -31,6 +31,6 @@ fuzz_target!(|data: &[u8]| {
     let written = regis_painter_contents(&program, language, macrograph);
     assert_eq!(regis_painter_contents(&program, language, macrograph), written, "the same program encoded differently");
     if let Ok(bytes) = &written {
-        assert!(bytes.len() <= REGIS_MAX_CONTENTS_BYTES, "{} bytes of contents", bytes.len());
+        assert!(bytes.len() <= MAX_DRAWING_CONTENT_BYTES, "{} bytes of contents", bytes.len());
     }
 });

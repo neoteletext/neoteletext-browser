@@ -31,11 +31,10 @@ use regis::{CommitError, Event as RegisEvent, Validator};
 
 use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payload, range, renderer_name, text_of, type_error};
 use crate::limits::regis::{
-    CHANNEL_SHARE_CONTENTS_BYTES, CHANNEL_SHARE_DRAWINGS, CHANNEL_SHARE_MACROGRAPH_BYTES, CHANNEL_SHARE_MACROGRAPHS, DEFAULT_LAYER, FIRST_DRAWING_NUMBER,
-    LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS, MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES, MAX_COLOUR_SETS_PER_SECOND,
-    MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_DEPTH, MAX_FRAME, MAX_HUE, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE,
-    MAX_PAINTER_WORDS, MAX_PERCENT, MAX_RGB24, MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS, MAX_WHEEL_THINGS, MIN_COORDINATE, OPTION_NOT_GIVEN, OVERLAY_LAYER,
-    PAINT_RATE_UNSET, REGIS_COLOURS, REGIS_MAX_DRAWINGS, REGIS_MAX_TOTAL_CONTENTS_BYTES,
+    DEFAULT_LAYER, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS, MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES,
+    MAX_COLOUR_SETS_PER_SECOND, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_FRAME, MAX_HUE, MAX_LOOK,
+    MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_PAINTER_WORDS, MAX_PERCENT, MAX_RGB24, MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS,
+    MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OPTION_NOT_GIVEN, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
 };
 use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, TICKS_PER_SECOND};
 use crate::link::Context as _;
@@ -419,12 +418,9 @@ impl Regis {
             .fold((0, 0), |(count, bytes), held| (count.saturating_add(1), bytes.saturating_add(held.body.len())))
     }
 
-    /// The most macrographs and bytes of their bodies `context` may hold.
-    const fn macrograph_share(context: ContextId) -> (usize, usize) {
-        match context {
-            ContextId::Page => (MACROGRAPHS - CHANNEL_SHARE_MACROGRAPHS, MAX_MACROGRAPH_BYTES - CHANNEL_SHARE_MACROGRAPH_BYTES),
-            ContextId::Channel => (CHANNEL_SHARE_MACROGRAPHS, CHANNEL_SHARE_MACROGRAPH_BYTES),
-        }
+    /// The bytes of every macrograph's body, both contexts' together.
+    fn all_macrograph_bytes(&self) -> usize {
+        self.macrographs.iter().flatten().fold(0, |bytes, held| bytes.saturating_add(held.body.len()))
     }
 
     /// As [`Self::resolve`], with 0 for no drawing.
@@ -437,12 +433,9 @@ impl Regis {
         self.drawings.iter().filter(|drawing| drawing.owner == context).count()
     }
 
-    /// The most drawings and bytes of contents `context` may hold.
-    const fn share(context: ContextId) -> (usize, usize) {
-        match context {
-            ContextId::Page => (REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS, REGIS_MAX_TOTAL_CONTENTS_BYTES - CHANNEL_SHARE_CONTENTS_BYTES),
-            ContextId::Channel => (CHANNEL_SHARE_DRAWINGS, CHANNEL_SHARE_CONTENTS_BYTES),
-        }
+    /// The bytes of contents both contexts' drawings hold together.
+    fn all_contents(&self) -> usize {
+        self.contents.iter().fold(0, |sum, held| sum.saturating_add(*held))
     }
 
     /// How many drawings are in the chain from `number` up to its
@@ -490,7 +483,7 @@ impl Regis {
         };
         // The range holds more numbers than can be taken (asserted in the
         // limits), so a free one is found within this many looks.
-        for _ in 0..=REGIS_MAX_DRAWINGS.saturating_mul(2) {
+        for _ in 0..=MOST_DRAWINGS.saturating_mul(2) {
             let after = if number >= last { first } else { number.saturating_add(1) };
             if !taken(self, number) {
                 if let Some(next) = self.next.get_mut(slot(context)) {
@@ -861,19 +854,28 @@ impl Host {
         }
         let regis = &self.regis;
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let (drawings, contents) = Regis::share(context);
         let watched = self.watched_paintings().len();
         // A figure with no bound of its own is reported with a null limit:
         // any drawing may hold animation state and cycle (the renderer
         // withdrew `MAX_ANIMATED_DRAWINGS` and `MAX_CYCLING_OBJECTS`).
         let entries: [(&str, usize, Option<usize>); 9] = [
-            ("drawings", regis.count(context), Some(drawings)),
-            ("contentBytes", regis.contents.get(slot(context)).copied().unwrap_or(0), Some(contents)),
+            // Both contexts draw on the renderer's one bound (TODO-7754
+            // step 6): the limit is what the other context leaves.
+            ("drawings", regis.count(context), Some(MOST_DRAWINGS.saturating_sub(regis.drawings.len().saturating_sub(regis.count(context))))),
+            (
+                "contentBytes",
+                regis.contents.get(slot(context)).copied().unwrap_or(0),
+                Some(MAX_DRAWING_CONTENT_BYTES.saturating_sub(regis.all_contents().saturating_sub(regis.contents.get(slot(context)).copied().unwrap_or(0)))),
+            ),
             ("stagedBytes", regis.out.len(), Some(self.batch_limit)),
             ("animated", regis.drawings.iter().filter(|drawing| drawing.animated).count(), None),
             ("cycling", regis.drawings.iter().filter(|drawing| drawing.cycling).count(), None),
             ("watched", watched, Some(MAX_WATCHED_PAINTINGS)),
-            ("macrographBytes", regis.macrographs_of(context).1, Some(Regis::macrograph_share(context).1)),
+            (
+                "macrographBytes",
+                regis.macrographs_of(context).1,
+                Some(MAX_MACROGRAPH_BYTES.saturating_sub(regis.all_macrograph_bytes().saturating_sub(regis.macrographs_of(context).1))),
+            ),
             ("colours", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(REGIS_COLOURS.saturating_sub(1))),
             // The validator does not say what a commit's rebuild costs
             // (the renderer's to-do); the limit is the renderer's.
@@ -1128,8 +1130,8 @@ impl Host {
         let before = self.regis.get(number).map_or(0, |drawing| drawing.contents);
         let held = self.regis.contents.get(slot(context)).copied().unwrap_or(0);
         let after = held.saturating_sub(before).saturating_add(contents.len());
-        if after > Regis::share(context).1 {
-            return Err(range("REGIS_MAX_TOTAL_CONTENTS_BYTES", "the page's drawings hold as many bytes of contents as they may"));
+        if self.regis.all_contents().saturating_sub(before).saturating_add(contents.len()) > MAX_DRAWING_CONTENT_BYTES {
+            return Err(range("MAX_DRAWING_CONTENT_BYTES", "the page's drawings hold as many bytes of contents as the renderer holds"));
         }
         self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), 0)?;
         if let Some(drawing) = self.regis.get_mut(number) {
@@ -1185,15 +1187,10 @@ impl Host {
             return Err(range("MAX_PAINTER_WORDS", "a painter program is at most 65,536 whole numbers"));
         }
         let regis = &self.regis;
-        let (held, held_bytes) = regis.macrographs_of(context);
-        let (most, most_bytes) = Regis::macrograph_share(context);
+        // Both contexts share the renderer's 26 macrographs and their bytes
+        // (TODO-7754 step 6).
+        let held_bytes = regis.all_macrograph_bytes();
         let index = if existing == 0 {
-            if held >= most {
-                return Err(match context {
-                    ContextId::Page => range("MACROGRAPHS", "the page has as many macrographs as it may"),
-                    ContextId::Channel => range("CHANNEL_SHARE_MACROGRAPHS", "the channel context has as many macrographs as it may"),
-                });
-            }
             regis.macrographs.iter().position(Option::is_none).ok_or_else(|| range("MACROGRAPHS", "every macrograph is defined"))?
         } else {
             regis.macrograph_index(context, existing)?
@@ -1201,7 +1198,7 @@ impl Host {
         let (body, calls) = self.regis_encode(context, program, true)?;
         let regis = &self.regis;
         let before = regis.macrographs.get(index).and_then(Option::as_ref).map_or(0, |held| held.body.len());
-        if held_bytes.saturating_sub(before).saturating_add(body.len()) > most_bytes {
+        if held_bytes.saturating_sub(before).saturating_add(body.len()) > MAX_MACROGRAPH_BYTES {
             return Err(range("MAX_MACROGRAPH_BYTES", "the macrographs hold as many bytes as they may"));
         }
         // A drawing's contents are written from where the macrographs it
@@ -1318,11 +1315,8 @@ impl Host {
         if context == ContextId::Channel && parent == 0 && i32::from(in_layer) != OVERLAY_LAYER {
             return Err(type_error("the channel context draws only in the overlay layer, 3"));
         }
-        if regis.count(context) >= Regis::share(context).0 {
-            return Err(match context {
-                ContextId::Page => range("REGIS_MAX_DRAWINGS", "the page holds as many drawings as it may"),
-                ContextId::Channel => range("CHANNEL_SHARE_DRAWINGS", "the channel context holds as many drawings as it may"),
-            });
+        if regis.drawings.len() >= MOST_DRAWINGS {
+            return Err(range("MAX_DRAWING_RECORD_BYTES", "the renderer's drawing records hold as many drawings as they may"));
         }
         if parent != 0 && regis.chain(parent).is_none_or(|length| length >= MAX_DRAWING_DEPTH) {
             return Err(range("MAX_DRAWING_DEPTH", &format!("a chain of parents is at most {MAX_DRAWING_DEPTH} drawings")));

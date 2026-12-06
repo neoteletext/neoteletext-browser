@@ -128,11 +128,10 @@ fn a_fragment_counts_against_the_bounds_by_name() {
     let long = format!("T'{}'", "x".repeat(MAX_STRING_BYTES + 1));
     assert_range(&refused(&raw(&long)), "MAX_STRING_BYTES");
     assert!(written(&raw(&format!("T'{}'", "x".repeat(MAX_STRING_BYTES))), "en").is_ok());
-    // The drawing's contents, one fragment or several.
-    assert_range(&refused(&raw(&" ".repeat(REGIS_MAX_CONTENTS_BYTES + 1))), "REGIS_MAX_CONTENTS_BYTES");
-    let mut two = raw(&" ".repeat(REGIS_MAX_CONTENTS_BYTES / 2));
-    two.extend(raw(&" ".repeat(REGIS_MAX_CONTENTS_BYTES / 2)));
-    assert_range(&refused(&two), "REGIS_MAX_CONTENTS_BYTES");
+    // Past the withdrawn 65,536 bytes of one drawing, in two fragments.
+    let mut two = raw(&" ".repeat(40_000));
+    two.extend(raw(&" ".repeat(40_000)));
+    assert!(written(&two, "en").is_ok());
 }
 
 #[test]

@@ -14,7 +14,7 @@ mod receiver;
 
 use common::{Opens as _, assert_checks, container, ints_event, key, lines, opening, script, text_event, tick, view, with_events};
 use neoteletext_script::Container;
-use neoteletext_script::limits::regis::{CHANNEL_SHARE_DRAWINGS, REGIS_MAX_DRAWINGS};
+use neoteletext_script::limits::regis::MOST_DRAWINGS;
 use neoteletext_script::limits::{MAX_HOST_STATE_BYTES, TICKS_PER_SECOND};
 use neoteletext_script::ops::PointerAction;
 use neoteletext_script::ui::limits::MAX_COMPONENTS;
@@ -256,23 +256,17 @@ fn a_hostile_page_cannot_pass_the_components_bounds_on_regis_or_grow_the_host() 
     }
     let last = said.last().unwrap();
     println!("{last}; {} bytes held; {} bytes of ReGIS in {} commits", container.host_bytes(), receiver.bytes, receiver.commits);
-    for bound in [
-        "MAX_COMPONENTS",
-        "MAX_UI_ITEMS",
-        "MAX_UI_OPTION_BYTES",
-        "MAX_UI_STATE_BYTES",
-        "REGIS_MAX_DRAWINGS",
-        "REGIS_COLOURS",
-        "MAX_LABEL_BYTES",
-        "UI_GRID_ROWS",
-        "UI_GRID_COLUMNS",
-        "TypeError",
-    ] {
+    for bound in
+        ["MAX_UI_ITEMS", "MAX_UI_OPTION_BYTES", "MAX_UI_STATE_BYTES", "REGIS_COLOURS", "MAX_LABEL_BYTES", "UI_GRID_ROWS", "UI_GRID_COLUMNS", "TypeError"]
+    {
         assert!(last.contains(&format!("\"{bound}\":")), "nothing was refused by {bound}: {last}");
     }
-    assert!(last.contains(&format!("components {MAX_COMPONENTS} ")) && last.contains(" failed 0 "), "{last}");
+    // With the page's drawings bounded by the host's bytes, not 2,048, the
+    // components' own state bound is met before MAX_COMPONENTS.
+    let components: usize = last.split("components ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|count| count.parse().ok()).unwrap();
+    assert!(components <= MAX_COMPONENTS && last.contains(" failed 0 "), "{last}");
     let drawings: usize = last.split(" drawings ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|count| count.parse().ok()).unwrap();
-    assert!(drawings <= REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS && drawings > 1500, "{drawings} drawings");
+    assert!(drawings <= MOST_DRAWINGS && drawings > 1500, "{drawings} drawings");
     assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "{} bytes held", container.host_bytes());
     assert!(container.stopped().is_none());
 }

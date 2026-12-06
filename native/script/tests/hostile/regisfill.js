@@ -8,15 +8,20 @@ const points = [];
 for (let i = 0; i < 1024; i++) points.push([(i * 37) % 700, (i * 91) % 400]);
 function art(p) { for (let i = 0; i < 6; i++) p.polyline(points); }
 const refused = new Set();
-let made = 0, defined = 0;
+let made = 0, defined = 0, full = false, contentsFull = false;
 setInterval(() => {
-  for (let n = 0; n < 40; n++) {
+  // Forty drawings an interval with contents, then many without.
+  for (let n = 0; n < (contentsFull ? 400 : 40) && !full; n++) {
     let d;
     try { d = nt.regis.drawing({ visible: false, label: "L".repeat(64) }); made++; }
-    catch (error) { refused.add(error.message.split(":")[0]); break; }
-    if (refused.has("REGIS_MAX_TOTAL_CONTENTS_BYTES")) continue;
+    catch (error) { refused.add(error.message.split(":")[0]); full = true; break; }
+    if (contentsFull) continue;
     try { d.draw(art); defined++; }
-    catch (error) { refused.add(error.message.split(":")[0]); }
+    catch (error) {
+      const bound = error.message.split(":")[0];
+      refused.add(bound);
+      if (bound !== "MAX_BATCH_BYTES") contentsFull = true;
+    }
   }
-  if (refused.has("REGIS_MAX_DRAWINGS") && made >= 0) { nt.log("made " + made + " defined " + defined + " refused by " + [...refused].sort().join(",")); made = -1; }
+  if (full && made >= 0) { nt.log("made " + made + " defined " + defined + " refused by " + [...refused].sort().join(",")); made = -1; }
 }, 0);

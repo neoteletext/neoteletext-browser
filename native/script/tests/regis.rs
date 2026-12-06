@@ -22,7 +22,7 @@ use common::{
     Opens as _, all_lines, assert_checks, claim, container, ints_event, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events,
 };
 use neoteletext_script::Container;
-use neoteletext_script::limits::regis::{CHANNEL_SHARE_DRAWINGS, REGIS_MAX_DRAWINGS};
+use neoteletext_script::limits::regis::MOST_DRAWINGS;
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, WASM_MEMORY_BYTES};
 use neoteletext_script::ops::PointerAction;
 use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer, Step};
@@ -493,14 +493,18 @@ fn a_script_that_fills_every_regis_table_is_held_to_the_hosts_bound() {
     let (cost, log) = run_hostile(hostile!("regisfill"), 60, true);
     println!("regisfill.js with no clock: {cost:?}");
     assert_eq!(log.len(), 1, "{log:?}");
-    let said = log[0].strip_prefix(&format!("made {} defined ", REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS)).expect("the page's share of drawings was made");
+    let said = log[0].strip_prefix("made ").expect("the drawings were made until refused");
+    let (made, said) = said.split_once(" defined ").unwrap();
     let (defined, refused) = said.split_once(" refused by ").unwrap();
-    // Each drawing's contents are about 54,000 bytes: the page's share holds 18.
-    assert_eq!(defined.parse::<usize>().unwrap(), 18);
-    assert_eq!(refused, "MAX_BATCH_BYTES,REGIS_MAX_DRAWINGS,REGIS_MAX_TOTAL_CONTENTS_BYTES");
+    let (made, defined) = (made.parse::<usize>().unwrap(), defined.parse::<usize>().unwrap());
+    // Each drawing's contents are about 54,000 bytes: past the withdrawn
+    // 1 MiB of the page (18 of them) and 2,048 drawings, the host's bytes
+    // are what bound the tables (TODO-7754 step 3).
+    assert!(defined > 18 && made > 2_048 && made <= MOST_DRAWINGS, "{made} made, {defined} defined");
+    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_DRAWING_CONTENT_BYTES,MAX_HOST_STATE_BYTES");
     assert_eq!(cost.refused_commits, 0);
     // The contents alone are held twice by the validator: the tables are full.
-    assert!(cost.host_bytes > 2 * 900_000 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
+    assert!(cost.host_bytes > MAX_HOST_STATE_BYTES / 2 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
 }
 
 /// What one way of moving the page's drawings each tick costs. The times
@@ -526,6 +530,10 @@ struct Moved {
 /// drawings are made: `all` holds the drawings, `xs` their x as the
 /// script last set it, and `plain` as many plain objects with an `x`.
 fn moved(each_tick: &str) -> Moved {
+    /// The page's drawings measured: 2,048 with the hidden master and the
+    /// channel context's 64, the page's former share (TODO-7373's
+    /// measurement), well within what the host's bytes now hold.
+    const MEASURED_DRAWINGS: usize = 2_048 - 64 - 1;
     /// The ticks measured: a second.
     const TICKS: u32 = 60;
     let page = format!(
@@ -535,16 +543,17 @@ const shape = g.symbol((p) => p.ink(3).fill((q) => q.rect(0, 0, 6, 6)));
 const all = [], xs = [], plain = [];
 let building = true;
 nt.addEventListener("tick", (e) => {{
-  // 128 drawings a tick, until the page's share is made.
+  // 128 drawings a tick, until the measured number is made.
   if (building) {{
     try {{
-      for (let n = 0; n < 128; n++) {{
+      for (let n = 0; n < 128 && all.length < {MEASURED_DRAWINGS}; n++) {{
         const x = (all.length * 13) % 790;
         all.push(g.drawing({{ source: shape, layer: 2, x, y: (all.length * 7) % 470 }}));
         xs.push(x);
         plain.push({{ x }});
       }}
-    }} catch (error) {{ building = false; console.log("made " + all.length + ": " + error.message.split(":")[0]); }}
+    }} catch (error) {{ building = false; console.log("refused at " + all.length + ": " + error.message.split(":")[0]); }}
+    if (building && all.length === {MEASURED_DRAWINGS}) {{ building = false; console.log("made " + all.length); }}
     return;
   }}
   {each_tick}
@@ -565,8 +574,7 @@ nt.addEventListener("tick", (e) => {{
         at += 1;
         assert!(at < 40, "{log:?}");
     }
-    // The page's share, less the one hidden master.
-    assert_eq!(log, vec![format!("made {}: REGIS_MAX_DRAWINGS", REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS - 1)]);
+    assert_eq!(log, vec![format!("made {MEASURED_DRAWINGS}")]);
     let (mut total, mut longest, mut wall, mut bytes, mut compose) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, 0_usize, Duration::ZERO);
     for _ in 0..TICKS {
         let (batch, took) = timed(|| container.step(&tick(at, u64::from(at))).unwrap());
@@ -801,7 +809,7 @@ equal("measure at a size", JSON.stringify(g.measure("HELLO", { size: 3 })), '{"w
 equal("measure a cell", JSON.stringify(g.measure("ab", { cell: [12, 30], height: 4 })), '{"width":24,"height":40}');
 equal("measure in a language", g.measure("Grüße", { language: "de" }).width, 45);
 const used = nt.budget().macrographBytes;
-check("the macrographs' bytes are counted", used.used > 0 && used.limit === 14336);
+check("the macrographs' bytes are counted", used.used > 0 && used.limit === __MAX_MACROGRAPH_BYTES__);
 const paint = (fn) => () => d.draw(fn);
 throws("a vector's digits", TypeError, "a pixel vector is a string", paint((p) => p.vector("089")));
 throws("a mode", TypeError, "a writing mode is", paint((p) => p.mode("xor")));

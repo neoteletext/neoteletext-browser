@@ -9,7 +9,7 @@ use protocol::script::{ContextFlags, ContextOpen, Event, Level, StepFlags};
 use regis::{ForcedLook, Picture, Screen, Terminal};
 
 use super::*;
-use crate::limits::regis::{REGIS_MAX_CONTENTS_BYTES, REGIS_MAX_DRAWINGS};
+use crate::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MOST_DRAWINGS};
 use crate::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use crate::ops::RegisPaint;
 use crate::random::SEED_BYTES;
@@ -354,11 +354,11 @@ fn the_channel_context_draws_only_in_the_overlay_within_its_share() {
     assert!(matches!(channel(&mut host, Op::RG_SET, &[top, Property::LAYER.number(), 2]), Reply::Type(_)));
     assert!(matches!(channel(&mut host, Op::RG_SET, &[child, Property::PARENT.number(), 0]), Reply::Type(_)));
     assert!(matches!(channel(&mut host, Op::RG_COLOUR_SET, &[1, 0, 50, 50]), Reply::Type(_)));
-    for _ in 2..CHANNEL_SHARE_DRAWINGS {
+    // Past the withdrawn channel share of 64: the two contexts draw on
+    // one bound, and their numbers never meet.
+    for _ in 2..100 {
         made(channel(&mut host, Op::RG_DRAWING, &[0, 0, 3, 0, 0, 0, -1, 1]));
     }
-    assert_range(&channel(&mut host, Op::RG_DRAWING, &[0, 0, 3, 0, 0, 0, -1, 1]), "CHANNEL_SHARE_DRAWINGS");
-    // The channel's share is not the page's to use, nor the page's the channel's.
     assert_eq!(drawing(&mut host), 1);
     // The page's `clear` leaves the channel's drawings: it deletes its own by number.
     assert_eq!(call(&mut host, Op::RG_CLEAR, &[]), Reply::Text("0:1".into()));
@@ -395,17 +395,35 @@ fn the_tables_are_held_to_their_bounds() {
 
 fn tables_held_to_their_bounds() {
     let mut host = host();
+    // Past the withdrawn 2,048: drawings are made until the renderer's
+    // drawing records or the host's bytes hold no more, refused by the
+    // bound's name.
     let mut handles = Vec::new();
-    for at in 0..REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS {
-        handles.push(drawing(&mut host));
+    let refused = loop {
+        match call(&mut host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 1]) {
+            Reply::Int(handle) => handles.push(handle),
+            other => break other,
+        }
         // Commit as the table grows, so that one step's output stays small.
+        if handles.len() % 256 == 0 {
+            assert!(host.take_batch(1, &[]).regis.is_some());
+            host.begin_step(u64::try_from(handles.len()).unwrap(), true);
+        }
+    };
+    assert!(handles.len() > 2_048, "{} drawings", handles.len());
+    assert_range(&refused, if handles.len() == MOST_DRAWINGS { "MAX_DRAWING_RECORD_BYTES" } else { "MAX_HOST_STATE_BYTES" });
+    assert!(host.budget(ContextId::Page).contains(&format!("\"drawings\":{{\"used\":{},\"limit\":{MOST_DRAWINGS}}}", handles.len())));
+    // The rest on a page with room: as many drawings as the chain, the
+    // wheel and one step's animation need, and one more.
+    let mut host = self::host();
+    let mut handles = Vec::new();
+    for at in 0..=MAX_DRAWING_DEPTH.max(MAX_WHEEL_THINGS).max(MAX_ANIMATE_OPERATIONS) {
+        handles.push(drawing(&mut host));
         if at % 256 == 255 {
             assert!(host.take_batch(1, &[]).regis.is_some());
             host.begin_step(u64::try_from(at).unwrap(), true);
         }
     }
-    refuses(&mut host, "REGIS_MAX_DRAWINGS", |host| call(host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 1]));
-    assert!(host.budget(ContextId::Page).contains("\"drawings\":{\"used\":1984,\"limit\":1984}"));
     // A chain of MAX_DRAWING_DEPTH, and no more.
     for pair in handles[..MAX_DRAWING_DEPTH].windows(2) {
         assert_eq!(set(&mut host, pair[1], Property::PARENT, pair[0]), Reply::Undefined);
@@ -672,11 +690,14 @@ fn a_painter_program_becomes_one_well_formed_definition() {
         fill.extend_from_slice(&[P::RECT.number(), 0, 0, 2, 2]);
     }
     assert_range(&refused(&fill), "MAX_FILL_VERTICES");
+    // Past the withdrawn 65,536 bytes of one drawing: 160,000 bytes of
+    // moves are written, within the renderer's MAX_DRAWING_CONTENT_BYTES.
     let mut long = Vec::new();
-    for _ in 0..REGIS_MAX_CONTENTS_BYTES / 8 {
+    for _ in 0..20_000 {
         long.extend_from_slice(&[P::MOVE_TO.number(), 100, 100]);
     }
-    assert_range(&refused(&long), "REGIS_MAX_CONTENTS_BYTES");
+    let length = encode_plain(&long).unwrap().len();
+    assert!(length > 70_000 && length <= MAX_DRAWING_CONTENT_BYTES, "{length}");
     // On a receiver: a filled rectangle at a negative place in a drawing
     // set at 100,100 covers exactly its pixels, and a polygon's outline
     // closes.
@@ -694,10 +715,11 @@ fn a_painter_program_becomes_one_well_formed_definition() {
     }
 }
 
-/// Sections 6.2 and 10.6: a drawing's contents are at most 65,536 bytes
-/// and a page's 1 MiB, of which the channel context's share is kept for
-/// it; one step's output is at most `MAX_BATCH_BYTES`; redefining
-/// replaces what was counted.
+/// Sections 6.2 and 10.6: the contents of both contexts' drawings are
+/// held to the renderer's `MAX_DRAWING_CONTENT_BYTES`, or the host's
+/// bytes, together (TODO-7754 steps 3 and 6: the 1 MiB of the page and
+/// the channel's share are withdrawn); one step's output is at most
+/// `MAX_BATCH_BYTES`; redefining replaces what was counted.
 #[test]
 fn contents_are_held_to_a_drawing_a_page_and_a_step() {
     let mut host = host();
@@ -707,8 +729,7 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
         big.extend_from_slice(&[RegisPaint::RECT.number(), at % 700, at % 400, 30_000, 30_000]);
     }
     let size = encode_plain(&big).unwrap().len();
-    assert!(size > 20_000 && size <= REGIS_MAX_CONTENTS_BYTES, "{size}");
-    let page_share = REGIS_MAX_TOTAL_CONTENTS_BYTES - CHANNEL_SHARE_CONTENTS_BYTES;
+    assert!(size > 20_000, "{size}");
     let mut defined = 0;
     let mut step_full = 0;
     let mut tick = 0;
@@ -733,17 +754,18 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
                 host.begin_step(tick, true);
             }
             Reply::Range(message) => {
-                assert!(message.starts_with("REGIS_MAX_TOTAL_CONTENTS_BYTES: "), "{message}");
-                refuses(&mut host, "REGIS_MAX_TOTAL_CONTENTS_BYTES", |host| call_ints(host, Op::RG_DEFINE, &[handle], &big));
+                let bound = if message.starts_with("MAX_DRAWING_CONTENT_BYTES: ") { "MAX_DRAWING_CONTENT_BYTES" } else { "MAX_HOST_STATE_BYTES" };
+                refuses(&mut host, bound, |host| call_ints(host, Op::RG_DEFINE, &[handle], &big));
                 break;
             }
             other => panic!("{other:?}"),
         }
         assert!(host.state_bytes() <= MAX_HOST_STATE_BYTES);
     }
-    assert_eq!(defined, page_share / size, "the page's share of the contents, in drawings of {size} bytes");
+    assert!(defined * size > 1024 * 1024, "past the withdrawn 1 MiB: {defined} drawings of {size} bytes");
+    assert!(defined * size <= MAX_DRAWING_CONTENT_BYTES);
     assert!(step_full >= 3, "the step's output filled {step_full} times");
-    assert!(host.budget(ContextId::Page).contains(&format!("\"contentBytes\":{{\"used\":{},\"limit\":{page_share}}}", defined * size)));
+    assert!(host.budget(ContextId::Page).contains(&format!("\"contentBytes\":{{\"used\":{},\"limit\":{MAX_DRAWING_CONTENT_BYTES}}}", defined * size)));
     // Redefining replaces: a small definition frees the room of a large one.
     let _ = host.take_batch(1, &[]);
     host.begin_step(tick + 1, true);
@@ -754,15 +776,12 @@ fn contents_are_held_to_a_drawing_a_page_and_a_step() {
     // Removing gives the room back.
     assert!(matches!(call(&mut host, Op::RG_REMOVE, &[handles[1]]), Reply::Text(_)));
     assert!(host.budget(ContextId::Page).contains(&format!("\"contentBytes\":{{\"used\":{},", (defined - 2) * size + 3)));
-    // The channel context's share is its own.
+    // The channel context draws on the same room: what the page freed.
+    let _ = host.take_batch(1, &[]);
+    host.begin_step(tick + 2, true);
     let theirs = made(host.call(CHANNEL, Op::RG_DRAWING.number(), &[0, 0, 3, 0, 0, 0, -1, 1], Payload::None));
     let program = words(&big);
-    for _ in 0..CHANNEL_SHARE_CONTENTS_BYTES / size {
-        assert_eq!(host.call(CHANNEL, Op::RG_DEFINE.number(), &[theirs], Payload::Ints(&program)), Reply::Undefined);
-        let _ = host.take_batch(1, &[]);
-        let again = made(host.call(CHANNEL, Op::RG_DRAWING.number(), &[0, 0, 3, 0, 0, 0, -1, 1], Payload::None));
-        let _ = again;
-    }
+    assert_eq!(host.call(CHANNEL, Op::RG_DEFINE.number(), &[theirs], Payload::Ints(&program)), Reply::Undefined);
 }
 
 /// Stages `text` as the step's operations, as if operations had written
@@ -934,9 +953,14 @@ fn what_is_counted_as_held_covers_what_is_held() {
         *tick += 1;
         host.begin_step(*tick, true);
     };
-    // Every drawing the page may hold, each with a label and sixteen frames.
-    for at in 0..REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS {
-        let handle = drawing(&mut host);
+    // Drawings, each with a label and sixteen frames, until they hold half
+    // the host's bytes, leaving the other half for their contents (the
+    // host's bytes are the one bound on both, TODO-7754 step 3).
+    for at in 0..MOST_DRAWINGS {
+        if host.state_bytes() > MAX_HOST_STATE_BYTES / 2 {
+            break;
+        }
+        let Reply::Int(handle) = call(&mut host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 1]) else { break };
         handles.push(handle);
         assert_eq!(host.call(PAGE, Op::RG_LABEL.number(), &[handle], Payload::Text(label.as_bytes())), Reply::Undefined, "drawing {at}");
         // The first is every other's sixteen frames; it cannot be its own.
@@ -956,7 +980,7 @@ fn what_is_counted_as_held_covers_what_is_held() {
         match call_ints(&mut host, Op::RG_DEFINE, &[*handle], &big) {
             Reply::Undefined => defined += 1,
             Reply::Range(message) => {
-                assert!(message.starts_with("REGIS_MAX_TOTAL_CONTENTS_BYTES: "), "{message}");
+                assert!(message.starts_with("MAX_DRAWING_CONTENT_BYTES: ") || message.starts_with("MAX_HOST_STATE_BYTES: "), "{message}");
                 break;
             }
             other => panic!("{other:?}"),
@@ -969,11 +993,12 @@ fn what_is_counted_as_held_covers_what_is_held() {
             check(&mut host, "after a commit");
         }
     }
-    assert_eq!(
-        defined,
-        (REGIS_MAX_TOTAL_CONTENTS_BYTES - CHANNEL_SHARE_CONTENTS_BYTES) / encode_plain(&big).unwrap().len(),
-        "the page's share of contents in drawings of over 60,000 bytes"
-    );
+    assert!(defined * encode_plain(&big).unwrap().len() <= MAX_DRAWING_CONTENT_BYTES, "{defined} drawings of over 60,000 bytes");
+    step(&mut host, &mut tick);
+    // Room for three more definitions: four defined drawings removed.
+    for handle in &handles[defined - 3..=defined] {
+        assert!(matches!(call(&mut host, Op::RG_REMOVE, &[*handle]), Reply::Text(_)));
+    }
     step(&mut host, &mut tick);
     // Redefined and removed, the old contents are held until the commit.
     for handle in &handles[1..4] {
@@ -1049,8 +1074,9 @@ fn the_hosts_part_of_a_step_that_moves_every_drawing_is_measured() {
     let master = made(call(&mut host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 0]));
     assert_eq!(call_ints(&mut host, Op::RG_DEFINE, &[master], &filled(0, 0, 6, 6, 3)), Reply::Undefined);
     let mut handles = Vec::new();
-    for at in 0..REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS - 1 {
-        let at = i32::try_from(at).unwrap();
+    // 2,048 drawings with the master and the channel context's former 64:
+    // the page's former share, the figure TODO-7373 measured.
+    for at in 0..2_048 - 64 - 1 {
         handles.push(made(call(&mut host, Op::RG_DRAWING, &[0, master, 2, (at * 13) % 790, (at * 7) % 470, 0, -1, 1])));
         if at % 256 == 255 {
             let _ = host.take_batch(1, &[]);
