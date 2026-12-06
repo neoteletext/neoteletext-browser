@@ -45,6 +45,9 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     const target = new NaplpsThing();
     handleOf.set(target, handle);
     things.set(handle, target);
+    // Its pointer events go on to nt (script-api.md section 4.4's
+    // propagation row: the object or region, then nt).
+    parentOf.set(target, nt);
     byId.set(id, { target, handle, className, detectable });
   }
   function forget(target) {
@@ -96,9 +99,11 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     const y = (NP_BOUND.DOTS_DOWN - 1 - event.y) / NP_BOUND.DOTS_ACROSS;
     const at = bounds(id);
     return Object.freeze({
-      type: event.type, id, x, y, localX: at ? x - at.x : 0, localY: at ? y - at.y : 0,
+      type: event.type, id, path: Object.freeze([id]), x, y, localX: at ? x - at.x : 0, localY: at ? y - at.y : 0,
       button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
-      deltaX: event.deltaX, deltaY: event.deltaY, preventDefault() { event.preventDefault(); },
+      deltaX: event.deltaX, deltaY: event.deltaY,
+      preventDefault() { event.preventDefault(); },
+      stopPropagation() { event.stopPropagation(); },
     });
   }
   function on(type, target, handler) {
