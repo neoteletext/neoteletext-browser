@@ -41,7 +41,12 @@ const [naplpsApi, naplpsChannelShare] = (function () {
       held.detectable = detectable;
       return;
     }
-    if (held) things.delete(held.handle);
+    // Made again under a new handle: the host let the old one go, with
+    // what it held of its listeners.
+    if (held) {
+      forgetListeners(held.target);
+      things.delete(held.handle);
+    }
     const target = new NaplpsThing();
     handleOf.set(target, handle);
     things.set(handle, target);
@@ -49,21 +54,38 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     // propagation row: the object or region, then nt).
     parentOf.set(target, nt);
     byId.set(id, { target, handle, className, detectable });
+
+    // A scope's end removes what was made in it (section 3.3), before
+    // the host's, which still holds it.
+    core.scopeEnds(() => {
+      const now = byId.get(id);
+      if (!now || now.target !== target) return;
+      removeListeners(target);
+      things.delete(handle);
+      byId.delete(id);
+    });
   }
   function forget(target) {
     for (const [id, held] of byId) {
-      const matches = target.startsWith(".") ? held.className === target.slice(1) : id === target;
-      if (matches) {
+      if (isTarget(target, id, held)) {
+        forgetListeners(held.target);
         things.delete(held.handle);
         byId.delete(id);
       }
     }
   }
+  // An id, or a class among the space-separated names of `class`
+  // (section 3.9), as the host matches it.
+  function isTarget(target, id, held) {
+    if (!target.startsWith(".")) return id === target;
+    const name = target.slice(1);
+    return name !== "" && typeof held.className === "string" && held.className.split(" ").includes(name);
+  }
   function matching(target) {
     if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class");
     const found = [];
     for (const [id, held] of byId) {
-      if (target.startsWith(".") ? held.className === target.slice(1) : id === target) found.push(held);
+      if (isTarget(target, id, held)) found.push(held);
     }
     return found;
   }
@@ -86,6 +108,9 @@ const [naplpsApi, naplpsChannelShare] = (function () {
   }
   function remove(target) {
     if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class");
+    // Their listeners go first, while the host still knows them
+    // (TODO-7955).
+    for (const held of matching(target)) removeListeners(held.target);
     const count = host(OP.NP_REMOVE, target);
     forget(target);
     return count;

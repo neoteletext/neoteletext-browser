@@ -104,3 +104,44 @@ fn the_page_of_all_thirteen_kinds_on_regis_matches_its_kept_run() {
     // operations are all a page of components sends.
     assert!(!all.contains("NOT DRAWN"), "{all}");
 }
+
+/// TODO-7956 item 4: the runner gave `localX` and `localY` as 0, 0 for a
+/// pointer line, both when the line named the drawing (`thing=`) and when
+/// the runner picked it. It now gives the place within the drawing hit
+/// as the browser's decoder does (`Engine::script_hit`, from the pick
+/// record: the renderer's "Picking", section 4.4), unless the line gives
+/// it with `local=`. A box at (100, 200), and in it a child box at (20,
+/// 10) from its parent's origin: a press at (130, 215) is at (10, 5) in
+/// the child, which is hit, and a press at (105, 205) at (5, 5) in the
+/// parent. A press on the child bubbles to the parent's listener too
+/// (section 6.11, TODO-7951), naming the child hit and its place in it.
+#[test]
+fn a_pointer_line_is_given_its_place_within_the_drawing_hit() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("script-run-local-place");
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = folder.join("page.js");
+    std::fs::write(
+        &script,
+        r#"/*! nt
+{ "api": 3, "renderer": "regis", "pointer": "press" }
+*/
+const g = nt.regis;
+const box = (width, height) => [{ write: { foregroundIntensity: 7 } }, { position: [[0, 0]] }, { vector: [[width, null]], write: { shading: { toY: height } } }];
+g.drawing("parent", { x: 100, y: 200, detectable: true, contents: box(60, 30) });
+g.drawing("child", { parent: "parent", x: 20, y: 10, detectable: true, contents: box(20, 10) });
+for (const id of ["parent", "child"]) g.on("pointerdown", id, (event) => console.log("down " + event.id + " " + event.localX + "," + event.localY));
+"#,
+    )
+    .unwrap();
+    let input = folder.join("input.txt");
+    std::fs::write(&input, "2 pointer down 130 215\n3 pointer down 105 205\n4 pointer down 130 215 thing=2\n5 pointer down 130 215 local=1,2\n").unwrap();
+    let output =
+        Command::new(PROGRAM).arg("run").arg(&script).args(["--ticks", "8", "--input"]).arg(&input).arg("--unconfined").stdin(Stdio::null()).output().unwrap();
+    let all = said(&output);
+    let heard: Vec<&str> = all.lines().filter(|line| line.contains(" page log down ")).map(|line| line.split(" page log ").nth(1).unwrap()).collect();
+    assert_eq!(
+        heard,
+        ["down child 10,5", "down child 10,5", "down parent 5,5", "down child 10,5", "down child 10,5", "down child 1,2", "down child 1,2"],
+        "{all}"
+    );
+}

@@ -244,6 +244,27 @@ fn ascii_the_sets_lack_is_written_in_alphabet_zero() {
     }
 }
 
+/// TODO-7956 item 3: a text command's own write controls last to its end
+/// (VT section 7.12; script-api.md section 6.5), and text outside
+/// printable ASCII is written as one text command for each alphabet, so
+/// each carries them. They were written in a first text command with no
+/// string, and "Café" in black on the ReGIS demonstration channel's page
+/// 432 came out in the drawing's earlier ink. A mark written over its
+/// letter keeps its overlay style, written last, which wins.
+#[test]
+fn a_text_commands_write_controls_reach_every_alphabet_it_is_written_in() {
+    let coloured =
+        encoded(r#"[{ "text": "Caf\u00e9 x{", "options": { "language": "en", "size": 2 }, "write": { "foregroundIntensity": 2 } }]"#, false).unwrap();
+    // The letters in alphabet 101, the acute accent over the e from 120 in
+    // the overlay style, the brace in alphabet 0.
+    assert_eq!(coloured, "T(S2)T(W(I2),A101)\"Cafe\"T(W(I2),A120)T(W(I2,V))\"\u{8}B\"T(W(I2),A101)\" x\"T(W(I2),A0)T(W(I2))'{'T(W(I2),A0)");
+    read_back(&coloured);
+    let replacing = encoded(r#"[{ "text": "Caf\u00e9", "options": { "language": "en" }, "write": { "writingStyle": "replace" } }]"#, false).unwrap();
+    assert!(replacing.contains("T(W(R,V))") && !replacing.contains("T(A"), "{replacing}");
+    // Text in alphabet 0 alone is one command, as before.
+    assert_eq!(encoded(r#"[{ "text": "Cafe", "write": { "foregroundIntensity": 2 } }]"#, false).unwrap(), "T(W(I2))'Cafe'");
+}
+
 /// A fill holds P, V, C, W and calls only; `F(@A)` calls a macrograph.
 #[test]
 fn fill_with_a_macrograph() {

@@ -67,8 +67,10 @@ fn every_kind_of_line_is_the_event_the_specification_names() {
         // The log is plain text: it shows the tab the text carried as a space.
         "000004 text data=h\u{e9}llo there\\",
         "000005 pointerdown pointerId=5 pointerType=touch isPrimary=true button=1 buttons=2 x=12 y=7 localX=3 localY=4",
-        "000006 pointermove pointerId=1 pointerType=mouse isPrimary=true button=0 buttons=0 x=13 y=8 localX=0 localY=0",
-        "000006 pointerup pointerId=1 pointerType=pen isPrimary=false button=0 buttons=0 x=13 y=8 localX=0 localY=0",
+        // With no `local=` and nothing under the pointer, the place within
+        // is the page's own cell, as the decoder gives it (section 4.4).
+        "000006 pointermove pointerId=1 pointerType=mouse isPrimary=true button=0 buttons=0 x=13 y=8 localX=13 localY=8",
+        "000006 pointerup pointerId=1 pointerType=pen isPrimary=false button=0 buttons=0 x=13 y=8 localX=13 localY=8",
         "000007 pointercancel pointerId=1",
         "000008 wheel x=0 y=0 deltaX=0 deltaY=-3",
         "000009 focus ",

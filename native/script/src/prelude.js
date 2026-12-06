@@ -188,6 +188,29 @@ function removeRecord(target, type, record) {
   countListener(target, type, -1);
 }
 
+// A renderer's thing about to be removed (section 3.9, `remove`; section
+// 3.3, a scope's end): every listener on it goes first, while the host
+// still knows its handle, so that the host is told of each kind it no
+// longer has a listener for. Told after, the host would answer the
+// handle it had let go with a TypeError (TODO-7955).
+function removeListeners(target) {
+  const byType = listenersOf.get(target);
+  if (byType) for (const [type, list] of Array.from(byType)) for (const record of list.slice()) removeRecord(target, type, record);
+  listenersOf.delete(target);
+}
+
+// A renderer's thing the host has removed already, and with it what the
+// host held of its listeners (a control declared again elsewhere, the
+// channel context's things when the page goes): its listeners are only
+// forgotten here, and the host is told nothing.
+function forgetListeners(target) {
+  const byType = listenersOf.get(target);
+  if (byType) for (const list of byType.values()) for (const record of list) record.removed = true;
+  listenersOf.delete(target);
+  const handle = handleOf.get(target);
+  if (handle !== undefined) for (const key of Array.from(listenCounts.keys())) if (key.startsWith(handle + ":")) listenCounts.delete(key);
+}
+
 class EventTarget {
   addEventListener(type, callback, options) {
     if (callback === null || callback === undefined) return;

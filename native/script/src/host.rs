@@ -1363,7 +1363,11 @@ impl Host {
             }
             held.scope_stack.pop();
         } else {
-            // Everything in it goes: here, its timers.
+            // Everything in it goes: its ReGIS drawings first, which is
+            // the one part that can be refused (the step's room for their
+            // D(K) commands), then its timers and the rest.
+            self.regis_scope_end(context, id)?;
+            let held = self.context_mut(context).ok_or_else(|| type_error("the context is not open"))?;
             held.scopes.retain(|scope| *scope != id);
             held.scope_stack.retain(|scope| *scope != id);
             held.timers.retain(|timer| timer.scope != id);

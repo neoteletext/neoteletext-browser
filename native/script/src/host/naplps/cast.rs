@@ -699,7 +699,8 @@ impl Actor {
     fn matches(&self, target: &Target<'_>) -> bool {
         match target {
             Target::Id(id) => self.id.as_deref() == Some(*id),
-            Target::Class(class) => self.class.as_deref() == Some(*class),
+            // One name among the space-separated names (section 3.9).
+            Target::Class(class) => !class.is_empty() && self.class.as_deref().is_some_and(|names| names.split(' ').any(|name| name == *class)),
         }
     }
 

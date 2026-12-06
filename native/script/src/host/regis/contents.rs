@@ -574,13 +574,25 @@ impl Encoder<'_, '_> {
             fields.finish(&["text", "options", "write"])?;
             let (written, _) = text::written(string, options.language.as_deref(), self.setting.language).map_err(|reply| at_path(&at, reply))?;
             let mut out = Vec::new();
-            options.command(write.as_deref(), &mut out);
-            // A quoted string is text only as a T command's (VT section
-            // 7.1): with no option before it, the command letter alone.
-            if out.is_empty() && written.first() == Some(&text::QUOTE) {
-                out.push(b'T');
+            let plain = written.first() == Some(&text::QUOTE);
+            match write {
+                // Text in several text commands takes the write controls
+                // in each (VT section 7.12).
+                Some(write) if !plain => {
+                    options.command(None, &mut out);
+                    out.extend_from_slice(&text::with_write(&written, &write));
+                }
+                write => {
+                    options.command(write.as_deref(), &mut out);
+                    // A quoted string is text only as a T command's (VT
+                    // section 7.1): with no option before it, the command
+                    // letter alone.
+                    if out.is_empty() && plain {
+                        out.push(b'T');
+                    }
+                    out.extend_from_slice(&written);
+                }
             }
-            out.extend_from_slice(&written);
             self.typed().extend_from_slice(&out);
         } else if let Some((options, at)) = fields.optional("textOptions") {
             fields.finish(&["textOptions"])?;

@@ -223,6 +223,9 @@ struct Drawing {
     /// Whether it is a part of a component (section 8), which a script
     /// changes only through `nt.ui`.
     component: bool,
+    /// The scope it was made in, which removes it when it ends (section
+    /// 3.3); 0 when it was made in none.
+    scope: i32,
 }
 
 impl Drawing {
@@ -1664,6 +1667,26 @@ impl Host {
         Ok(())
     }
 
+    /// A scope of `context` ends: the drawings made in it go, each with
+    /// its children, as `remove` takes them (section 3.3: "`scope.end()`
+    /// removes them all"; section 6.4, `remove`).
+    pub(super) fn regis_scope_end(&mut self, context: ContextId, scope: i32) -> Result<(), Reply> {
+        let made: Vec<u16> = self
+            .regis
+            .drawings
+            .iter()
+            .filter(|drawing| drawing.owner == context && !drawing.component && drawing.scope == scope)
+            .map(|drawing| drawing.number)
+            .collect();
+        for number in made {
+            // One already gone with its parent is not removed twice.
+            if self.regis.get(number).is_some() {
+                self.regis_remove(number)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Forgets the drawings `removed` (in order) and what the contexts
     /// listen for on them.
     fn regis_removed(&mut self, removed: &[u16]) {
@@ -1890,6 +1913,7 @@ impl Host {
         self.room(id.len(), 0)?;
         let Some(number) = self.regis.allocate(context) else { return Err(Reply::Error("no drawing number is free".to_owned())) };
         let component = self.regis.ui.painting;
+        let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
         let drawing = Drawing {
             number,
             owner: context,
@@ -1920,6 +1944,7 @@ impl Host {
             label: None,
             frames: None,
             component,
+            scope,
         };
         let regis = &mut self.regis;
         if !component && let Some(ids) = regis.ids.get_mut(slot(context)) {

@@ -103,6 +103,9 @@ const fn context_name(context: ContextId) -> &'static str {
 /// the pointer's id, the buttons held and its place within the thing,
 /// four whole numbers.
 const POINTER_FIXED_BYTES: usize = 4 * 4;
+/// Where in that payload the place within the thing begins: after the
+/// pointer's id and the buttons.
+const POINTER_LOCAL_AT: usize = 2 * 4;
 
 /// The names of the log's levels, 0 to 4, as `console` names them.
 const LEVEL_NAMES: [&str; 5] = ["debug", "log", "info", "warn", "error"];
@@ -329,7 +332,7 @@ fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>)
         // Each list is held to the bound its message has; more than a
         // step carries is dropped and counted, as a full queue's are.
         let fits = match item {
-            Item::Event(event) => (step.events.len() < MAX_STEP_EVENTS).then(|| step.events.push(event.clone())),
+            Item::Event(event) | Item::Pointer { event, .. } => (step.events.len() < MAX_STEP_EVENTS).then(|| step.events.push(event.clone())),
             // The pause is a step of its own, after this one.
             Item::Hide => Some(()),
             Item::Show => {
@@ -365,23 +368,31 @@ struct Running {
 }
 
 impl Running {
-    /// An input script's item as the step carries it: a pointer line that
-    /// names no thing is given the things under it by the decoder's own
-    /// picking, topmost first, as the browser's decoder gives them
-    /// (section 4.4).
+    /// An input script's item as the step carries it. A pointer line is
+    /// completed as the browser's decoder completes the viewer's pointer
+    /// (section 4.4, `Engine::script_hit`): a press, release or move
+    /// whose line names no thing is given the things under it, topmost
+    /// first, and its place within the thing hit (`localX`, `localY`),
+    /// unless the line gives that place itself with `local=`.
     fn picked(&self, item: &Item) -> Item {
-        let Item::Event(event) = item else { return item.clone() };
+        let Item::Pointer { event, local_given } = item else { return item.clone() };
+        let mut event = event.clone();
         let [first, x, y, thing] = event.numbers;
         let action = first & POINTER_ACTION_MASK;
         let placed = [PointerAction::DOWN, PointerAction::UP, PointerAction::MOVE].iter().any(|one| one.number() == action);
-        if event.kind != EventKind::Pointer || thing != 0 || !placed || event.payload.len() > POINTER_FIXED_BYTES {
-            return item.clone();
+        let Some(hit) = self.screen.hit(x, y).filter(|_| placed) else { return Item::Event(event) };
+        if thing == 0
+            && event.payload.len() <= POINTER_FIXED_BYTES
+            && let Some((topmost, others)) = hit.things.split_first()
+        {
+            event.numbers = [first, x, y, *topmost];
+            event.payload.extend(others.iter().take(MAX_POINTER_OBJECTS).flat_map(|other| other.to_be_bytes()));
         }
-        let things = self.screen.pick(x, y);
-        let Some((hit, others)) = things.split_first() else { return item.clone() };
-        let mut event = event.clone();
-        event.numbers = [first, x, y, *hit];
-        event.payload.extend(others.iter().take(MAX_POINTER_OBJECTS).flat_map(|other| other.to_be_bytes()));
+        if !local_given && let Some(local) = event.payload.get_mut(POINTER_LOCAL_AT..POINTER_FIXED_BYTES) {
+            for (to, from) in local.iter_mut().zip([hit.local.0, hit.local.1].into_iter().flat_map(i32::to_be_bytes)) {
+                *to = from;
+            }
+        }
         Item::Event(event)
     }
 

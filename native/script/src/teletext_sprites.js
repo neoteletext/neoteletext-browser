@@ -199,13 +199,14 @@
   class TeletextThing extends EventTarget {}
   Object.freeze(TeletextThing.prototype);
   const json = (value) => JSON.stringify(value);
+  // Forgets a thing the host no longer holds, or is about to let go of
+  // once its listeners were removed (`removeListeners`): what is left of
+  // its listeners is only forgotten, since the host has dropped its own
+  // record of them with the thing.
   const forgetOne = (id) => {
     const held = byId.get(id);
     if (held === undefined) return;
-    // Its listeners first, while the host still knows its handle, so
-    // that the host is told each is gone.
-    const byType = listenersOf.get(held.target);
-    if (byType) for (const [type, list] of Array.from(byType)) for (const record of list.slice()) removeRecord(held.target, type, record);
+    forgetListeners(held.target);
     things.delete(held.handle);
     handleOf.delete(held.target);
     byId.delete(id);
@@ -219,13 +220,20 @@
       held.detectable = detectable;
       return;
     }
+    // A control declared again elsewhere: the host let the old one go,
+    // with its listeners, as it made the new one.
     if (held !== undefined) forgetOne(id);
     const target = new TeletextThing();
     handleOf.set(target, handle);
     things.set(handle, target);
     parentOf.set(target, nt);
     byId.set(id, { target, handle, className, detectable });
-    core.scopeEnds(() => { if (byId.get(id) && byId.get(id).target === target) forgetOne(id); });
+    // The scope's end comes before the host's, which still holds it.
+    core.scopeEnds(() => {
+      if (!byId.get(id) || byId.get(id).target !== target) return;
+      removeListeners(target);
+      forgetOne(id);
+    });
   };
   const classOf = (options) => (options && typeof options.class === "string" ? options.class : "");
   const hasClass = (classes, name) => classes.split(" ").filter((one) => one !== "").includes(name);
@@ -254,9 +262,13 @@
     }
     return count;
   };
+  // The things' listeners go before the things, while the host still
+  // knows their handles (TODO-7955).
   const remove = (target) => {
+    const going = matching(String(target));
+    for (const [, held] of going) removeListeners(held.target);
     const count = host(OP.TT_REMOVE, String(target));
-    for (const [id] of matching(target)) forgetOne(id);
+    for (const [id] of going) forgetOne(id);
     return count;
   };
   const control = (id, row, column, columns, options) => {
@@ -336,13 +348,7 @@
   // they are only forgotten here.
   core.pageHides.push(() => {
     if (isPage()) return;
-    for (const [id, held] of Array.from(byId)) {
-      listenersOf.delete(held.target);
-      for (const key of Array.from(listenCounts.keys())) if (key.startsWith(held.handle + ":")) listenCounts.delete(key);
-      things.delete(held.handle);
-      handleOf.delete(held.target);
-      byId.delete(id);
-    }
+    for (const id of Array.from(byId.keys())) forgetOne(id);
   });
   teletextSprites = Object.freeze({ block, sprite, set, remove, control, animation, animate, on, bounds, overlaps, hits });
 }
