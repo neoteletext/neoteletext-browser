@@ -179,6 +179,7 @@ readonly FILE_ALLOWANCES=(
     native/script/tests/naplps_drawn/mod.rs
     native/script/tests/regis_page/receiver.rs
     native/script/tests/teletext.rs
+    native/script/tests/teletext_examples.rs
     native/script/tests/teletext_sprites.rs
     native/script/tests/ui.rs
     native/site/src/build.rs

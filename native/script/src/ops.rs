@@ -146,15 +146,9 @@ numbered! {
     TT_CLEAR = 104,
     /// Teletext: moves the rows of a band up or down.
     TT_SCROLL = 105,
-    /// Teletext: the default screen and row colours and black background substitution.
+    /// Teletext: the page's packet X/28/0 Format 1, a JSON `TeletextPageSettings`.
     TT_SETTINGS = 106,
-    /// Teletext: characters with non-spacing attributes on the overlay.
-    TT_OVERLAY_PUT = 107,
-    /// Teletext: colours a rectangle of the overlay.
-    TT_OVERLAY_FILL = 108,
-    /// Teletext: removes the overlay, wholly or in a rectangle.
-    TT_OVERLAY_CLEAR = 109,
-    /// Teletext: defines the next free Colour Map entry of 16 to 31.
+    /// Teletext: defines the next free Colour Map entry, never entry 8.
     TT_COLOUR_DEFINE = 110,
     /// Teletext: redefines a Colour Map entry.
     TT_COLOUR_SET = 111,
@@ -176,6 +170,20 @@ numbered! {
     TT_LEVEL = 119,
     /// Teletext: a text as the cells of a block, three bytes a cell.
     TT_BLOCK_TEXT = 120,
+    /// Teletext: appends a JSON array of `TeletextTriplet` to the local enhancement data; gives the triplets used.
+    TT_ENHANCEMENT_PROGRAM = 150,
+    /// Teletext: text in non-spacing attributes as X/26 triplets; gives them as JSON.
+    TT_ENHANCEMENT_PUT = 151,
+    /// Teletext: Foreground and Background Colour triplets over a rectangle; gives them as JSON.
+    TT_ENHANCEMENT_FILL = 152,
+    /// Teletext: empties the local enhancement data; the Local Objects stay.
+    TT_ENHANCEMENT_CLEAR = 153,
+    /// Teletext: the triplet-cost report, as JSON.
+    TT_ENHANCEMENT_COST = 154,
+    /// Teletext: defines or replaces a Local Object; gives the triplets it spends.
+    TT_OBJECT_DEFINE = 155,
+    /// Teletext: removes a Local Object.
+    TT_OBJECT_REMOVE = 156,
     /// The teletext sixel bitmap: the rows it owns.
     BM_ROWS = 130,
     /// The sixel bitmap: fills the back buffer and frees its text cells.

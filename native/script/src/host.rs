@@ -1163,9 +1163,6 @@ impl Host {
             | Op::TT_CLEAR
             | Op::TT_SCROLL
             | Op::TT_SETTINGS
-            | Op::TT_OVERLAY_PUT
-            | Op::TT_OVERLAY_FILL
-            | Op::TT_OVERLAY_CLEAR
             | Op::TT_COLOUR_DEFINE
             | Op::TT_COLOUR_SET
             | Op::TT_SPRITE
@@ -1177,6 +1174,13 @@ impl Host {
             | Op::TT_MEASURE
             | Op::TT_LANGUAGES
             | Op::TT_LEVEL
+            | Op::TT_ENHANCEMENT_PROGRAM
+            | Op::TT_ENHANCEMENT_PUT
+            | Op::TT_ENHANCEMENT_FILL
+            | Op::TT_ENHANCEMENT_CLEAR
+            | Op::TT_ENHANCEMENT_COST
+            | Op::TT_OBJECT_DEFINE
+            | Op::TT_OBJECT_REMOVE
             | Op::BM_ROWS
             | Op::BM_CLEAR
             | Op::BM_SET

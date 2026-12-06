@@ -20,14 +20,17 @@
 
 use neoteletext_audio::record::{Control, Operation as ControlOperation};
 use neoteletext_core::consts::{
-    C4_ERASE, CELL_HEIGHT, CELL_WIDTH, COLOUR_MAP_DEFAULTS, COLUMNS, COMPOSITIONAL_LINKS, DATA_BYTES, DESIGNATION_CODES, HEADER_DISPLAY_BYTES,
-    LINK_FUNCTION_GPOP, LINK_FUNCTION_POP, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING, ROWS, SPACE, TRIPLETS_PER_PACKET,
+    C4_ERASE, CELL_HEIGHT, CELL_WIDTH, COLOUR_MAP_DEFAULTS, COLOUR_WORDS, COLUMNS, COMPOSITIONAL_LINKS, DATA_BYTES, DESIGNATION_CODES,
+    DESIGNATION_LEVEL_35_DATA, HEADER_DISPLAY_BYTES, LINK_FUNCTION_GPOP, LINK_FUNCTION_POP, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING, ROWS, SPACE,
+    TRIPLETS_PER_PACKET,
 };
 use neoteletext_core::ecc::with_odd_parity;
 use neoteletext_core::packet::{
     CompositionalLink, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Packet, PacketMeta, PageFormat, Triplet, TripletFunction, encode,
 };
-use neoteletext_core::types::{ControlBits, DefaultColourFields, Designations, PageAddress, PageNumber, PresentationFields, Rgb12, SubCode};
+use neoteletext_core::types::{
+    ColourWords, ControlBits, DefaultColourFields, Designations, PageAddress, PageNumber, PresentationFields, Rgb12, SidePanelFields, SubCode,
+};
 use protocol::audio::Audio;
 use protocol::decoder::FromDecoder;
 use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, NaplpsObject, NaplpsObjectKind, SoundOperation, TeletextSettings};
@@ -179,6 +182,22 @@ fn naplps_object(object: &NaplpsObject) -> naplps::Object {
     }
 }
 
+/// The sixteen colour words from `first`, CLUTs 0 and 1 or 2 and 3: each
+/// entry the settings redefine, the others at their defaults (EN 300 706
+/// Table 30), since a settings section is whole.
+fn colour_words(settings: &TeletextSettings, first: u8) -> ColourWords {
+    let mut words = [Rgb12(0); COLOUR_WORDS];
+    for (word, default) in words.iter_mut().zip(COLOUR_MAP_DEFAULTS.iter().skip(usize::from(first))) {
+        *word = Rgb12(*default);
+    }
+    for (entry, colour) in &settings.colours {
+        if let Some(word) = entry.checked_sub(first).and_then(|at| words.get_mut(usize::from(at))) {
+            *word = Rgb12(*colour);
+        }
+    }
+    words
+}
+
 /// The packets X/26 of a page's whole local enhancement data (TODO-7362
 /// item 2(b)): thirteen triplets each from designation code 0, the last
 /// filled with the Termination Marker, which also ends the data when the
@@ -264,8 +283,10 @@ impl Engine {
 
     /// The packet X/28/0 format 1 of the sub-page (TODO-7362 item 2(c)):
     /// the designation of the page context's language, which the script
-    /// host encodes text for, and the batch's settings whole, or with no
-    /// settings the page's own as they stand.
+    /// host encodes text for, and the batch's settings whole (its default
+    /// colours, Black Background Colour Substitution, Colour Table
+    /// Re-mapping, side panels and CLUTs 2 and 3), or with no settings
+    /// the page's own as they stand (EN 300 706 Table 4).
     fn script_page_data(&self, at: ScriptPage, address: PageAddress, settings: Option<&TeletextSettings>) -> Packet {
         let stored = self.decoder.store().get(address, SubCode::new(at.sub)).and_then(|stored| stored.page_data);
         let mut fields = stored.map_or(PresentationFields { designations: None, side_panels: None, colour_words: None, colours: None }, |data| data.fields);
@@ -273,24 +294,34 @@ impl Engine {
             fields.designations = Some(Designations { default, second: fields.designations.map_or(NO_SECOND_G0, |held| held.second) });
         }
         if let Some(settings) = settings {
-            let mut words = [Rgb12(0); 16];
-            for (word, default) in words.iter_mut().zip(COLOUR_MAP_DEFAULTS.iter().skip(usize::from(FIRST_DEFINABLE_ENTRY))) {
-                *word = Rgb12(*default);
-            }
-            for (entry, colour) in &settings.colours {
-                if let Some(word) = words.get_mut(usize::from(entry.saturating_sub(FIRST_DEFINABLE_ENTRY))) {
-                    *word = Rgb12(*colour);
-                }
-            }
-            fields.colour_words = Some(words);
+            fields.colour_words = Some(colour_words(settings, FIRST_DEFINABLE_ENTRY));
             fields.colours = Some(DefaultColourFields {
                 screen: settings.screen_colour,
                 row: settings.row_colour,
                 black_background_substitution: settings.substitution,
-                remapping: fields.colours.map_or(0, |held| held.remapping),
+                remapping: settings.remapping,
+            });
+            fields.side_panels = settings.side_panels.map(|panels| SidePanelFields {
+                left: panels.left,
+                right: panels.right,
+                status_flag: panels.status_flag,
+                left_columns: panels.left_columns,
             });
         }
         encode::page_enhancement(address.magazine, 0, BASIC_PAGE, &fields)
+    }
+
+    /// The packet X/28/4 of the sub-page, CLUTs 0 and 1 (EN 300 706 Table
+    /// 10, clause 12.4), which a Level 3.5 decoder reads: when the
+    /// settings redefine an entry of them, or the sub-page holds one
+    /// already, which the settings' defaults then replace. Its other
+    /// fields are left out: X/28/0 format 1 comes first wherever both
+    /// carry one (Annex C.4 rule 1).
+    fn script_level35_data(&self, at: ScriptPage, address: PageAddress, settings: &TeletextSettings) -> Option<Packet> {
+        let held = self.decoder.store().get(address, SubCode::new(at.sub)).is_some_and(|stored| stored.page_data_level35.is_some());
+        let redefines = settings.colours.iter().any(|(entry, _)| *entry < FIRST_DEFINABLE_ENTRY);
+        let fields = PresentationFields { designations: None, side_panels: None, colour_words: Some(colour_words(settings, 0)), colours: None };
+        (held || redefines).then(|| encode::page_enhancement(address.magazine, DESIGNATION_LEVEL_35_DATA, BASIC_PAGE, &fields))
     }
 
     /// The teletext packets of a batch for the open sub-page: its header,
@@ -309,6 +340,9 @@ impl Engine {
         }
         if designate || batch.teletext_settings.is_some() {
             packets.push(self.script_page_data(at, address, batch.teletext_settings.as_ref()));
+        }
+        if let Some(packet) = batch.teletext_settings.as_ref().and_then(|settings| self.script_level35_data(at, address, settings)) {
+            packets.push(packet);
         }
         if let Some(triplets) = &batch.teletext_enhancement {
             packets.extend(enhancement_packets(address.magazine, triplets));

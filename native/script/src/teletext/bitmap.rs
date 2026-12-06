@@ -224,8 +224,7 @@ impl Bitmap {
     /// and `page` write the same Level 1 plane, each on the rows it
     /// owns"). The frame must stay what the plane's rows hold, so every
     /// operation that writes a row is refused, not only the three section
-    /// 5.7 names; and black background colour substitution stays off,
-    /// since the engine encodes each row from a black start (DEC-7355).
+    /// 5.7 names.
     #[must_use]
     pub fn refuses(&self, op: Op, ints: &[i32]) -> Option<String> {
         let (first, last) = self.rows?;
@@ -233,20 +232,25 @@ impl Bitmap {
         let refused = match op {
             // Double height hides the row below, which would be the
             // bitmap's.
-            Op::TT_PUT => number(0).is_some_and(|row| self.owns(row) || (number(4) == Some(2) && self.owns(row.saturating_add(1)))),
+            Op::TT_PUT => number(0).is_some_and(|row| {
+                let tall = matches!(number(4).map(super::Size::of), Some(Ok(Some(super::Size::DoubleHeight | super::Size::DoubleHeightAndWidth))));
+                self.owns(row) || (tall && self.owns(row.saturating_add(1)))
+            }),
             Op::TT_CODES => number(0).is_some_and(|row| self.owns(row)),
             Op::TT_BLIT => true,
             Op::TT_CLEAR | Op::TT_SCROLL => matches!((number(0), number(1)), (Some(top), Some(bottom)) if self.owns_any(top, bottom)),
-            Op::TT_SETTINGS => {
-                return (number(2) == Some(1)).then(|| {
-                    format!(
-                        "black background colour substitution stays off while the bitmap owns rows {first} to {last}: its rows are encoded from a black start"
-                    )
-                });
-            }
             _ => false,
         };
         refused.then(|| format!("rows {first} to {last} are the bitmap's: the page plane writes the other rows, and text there is bitmap.text"))
+    }
+
+    /// Why `page.settings` may not turn black background colour
+    /// substitution on, while the bitmap owns rows: the engine encodes
+    /// each of its rows from a black start (DEC-7355).
+    #[must_use]
+    pub fn refuses_substitution(&self) -> Option<String> {
+        let (first, last) = self.rows?;
+        Some(format!("black background colour substitution stays off while the bitmap owns rows {first} to {last}: its rows are encoded from a black start"))
     }
 
     /// The sixel at (`x`, `y`) of the back buffer, where that is inside.

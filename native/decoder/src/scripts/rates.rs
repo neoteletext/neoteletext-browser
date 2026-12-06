@@ -12,8 +12,9 @@
 
 use std::collections::VecDeque;
 
+use neoteletext_core::consts::COLOUR_MAP_ENTRIES;
 use protocol::script::Batch;
-use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, MAX_DEFINABLE_COLOURS, TeletextSettings};
+use protocol::script::batch::TeletextSettings;
 
 use super::limits::{
     MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, MAX_SOUND_OPERATIONS_PER_SECOND, NAPLPS_MAX_BYTES_PER_SECOND,
@@ -26,8 +27,10 @@ const ROW_BYTES: usize = 1 + neoteletext_core::consts::COLUMNS;
 const TRIPLET_BYTES: usize = 3;
 /// The bytes of a colour in a batch: its entry and its 12 bits.
 const COLOUR_BYTES: usize = 3;
-/// The bytes of the settings outside their colours.
-const SETTINGS_BYTES: usize = 3;
+/// The bytes of the settings outside their colours: the default screen
+/// and row colours, substitution and the re-mapping, then the side
+/// panels' presence and four fields.
+const SETTINGS_BYTES: usize = 4 + 5;
 /// The bytes of a sprite outside its frames, and of each frame: the
 /// engine's SPRITES record's.
 const SPRITE_BYTES: usize = 10;
@@ -86,9 +89,11 @@ pub struct Rates {
     navigations: Window,
     /// The tick of the last new generation of the page's NAPLPS picture.
     generation: Option<u64>,
-    /// Each definable colour's value as last set, and the ticks it was
-    /// changed at within the last second.
-    colours: [(Option<u16>, Window); MAX_DEFINABLE_COLOURS],
+    /// Each Colour Map entry's value as last set, and the ticks it was
+    /// changed at within the last second: all 32, since a page redefines
+    /// CLUTs 0 and 1 by X/28/4 as well as CLUTs 2 and 3 (EN 300 706
+    /// clause 12.4).
+    colours: [(Option<u16>, Window); COLOUR_MAP_ENTRIES],
 }
 
 /// The bytes of renderer output `batch` carries, of every kind (section
@@ -146,7 +151,7 @@ impl Rates {
     /// value differs from the one last set. The section is whole, so an
     /// entry it leaves out is back at its default, which is a value too.
     fn colours(&mut self, tick: u64, settings: &TeletextSettings) -> Result<(), Passed> {
-        for (entry, (last, changes)) in (FIRST_DEFINABLE_ENTRY..).zip(&mut self.colours) {
+        for (entry, (last, changes)) in (0_u8..).zip(&mut self.colours) {
             let now = settings.colours.iter().find(|(named, _)| *named == entry).map(|(_, colour)| *colour);
             if now == *last {
                 continue;
@@ -248,8 +253,16 @@ mod tests {
         assert_eq!(rates.count(0, &set(1)), Ok(()));
         let other = Batch { teletext_settings: Some(TeletextSettings { colours: vec![(18, 5)], ..TeletextSettings::default() }), ..Batch::new(0) };
         assert_eq!(rates.count(1, &other), Ok(()));
-        assert_eq!(rates.colours[1].1.total, 2, "entry 17 was set and then left out");
-        assert_eq!(rates.colours[2].1.total, 1);
+        assert_eq!(rates.colours[17].1.total, 2, "entry 17 was set and then left out");
+        assert_eq!(rates.colours[18].1.total, 1);
+        // CLUTs 0 and 1, which X/28/4 redefines, are held the same way.
+        let low =
+            |colour: u16| Batch { teletext_settings: Some(TeletextSettings { colours: vec![(2, colour)], ..TeletextSettings::default() }), ..Batch::new(0) };
+        let mut rates = Rates::default();
+        for change in 0..MAX_COLOUR_SETS_PER_SECOND {
+            assert_eq!(rates.count(u64::try_from(change).unwrap(), &low(u16::try_from(change).unwrap() + 1)), Ok(()), "change {change}");
+        }
+        assert_eq!(rates.count(30, &low(0xFFF)), Err(Passed("MAX_COLOUR_SETS_PER_SECOND")));
     }
 
     /// Section 10.5: sound operations and navigations a second.

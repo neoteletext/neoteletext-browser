@@ -9,13 +9,16 @@
 //!   as a Level 1 page is authored (EN 300 706 clause 12.2, Table 26),
 //!   and refuses by `RangeError TELETEXT_ATTRIBUTE_CELL` when one of
 //!   those cells is not free;
-//! - **the overlay**: cells that carry their own look as non-spacing
-//!   attributes, the page's local enhancement data (packets X/26, clause
-//!   12.3), every triplet of it paid for from [`LOCAL_TRIPLETS`];
+//! - **the local enhancement data** ([`enhancement`], [`encoders`]):
+//!   packets X/26 (clause 12.3), a program of triplets each named by its
+//!   Table 27 to 29 function, and the page's Local Objects (clause 13.1),
+//!   every triplet of them paid for from [`LOCAL_TRIPLETS`]; the
+//!   components' looks (`nt.ui`) are written into the same data;
 //! - **controls**: cells the page answers itself, by NeoTeletext's
 //!   control triplet (the engine's decision E.127);
-//! - **the Colour Map** ([`colours`]): entries 16 to 31, redefined by
-//!   X/28/0 format 1;
+//! - **the Colour Map** ([`colours`]): entries 0 to 31 but entry 8,
+//!   redefined by X/28/0 Format 1 and X/28/4, and the page's settings
+//!   (X/28/0 Format 1, Table 4);
 //! - **text** ([`text`]): through the engine's own encoder, for the
 //!   page's language or a run's own;
 //! - **the sixel bitmap** ([`bitmap`], work package T3): two buffers of
@@ -37,6 +40,8 @@
 
 pub mod bitmap;
 pub mod colours;
+pub mod encoders;
+pub mod enhancement;
 pub mod limits;
 pub mod model;
 pub mod sprites;
@@ -46,8 +51,8 @@ pub mod ui;
 use std::fmt::Write as _;
 
 use neoteletext_core::consts::{
-    ALPHA_BLACK, BLACK_BACKGROUND, COLOUR_BLACK, COLUMNS, CONCEAL, CONTIGUOUS_MOSAICS, DOUBLE_HEIGHT, END_BOX, FLASH, HOLD_MOSAICS, MOSAIC_BLACK,
-    NEW_BACKGROUND, NORMAL_SIZE, RELEASE_MOSAICS, SEPARATED_MOSAICS, SPACE, START_BOX, STEADY,
+    ALPHA_BLACK, BLACK_BACKGROUND, COLOUR_BLACK, COLUMNS, CONCEAL, CONTIGUOUS_MOSAICS, DOUBLE_HEIGHT, DOUBLE_SIZE, DOUBLE_WIDTH, END_BOX, FLASH, HOLD_MOSAICS,
+    MOSAIC_BLACK, NEW_BACKGROUND, NORMAL_SIZE, RELEASE_MOSAICS, SEPARATED_MOSAICS, SPACE, START_BOX, STEADY,
 };
 use neoteletext_rules::animate::{Operation, OperationKind, code};
 use neoteletext_rules::table::Target;
@@ -56,15 +61,17 @@ use protocol::script::teletext::{CONTROL_HANDLE_BASE, control_cell, control_hand
 use protocol::script::{Batch, ContextId, ContextOpen, Level, Renderer};
 
 use self::colours::ColourMap;
+use self::enhancement::{LOCAL, Place, document, read_list, read_object};
 use self::limits::{
-    BLIT_CODES, FIRST_ROW, LAST_COLOUR8, LAST_COLUMN, LAST_CONTROL_LOOK, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY, LAST_ROW, LOCAL_TRIPLETS, MAX_CONTROLS,
-    PLANE_ROWS, TELETEXT_DEFINABLE_COLOURS,
+    BLIT_CODES, FIRST_ROW, LAST_COLOUR8, LAST_COLUMN, LAST_CONTROL_LOOK, LAST_DOUBLE_HEIGHT_ROW, LAST_ROW, LOCAL_TRIPLETS, MAX_CONTROLS, PLANE_ROWS,
+    TELETEXT_DEFINABLE_COLOURS,
 };
-use self::model::{Control, Model, OverlayCell, PageSettings, PlaneCell, Rect, foreground_at};
+use self::model::{Control, Model, PlaneCell, Rect, foreground_at};
 use self::sprites::Sprites;
 use self::sprites::limits::MAX_ANIMATED_OBJECTS;
 use self::text::Languages;
 use crate::host::{Payload, Reply};
+use crate::json::{self, Fields, Path};
 use crate::limits::MAX_LABEL_BYTES;
 use crate::ops::Op;
 
@@ -89,10 +96,8 @@ const CONCEAL_SHIFT: u32 = 2;
 const BOX_SHIFT: u32 = 4;
 const HOLD_SHIFT: u32 = 6;
 const MOSAIC_SHIFT: u32 = 8;
-/// One past the greatest `flags` of `page.put`, and of `overlay.put`,
-/// which has `flash` alone.
+/// One past the greatest `flags` of `page.put`.
 const PUT_FLAGS_END: i32 = 1 << (MOSAIC_SHIFT + 2);
-const OVERLAY_FLAGS_END: i32 = 1 << (FLASH_SHIFT + 2);
 /// An argument that stands for "not given" or "leave as it is".
 const NONE: i32 = -1;
 
@@ -116,9 +121,56 @@ pub fn prelude_numbers() -> Vec<(&'static str, i64)> {
         ("FIRST_ROW", i64::from(FIRST_ROW)),
         ("LAST_ROW", i64::from(LAST_ROW)),
         ("LAST_COLUMN", i64::from(LAST_COLUMN)),
+        // A block's cells as object triplets (section 5.4): a pattern's
+        // sixels 0 to 4 and its sixel 5 (clause 15.6.1), and the modes of
+        // a G2 character and a G0 character with no mark (Table 29).
+        ("G1_LOW_SIXELS", i64::from(neoteletext_core::consts::MOSAIC_LOW_BITS)),
+        ("G1_LAST_SIXEL", i64::from(neoteletext_core::consts::MOSAIC_BIT5)),
+        ("MODE_G2", i64::from(neoteletext_core::consts::MODE_G2)),
+        ("MODE_G0_NO_DIACRITIC", i64::from(neoteletext_core::consts::MODE_G0_NO_DIACRITIC)),
     ];
     numbers.extend(sprites::prelude_numbers());
+    numbers.extend(limit_numbers());
     numbers
+}
+
+/// `nt.teletext.limits` (script-api.md section 10.6; the limits card
+/// `nt-teletext.limits.json`), each from the constant that defines it, as
+/// the prelude's table `TT` carries them under `LIMIT_` and the card's
+/// name. The bounds of cell programs and mosaic surfaces are TODO-7705's,
+/// which defines them when it builds them.
+fn limit_numbers() -> Vec<(&'static str, i64)> {
+    use neoteletext_core::consts::{
+        COLOUR_MAP_ENTRIES, DOUBLE_HEIGHT_LAST_ROW, OBJECT_BODY_TRIPLETS, OBJECT_INVOCATIONS_PER_TYPE, OBJECT_NUMBER_BITS, SIDE_PANEL_HALF_COLUMNS,
+        TRIPLETS_PER_PACKET,
+    };
+    use neoteletext_picture::bitmap::{BITMAP_HEIGHT, BITMAP_WIDTH};
+    let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+    vec![
+        ("LIMIT_firstRow", i64::from(FIRST_ROW)),
+        ("LIMIT_lastRow", i64::from(LAST_ROW)),
+        ("LIMIT_columns", count(COLUMNS)),
+        ("LIMIT_doubleHeightLastRow", count(DOUBLE_HEIGHT_LAST_ROW)),
+        ("LIMIT_localEnhancementTriplets", count(LOCAL_TRIPLETS)),
+        // Designation codes 0 to 14 only, which some Level 1.5 decoders
+        // read (clause 10.1): one packet of 13 fewer.
+        ("LIMIT_level15Triplets", count(LOCAL_TRIPLETS.saturating_sub(TRIPLETS_PER_PACKET))),
+        ("LIMIT_objectBodyTriplets", i64::from(OBJECT_BODY_TRIPLETS)),
+        ("LIMIT_objectInvocationsPerType", i64::from(OBJECT_INVOCATIONS_PER_TYPE)),
+        ("LIMIT_objectNumberBits", i64::from(OBJECT_NUMBER_BITS)),
+        // The right panel and the left together, two halves of Table
+        // 21's width each (clause 12.5.3: columns 40 to 71 in all, 16 a
+        // side at most).
+        ("LIMIT_sidePanelColumns", i64::from(SIDE_PANEL_HALF_COLUMNS).saturating_mul(2)),
+        ("LIMIT_colourMapEntries", count(COLOUR_MAP_ENTRIES)),
+        ("LIMIT_definableColours", count(TELETEXT_DEFINABLE_COLOURS)),
+        ("LIMIT_maxSprites", count(sprites::limits::MAX_SPRITES)),
+        ("LIMIT_maxObjectFrames", count(sprites::limits::MAX_OBJECT_FRAMES)),
+        ("LIMIT_maxControls", count(MAX_CONTROLS)),
+        ("LIMIT_maxTextChars", count(limits::MAX_TEXT_CHARS)),
+        ("LIMIT_bitmapWidth", count(BITMAP_WIDTH)),
+        ("LIMIT_bitmapHeight", count(BITMAP_HEIGHT)),
+    ]
 }
 
 /// A `RangeError` naming `bound`.
@@ -155,6 +207,27 @@ fn bytes_of(op: Op, payload: Payload<'_>) -> Result<&[u8], Reply> {
 /// No payload, or a `TypeError`.
 fn no_payload(op: Op, payload: Payload<'_>) -> Result<(), Reply> {
     if payload == Payload::None { Ok(()) } else { Err(Reply::Type(format!("operation {op:?} takes no payload"))) }
+}
+
+/// The payload as a JSON document's bytes: a string the prelude wrote with
+/// `JSON.stringify` (section 10.2), or a `TypeError`.
+fn json_of(op: Op, payload: Payload<'_>) -> Result<&[u8], Reply> {
+    match payload {
+        Payload::Text(bytes) => Ok(bytes),
+        _ => Err(Reply::Type(format!("operation {op:?} takes a JSON document as a string"))),
+    }
+}
+
+/// The triplets an encoder wrote, as the JSON array of `TeletextTriplet`
+/// it returns (section 5.3).
+fn documents(elements: &[enhancement::Element]) -> String {
+    let written: Vec<String> = elements.iter().filter_map(document).collect();
+    format!("[{}]", written.join(","))
+}
+
+/// An id given as a payload string, as the JSON reader's value of it.
+fn enhancement_id_value(id: &str) -> json::Value {
+    json::Value::Text(id.to_owned())
 }
 
 /// `value` from `low` to `high` as a byte, or a `RangeError` naming
@@ -212,12 +285,60 @@ enum Mosaic {
     Separated,
 }
 
+/// `page.put`'s `size` (section 5.1; Table 26), as operation 100's int:
+/// 0 not given, then in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Size {
+    /// Normal Size, 0/12.
+    Normal = 1,
+    /// Double Height, 0/13.
+    DoubleHeight = 2,
+    /// Double Width, 0/14.
+    DoubleWidth = 3,
+    /// Double Size, 0/15.
+    DoubleHeightAndWidth = 4,
+}
+
+impl Size {
+    /// The size operation 100 names by `value`, or none for 0.
+    pub(crate) fn of(value: i32) -> Result<Option<Self>, Reply> {
+        Ok(Some(match value {
+            0 => return Ok(None),
+            1 => Self::Normal,
+            2 => Self::DoubleHeight,
+            3 => Self::DoubleWidth,
+            4 => Self::DoubleHeightAndWidth,
+            _ => return Err(type_error("size is \"normal\", \"double-height\", \"double-width\" or \"double-size\"")),
+        }))
+    }
+
+    /// Its spacing attribute (Table 26).
+    const fn code(self) -> u8 {
+        match self {
+            Self::Normal => NORMAL_SIZE,
+            Self::DoubleHeight => DOUBLE_HEIGHT,
+            Self::DoubleWidth => DOUBLE_WIDTH,
+            Self::DoubleHeightAndWidth => DOUBLE_SIZE,
+        }
+    }
+
+    /// Whether it takes the row below (Annex C.3).
+    const fn tall(self) -> bool {
+        matches!(self, Self::DoubleHeight | Self::DoubleHeightAndWidth)
+    }
+
+    /// Whether it takes the next cell (Annex C.3).
+    const fn wide(self) -> bool {
+        matches!(self, Self::DoubleWidth | Self::DoubleHeightAndWidth)
+    }
+}
+
 /// What `page.put`'s style asks for (section 5.1).
 #[derive(Clone, Copy, Debug)]
 struct Style {
-    ink: Option<u8>,
-    paper: Option<u8>,
-    double_height: Option<bool>,
+    foreground: Option<u8>,
+    background: Option<u8>,
+    size: Option<Size>,
     flash: Option<bool>,
     conceal: Option<bool>,
     boxed: Option<bool>,
@@ -231,20 +352,22 @@ impl Style {
     /// attribute for each member given, whatever the row already holds,
     /// so that an author knows what a style costs:
     ///
-    /// - `paper`: Black Background for black; otherwise the colour as an
-    ///   alphanumeric colour and New Background, which takes the
+    /// - `background`: Black Background for black; otherwise the colour as
+    ///   an alphanumeric colour and New Background, which takes the
     ///   foreground in force as the background ("set-at"). The colour
-    ///   code changed the foreground, so the ink follows;
+    ///   code changed the foreground, so the foreground follows;
     /// - `box`: Start Box or End Box, twice, as clause 12.2 has both sent;
-    /// - `height`: Double Height ("set-after") or Normal Size ("set-at");
+    /// - `size`: Normal Size ("set-at"), or Double Height, Double Width or
+    ///   Double Size ("set-after");
     /// - `flash`: Flash ("set-after") or Steady ("set-at");
     /// - `mosaic`: Contiguous or Separated Mosaics ("set-at"), and the
     ///   ink as a mosaic colour; `false`, the ink as an alphanumeric
     ///   colour;
-    /// - `hold`: Hold Mosaics ("set-at") or Release Mosaics ("set-after");
-    /// - `ink`: the alphanumeric or mosaic colour ("set-after"). When
-    ///   `paper` or `mosaic` needs it and no ink is given it is
-    ///   `in_force`, the foreground the row has where the attributes
+    /// - `holdMosaics`: Hold Mosaics ("set-at") or Release Mosaics
+    ///   ("set-after");
+    /// - `foreground`: the alphanumeric or mosaic colour ("set-after").
+    ///   When `background` or `mosaic` needs it and no foreground is given
+    ///   it is `in_force`, the foreground the row has where the attributes
     ///   begin;
     /// - `conceal`: Conceal ("set-at"), last, since a colour ends it.
     ///
@@ -253,8 +376,8 @@ impl Style {
     /// first character.
     fn attributes(&self, in_force: u8) -> Vec<u8> {
         let mut codes = Vec::new();
-        let mut ink_needed = self.ink.is_some();
-        match self.paper {
+        let mut ink_needed = self.foreground.is_some();
+        match self.background {
             Some(COLOUR_BLACK) => codes.push(BLACK_BACKGROUND),
             Some(colour) => {
                 codes.extend([ALPHA_BLACK | colour, NEW_BACKGROUND]);
@@ -267,10 +390,8 @@ impl Style {
             Some(false) => codes.extend([END_BOX, END_BOX]),
             None => {}
         }
-        match self.double_height {
-            Some(true) => codes.push(DOUBLE_HEIGHT),
-            Some(false) => codes.push(NORMAL_SIZE),
-            None => {}
+        if let Some(size) = self.size {
+            codes.push(size.code());
         }
         match self.flash {
             Some(true) => codes.push(FLASH),
@@ -290,7 +411,7 @@ impl Style {
         }
         if ink_needed {
             let base = if matches!(self.mosaic, Some(Mosaic::Contiguous | Mosaic::Separated)) { MOSAIC_BLACK } else { ALPHA_BLACK };
-            codes.push(base | self.ink.unwrap_or(in_force));
+            codes.push(base | self.foreground.unwrap_or(in_force));
         }
         if self.conceal == Some(true) {
             codes.push(CONCEAL);
@@ -409,16 +530,22 @@ impl Teletext {
     }
 
     /// Makes a change to a copy of the page and keeps the copy only when
-    /// its local enhancement data fits the page's triplets (section 5.2):
-    /// otherwise `RangeError LOCAL_TRIPLETS` and nothing has changed.
+    /// its local enhancement data and Local Objects fit the page's
+    /// triplets (sections 5.2 and 5.3): otherwise `RangeError
+    /// LOCAL_TRIPLETS` and nothing has changed. The whole is laid out
+    /// again for each change, which costs microseconds for 208 triplets;
+    /// the running count of section 5.3 is not built.
     fn change<T>(&mut self, edit: impl FnOnce(&mut Model) -> Result<T, Reply>) -> Result<T, Reply> {
         let mut next = self.model.clone();
         let value = edit(&mut next)?;
-        let used = next.stream(self.languages.page_value()).len();
+        let used = next.layout(self.languages.page_value()).triplets.len();
         if used > LOCAL_TRIPLETS {
             return Err(range(
                 "LOCAL_TRIPLETS",
-                &format!("the page's local enhancement data would pass its {LOCAL_TRIPLETS} triplets; it holds {} now", self.used),
+                &format!(
+                    "the page's local enhancement data and Local Objects would take {used} triplets, past the {LOCAL_TRIPLETS} of 16 packets X/26 of 13 triplets (EN 300 706 clauses 9.4 and 10.3.1); they hold {} now",
+                    self.used
+                ),
             ));
         }
         self.model = next;
@@ -428,21 +555,16 @@ impl Teletext {
 
     /// `page.put` (section 5.1).
     fn put(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
-        let [row, column, ink, paper, height, flags, language] = exactly(op, ints)?;
+        let [row, column, foreground, background, size, flags, language] = exactly(op, ints)?;
         let text = text_of(op, payload)?;
         let (line, at) = (row_of(row)?, column_of(column)?);
         if !(0..PUT_FLAGS_END).contains(&flags) {
             return Err(type_error("the style holds a member this host does not know"));
         }
         let style = Style {
-            ink: optional(ink, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
-            paper: optional(paper, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
-            double_height: match height {
-                0 => None,
-                1 => Some(false),
-                2 => Some(true),
-                _ => return Err(type_error("height is 1 or 2")),
-            },
+            foreground: optional(foreground, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
+            background: optional(background, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
+            size: Size::of(size)?,
             flash: on_off(flags, FLASH_SHIFT, "flash")?,
             conceal: on_off(flags, CONCEAL_SHIFT, "conceal")?,
             boxed: on_off(flags, BOX_SHIFT, "box")?,
@@ -452,12 +574,14 @@ impl Teletext {
                 ON => Some(Mosaic::Contiguous),
                 _ => Some(Mosaic::Separated),
             },
-            hold: on_off(flags, HOLD_SHIFT, "hold")?,
+            hold: on_off(flags, HOLD_SHIFT, "holdMosaics")?,
         };
-        if style.double_height == Some(true) && row > LAST_DOUBLE_HEIGHT_ROW {
+        if style.size.is_some_and(Size::tall) && row > LAST_DOUBLE_HEIGHT_ROW {
             return Err(range(
                 "DOUBLE_HEIGHT_LAST_ROW",
-                &format!("double height takes the row below, so it starts on rows {FIRST_ROW} to {LAST_DOUBLE_HEIGHT_ROW}, not {row}"),
+                &format!(
+                    "double height and double size take the row below, so they start on rows {FIRST_ROW} to {LAST_DOUBLE_HEIGHT_ROW}, not {row} (Table 26; the engine's decision E.15)"
+                ),
             ));
         }
         let cells = self.model.row(line).ok_or_else(|| type_error("no such row"))?;
@@ -483,7 +607,21 @@ impl Teletext {
             }
         }
         let before = cells.get(..usize::from(at)).unwrap_or_default();
-        let written = self.languages.plane(line, at, text, language, before)?;
+        let mut written = self.languages.plane(line, at, text, language, before)?;
+        if style.size.is_some_and(Size::wide) {
+            // Each character covers the next cell, whose own character is
+            // not shown (Annex C.3), so a space follows each; one in
+            // column 39 is drawn at normal width (rule 1), so the last
+            // space may fall off the row.
+            let room = COLUMNS.saturating_sub(usize::from(at));
+            if written.len() > room.div_ceil(2) {
+                return Err(range(
+                    "COLUMNS",
+                    &format!("double width takes two cells a character, so {} characters from column {column} pass the row's last column, 39", written.len()),
+                ));
+            }
+            written = written.into_iter().flat_map(|cell| [cell, PlaneCell::code(SPACE)]).take(room).collect();
+        }
         let count = attributes.len().saturating_add(written.len());
         let first = u8::try_from(start).unwrap_or(at);
         self.change(|model| {
@@ -556,23 +694,17 @@ impl Teletext {
                 })?;
             }
             _ => {
-                let [screen, row_colour, substitution] = exactly(op, ints)?;
-                no_payload(op, payload)?;
-                let screen = optional(screen, LAST_ENTRY, "COLOUR_MAP_ENTRIES", "a Colour Map entry")?;
-                let row_colour = optional(row_colour, LAST_ENTRY, "COLOUR_MAP_ENTRIES", "a Colour Map entry")?;
-                let substitution = match substitution {
-                    NONE => None,
-                    0 => Some(false),
-                    1 => Some(true),
-                    _ => return Err(type_error("substitution is true or false")),
-                };
+                let [] = exactly(op, ints)?;
+                let call = "nt.teletext.page.settings";
+                let document = json::parse(call, json_of(op, payload)?)?;
+                let settings = encoders::settings(&document, &Path::root(call), self.model.settings)?;
+                if settings.substitution
+                    && let Some(why) = self.bitmap.refuses_substitution()
+                {
+                    return Err(Reply::Type(why));
+                }
                 self.change(|model| {
-                    let held = model.settings;
-                    model.settings = PageSettings {
-                        screen: screen.unwrap_or(held.screen),
-                        row_colour: row_colour.unwrap_or(held.row_colour),
-                        substitution: substitution.unwrap_or(held.substitution),
-                    };
+                    model.settings = settings;
                     Ok(())
                 })?;
             }
@@ -580,60 +712,105 @@ impl Teletext {
         Ok(Reply::Undefined)
     }
 
-    /// `overlay.put`, `overlay.fill` and `overlay.clear` (section 5.2).
-    fn overlay(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
-        let entry = |value: i32| optional(value, LAST_ENTRY, "COLOUR_MAP_ENTRIES", "a Colour Map entry");
+    /// The local enhancement data and Local Objects: operations 150 to
+    /// 156 (sections 5.2 to 5.4).
+    fn enhancement(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
         match op {
-            Op::TT_OVERLAY_PUT => {
-                let [row, column, ink, paper, flags, language] = exactly(op, ints)?;
-                let text = text_of(op, payload)?;
-                let (line, at) = (row_of(row)?, column_of(column)?);
-                let (ink, paper) = (entry(ink)?, entry(paper)?);
-                if !(0..OVERLAY_FLAGS_END).contains(&flags) {
-                    return Err(type_error("the look holds a member this host does not know"));
-                }
-                let flash = on_off(flags, FLASH_SHIFT, "flash")?;
-                let characters = self.languages.overlay(line, at, text, language)?;
-                let columns = u8::try_from(characters.len()).unwrap_or(u8::MAX);
-                let rect = Rect { row: line, column: at, rows: 1, columns };
+            Op::TT_ENHANCEMENT_PROGRAM => {
+                let [] = exactly(op, ints)?;
+                let call = "nt.teletext.enhancement.program";
+                let document = json::parse(call, json_of(op, payload)?)?;
+                // The program and the Termination Marker after it fit in
+                // the page's triplets, the schema's `maxItems` (clause
+                // 12.3.1).
+                let elements = read_list(&document, &Path::root(call), Place::Local, LOCAL.saturating_sub(1), "LOCAL_TRIPLETS")?;
+                let count = elements.len();
                 self.change(|model| {
-                    // A cell put is the cell's whole look: what the overlay
-                    // held there before is gone.
-                    model.overlay_each(rect, |offset, cell| {
-                        *cell = OverlayCell { character: characters.get(offset).copied(), ink, paper, flash };
-                    });
-                    Ok(())
+                    model.enhancement.program.extend(elements);
+                    model.enhancement.check_references(call)
                 })?;
+                Ok(Reply::Int(i32::try_from(count).unwrap_or(i32::MAX)))
             }
-            Op::TT_OVERLAY_FILL => {
-                let [row, column, rows, columns, ink, paper] = exactly(op, ints)?;
-                no_payload(op, payload)?;
-                let rect = rect_of(row, column, rows, columns)?;
-                let (ink, paper) = (entry(ink)?, entry(paper)?);
+            Op::TT_ENHANCEMENT_PUT => {
+                let [row, column] = exactly(op, ints)?;
+                let (line, at) = (row_of(row)?, column_of(column)?);
+                let call = "nt.teletext.enhancement.put";
+                let document = json::parse(call, json_of(op, payload)?)?;
+                let put = encoders::put(&self.model, &self.languages, line, at, &document, &Path::root(call))?;
+                let reply = documents(&put.elements);
                 self.change(|model| {
-                    // Colours only: each cell keeps its character and flash.
-                    model.overlay_each(rect, |_, cell| {
-                        cell.ink = ink.or(cell.ink);
-                        cell.paper = paper.or(cell.paper);
-                    });
+                    if let Some(fallback) = put.fallback {
+                        model.write(line, at, fallback.into_iter());
+                    }
+                    model.enhancement.program.extend(put.elements);
                     Ok(())
                 })?;
+                Ok(Reply::Text(reply))
+            }
+            Op::TT_ENHANCEMENT_FILL => {
+                let [row, column, rows, columns] = exactly(op, ints)?;
+                let rect = rect_of(row, column, rows, columns)?;
+                let call = "nt.teletext.enhancement.fill";
+                let document = json::parse(call, json_of(op, payload)?)?;
+                let elements = encoders::fill(&self.model, rect.row, rect.column, rect.rows, rect.columns, &document, &Path::root(call))?;
+                let reply = documents(&elements);
+                self.change(|model| {
+                    model.enhancement.program.extend(elements);
+                    Ok(())
+                })?;
+                Ok(Reply::Text(reply))
+            }
+            Op::TT_ENHANCEMENT_CLEAR => {
+                let [] = exactly(op, ints)?;
+                no_payload(op, payload)?;
+                self.change(|model| {
+                    model.enhancement.program.clear();
+                    Ok(())
+                })?;
+                Ok(Reply::Undefined)
+            }
+            Op::TT_ENHANCEMENT_COST => {
+                let [] = exactly(op, ints)?;
+                no_payload(op, payload)?;
+                Ok(Reply::Text(self.model.layout(self.languages.page_value()).cost_json()))
+            }
+            Op::TT_OBJECT_DEFINE => {
+                let [] = exactly(op, ints)?;
+                let call = "nt.teletext.defineObject";
+                let document = json::parse(call, json_of(op, payload)?)?;
+                let path = Path::root(call);
+                let mut fields = Fields::of(&document, &path)?;
+                let (value, at) = fields.required("id")?;
+                let id = enhancement::id(value, &at)?.to_owned();
+                let (value, at) = fields.required("definition")?;
+                let object = read_object(value, &at)?;
+                fields.finish(&["id", "definition"])?;
+                let spent = object.elements.len().saturating_add(1);
+                // Defined again with the same triplets, it sends nothing
+                // (section 5.4): the page is unchanged.
+                if self.model.enhancement.object(&id) != Some(&object) {
+                    self.change(|model| {
+                        model.enhancement.define(&id, object);
+                        model.enhancement.check_object(call, &id)
+                    })?;
+                }
+                Ok(Reply::Int(i32::try_from(spent).unwrap_or(i32::MAX)))
             }
             _ => {
-                let [row, column, rows, columns] = exactly(op, ints)?;
-                no_payload(op, payload)?;
-                // No rows: the whole overlay (section 10.2).
-                let rect = if rows == 0 { None } else { Some(rect_of(row, column, rows, columns)?) };
+                let [] = exactly(op, ints)?;
+                let call = "nt.teletext.removeObject";
+                let id = text_of(op, payload)?;
+                enhancement::id(&enhancement_id_value(id), &Path::root(call))?;
+                // An invocation of it stays until the program or sprite
+                // that holds it changes, which is then refused (DEC-7834
+                // item 56).
                 self.change(|model| {
-                    match rect {
-                        Some(rect) => model.overlay_each(rect, |_, cell| *cell = OverlayCell::default()),
-                        None => model.overlay_clear(),
-                    }
+                    model.enhancement.remove(id);
                     Ok(())
                 })?;
+                Ok(Reply::Undefined)
             }
         }
-        Ok(Reply::Undefined)
     }
 
     /// The place among the controls of the one `handle` names, or the
@@ -767,7 +944,7 @@ impl Teletext {
             // Renderer state belongs to the page: the plane, the overlay,
             // the Colour Map and the controls are the page context's.
             _ if context != ContextId::Page => {
-                return Err(type_error("only the page context draws on the page plane, the overlay, the Colour Map and the controls"));
+                return Err(type_error("only the page context draws on the page plane, the local enhancement data, the Colour Map and the controls"));
             }
             _ => {}
         }
@@ -781,9 +958,20 @@ impl Teletext {
             }
             Op::TT_PUT => self.put(op, ints, payload),
             Op::TT_CODES | Op::TT_BLIT | Op::TT_AT | Op::TT_CLEAR | Op::TT_SCROLL | Op::TT_SETTINGS => self.plane(op, ints, payload),
-            Op::TT_OVERLAY_PUT | Op::TT_OVERLAY_FILL | Op::TT_OVERLAY_CLEAR => self.overlay(op, ints, payload),
+            Op::TT_ENHANCEMENT_PROGRAM
+            | Op::TT_ENHANCEMENT_PUT
+            | Op::TT_ENHANCEMENT_FILL
+            | Op::TT_ENHANCEMENT_CLEAR
+            | Op::TT_ENHANCEMENT_COST
+            | Op::TT_OBJECT_DEFINE
+            | Op::TT_OBJECT_REMOVE => self.enhancement(op, ints, payload),
             Op::TT_COLOUR_DEFINE => {
-                let [colour] = exactly(op, ints)?;
+                let [colour, level35] = exactly(op, ints)?;
+                let level35 = match level35 {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(type_error("level35 is true or false")),
+                };
                 // The name is the script's own word for the colour. The
                 // budget report counts colours and names none, so the
                 // name is checked as any label is and not kept.
@@ -791,7 +979,7 @@ impl Teletext {
                 if name.len() > MAX_LABEL_BYTES {
                     return Err(range("MAX_LABEL_BYTES", &format!("a colour's name is at most {MAX_LABEL_BYTES} bytes of UTF-8")));
                 }
-                self.colours.define(colour, tick).map(Reply::Int)
+                self.colours.define(colour, level35, tick).map(Reply::Int)
             }
             Op::TT_COLOUR_SET => {
                 let [entry, colour] = exactly(op, ints)?;
@@ -840,8 +1028,15 @@ impl Teletext {
             self.stream_told.clone_from(&stream);
             batch.teletext_enhancement = Some(stream);
         }
-        let PageSettings { screen, row_colour, substitution } = self.model.settings;
-        let settings = TeletextSettings { screen_colour: screen, row_colour, substitution, colours: self.colours.shown() };
+        let held = self.model.settings;
+        let settings = TeletextSettings {
+            screen_colour: held.screen,
+            row_colour: held.row_colour,
+            substitution: held.substitution,
+            colours: self.colours.shown(),
+            remapping: held.remapping,
+            side_panels: held.side_panels,
+        };
         if settings != self.settings_told {
             self.settings_told.clone_from(&settings);
             batch.teletext_settings = Some(settings);
@@ -1092,7 +1287,7 @@ impl Slot {
             // the page or not.
             let sprites = matches!(op, Op::TT_SPRITE | Op::TT_LABEL | Op::TT_ANIMATE | Op::TT_REMOVE);
             return Err(type_error(if context == ContextId::Channel && !sprites {
-                "only the page context draws on the page plane, the overlay, the Colour Map and the controls"
+                "only the page context draws on the page plane, the local enhancement data, the Colour Map and the controls"
             } else {
                 "the page shown is not a teletext page this context has been opened on or shown"
             }));

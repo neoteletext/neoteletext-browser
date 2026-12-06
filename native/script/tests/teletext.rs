@@ -22,7 +22,7 @@ use receiver::Receiver;
 
 /// The kept pictures' format: raised, with the pictures made again, by
 /// any change to what a receiver shows for the same script.
-const PICTURE_FORMAT: u32 = 1;
+const PICTURE_FORMAT: u32 = 2;
 
 /// Compares `pictures` with the kept file `name` beside this test, or
 /// writes the file when `NT_BLESS` is set.
@@ -103,7 +103,7 @@ fn the_teletext_api_as_a_script_sees_it() {
     let source = script(include_str!("teletext/api.js"));
     container.open_with(open, source.as_bytes()).expect("the page opens");
     let first = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&first), 63);
+    assert_checks(&lines(&first), 73);
     // A release on the control is heard by the control, then by nt.
     let forecast = control_handle(4, 1).unwrap();
     let release = ints_event(EventKind::Pointer, [PointerAction::UP.number(), 5, 4, forecast], &[1, 0, 4, 0]);
@@ -126,10 +126,10 @@ fn nt_teletext_is_the_teletext_pages_and_the_channel_context_draws_nothing() {
     let channel = script(
         r#"
         nt.addEventListener("pageshow", () => {
-          equal("level", nt.teletext.level, 25);
+          equal("level", nt.teletext.level, 2.5);
           equal("measure", nt.teletext.measure("abc"), 3);
           throws("the plane is the page's", TypeError, "only the page context draws", () => nt.teletext.page.put(1, 0, "x"));
-          throws("the overlay is the page's", TypeError, "only the page context draws", () => nt.teletext.overlay.clear());
+          throws("the enhancement data is the page's", TypeError, "only the page context draws", () => nt.teletext.enhancement.clear());
           done();
         });
         "#,

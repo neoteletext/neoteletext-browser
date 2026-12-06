@@ -1,6 +1,6 @@
 {
   "page": {
-    "scriptBytes": {"used": 1029, "limit": 1048576, "most": 1029},
+    "scriptBytes": {"used": 1073, "limit": 1048576, "most": 1073},
     "timers": {"used": 0, "limit": 32, "most": 0},
     "listeners": {"used": 3, "limit": 256, "most": 3},
     "requests": {"used": 0, "limit": 40, "most": 0},
@@ -8,7 +8,7 @@
     "soundOperations": {"used": 0, "limit": 256, "most": 0},
     "batchBytes": {"used": 0, "limit": 262144, "most": 0},
     "failures": {"used": 0, "limit": 16, "most": 0},
-    "triplets": {"used": 7, "limit": 208, "most": 7},
+    "triplets": {"used": 6, "limit": 208, "most": 6},
     "colours": {"used": 1, "limit": 16, "most": 1},
     "controls": {"used": 1, "limit": 32, "most": 1},
     "sprites": {"used": 0, "limit": 32, "most": 0},

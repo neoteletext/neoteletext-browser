@@ -1,10 +1,14 @@
 
-// Teletext sprites, `nt.teletext.block` and `nt.teletext.sprite`
-// (script-api.md section 5.3; work package T2). It follows the teletext
-// part in the same function, and gives it the two calls its frozen API
-// names. A block is a script's own drawing of one frame, kept here; a
-// sprite is the host's: its frames become Passive objects on the Object
-// page, and the receiver moves, shows, orders and cycles it. Like the
+// Teletext blocks and sprites, `nt.teletext.block` and
+// `nt.teletext.sprite` (script-api.md sections 5.4 and 5.7; work package
+// T2). It follows the teletext part in the same function, and gives it
+// the two calls its frozen API names. A block is a script's own drawing,
+// kept here: version 3's `definition()` writes it as an object
+// definition's triplets (section 5.4), and it is still a frame of version
+// 1's sprites, which stay by handle until the operations by id (160 to
+// 165) are built. A sprite is the host's: its frames become Passive
+// objects on the Object page, and the receiver moves, shows, orders and
+// cycles it. Like the
 // rest of the prelude this only turns objects into flat host calls:
 // every check that matters is the host's.
 {
@@ -12,8 +16,8 @@
 
   // A cell's colours: Colour Map entries, or what a Passive object
   // starts with, white on black (EN 300 706 clause 13.5).
-  const inkOf = (o) => { const ink = entryOf(o.ink, "ink"); return ink === TT.NONE ? TT.DEFAULT_INK : ink; };
-  const paperOf = (o) => { const paper = entryOf(o.paper, "paper"); return paper === TT.NONE ? TT.DEFAULT_PAPER : paper; };
+  const inkOf = (o) => { const ink = entryOf(o.foreground, "foreground"); return ink === TT.NONE ? TT.DEFAULT_INK : ink; };
+  const paperOf = (o) => { const paper = entryOf(o.background, "background"); return paper === TT.NONE ? TT.DEFAULT_PAPER : paper; };
   const colourByte = (entry, name) => {
     if (entry > 255) throw new RangeError("COLOUR_MAP_ENTRIES: " + name + " is a Colour Map entry, 0 to 31, not " + entry);
     return entry;
@@ -127,6 +131,54 @@
     clear() {
       blockOf(this).cells.fill(0);
       return this;
+    }
+    // The block as a Passive (default) or Adaptive object definition
+    // (section 5.4; clauses 13.4 and 13.5): each row's set cells as Set
+    // Active Position, then Foreground and Background Colour and Display
+    // Attributes where they change, then a Block Mosaic Character from
+    // the G1 Set or a G0 character (Table 29). The object's origin is its
+    // row 0, column 0 (clause 13.7), where the Active Position starts, so
+    // row 0 needs no Set Active Position. A Passive Object starts white
+    // on black (clause 13.5); an Adaptive one from the page's attributes
+    // (clause 13.4), so its first cell of a row states both colours. A
+    // cell never set is not written, so what is beneath shows.
+    definition(type = "passive") {
+      const state = blockOf(this);
+      if (type !== "passive" && type !== "adaptive") throw new TypeError("a block is a \"passive\" or \"adaptive\" object");
+      const triplets = [];
+      for (let row = 0; row < state.rows; row++) {
+        let opened = false;
+        let ink = type === "passive" ? TT.DEFAULT_INK : -1;
+        let paper = type === "passive" ? TT.DEFAULT_PAPER : -1;
+        let separated = false;
+        for (let column = 0; column < state.columns; column++) {
+          const at = (row * state.columns + column) * TT.CELL_BYTES;
+          const kind = state.cells[at];
+          if (kind === TT.CELL_NONE) continue;
+          if (!opened && row > 0) triplets.push({ function: "setActivePosition", row, column });
+          opened = true;
+          if (state.cells[at + 2] !== ink) { ink = state.cells[at + 2]; triplets.push({ function: "foregroundColour", column, colour: ink }); }
+          if (state.cells[at + 3] !== paper) { paper = state.cells[at + 3]; triplets.push({ function: "backgroundColour", column, colour: paper }); }
+          const code = state.cells[at + 1];
+          if (kind === TT.CELL_CONTIGUOUS || kind === TT.CELL_SEPARATED) {
+            // Display Attributes D5 makes the mosaics separated (Table 29).
+            if ((kind === TT.CELL_SEPARATED) !== separated) {
+              separated = kind === TT.CELL_SEPARATED;
+              triplets.push({ function: "displayAttributes", column, attributes: separated ? { underlineSeparatedMosaics: true } : {} });
+            }
+            // Clause 15.6.1: sixels 0 to 4 are bits 1 to 5 of the G1 code,
+            // sixel 5 its bit 7, over 2/0.
+            const g1 = TT.SPACE | (code & TT.G1_LOW_SIXELS) | ((code & TT.G1_LAST_SIXEL) << 1);
+            triplets.push({ function: "blockMosaicCharacterFromG1Set", column, code: g1 });
+          } else {
+            const mode = state.cells[at + 4];
+            if (mode === TT.MODE_G2) triplets.push({ function: "g2Character", column, code });
+            else if (mode > TT.MODE_G0_NO_DIACRITIC) triplets.push({ function: "g0CharacterWithDiacriticalMark", column, code, diacriticalMark: mode - TT.MODE_G0_NO_DIACRITIC });
+            else triplets.push({ function: "g0Character", column, code });
+          }
+        }
+      }
+      return { type, triplets };
     }
   }
   Object.freeze(Block.prototype);

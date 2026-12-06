@@ -1,24 +1,31 @@
 
-// The teletext API, `nt.teletext` (script-api.md section 5; work package
-// T1): the page plane, the overlay, controls, the Colour Map, and text's
-// measure and languages. It follows the shared core in the same function,
-// with the table TT written in front by the host (teletext.rs). Like the
-// core it only turns objects into flat host calls: every check that
-// matters is the host's.
+// The teletext API, `nt.teletext`, version 3 (script-api.md section 5;
+// TODO-7734 step 4): the Level 1 page plane, the local enhancement data
+// as a program of triplets with its encoders, Local Objects, the Colour
+// Map, controls, and text's measure and languages, under EN 300 706's own
+// names. It follows the shared core in the same function, with the table
+// TT written in front by the host (teletext.rs). Like the core it only
+// turns calls into flat host calls, documents as JSON (section 10.2):
+// every check that matters is the host's.
 let teletextApi;
 // What the sprites' part, which follows, takes from this one and gives it.
 let teletextHelpers;
 let teletextSprites;
 {
   const COLOUR8 = Object.freeze({ black: 0, red: 1, green: 2, yellow: 3, blue: 4, magenta: 5, cyan: 6, white: 7 });
+  const SIZES = Object.freeze({ normal: 1, "double-height": 2, "double-width": 3, "double-size": 4 });
   const LOOKS = Object.freeze([null, "hover", "pressed"]);
+  // TT_LEVEL's codes as the standard numbers the levels (clauses 10.1 and
+  // 10.2; DEC-7834 item 58).
+  const LEVELS = Object.freeze({ 10: 1, 15: 1.5, 25: 2.5, 35: 3.5 });
 
   const optionsOf = (options) => {
     if (options === undefined) return {};
     if (options === null || typeof options !== "object") throw new TypeError("the options are an object");
     return options;
   };
-  // A Level 1 colour: 0 to 7 or its name (section 5.1).
+  // A spacing attribute's colour: CLUT 0's eight, 0 to 7 or by name
+  // (Table 26).
   const colour8 = (value, name) => {
     if (value === undefined) return TT.NONE;
     if (typeof value === "string") {
@@ -29,9 +36,10 @@ let teletextSprites;
     if (colour < 0) throw new RangeError("COLOURS: " + name + " is 0 to 7, not " + colour);
     return colour;
   };
-  // A Colour Map entry, 0 to 31 (section 5.2).
+  // A Colour Map entry, 0 to 31, or one of CLUT 0's names (Table 30).
   const entryOf = (value, name) => {
     if (value === undefined) return TT.NONE;
+    if (typeof value === "string" && Object.prototype.hasOwnProperty.call(COLOUR8, value)) return COLOUR8[value];
     const entry = whole(value, undefined, name);
     if (entry < 0) throw new RangeError("COLOUR_MAP_ENTRIES: " + name + " is a Colour Map entry, 0 to 31, not " + entry);
     return entry;
@@ -48,10 +56,10 @@ let teletextSprites;
     if (value === "separated") return TT.SEPARATED << TT.MOSAIC_SHIFT;
     throw new TypeError("mosaic is false, \"contiguous\" or \"separated\"");
   };
-  const heightOf = (value) => {
+  const sizeOf = (value) => {
     if (value === undefined) return 0;
-    if (value !== 1 && value !== 2) throw new TypeError("height is 1 or 2");
-    return value;
+    if (typeof value !== "string" || !Object.prototype.hasOwnProperty.call(SIZES, value)) throw new TypeError("size is one of " + Object.keys(SIZES).join(", "));
+    return SIZES[value];
   };
   // Text is given to the encoder in normalisation form C, as it asks.
   const textOf = (text) => {
@@ -74,64 +82,93 @@ let teletextSprites;
     if (index < 0) throw new TypeError("language is a tag of nt.teletext.languages()");
     return index;
   };
-  // "#rgb", teletext's twelve bits exactly, or "#rrggbb", the top four
-  // bits of each primary (section 5.5).
+  // "#rgb", the twelve bits of clause 9.4.2.2's Colour Map Entry Coding;
+  // nothing finer exists, so "#rrggbb" is refused (section 5).
   const rgb12 = (colour) => {
-    const short = typeof colour === "string" ? /^#([0-9a-fA-F]{3})$/.exec(colour) : null;
-    if (short) return parseInt(short[1], 16);
-    const long = typeof colour === "string" ? /^#([0-9a-fA-F])[0-9a-fA-F]([0-9a-fA-F])[0-9a-fA-F]([0-9a-fA-F])[0-9a-fA-F]$/.exec(colour) : null;
-    if (long) return parseInt(long[1] + long[2] + long[3], 16);
-    throw new TypeError("a colour is \"#rgb\" or \"#rrggbb\"");
+    const match = typeof colour === "string" ? /^#([0-9a-fA-F]{3})$/.exec(colour) : null;
+    if (!match) throw new TypeError("a colour is \"#rgb\", three hexadecimal digits");
+    return parseInt(match[1], 16);
+  };
+  // Only the members `known` names, as the host's closed documents
+  // (section 3.11).
+  const closed = (options, known, what) => {
+    for (const name of Object.keys(options)) if (!known.includes(name)) throw new TypeError(what + " has no member " + JSON.stringify(name) + "; it has " + known.join(", "));
   };
 
   const page = Object.freeze({
     put(row, column, text, style) {
       const o = optionsOf(style);
       const flags = onOff(o.flash, TT.FLASH_SHIFT, "flash") | onOff(o.conceal, TT.CONCEAL_SHIFT, "conceal") | onOff(o.box, TT.BOX_SHIFT, "box")
-        | onOff(o.hold, TT.HOLD_SHIFT, "hold") | mosaicOf(o.mosaic);
-      return host(OP.TT_PUT, row, column, colour8(o.ink, "ink"), colour8(o.paper, "paper"), heightOf(o.height), flags, languageOf(o.language), textOf(text));
+        | onOff(o.holdMosaics, TT.HOLD_SHIFT, "holdMosaics") | mosaicOf(o.mosaic);
+      closed(o, ["foreground", "background", "size", "flash", "conceal", "box", "mosaic", "holdMosaics", "language"], "a spacing style");
+      return host(OP.TT_PUT, row, column, colour8(o.foreground, "foreground"), colour8(o.background, "background"), sizeOf(o.size), flags, languageOf(o.language), textOf(text));
     },
     codes(row, column, codes) { host(OP.TT_CODES, row, column, codesOf(codes)); },
     blit(codes) { host(OP.TT_BLIT, codesOf(codes)); },
     at(row, column) { return host(OP.TT_AT, row, column); },
     clear(firstRow = TT.FIRST_ROW, lastRow = TT.LAST_ROW) { host(OP.TT_CLEAR, firstRow, lastRow); },
     scroll(firstRow, lastRow, rows) { host(OP.TT_SCROLL, firstRow, lastRow, rows); },
-    settings(options) {
+    // Packet X/28/0 Format 1, each field by Table 4's name.
+    settings(settings) { host(OP.TT_SETTINGS, JSON.stringify(optionsOf(settings))); },
+  });
+
+  // The local enhancement data (sections 5.2 and 5.3): each encoder gives
+  // back the triplets it wrote, as the host wrote them.
+  const program = (triplets) => {
+    if (!Array.isArray(triplets)) throw new TypeError("a program is an array of triplets");
+    return host(OP.TT_ENHANCEMENT_PROGRAM, JSON.stringify(triplets));
+  };
+  const enhancement = Object.freeze({
+    program,
+    put(row, column, text, style) {
+      const document = { text: textOf(text) };
+      if (style !== undefined) {
+        const o = Object.assign({}, optionsOf(style));
+        if (typeof o.fallback === "string") o.fallback = o.fallback.normalize("NFC");
+        document.style = o;
+      }
+      return Object.freeze(JSON.parse(host(OP.TT_ENHANCEMENT_PUT, row, column, JSON.stringify(document))));
+    },
+    fill(row, column, rows, columns, style) {
+      return Object.freeze(JSON.parse(host(OP.TT_ENHANCEMENT_FILL, row, column, rows, columns, JSON.stringify(optionsOf(style)))));
+    },
+    fullRowColour(row, colour, options) {
       const o = optionsOf(options);
-      if (o.substitution !== undefined && typeof o.substitution !== "boolean") throw new TypeError("substitution is true or false");
-      host(OP.TT_SETTINGS, entryOf(o.screen, "screen"), entryOf(o.rowColour, "rowColour"), o.substitution === undefined ? TT.NONE : o.substitution ? 1 : 0);
+      closed(o, ["toBottom"], "fullRowColour's options");
+      const triplet = { function: "fullRowColour", row, colour };
+      if (o.toBottom !== undefined) triplet.toBottom = o.toBottom;
+      program([triplet]);
+      return Object.freeze([Object.freeze(triplet)]);
     },
+    fullScreenColour(colour) {
+      const triplet = { function: "fullScreenColour", colour };
+      program([triplet]);
+      return Object.freeze([Object.freeze(triplet)]);
+    },
+    clear() { host(OP.TT_ENHANCEMENT_CLEAR); },
+    cost() { return JSON.parse(host(OP.TT_ENHANCEMENT_COST)); },
   });
 
-  const overlay = Object.freeze({
-    put(row, column, text, look) {
-      const o = optionsOf(look);
-      host(OP.TT_OVERLAY_PUT, row, column, entryOf(o.ink, "ink"), entryOf(o.paper, "paper"), onOff(o.flash, TT.FLASH_SHIFT, "flash"), languageOf(o.language), textOf(text));
-    },
-    fill(row, column, rows, columns, look) {
-      const o = optionsOf(look);
-      host(OP.TT_OVERLAY_FILL, row, column, rows, columns, entryOf(o.ink, "ink"), entryOf(o.paper, "paper"));
-    },
-    clear(row, column, rows, columns) {
-      // No rows is the host's word for the whole overlay.
-      if (row === undefined && column === undefined && rows === undefined && columns === undefined) host(OP.TT_OVERLAY_CLEAR, 0, 0, 0, 0);
-      else if (rows === 0) throw new RangeError("TELETEXT_ROWS: a rectangle has at least one row");
-      else host(OP.TT_OVERLAY_CLEAR, row, column, rows, columns);
-    },
-    // Every overlay cell, mark, G2 character and control is paid for from
-    // the page's local triplets (section 5.2).
-    get triplets() { return nt.budget().triplets; },
-  });
-
-  const colours = Object.freeze({
-    define(name, colour) {
+  const colourMap = Object.freeze({
+    define(name, colour, options) {
       if (typeof name !== "string") throw new TypeError("a colour's name is a string");
-      return host(OP.TT_COLOUR_DEFINE, rgb12(colour), name);
+      const o = optionsOf(options);
+      closed(o, ["level35"], "colourMap.define's options");
+      if (o.level35 !== undefined && typeof o.level35 !== "boolean") throw new TypeError("level35 is true or false");
+      return host(OP.TT_COLOUR_DEFINE, rgb12(colour), o.level35 ? 1 : 0, name);
     },
     set(entry, colour) { host(OP.TT_COLOUR_SET, whole(entry, undefined, "entry"), rgb12(colour)); },
   });
 
-  // Controls (section 5.4): things, whose pointer events go on to nt.
+  // Every bound of section 5 with its value, each from the Rust constant
+  // that defines it (section 10.6).
+  const limits = {};
+  for (const name of Object.keys(TT)) if (name.startsWith("LIMIT_")) limits[name.slice("LIMIT_".length)] = TT[name];
+  Object.freeze(limits);
+
+  // Controls (section 5.7), by handle as version 1 had them until the
+  // operations by id (160 to 165) are built: things, whose pointer events
+  // go on to nt.
   const controlStates = new WeakMap();
   const stateOf = (control) => {
     const state = controlStates.get(control);
@@ -221,11 +258,17 @@ let teletextSprites;
 
   teletextHelpers = Object.freeze({ optionsOf, entryOf, textOf, languageOf });
   const api = {
-    page, overlay, colours, control,
+    page, enhancement, colourMap, control, limits,
+    // Local Objects (section 5.4; clause 13.1).
+    defineObject(id, definition) { return host(OP.TT_OBJECT_DEFINE, JSON.stringify({ id, definition })); },
+    removeObject(id) {
+      if (typeof id !== "string") throw new TypeError("an id is a string");
+      host(OP.TT_OBJECT_REMOVE, id);
+    },
     block(columns, rows) { return teletextSprites.block(columns, rows); },
     sprite(options) { return teletextSprites.sprite(options); },
     bitmap: teletextBitmap,
-    get level() { return host(OP.TT_LEVEL); },
+    get level() { return LEVELS[host(OP.TT_LEVEL)]; },
     measure(text, options) { return host(OP.TT_MEASURE, languageOf(optionsOf(options).language), textOf(text)); },
     languages() { return languageTags().map((language) => ({ tag: language.tag, name: language.name, direction: language.direction })); },
   };

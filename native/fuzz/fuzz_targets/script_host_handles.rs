@@ -121,7 +121,7 @@ fn opening(context: ContextId, renderer: Renderer, flags: u8) -> ContextOpen {
 /// The operations of a page of `renderer`, the components' and the core's.
 fn operations(renderer: Renderer) -> Vec<Op> {
     let own = match renderer {
-        Renderer::Teletext => 100..140,
+        Renderer::Teletext => 100..157,
         Renderer::Regis => 200..216,
         Renderer::Naplps => 300..313,
     };

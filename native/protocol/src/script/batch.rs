@@ -12,7 +12,10 @@
 //! handle is live, that the rates hold) is the decoder's to check, as the
 //! authority.
 
-use neoteletext_core::consts::{COLUMNS, LOCAL_TRIPLETS, OBJECT_BODY_TRIPLETS, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH, ROWS};
+use neoteletext_core::consts::{
+    COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_BODY_TRIPLETS, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH,
+    REMAPPING_MASK, ROWS,
+};
 use neoteletext_core::limits::LAST_LAYER;
 /// The most frames a sprite or a NAPLPS object has, and the most sprites
 /// a page has: the engine's, by its names.
@@ -82,8 +85,23 @@ pub const LAST_COLOUR_ENTRY: u8 = 31;
 /// The first colour-map entry a page may redefine: those of CLUTs 2 and 3
 /// (EN 300 706 clause 9.4.2.2).
 pub const FIRST_DEFINABLE_ENTRY: u8 = 16;
-/// The most colours a page redefines.
+/// The most colours a page defines at Level 2.5: CLUTs 2 and 3.
 pub const MAX_DEFINABLE_COLOURS: usize = (LAST_COLOUR_ENTRY - FIRST_DEFINABLE_ENTRY + 1) as usize;
+/// The most Colour Map entries a page redefines: every one but CLUT 1
+/// entry 0, which is fixed transparent (EN 300 706 Table 30), CLUTs 0 and
+/// 1 by X/28/4 and CLUTs 2 and 3 by X/28/0 Format 1 (clause 12.4).
+pub const MAX_REDEFINED_COLOURS: usize = COLOUR_MAP_ENTRIES - 1;
+/// The greatest Colour Table Re-mapping value: three bits (EN 300 706
+/// Table 4, triplet 13 bits 16 to 18).
+pub const LAST_REMAPPING: u8 = {
+    assert!(REMAPPING_MASK <= u8::MAX as u32);
+    #[expect(clippy::cast_possible_truncation, reason = "the assertion above holds it to eight bits")]
+    let last = REMAPPING_MASK as u8;
+    last
+};
+/// The greatest Number of Columns in Side Panels: four bits (EN 300 706
+/// Table 4, triplet 2 bits 7 to 10).
+pub const LAST_SIDE_PANEL_COLUMNS: u8 = NIBBLE_MASK;
 /// The greatest colour: four bits each of red, green and blue.
 pub const MAX_RGB12: u16 = 0x0FFF;
 /// The farthest column of a sprite's origin, either way: one short of the
@@ -203,9 +221,33 @@ pub struct TeletextSettings {
     pub row_colour: u8,
     /// Black background colour substitution.
     pub substitution: bool,
-    /// The colours redefined: entries [`FIRST_DEFINABLE_ENTRY`] to
-    /// [`LAST_COLOUR_ENTRY`] in rising order, each with its 12-bit colour.
+    /// The colours redefined: entries 0 to [`LAST_COLOUR_ENTRY`] but
+    /// [`COLOUR_TRANSPARENT`], in rising order, each with its 12-bit
+    /// colour. Entries 16 to 31 go in X/28/0 Format 1, entries 0 to 15 in
+    /// X/28/4, read at Level 3.5 only (EN 300 706 clause 12.4).
     pub colours: Vec<(u8, u16)>,
+    /// Colour Table Re-mapping, 0 to [`LAST_REMAPPING`] (EN 300 706 Table
+    /// 4, triplet 13 bits 16 to 18).
+    pub remapping: u8,
+    /// The side panels, when the page declares them (Table 4, triplet 2
+    /// bits 4 to 10).
+    pub side_panels: Option<TeletextSidePanels>,
+}
+
+/// The side-panel fields of X/28/0 Format 1 (EN 300 706 Table 4, triplet
+/// 2 bits 4 to 10; clause 12.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TeletextSidePanels {
+    /// Bit 4: Left Side Panel.
+    pub left: bool,
+    /// Bit 5: Right Side Panel.
+    pub right: bool,
+    /// Bit 6: Side Panel Status Flag, set when the panels are required at
+    /// Levels 2.5 and 3.5, clear when at Level 3.5 only.
+    pub status_flag: bool,
+    /// Bits 7 to 10: Number of Columns in Side Panels, the left panel's
+    /// width, 0 to [`LAST_SIDE_PANEL_COLUMNS`].
+    pub left_columns: u8,
 }
 
 /// A passive object: one frame of a sprite.
@@ -574,15 +616,25 @@ fn read_triplets(section: &mut Fields<'_>, most: usize) -> Result<Vec<Triplet>, 
 impl TeletextSettings {
     fn check(&self) -> Result<(), ProtocolError> {
         hold(self.screen_colour <= LAST_COLOUR_ENTRY && self.row_colour <= LAST_COLOUR_ENTRY, "default colour")?;
-        hold(self.colours.len() <= MAX_DEFINABLE_COLOURS, "too many colours")?;
-        hold(self.colours.iter().all(|&(entry, colour)| (FIRST_DEFINABLE_ENTRY..=LAST_COLOUR_ENTRY).contains(&entry) && colour <= MAX_RGB12), "colour")?;
+        hold(self.colours.len() <= MAX_REDEFINED_COLOURS, "too many colours")?;
+        hold(self.colours.iter().all(|&(entry, colour)| entry <= LAST_COLOUR_ENTRY && entry != COLOUR_TRANSPARENT && colour <= MAX_RGB12), "colour")?;
+        hold(self.remapping <= LAST_REMAPPING, "colour table re-mapping")?;
+        hold(self.side_panels.is_none_or(|panels| panels.left_columns <= LAST_SIDE_PANEL_COLUMNS), "side panel columns")?;
         hold(rising(self.colours.iter().map(|&(entry, _)| entry)), "colours out of order")
     }
 
     fn write(&self, body: &mut Vec<u8>) -> Result<(), ProtocolError> {
         self.check()?;
-        body.extend_from_slice(&[self.screen_colour, self.row_colour, u8::from(self.substitution)]);
-        push_count(body, self.colours.len(), MAX_DEFINABLE_COLOURS, "too many colours")?;
+        body.extend_from_slice(&[self.screen_colour, self.row_colour, u8::from(self.substitution), self.remapping]);
+        let panels = self.side_panels.unwrap_or_default();
+        body.extend_from_slice(&[
+            u8::from(self.side_panels.is_some()),
+            u8::from(panels.left),
+            u8::from(panels.right),
+            u8::from(panels.status_flag),
+            panels.left_columns,
+        ]);
+        push_count(body, self.colours.len(), MAX_REDEFINED_COLOURS, "too many colours")?;
         for &(entry, colour) in &self.colours {
             body.push(entry);
             body.extend_from_slice(&colour.to_be_bytes());
@@ -591,13 +643,20 @@ impl TeletextSettings {
     }
 
     fn read(section: &mut Fields<'_>) -> Result<Self, ProtocolError> {
-        let (screen_colour, row_colour, substitution) = (section.u8()?, section.u8()?, section.flag("substitution")?);
-        let count = section.count_u16(MAX_DEFINABLE_COLOURS, "too many colours")?;
+        let (screen_colour, row_colour, substitution, remapping) = (section.u8()?, section.u8()?, section.flag("substitution")?, section.u8()?);
+        let declared = section.flag("side panels")?;
+        let panels = TeletextSidePanels {
+            left: section.flag("left side panel")?,
+            right: section.flag("right side panel")?,
+            status_flag: section.flag("side panel status flag")?,
+            left_columns: section.u8()?,
+        };
+        let count = section.count_u16(MAX_REDEFINED_COLOURS, "too many colours")?;
         let mut colours = Vec::with_capacity(count);
         for _ in 0..count {
             colours.push((section.u8()?, section.u16()?));
         }
-        let settings = Self { screen_colour, row_colour, substitution, colours };
+        let settings = Self { screen_colour, row_colour, substitution, colours, remapping, side_panels: declared.then_some(panels) };
         settings.check()?;
         Ok(settings)
     }

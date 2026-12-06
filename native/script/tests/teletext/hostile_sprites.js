@@ -3,7 +3,7 @@ const tt = nt.teletext;
 let serial = 0;
 const refusals = {};
 const attempt = (fn) => { try { return fn(); } catch (error) { if (!(error instanceof RangeError || error instanceof TypeError)) throw error; const bound = error instanceof RangeError ? error.message.split(":")[0] : "TypeError"; refusals[bound] = (refusals[bound] || 0) + 1; return null; } };
-const distinct = (columns, rows) => { const block = tt.block(columns, rows); for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) block.cell(row, column, { sixels: 1 + (serial++ % 63), ink: serial % 32, paper: (serial >> 3) % 32, separated: (serial & 1) === 1 }); return block; };
+const distinct = (columns, rows) => { const block = tt.block(columns, rows); for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) block.cell(row, column, { sixels: 1 + (serial++ % 63), foreground: serial % 32, background: (serial >> 3) % 32, separated: (serial & 1) === 1 }); return block; };
 const held = [];
 nt.addEventListener("tick", (e) => {
   attempt(() => tt.sprite({ frames: [distinct(40, 23)], row: 1, column: 0 }));

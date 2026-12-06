@@ -171,7 +171,7 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
         throws("nothing to draw on before pageshow", TypeError, "the page shown is not a teletext page", () => tt.sprite({ frames: [tt.block(1, 1)], row: 1, column: 1 }));
         let badge;
         nt.addEventListener("pageshow", () => {
-          const star = tt.block(1, 1).cell(0, 0, { char: "*", ink: 3, paper: 4 });
+          const star = tt.block(1, 1).cell(0, 0, { char: "*", foreground: 3, background: 4 });
           badge = tt.sprite({ frames: [star], row: 1, column: 39, label: "Channel" });
           equal("the overlay's layer by default", badge.layer, 3);
           throws("the overlay's layer alone", TypeError, "the channel context draws in the overlay's layer, 3, alone", () => tt.sprite({ frames: [star], row: 1, column: 1, layer: 2 }));

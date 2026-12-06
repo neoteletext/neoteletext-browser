@@ -104,7 +104,7 @@ fn opening(renderer: Renderer, page: u16, sub: u16) -> ContextOpen {
 /// The operations a page of `renderer` has, with the shared core's.
 fn operations(renderer: Renderer) -> Vec<Op> {
     let own = match renderer {
-        Renderer::Teletext => 100..140,
+        Renderer::Teletext => 100..157,
         Renderer::Regis => 200..216,
         Renderer::Naplps => 300..313,
     };

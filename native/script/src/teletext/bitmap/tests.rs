@@ -2,7 +2,7 @@
 //! operations 130 to 138 of section 10.2; work package T3): what each
 //! operation does to the back buffer, that nothing shows before
 //! `present()`, what `present()` stages for the decoder and counts, how
-//! the bitmap's triplets share the page's with the overlay, and for each
+//! the bitmap's triplets share the page's with the enhancement data, and for each
 //! bound that the refusal names it and nothing changed.
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic, reason = "tests")]
 
@@ -65,6 +65,22 @@ fn call(host: &mut Host, op: Op, ints: &[i32]) -> Reply {
     host.call(PAGE, op.number(), ints, Payload::None)
 }
 
+/// A JSON call to the page, such as `page.settings` or an encoder of
+/// `enhancement`.
+fn json(host: &mut Host, op: Op, ints: &[i32], document: &str) -> Reply {
+    host.call(PAGE, op.number(), ints, Payload::Text(document.as_bytes()))
+}
+
+/// The page's settings changed, giving nothing back.
+fn settings(host: &mut Host, document: &str) {
+    assert_eq!(json(host, Op::TT_SETTINGS, &[], document), Reply::Undefined, "{document}");
+}
+
+/// `enhancement.put` of one character `x` in `foreground` on `background`.
+fn put_x(host: &mut Host, column: i32, foreground: i32, background: i32) -> Reply {
+    json(host, Op::TT_ENHANCEMENT_PUT, &[23, column], &format!(r#"{{"text":"x","style":{{"foreground":{foreground},"background":{background}}}}}"#))
+}
+
 /// A call that must succeed with nothing to give.
 #[track_caller]
 fn done(host: &mut Host, op: Op, ints: &[i32]) {
@@ -114,15 +130,22 @@ fn triplets(batch: &Batch) -> Vec<(u8, u8, u8)> {
 }
 
 /// The column triplets of `row` in enhancement data, by (column, mode,
-/// data): those between the row's Set Active Position triplet and the
-/// next row address.
+/// data): those after each of the row's Set Active Position triplets up
+/// to the next row address.
 fn row_triplets(all: &[(u8, u8, u8)], row: u8) -> Vec<(u8, u8, u8)> {
-    all.iter()
-        .skip_while(|triplet| **triplet != (ROW_ADDRESS_BASE + row, MODE_SET_ACTIVE_POSITION, 0))
-        .skip(1)
-        .take_while(|(address, _, _)| *address < ROW_ADDRESS_BASE)
-        .copied()
-        .collect()
+    // Every column triplet after a Set Active Position to `row`, at any
+    // column: the plane's own start at column 0, an encoder's at its
+    // run's first column.
+    let mut on_row = false;
+    let mut out = Vec::new();
+    for &(address, mode, data) in all {
+        if address >= ROW_ADDRESS_BASE {
+            on_row = mode == MODE_SET_ACTIVE_POSITION && address == ROW_ADDRESS_BASE + row;
+        } else if on_row {
+            out.push((address, mode, data));
+        }
+    }
+    out
 }
 
 /// Asserts the next batch holds no teletext section: nothing was staged
@@ -227,9 +250,9 @@ fn a_defined_colour_is_triplets_at_level_2_5_and_one_of_the_eight_at_level_1() {
     assert_eq!(budget(&mut level_1, "triplets").0, 0);
 }
 
-/// Section 5.7, "the overlay lies over both", and DEC-7360 item 6: the
-/// bitmap's triplets and the overlay's are one stream in row and column
-/// order. An overlay cell over a bitmap row states its own colour where
+/// Section 5.7, "the enhancement data lies over both", and DEC-7360 item 6: the
+/// bitmap's triplets and the enhancement data's are one stream in row and column
+/// order. An enhancement cell over a bitmap row states its own colour where
 /// it starts, and the bitmap's colour is stated again after it.
 #[test]
 fn the_overlay_lies_over_a_bitmap_row_in_one_stream() {
@@ -241,11 +264,11 @@ fn the_overlay_lies_over_a_bitmap_row_in_one_stream() {
     let backgrounds = |all: &[(u8, u8, u8)]| row_triplets(all, 3).into_iter().filter(|(_, mode, _)| *mode == MODE_BACKGROUND_COLOUR).collect::<Vec<_>>();
     assert_eq!(backgrounds(&before), vec![(0, MODE_BACKGROUND_COLOUR, 17)]);
 
-    done(&mut host, Op::TT_OVERLAY_FILL, &[3, 10, 1, 2, NONE, 20]);
+    assert!(matches!(json(&mut host, Op::TT_ENHANCEMENT_FILL, &[3, 10, 1, 2], r#"{"background":20}"#), Reply::Text(_)));
     let after = triplets(&batch(&mut host));
     assert_eq!(backgrounds(&after), vec![(0, MODE_BACKGROUND_COLOUR, 17), (10, MODE_BACKGROUND_COLOUR, 20), (12, MODE_BACKGROUND_COLOUR, 17)]);
     assert_eq!(budget(&mut host, "triplets").0, after.len());
-    // A present with the overlay there changes nothing of the bitmap's.
+    // A present with the enhancement data there changes nothing of the bitmap's.
     assert_eq!(present(&mut host), (0, 0));
     unchanged(&mut host);
 }
@@ -268,9 +291,9 @@ fn busy(host: &mut Host) {
 /// 6: the bitmap takes what the page's triplets have left and never
 /// more. A page whose bitmap wants far more colour than 208 triplets
 /// hold is shown within them, the cells that could not be shown counted
-/// as lossy and reported in the budget; with the overlay holding some of
+/// as lossy and reported in the budget; with the enhancement data holding some of
 /// the page's triplets the bitmap is given fewer and loses more, and the
-/// overlay's cells stay.
+/// enhancement data's cells stay.
 #[test]
 fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
     let mut host = host();
@@ -282,27 +305,30 @@ fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
     assert_eq!(budget(&mut host, "triplets").0, alone.len());
     assert_eq!(budget(&mut host, "bitmapCellsLossy"), (usize::try_from(lossy_alone).unwrap(), BITMAP_CELLS));
 
-    // The same bitmap on a page whose overlay already holds 121 triplets:
-    // forty cells of row 23, three triplets a cell (a character and its
-    // two colours, each differing from the cell before), and the row's
-    // address.
+    // The same bitmap on a page whose program already holds 121 triplets:
+    // forty cells of row 23, three triplets a cell (its two colours and a
+    // character), and the row's address.
     let mut shared = self::host();
+    let mut program = vec![r#"{"function":"setActivePosition","row":23,"column":0}"#.to_owned()];
     for column in 0..40 {
-        let reply = shared.call(PAGE, Op::TT_OVERLAY_PUT.number(), &[23, column, 1 + column % 7, 16 + column % 16, 0, NONE], Payload::Text(b"x"));
-        assert_eq!(reply, Reply::Undefined);
+        let (foreground, background) = (1 + column % 7, 16 + column % 16);
+        program.push(format!(r#"{{"function":"foregroundColour","column":{column},"colour":{foreground}}}"#));
+        program.push(format!(r#"{{"function":"backgroundColour","column":{column},"colour":{background}}}"#));
+        program.push(format!(r#"{{"function":"g0Character","column":{column},"code":{}}}"#, b'x'));
     }
-    let overlay_alone = budget(&mut shared, "triplets").0;
-    assert!(overlay_alone > 100, "{overlay_alone}");
+    assert_eq!(json(&mut shared, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{}]", program.join(","))), Reply::Int(121));
+    let enhancement_alone = budget(&mut shared, "triplets").0;
+    assert!(enhancement_alone > 100, "{enhancement_alone}");
     busy(&mut shared);
     let (_, lossy_shared) = present(&mut shared);
     let both = triplets(&batch(&mut shared));
     assert!(both.len() <= LOCAL_TRIPLETS, "{} triplets", both.len());
-    assert!(lossy_shared > lossy_alone, "{lossy_shared} lossy beside the overlay, {lossy_alone} alone");
-    // Every overlay cell's character is still in the stream.
+    assert!(lossy_shared > lossy_alone, "{lossy_shared} lossy beside the enhancement data, {lossy_alone} alone");
+    // Every character of the program is still in the stream.
     let characters = row_triplets(&both, 23).iter().filter(|(_, _, data)| *data == b'x').count();
     assert_eq!(characters, 40);
 
-    // And the other way: the overlay asks for more once the bitmap holds
+    // And the other way: the enhancement data asks for more once the bitmap holds
     // the page's triplets, is refused by the page's bound, and nothing
     // changed.
     let mut full = self::host();
@@ -311,8 +337,8 @@ fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
     let held = triplets(&batch(&mut full));
     let mut refusals = 0;
     for column in 0..40 {
-        let reply = full.call(PAGE, Op::TT_OVERLAY_PUT.number(), &[23, column, 1 + column % 7, 16 + column % 16, 0, NONE], Payload::Text(b"x"));
-        if reply != Reply::Undefined {
+        let reply = put_x(&mut full, column, 1 + column % 7, 16 + column % 16);
+        if !matches!(reply, Reply::Text(_)) {
             range_refused(&reply, "LOCAL_TRIPLETS");
             refusals += 1;
         }
@@ -352,12 +378,15 @@ fn a_row_is_the_bitmaps_or_the_pages_and_is_cleared_when_it_changes_owner() {
     type_refused(&call(&mut host, Op::TT_CLEAR, &[1, 23]), theirs);
     type_refused(&call(&mut host, Op::TT_CLEAR, &[6, 9]), theirs);
     type_refused(&call(&mut host, Op::TT_SCROLL, &[1, 5, 1]), theirs);
-    type_refused(&call(&mut host, Op::TT_SETTINGS, &[NONE, NONE, 1]), "black background colour substitution stays off while the bitmap owns rows 5 to 6");
+    type_refused(
+        &json(&mut host, Op::TT_SETTINGS, &[], r#"{"blackBackgroundColourSubstitution":true}"#),
+        "black background colour substitution stays off while the bitmap owns rows 5 to 6",
+    );
     unchanged(&mut host);
     // The rows that are the page's are the page's.
     assert_eq!(put(&mut host, 4, 0), Reply::Int(4));
     done(&mut host, Op::TT_CLEAR, &[7, 23]);
-    done(&mut host, Op::TT_SETTINGS, &[4, NONE, 0]);
+    settings(&mut host, r#"{"defaultScreenColour":4,"blackBackgroundColourSubstitution":false}"#);
     assert_eq!(rows(&batch(&mut host)), vec![4, 8]);
 
     // The bitmap shows only on its rows, wherever the script drew.
@@ -381,7 +410,7 @@ fn a_row_is_the_bitmaps_or_the_pages_and_is_cleared_when_it_changes_owner() {
     assert_eq!(rows(&released), vec![6]);
     assert_eq!(codes(&released, 6), [SPACE; COLUMNS]);
     assert_eq!(put(&mut host, 6, 0), Reply::Int(4));
-    done(&mut host, Op::TT_SETTINGS, &[NONE, NONE, 1]);
+    settings(&mut host, r#"{"blackBackgroundColourSubstitution":true}"#);
 
     // Under black background colour substitution the bitmap takes no
     // row, by `rows` or by a first `present()` (the engine's DEC-7355).

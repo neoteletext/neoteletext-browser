@@ -19,13 +19,17 @@
 //! at the first cell after it.
 
 use neoteletext_core::charset::{G0Set, G2Set, modified_designation};
+use neoteletext_core::colour::Remapping;
 use neoteletext_core::consts::{
-    ALPHA_BLACK, ALPHA_WHITE, BLACK_BACKGROUND, COLOUR_ATTRIBUTE_MASK, COLOUR_BLACK, COLOUR_WHITE, COLUMNS, CONTROL_JOINED, CONTROL_WIDTH_MASK, FLASH,
-    FLASH_MODE_NORMAL, FLASH_MODE_STEADY, FLASH_RATE_SHIFT, FLASH_RATE_SLOW, MODE_ADDITIONAL_FLASH, MODE_BACKGROUND_COLOUR, MODE_CONTROL,
-    MODE_FOREGROUND_COLOUR, MODE_MODIFIED_DESIGNATION, MODE_ROW_SET, MODE_SET_ACTIVE_POSITION, MODE_TERMINATION, MOSAIC_BLACK, MOSAIC_WHITE, NEW_BACKGROUND,
-    ROW_ADDRESS_BASE, ROW_ADDRESS_LAST, SPACE, STEADY, TERMINATION_LOCAL_DATA_END, TRIPLET_COLOUR_INDEX_MASK,
+    ALPHA_BLACK, ALPHA_WHITE, BLACK_BACKGROUND, COLOUR_ATTRIBUTE_MASK, COLOUR_BLACK, COLOUR_WHITE, COLUMNS, CONCEAL, CONTIGUOUS_MOSAICS, CONTROL_JOINED,
+    CONTROL_WIDTH_MASK, DOUBLE_HEIGHT, DOUBLE_SIZE, DOUBLE_WIDTH, END_BOX, FLASH, FLASH_MODE_NORMAL, FLASH_MODE_STEADY, FLASH_RATE_SHIFT, FLASH_RATE_SLOW,
+    MODE_ADDITIONAL_FLASH, MODE_BACKGROUND_COLOUR, MODE_CONTROL, MODE_FOREGROUND_COLOUR, MODE_MODIFIED_DESIGNATION, MODE_ROW_SET, MODE_SET_ACTIVE_POSITION,
+    MOSAIC_BLACK, MOSAIC_WHITE, NEW_BACKGROUND, NORMAL_SIZE, ROW_ADDRESS_BASE, SEPARATED_MOSAICS, SPACE, START_BOX, STEADY, TRIPLET_COLOUR_INDEX_MASK,
 };
-use protocol::script::batch::{FIRST_SCRIPT_ROW, MAX_ROW_CODE, Triplet};
+use neoteletext_core::packet::{DisplayAttributes, Triplet};
+use protocol::script::batch::{FIRST_SCRIPT_ROW, MAX_ROW_CODE, TeletextSidePanels, Triplet as LinkTriplet};
+
+use super::enhancement::{Enhancement, Layout};
 
 use super::limits::{LOCAL_TRIPLETS, MAX_CONTROLS, PLANE_ROWS};
 
@@ -131,9 +135,11 @@ impl Look {
     /// 26, "set-after"): a colour, or Flash. At Levels 2.5 and 3.5, where
     /// alone the overlay is drawn, Alpha Black and Mosaic Black are black
     /// (the engine's REQ-L25-022).
-    const fn set_after(&mut self, code: u8) {
+    /// The colour is taken through Colour Table Re-mapping (Table 4,
+    /// triplet 13 bits 16 to 18; the engine's REQ-L25-022).
+    const fn set_after(&mut self, code: u8, remapping: Remapping) {
         match code {
-            ALPHA_BLACK..=ALPHA_WHITE | MOSAIC_BLACK..=MOSAIC_WHITE => self.foreground = code & COLOUR_ATTRIBUTE_MASK,
+            ALPHA_BLACK..=ALPHA_WHITE | MOSAIC_BLACK..=MOSAIC_WHITE => self.foreground = remapping.foreground(code & COLOUR_ATTRIBUTE_MASK),
             FLASH => self.flash = true,
             _ => {}
         }
@@ -141,13 +147,13 @@ impl Look {
 
     /// A spacing attribute that acts in its own cell ("set-at"): Steady
     /// and the two background codes. `colour` is the colour the Level 1
-    /// codes last selected, which New Background takes, and `black` what
-    /// Black Background gives.
-    const fn set_at(&mut self, code: u8, colour: u8, black: u8) {
+    /// codes last selected, which New Background takes through the
+    /// background re-mapping, and `black` what Black Background gives.
+    const fn set_at(&mut self, code: u8, colour: u8, black: u8, remapping: Remapping) {
         match code {
             STEADY => self.flash = false,
             BLACK_BACKGROUND => self.background = black,
-            NEW_BACKGROUND => self.background = colour,
+            NEW_BACKGROUND => self.background = remapping.background(colour),
             _ => {}
         }
     }
@@ -164,12 +170,48 @@ const fn is_colour(code: u8) -> bool {
 pub fn foreground_at(codes: &[PlaneCell; COLUMNS], column: usize) -> u8 {
     let mut look = Look { foreground: COLOUR_WHITE, background: COLOUR_BLACK, flash: false };
     for cell in codes.iter().take(column) {
-        look.set_after(cell.code);
+        look.set_after(cell.code, Remapping::NONE);
     }
     look.foreground
 }
 
-/// The page's settings (EN 300 706 clause 9.4.2, X/28/0 format 1).
+/// The Level 1 page's size, boxing, concealing and mosaic form in force at
+/// `column` of a row, as Table 26 sets them (Set-At codes in their own
+/// cell, Set-After codes from the next): what an X/26 Display Attributes
+/// triplet restores after a run so that it touches no neighbour
+/// (script-api.md section 5.3; Table 29, mode 01100).
+#[must_use]
+pub fn display_at(codes: &[PlaneCell; COLUMNS], column: usize) -> DisplayAttributes {
+    let mut attributes = DisplayAttributes::default();
+    let mut start_box = false;
+    for (at, cell) in codes.iter().enumerate().take(column.saturating_add(1)) {
+        let own = at == column;
+        match cell.code {
+            NORMAL_SIZE => (attributes.double_height, attributes.double_width) = (false, false),
+            DOUBLE_HEIGHT if !own => (attributes.double_height, attributes.double_width) = (true, false),
+            DOUBLE_WIDTH if !own => (attributes.double_height, attributes.double_width) = (false, true),
+            DOUBLE_SIZE if !own => (attributes.double_height, attributes.double_width) = (true, true),
+            CONCEAL => attributes.conceal = true,
+            code if is_colour(code) && !own => attributes.conceal = false,
+            CONTIGUOUS_MOSAICS => attributes.underline = false,
+            SEPARATED_MOSAICS => attributes.underline = true,
+            // A box starts at the second of two Start Box codes (clause
+            // 12.2), and both box codes are Set-After.
+            START_BOX if !own => {
+                attributes.boxing |= start_box;
+                start_box = true;
+                continue;
+            }
+            END_BOX if !own => attributes.boxing = false,
+            _ => {}
+        }
+        start_box = false;
+    }
+    attributes
+}
+
+/// The page's settings (EN 300 706 clause 9.4.2.2, X/28/0 format 1,
+/// Table 4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct PageSettings {
     /// The default screen colour, a Colour Map entry.
@@ -179,6 +221,26 @@ pub struct PageSettings {
     /// Black background colour substitution: a black background is drawn
     /// in the row colour.
     pub substitution: bool,
+    /// Colour Table Re-mapping, Table 4's three-bit code.
+    pub remapping: u8,
+    /// The side panels, once the script has declared them.
+    pub side_panels: Option<TeletextSidePanels>,
+}
+
+impl PageSettings {
+    /// The CLUTs the Level 1 spacing colours select from.
+    #[must_use]
+    pub fn remapping(&self) -> Remapping {
+        Remapping::from_value(self.remapping)
+    }
+
+    /// What Black Background and the start of a row give (the engine's
+    /// REQ-L25-022): black in the background CLUT, or the row colour
+    /// under substitution.
+    #[must_use]
+    pub fn black(&self) -> u8 {
+        if self.substitution { self.row_colour } else { self.remapping().background(COLOUR_BLACK) }
+    }
 }
 
 /// Everything the page's local enhancement data is written from.
@@ -195,6 +257,9 @@ pub struct Model {
     /// The colours the sixel bitmap's frame sets under the overlay
     /// (section 5.7; work package T3).
     pub bitmap: super::bitmap::Colours,
+    /// The script's triplet program and Local Objects (sections 5.2 to
+    /// 5.4).
+    pub enhancement: Enhancement,
 }
 
 /// The place of `row` among the plane's rows.
@@ -222,6 +287,7 @@ impl Model {
             controls: Vec::with_capacity(MAX_CONTROLS),
             settings: PageSettings::default(),
             bitmap: super::bitmap::Colours::default(),
+            enhancement: Enhancement::default(),
         })
     }
 
@@ -322,15 +388,15 @@ impl Model {
         ordered
     }
 
-    /// The page's local enhancement data, whole, in the order EN 300 706
-    /// Annex A.4 requires: row by row from the top, each row's address
-    /// triplet and then its column triplets by column, and the
-    /// Termination Marker; nothing at all when no row needs a triplet.
-    /// `page_value` is the Table 32 value of the page's own set. Writing
-    /// stops one past [`LOCAL_TRIPLETS`], which is enough to know the
-    /// page cannot hold it.
+    /// The page plane's own triplets, row by row from the top in the order
+    /// EN 300 706 Annex A.4 asks for, each row's Set Active Position and
+    /// then its column triplets by column: the marks and sets of its text,
+    /// the bitmap's colours, the components' looks and the controls.
+    /// Writing stops one row past [`LOCAL_TRIPLETS`], which is enough to
+    /// know the page cannot hold it. `page_value` is the Table 32 value of
+    /// the page's own set.
     #[must_use]
-    pub fn stream(&self, page_value: u8) -> Vec<Triplet> {
+    pub fn plane_stream(&self, page_value: u8) -> Vec<Triplet> {
         let mut out: Vec<Triplet> = Vec::new();
         let mut row_triplets: Vec<Triplet> = Vec::with_capacity(COLUMNS);
         for (at, (plane, overlay)) in self.plane.iter().zip(&self.overlay).enumerate() {
@@ -346,22 +412,70 @@ impl Model {
                 return out;
             }
         }
-        if !out.is_empty() {
-            out.push(Triplet { address: ROW_ADDRESS_LAST, mode: MODE_TERMINATION, data: TERMINATION_LOCAL_DATA_END });
-        }
         out
+    }
+
+    /// The page's packets X/26 laid out whole: the page plane's triplets
+    /// merged into the script's program, the Termination Marker and the
+    /// Local Objects (script-api.md sections 5.2 to 5.4;
+    /// [`Enhancement::layout`]).
+    #[must_use]
+    pub fn layout(&self, page_value: u8) -> Layout {
+        self.enhancement.layout(&self.plane_stream(page_value))
+    }
+
+    /// The page's local enhancement data and Local Objects, whole, as the
+    /// link carries them; nothing at all when no triplet is needed.
+    #[must_use]
+    pub fn stream(&self, page_value: u8) -> Vec<LinkTriplet> {
+        self.layout(page_value).triplets.iter().map(|triplet| LinkTriplet { address: triplet.address, mode: triplet.mode, data: triplet.data }).collect()
+    }
+
+    /// The foreground, background and flash the page plane's own data
+    /// gives `column` of `row`: the Level 1 codes through Colour Table
+    /// Re-mapping and Black Background Colour Substitution, then the
+    /// bitmap's colours and the components' looks over them. It is what
+    /// an encoder restores after its run so that the run touches no
+    /// neighbour (script-api.md section 5.3), and what [`Self::row_stream`]
+    /// writes towards.
+    #[must_use]
+    pub fn look_at(&self, row: u8, column: u8) -> (u8, u8, bool) {
+        let black = self.settings.black();
+        let remapping = self.settings.remapping();
+        let mut level_1 = Look { foreground: remapping.foreground(COLOUR_WHITE), background: black, flash: false };
+        let mut colour = COLOUR_WHITE;
+        let (Some(plane), Some(overlay)) = (self.plane.get(index(row)), self.overlay.get(index(row))) else {
+            return (level_1.foreground, level_1.background, level_1.flash);
+        };
+        let mut previous: Option<u8> = None;
+        for (at, (cell, over)) in (0_u8..).zip(plane.iter().zip(overlay)).take(usize::from(column).saturating_add(1)) {
+            if let Some(before) = previous {
+                level_1.set_after(before, remapping);
+                if is_colour(before) {
+                    colour = before & COLOUR_ATTRIBUTE_MASK;
+                }
+            }
+            level_1.set_at(cell.code, colour, black, remapping);
+            previous = Some(cell.code);
+            let (ink, paper) = self.bitmap.at(row, at);
+            level_1.foreground = ink.unwrap_or(level_1.foreground);
+            level_1.background = paper.unwrap_or(level_1.background);
+            if at == column {
+                return (over.ink.unwrap_or(level_1.foreground), over.paper.unwrap_or(level_1.background), over.flash.unwrap_or(level_1.flash));
+            }
+        }
+        (level_1.foreground, level_1.background, level_1.flash)
     }
 
     /// The column triplets of one row, by column: at a column, a change
     /// of set first, then the colours and flash, then a control, then the
     /// character.
     fn row_stream(&self, row: u8, plane: &[PlaneCell; COLUMNS], overlay: &[OverlayCell; COLUMNS], page_value: u8, out: &mut Vec<Triplet>) {
-        // What Black Background and the start of a row give (the engine's
-        // REQ-L25-022): black, or the row colour under substitution.
-        let black = if self.settings.substitution { self.settings.row_colour } else { COLOUR_BLACK };
+        let black = self.settings.black();
+        let remapping = self.settings.remapping();
         // The look the Level 1 codes alone give, and the record the
         // receiver holds, which the triplets written here also change.
-        let mut level_1 = Look { foreground: COLOUR_WHITE, background: black, flash: false };
+        let mut level_1 = Look { foreground: remapping.foreground(COLOUR_WHITE), background: black, flash: false };
         let mut record = level_1;
         // The colour the Level 1 codes last selected, for New Background.
         let mut colour = COLOUR_WHITE;
@@ -372,14 +486,14 @@ impl Model {
         let mut previous: Option<u8> = None;
         for ((column, cell), over) in (0_u8..).zip(plane).zip(overlay) {
             if let Some(before) = previous {
-                level_1.set_after(before);
-                record.set_after(before);
+                level_1.set_after(before, remapping);
+                record.set_after(before, remapping);
                 if is_colour(before) {
                     colour = before & COLOUR_ATTRIBUTE_MASK;
                 }
             }
-            level_1.set_at(cell.code, colour, black);
-            record.set_at(cell.code, colour, black);
+            level_1.set_at(cell.code, colour, black, remapping);
+            record.set_at(cell.code, colour, black, remapping);
             previous = Some(cell.code);
             // The sixel bitmap's own colour triplets (section 5.7): a
             // non-spacing colour, which holds along the row as the Level

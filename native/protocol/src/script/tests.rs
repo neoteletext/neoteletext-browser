@@ -3,6 +3,7 @@
 //! value one past it whole, written or read, and a batch's sections come
 //! at most once, in their order, each read to its exact length.
 
+use neoteletext_core::consts::COLOUR_TRANSPARENT;
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::{
     AUDIO_CHANNELS, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_PART, MAX_VARIANT,
@@ -162,7 +163,9 @@ fn batch() -> Batch {
             screen_colour: LAST_COLOUR_ENTRY,
             row_colour: 0,
             substitution: true,
-            colours: vec![(FIRST_DEFINABLE_ENTRY, MAX_RGB12), (LAST_COLOUR_ENTRY, 0)],
+            remapping: LAST_REMAPPING,
+            side_panels: Some(TeletextSidePanels { left: true, right: false, status_flag: true, left_columns: LAST_SIDE_PANEL_COLUMNS }),
+            colours: vec![(0, 1), (FIRST_DEFINABLE_ENTRY, MAX_RGB12), (LAST_COLOUR_ENTRY, 0)],
         }),
         teletext_objects: Some(vec![
             TeletextObject { number: 0, triplets: Vec::new() },
@@ -692,7 +695,7 @@ fn a_section_with_one_item_too_many_is_not_read() {
     let counted = [
         Counted { what: "too many rows", tag: TELETEXT_ROWS, most: MAX_SCRIPT_ROWS, before: Vec::new(), item: [vec![1], vec![0x20; 40]].concat() },
         Counted { what: "too many triplets", tag: TELETEXT_ENHANCEMENT, most: MAX_LOCAL_TRIPLETS, before: Vec::new(), item: vec![0; 3] },
-        Counted { what: "too many colours", tag: TELETEXT_SETTINGS, most: MAX_DEFINABLE_COLOURS, before: vec![0, 0, 0], item: vec![16, 0, 0] },
+        Counted { what: "too many colours", tag: TELETEXT_SETTINGS, most: MAX_REDEFINED_COLOURS, before: vec![0; 9], item: vec![16, 0, 0] },
         Counted { what: "too many objects", tag: TELETEXT_OBJECTS, most: MAX_TELETEXT_OBJECTS, before: Vec::new(), item: vec![0; 4] },
         Counted { what: "too many sprites", tag: SPRITES, most: MAX_SPRITES, before: Vec::new(), item: vec![0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0] },
         Counted { what: "animate operations", tag: ANIMATE, most: MAX_ANIMATE_OPERATIONS, before: Vec::new(), item: vec![5, 2, 0, 1] },
@@ -732,7 +735,7 @@ fn a_section_at_its_bound_round_trips() {
         Batch { teletext_enhancement: Some(vec![Triplet { address: 1, mode: 1, data: 1 }; MAX_LOCAL_TRIPLETS]), ..Batch::new(1) },
         Batch {
             teletext_settings: Some(TeletextSettings {
-                colours: (FIRST_DEFINABLE_ENTRY..=LAST_COLOUR_ENTRY).map(|entry| (entry, 0x123)).collect(),
+                colours: (0..=LAST_COLOUR_ENTRY).filter(|entry| *entry != COLOUR_TRANSPARENT).map(|entry| (entry, 0x123)).collect(),
                 ..TeletextSettings::default()
             }),
             ..Batch::new(1)
@@ -820,8 +823,16 @@ fn a_teletext_section_one_past_a_bound_is_not_written() {
         ("triplet", Box::new(move |batch| batch.teletext_enhancement = Some(vec![Triplet { data: MAX_TRIPLET_DATA + 1, ..triplet }]))),
         ("default colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().screen_colour = LAST_COLOUR_ENTRY + 1)),
         ("default colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().row_colour = LAST_COLOUR_ENTRY + 1)),
-        ("too many colours", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, 0); MAX_DEFINABLE_COLOURS + 1])),
-        ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(FIRST_DEFINABLE_ENTRY - 1, 0)])),
+        ("too many colours", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, 0); MAX_REDEFINED_COLOURS + 1])),
+        ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(COLOUR_TRANSPARENT, 0)])),
+        ("colour table re-mapping", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().remapping = LAST_REMAPPING + 1)),
+        (
+            "side panel columns",
+            Box::new(|batch| {
+                batch.teletext_settings.as_mut().unwrap().side_panels =
+                    Some(TeletextSidePanels { left: true, right: true, status_flag: false, left_columns: LAST_SIDE_PANEL_COLUMNS + 1 });
+            }),
+        ),
         ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(LAST_COLOUR_ENTRY + 1, 0)])),
         ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, MAX_RGB12 + 1)])),
         ("colours out of order", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(17, 0), (17, 1)])),
@@ -959,8 +970,20 @@ fn a_section_of_a_shape_no_writer_makes_is_not_read() {
     let settings = || Batch { teletext_settings: Some(TeletextSettings { colours: vec![(20, 0x0ABC)], ..TeletextSettings::default() }), ..Batch::new(1) };
     assert!(refused(&patched(settings(), 0, 32), "default colour"));
     assert!(refused(&patched(settings(), 2, 2), "substitution"));
-    assert!(refused(&patched(settings(), 5, 15), "colour"));
-    assert!(refused(&patched(settings(), 6, 0x10), "colour"));
+    // After the three: the re-mapping, the side panels' presence and
+    // four fields, the count, then each entry and its colour.
+    assert!(refused(&patched(settings(), 3, LAST_REMAPPING + 1), "colour table re-mapping"));
+    assert!(refused(&patched(settings(), 4, 2), "side panels"));
+    assert!(refused(&patched(settings(), 11, COLOUR_TRANSPARENT), "colour"), "CLUT 1 entry 0 is fixed transparent");
+    assert!(refused(&patched(settings(), 12, 0x10), "colour"));
+    let panels = || Batch {
+        teletext_settings: Some(TeletextSettings {
+            side_panels: Some(TeletextSidePanels { left: true, right: false, status_flag: false, left_columns: 0 }),
+            ..TeletextSettings::default()
+        }),
+        ..Batch::new(1)
+    };
+    assert!(refused(&patched(panels(), 8, LAST_SIDE_PANEL_COLUMNS + 1), "side panel columns"));
     let sprites = || Batch { sprites: Some(vec![sprite(1)]), ..Batch::new(1) };
     assert!(refused(&patched(sprites(), 3, 0), "sprite number"));
     assert!(refused(&patched(sprites(), 4, 0b100), "sprite flags"));

@@ -101,7 +101,8 @@ fn the_enhancement_data_is_applied_whole_and_the_page_data_carries_the_settings(
     // Set Active Position row 2, then a character at column 3 (EN 300 706
     // Table 27: row address 40 + 2, mode 00100; column mode 01111, G2).
     let two = vec![Triplet { address: 42, mode: 0b0_0100, data: 0 }, Triplet { address: 3, mode: 0b0_1111, data: 0x2A }];
-    let settings = TeletextSettings { screen_colour: 4, row_colour: 1, substitution: true, colours: vec![(16, 0xFA0), (31, 0x123)] };
+    let settings =
+        TeletextSettings { screen_colour: 4, row_colour: 1, substitution: true, colours: vec![(16, 0xFA0), (31, 0x123)], ..TeletextSettings::default() };
     let batch = Batch { teletext_enhancement: Some(two), teletext_settings: Some(settings), ..Batch::new(0) };
     engine.apply_script(at, &batch, true).unwrap();
     let stored = *engine.decoder.store().get(PageAddress::from_mpp(0x100).unwrap(), SubCode::new(0)).unwrap();

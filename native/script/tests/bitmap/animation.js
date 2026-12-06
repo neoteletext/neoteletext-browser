@@ -1,6 +1,6 @@
 // A bitmap animation (script-api.md section 5.7; TODO-7297's "done"): bars that rise and fall, a ball that bounces across them, a band of a defined colour and a score in text, redrawn whole and presented on every tick. It logs the tick, the cells that changed and the cells that lost detail.
 const bm = nt.teletext.bitmap;
-const sky = nt.teletext.colours.define("sky", "#48c");
+const sky = nt.teletext.colourMap.define("sky", "#48c");
 let t = 0;
 nt.addEventListener("tick", () => {
   bm.clear(0);

@@ -5,7 +5,7 @@ check("frozen", Object.isFrozen(tt) && typeof tt.block === "function" && typeof 
 // Blocks.
 const hull = tt.block(3, 2);
 equal("a block's size", hull.columns * 10 + hull.rows, 32);
-equal("sixels chains", hull.sixels(["011110", "111111", "111111", "100001", "100001", "000000"], { ink: 7 }), hull);
+equal("sixels chains", hull.sixels(["011110", "111111", "111111", "100001", "100001", "000000"], { foreground: 7 }), hull);
 throws("block columns", RangeError, "COLUMNS: a block is 1 to 40 columns", () => tt.block(41, 1));
 throws("block rows", RangeError, "TELETEXT_ROWS: a block is 1 to 23 rows", () => tt.block(1, 24));
 throws("block size type", TypeError, "columns is a whole number", () => tt.block(1.5, 1));
@@ -16,12 +16,12 @@ throws("cell column", RangeError, "COLUMNS: a column of this block is 0 to 2", (
 throws("cell sixels", RangeError, "MOSAIC_PATTERNS: ", () => hull.cell(0, 0, { sixels: 64 }));
 throws("cell both", TypeError, "a cell is a character or a mosaic", () => hull.cell(0, 0, { sixels: 1, char: "a" }));
 throws("cell char", TypeError, "char is one character", () => hull.cell(0, 0, { char: "ab" }));
-throws("cell ink", RangeError, "COLOUR_MAP_ENTRIES: ", () => hull.cell(0, 0, { sixels: 1, ink: -1 }));
+throws("cell foreground", RangeError, "COLOUR_MAP_ENTRIES: ", () => hull.cell(0, 0, { sixels: 1, foreground: -1 }));
 throws("text too wide", RangeError, "COLUMNS: the text takes 4 cells from column 0 of a block 3 wide", () => hull.text(0, 0, "abcd"));
 throws("text unshown", TypeError, "the page's character sets cannot show", () => hull.text(0, 0, "☃"));
 throws("not a block", TypeError, "not a block", () => tt.sprite({ frames: [{}], row: 1, column: 1 }));
-const word = tt.block(4, 1).text(0, 0, "café", { ink: 3, paper: 4 });
-const flag = tt.block(2, 2).cell(0, 0, { char: "A", ink: 1 }).cell(0, 1, { sixels: 63, separated: true, ink: 2 }).cell(1, 0, { paper: 6 });
+const word = tt.block(4, 1).text(0, 0, "café", { foreground: 3, background: 4 });
+const flag = tt.block(2, 2).cell(0, 0, { char: "A", foreground: 1 }).cell(0, 1, { sixels: 63, separated: true, foreground: 2 }).cell(1, 0, { background: 6 });
 
 // Sprites.
 const boat = tt.sprite({ frames: [hull], row: 21, column: 18, label: "Boat" });
@@ -62,7 +62,7 @@ throws("label bytes", RangeError, "MAX_LABEL_BYTES: ", () => { boat.label = "x".
 
 // A frame that needs more than an object holds: 23 rows of 40 cells.
 const big = tt.block(40, 23);
-for (let row = 0; row < 23; row++) for (let column = 0; column < 40; column++) big.cell(row, column, { sixels: 1 + ((row + column) & 31), ink: column & 31 });
+for (let row = 0; row < 23; row++) for (let column = 0; column < 40; column++) big.cell(row, column, { sixels: 1 + ((row + column) & 31), foreground: column & 31 });
 const held = () => { const budget = nt.budget(); return JSON.stringify([budget.sprites, budget.spriteFrames, budget.objectPageTriplets]); };
 const before = held();
 throws("a frame over an object's triplets", RangeError, "OBJECT_BODY_TRIPLETS: a frame's object is at most 507 triplets", () => tt.sprite({ frames: [big], row: 1, column: 0 }));
