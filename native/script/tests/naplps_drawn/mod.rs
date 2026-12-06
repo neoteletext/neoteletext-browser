@@ -333,7 +333,7 @@ impl Receiver {
 /// The version of the kept pictures' format: raised, with the pictures
 /// regenerated in the same commit, by any change to what is drawn
 /// (DEVELOPMENT.md section 8).
-pub const PICTURE_FORMAT: u32 = 2;
+pub const PICTURE_FORMAT: u32 = 3;
 
 /// A picture as the text a kept picture is: the format's version, the
 /// size, the colour map as it shows, and each line of the canvas as runs

@@ -36,9 +36,6 @@ pub const MAX_Y: i32 = 2 * CANVAS_HEIGHT - 1;
 pub const PALETTE_BITS: u8 = 4;
 /// See [`PALETTE_BITS`].
 pub const NAPLPS_COLOURS: i32 = 1 << PALETTE_BITS;
-/// The first entry a script defines: those below are teletext's eight
-/// colours, set at each generation's start (section 7.1).
-pub const FIRST_DEFINABLE_COLOUR: i32 = 8;
 /// The longest name of a defined colour, in bytes.
 pub const MAX_COLOUR_NAME_BYTES: usize = 32;
 /// The most redefinitions of one colour entry in a second (section 10.5),
