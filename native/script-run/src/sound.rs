@@ -55,7 +55,7 @@ impl Speaker {
         // the link waits as long as one takes; without it a local sound is
         // refused and the rest plays.
         match instruments::in_thread() {
-            Ok((requests, replies)) => mixers.attach(Link::new(requests, replies, Deadlines::PATIENT)),
+            Ok((requests, replies)) => mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT)),
             Err(error) => eprintln!("neoteletext-script-run: no instruments, so no local sounds: {error}"),
         }
         Self { mixers: Mutex::new(mixers), scratch: vec![0; SCRATCH_FRAMES.saturating_mul(2)], samples: Vec::new(), peak: 0, operations: 0 }
@@ -64,9 +64,11 @@ impl Speaker {
     /// A voice operation the decoder's engine gave: from the page's own
     /// records, or from a script's sound operation as the decoder
     /// carried it out (`Engine::script_sound`).
-    pub fn voice(&mut self, audio: Audio) {
+    /// What of a local sound the mixer refused (section 3.5.9): its
+    /// audio channel and what.
+    pub fn voice(&mut self, audio: Audio) -> Option<(u8, protocol::script::Refusal)> {
         self.operations = self.operations.saturating_add(1);
-        apply(&self.mixers, VIEW, audio);
+        apply(&self.mixers, VIEW, audio)
     }
 
     /// Renders one tick's samples.

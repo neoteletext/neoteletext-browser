@@ -51,6 +51,7 @@ pub mod limits;
 pub mod manifest;
 pub mod rates;
 mod reports;
+mod sound;
 #[cfg(test)]
 mod tests;
 
@@ -256,6 +257,8 @@ pub struct Scripts {
     /// What else a step reports of the page and its sounds.
     reports: reports::Reports,
     claims: Option<ScriptClaims>,
+    /// The scripts' sound files and stream (version 2).
+    sound: sound::Keeper,
 }
 
 impl Default for Scripts {
@@ -313,6 +316,7 @@ impl Scripts {
             painted: Vec::new(),
             reports: reports::Reports::default(),
             claims: None,
+            sound: sound::Keeper::default(),
         }
     }
 
@@ -419,6 +423,11 @@ impl Scripts {
             ScriptOrder::Navigating { cause, target } => {
                 let event = Event { kind: EventKind::Navigate, numbers: [i32::from(cause.code()), 0, 0, 0], payload: target.into_bytes() };
                 self.enqueue(true, event, None, false, out)?;
+            }
+            // Nothing asks for a sound file yet.
+            ScriptOrder::Sound(answer) => {
+                self.sound.answered(answer, engine, out)?;
+                self.owed |= self.sound.any();
             }
             ScriptOrder::PageQuery(query) => self.query = query,
         }
@@ -584,6 +593,21 @@ impl Scripts {
                 self.lose_keys();
                 self.step(engine, false, StepFlags { pausing: true, ..StepFlags::default() }, out)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Something of the view's sound on audio channel `channel` was
+    /// refused after it left (section 3.5.9, event 25): told in the next
+    /// step when it was a script's.
+    ///
+    /// # Errors
+    /// When the decoder's output cannot be written.
+    pub fn sound_refused(&mut self, channel: u8, what: protocol::script::Refusal, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
+        engine.script_sound_state().refused(channel, what);
+        if self.reports.refused(engine) {
+            self.owed = true;
+            self.wake(engine, out)?;
         }
         Ok(())
     }
@@ -770,6 +794,7 @@ impl Scripts {
                 network: manifest.network,
                 from_disk: self.facts.from_disk,
                 sound_allowed: self.sound_allowed,
+                stream: manifest.stream,
             },
             tick_divisor: manifest.tick,
             language,
@@ -785,6 +810,7 @@ impl Scripts {
             // What the channel's files have announced so far (section
             // 3.5): a sound announced later is one a later context has.
             sounds: engine.script_sounds().into_iter().take(protocol::script::MAX_SOUND_HANDLES).collect(),
+            sound_files: manifest.sounds.clone(),
             source_bytes,
         };
         match self.link.open(out, &open, &script.source) {
@@ -814,6 +840,7 @@ impl Scripts {
         self.epoch = self.epoch.wrapping_add(1);
         self.rates.page_ended();
         self.reports.page_left();
+        self.sound.context_closing(ContextId::Page);
         match self.link.close(out, ContextId::Page) {
             Ok(()) => {
                 self.silence.asked(Instant::now());
@@ -1059,7 +1086,8 @@ impl Scripts {
         // A cycle that runs once, and a script's sound, end with nothing
         // else to wake the loop: it looks again at the next tick.
         let watching = (!self.paused && self.reports.watching()).then(|| due_after(tick_at(now)));
-        [deadline, step, watching].into_iter().flatten().min()
+        let feeding = self.sound.due_us(now);
+        [deadline, step, watching, feeding].into_iter().flatten().min()
     }
 
     /// When the script host is taken for hung (section 3.2 rule 5(b);
@@ -1090,6 +1118,10 @@ impl Scripts {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
             return self.fail(FailReason::Time, "STEP_HUNG_AFTER: the script host answered nothing for too long and is taken for hung", out);
         }
+        // A stream plays on in a tab that is not shown, as any sound does:
+        // whether it is heard is the trusted core's to say.
+        self.sound.feed(engine, out)?;
+        self.owed |= self.sound.any();
         if self.paused {
             return Ok(());
         }
@@ -1141,7 +1173,11 @@ impl Scripts {
         let taken: Vec<Queued> = self.queue.drain(..lost.saturating_add(MAX_EVENTS_PER_TICK).min(self.queue.len())).collect();
         let sequence = self.sequence;
         self.sequence = self.sequence.wrapping_add(1);
-        let told = self.reports.take(self.target(engine), engine);
+        let mut told = self.reports.take(self.target(engine), engine);
+        told.sound.extend(self.sound.take_reports(protocol::script::MAX_SOUND_REPORTS.saturating_sub(told.sound.len())));
+        // Section 3.5.7: each context's watched values, refreshed before
+        // every step.
+        let audio_values = [ContextId::Page, ContextId::Channel].into_iter().filter_map(|context| engine.script_audio_values(context)).collect();
         let step = Step {
             sequence,
             tick,
@@ -1153,6 +1189,7 @@ impl Scripts {
             bounds: told.bounds,
             sound: told.sound,
             faults: told.faults,
+            audio_values,
         };
         let numbers: Vec<Option<u32>> = taken.iter().map(|queued| queued.sequence).collect();
         match self.link.step(out, &step) {
@@ -1198,6 +1235,7 @@ impl Scripts {
     /// the last picture stays.
     fn stopped_now(&mut self, stopped: &Stopped, out: &mut dyn Write) -> Result<(), ProtocolError> {
         self.reports.forget();
+        self.sound.scripts_stopped();
         let waiting: Vec<Waiting> = self.waiting.drain(..).collect();
         for step in &waiting {
             Self::defaults(&step.events, out)?;
@@ -1306,8 +1344,20 @@ impl Scripts {
         // Sound is the channel's as much as the page's: a close's batch
         // stops what its context played.
         if let (Some(operations), Some(open)) = (&batch.sound, self.open) {
-            engine.script_sound(open.page, operations);
+            let (channel, page) = (&self.channel, &self.page);
+            let manifest = |context: ContextId| match context {
+                ContextId::Channel => channel.as_ref().map(|context| &context.manifest),
+                ContextId::Page => page.as_ref().map(|page| &page.context.manifest),
+            };
+            let declared =
+                |context: ContextId, name: &neoteletext_core::types::SoundName| manifest(context).is_some_and(|manifest| manifest.sounds.contains(name));
+            let streams = |context: ContextId| manifest(context).is_some_and(|manifest| manifest.stream);
+            self.sound.operations(operations, &declared, &streams, open.page, engine, out)?;
+            let keeper = &self.sound;
+            engine.script_sound(open.page, operations, &|handle| keeper.generation_of(handle));
             self.reports.sounded(operations);
+            self.reports.refused(engine);
+            self.owed |= self.sound.any();
         }
         for line in batch.log.iter().flatten() {
             report(out, ScriptReport::Log { level: line.level, context: line.context, text: line.text.clone() })?;

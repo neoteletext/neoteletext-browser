@@ -17,6 +17,18 @@ mod tests;
 
 /// The longest sound the browser plays: two minutes at the highest rate.
 pub const MAX_SOUND_SAMPLES: u32 = 48_000 * 120;
+
+/// The most samples of sound the sound helper holds for one channel: 32 MB
+/// of 16-bit PCM (REQ-5524). The trusted core's ledger charges every sound
+/// and stream a channel's decoder names against it (`core`'s `hearing.rs`);
+/// the sound helper counts again what its mixer holds, with the sounds let
+/// go of that a voice still plays out, which the core cannot see
+/// (TODO-7650 B5).
+pub const MAX_HELD_SAMPLES: u64 = 16 * 1024 * 1024;
+/// The most it holds for every channel together: two channels' worth
+/// (REQ-5524).
+pub const MAX_TOTAL_HELD_SAMPLES: u64 = 2 * MAX_HELD_SAMPLES;
+const _: () = assert!(MAX_SOUND_SAMPLES as u64 <= MAX_HELD_SAMPLES, "the longest sound fits in a channel's share");
 /// The most samples in one message: 64 KB of 16-bit samples.
 pub const MAX_MESSAGE_SAMPLES: usize = 32 * 1024;
 
@@ -49,6 +61,13 @@ const OP_WATCH: u8 = 15;
 // the trusted core alone: the next operation numbers free.
 const OP_CUE: u8 = 16;
 const OP_PAUSE: u8 = 17;
+/// One system exclusive message for a local sound (RULE-63's
+/// `LocalSystemExclusive`; script-api.md section 3.5.11, N2).
+const OP_LOCAL_SYSTEM_EXCLUSIVE: u8 = 18;
+/// The most bytes of a local sound's system exclusive message after its
+/// `0xF0`: the batch's bound, the engine's
+/// `midi::MOST_SYSTEM_EXCLUSIVE_BYTES`.
+pub const MAX_LOCAL_SYSTEM_EXCLUSIVE: usize = crate::script::batch::MOST_SYSTEM_EXCLUSIVE_BYTES;
 
 /// The most bytes of a bank image a local sound is given: the audio
 /// profile's (`neoteletext_audio::MOST_BANK_BYTES`, MIDI-55).
@@ -99,11 +118,14 @@ pub struct WatchSlot {
 pub struct LocalStart {
     /// The sound.
     pub sound: Sound,
-    /// The family: its codec's code, 13 to 18 or 20.
+    /// The family: the synth6581 family's code 12 (REQ-7837), a family
+    /// that plays notes, 13 to 18, 20 or 21, or an effect's, 22 to 24
+    /// (effects.md section 4).
     pub family: u8,
     /// The variant of the family, 0 to 2.
     pub variant: u8,
-    /// The family's option byte: synth8's key mode, else 0.
+    /// The family's option byte: synth8's key mode, the synth6581
+    /// family's clock, else 0.
     pub option: u8,
     /// synth8's split point, a MIDI key; 0 for every other family.
     pub split: u8,
@@ -246,6 +268,17 @@ pub enum Audio {
         /// 0 to 127.
         data2: u8,
     },
+    /// One system exclusive message for the local sound on an audio
+    /// channel, from a script (RULE-63's `LocalSystemExclusive`; DEC-7871
+    /// item 4 chose a message of its own over a widened [`Audio::LocalMidi`],
+    /// which stays a channel voice message, RULE-21).
+    LocalSystemExclusive {
+        /// 0 to 3.
+        channel: u8,
+        /// The bytes after the `0xF0`: one whole message by the engine's
+        /// rule, at most [`MAX_LOCAL_SYSTEM_EXCLUSIVE`].
+        bytes: Vec<u8>,
+    },
     /// The watch list of the channel's view (RULE-33 item 2, RULE-63
     /// operation 15), replacing the one before: at most
     /// [`MAX_WATCH_SLOTS`] slots; empty for none. Only the trusted core
@@ -358,6 +391,13 @@ pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Resu
             payload.extend_from_slice(&start.setup);
         }
         Audio::LocalMidi { channel, status, data1, data2 } => payload.extend_from_slice(&[OP_LOCAL_MIDI, *channel, *status, *data1, *data2]),
+        Audio::LocalSystemExclusive { channel, bytes } => {
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            payload.extend_from_slice(&[OP_LOCAL_SYSTEM_EXCLUSIVE, *channel]);
+            payload.extend_from_slice(bytes);
+        }
         Audio::Watch(slots) => {
             payload.push(OP_WATCH);
             crate::push_count_u8(payload, slots.len(), MAX_WATCH_SLOTS, "watch list")?;
@@ -437,6 +477,15 @@ pub(crate) fn read(fields: &mut Fields<'_>, sender: Sender) -> Result<Audio, Pro
         }
         OP_END_STREAM => Audio::EndStream { channel: channel(fields)?, sound: sound(fields)? },
         OP_LOCAL_BANK | OP_LOCAL | OP_LOCAL_MIDI => read_local(operation, fields)?,
+        OP_LOCAL_SYSTEM_EXCLUSIVE => {
+            let channel = channel(fields)?;
+            let length = fields.remaining();
+            let bytes = fields.take(length)?;
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            Audio::LocalSystemExclusive { channel, bytes: bytes.to_vec() }
+        }
         OP_WATCH if sender == Sender::Core => {
             let count = fields.count_u8(MAX_WATCH_SLOTS, "watch list")?;
             let mut slots = Vec::with_capacity(count);
@@ -512,12 +561,15 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
 }
 
 /// A local sound's instrument as its start names it (RULE-60): a family
-/// that plays notes, never the synth6581 family or a bank; a variant and
-/// an option within their ranges; synth8's split point a MIDI key. The
+/// that plays notes, the synth6581 family (since the engine made its local
+/// sound, REQ-7837) or an effect, never a bank; a variant and an option
+/// within their ranges (synth8's key mode, or the synth6581 family's
+/// clock, `CLOCK_PAL` 0 or `CLOCK_NTSC` 1, both within the key modes'
+/// range); synth8's split point a MIDI key. The
 /// trusted core's check of a decoder's start, and the instrument process's
 /// of the sound helper's (DEC-7605), are this one.
 pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -> Result<(), ProtocolError> {
-    if !Codec::is_family_code(family) {
+    if !Codec::is_family_code(family) && !is_effect_code(family) && family != Codec::Synth6581.code() {
         return Err(ProtocolError::BadValue("local family"));
     }
     if variant > MAX_VARIANT {
@@ -530,6 +582,15 @@ pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -
         return Err(ProtocolError::BadValue("local split"));
     }
     Ok(())
+}
+
+/// The effects' codecs (neoteletext-common `docs/audio/effects.md` section
+/// 4, the engine's DEC-7769): each is a local sound only, with no banks.
+const EFFECT_CODECS: [Codec; 3] = [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder];
+
+/// Whether `code` is an effect's codec, built into this receiver or not.
+fn is_effect_code(code: u8) -> bool {
+    EFFECT_CODECS.iter().any(|codec| codec.is_effect() && codec.code() == code)
 }
 
 /// A rule's MIDI message (RULE-21): note off, note on, control change,

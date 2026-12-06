@@ -178,6 +178,17 @@ pub enum ToDecoder {
         /// The cue's number, 0 to `MAX_CUE`.
         number: u8,
     },
+    /// Something of this view's sound was refused after the decoder sent
+    /// it (script-api.md section 3.5.9): a local sound's start by the
+    /// instrument process, messages past a local sound's queue by the
+    /// sound helper, or commands past `SOUND_COMMAND_BUDGET` by the
+    /// trusted core.
+    SoundRefused {
+        /// The audio channel, 0 to 3.
+        audio_channel: u8,
+        /// Why.
+        what: crate::script::Refusal,
+    },
     /// The interface's frames (RULE-98 item 2): its refresh period and the
     /// time from this message's writing to its next composition, for the
     /// decoder to lock its presentation clock and its paint points to.
@@ -603,6 +614,7 @@ pub fn write_to_decoder(out: &mut dyn Write, message: &ToDecoder) -> Result<(), 
         | ToDecoder::RulesPage(_)
         | ToDecoder::ConnectionEnded
         | ToDecoder::CueHeard { .. }
+        | ToDecoder::SoundRefused { .. }
         | ToDecoder::FramePhase(_) => push_rules_to_decoder(&mut payload, message)?,
         ToDecoder::PaintGradually(gradual) => push_flag(&mut payload, *gradual, kinds::KIND_PAINT_GRADUALLY),
         ToDecoder::ReducedMotion(reduced) => push_flag(&mut payload, *reduced, kinds::KIND_REDUCED_MOTION),
@@ -653,6 +665,13 @@ fn push_rules_to_decoder(payload: &mut Vec<u8>, message: &ToDecoder) -> Result<u
             payload.extend_from_slice(&[*audio_channel, *number]);
             kinds::KIND_CUE_HEARD
         }
+        ToDecoder::SoundRefused { audio_channel, what } => {
+            if *audio_channel >= neoteletext_audio::CHANNELS {
+                return Err(ProtocolError::BadValue("audio channel"));
+            }
+            payload.extend_from_slice(&[*audio_channel, what.code()]);
+            kinds::KIND_SOUND_REFUSED
+        }
         ToDecoder::FramePhase(phase) => crate::rules::push_frame_phase(payload, *phase).map(|()| kinds::KIND_FRAME_PHASE)?,
         _ => return Err(ProtocolError::BadValue("not a rule message")),
     })
@@ -676,6 +695,13 @@ fn read_rules_to_decoder(kind: u8, fields: &mut Fields<'_>) -> Result<ToDecoder,
             let (audio_channel, number) = (fields.u8()?, fields.u8()?);
             crate::rules::check_cue(audio_channel, number)?;
             ToDecoder::CueHeard { audio_channel, number }
+        }
+        kinds::KIND_SOUND_REFUSED => {
+            let (audio_channel, what) = (fields.u8()?, crate::script::Refusal::of(fields.u8()?)?);
+            if audio_channel >= neoteletext_audio::CHANNELS {
+                return Err(ProtocolError::BadValue("audio channel"));
+            }
+            ToDecoder::SoundRefused { audio_channel, what }
         }
         kinds::KIND_FRAME_PHASE => ToDecoder::FramePhase(crate::rules::read_frame_phase(fields)?),
         _ => ToDecoder::RulesQuery { page: crate::rules::read_page_sub(fields)?, identifier: fields.u32()? },
@@ -816,6 +842,7 @@ pub fn read_from_core(input: &mut dyn Read) -> Result<Option<ToDecoder>, Protoco
         | kinds::KIND_RULES_PAGE
         | kinds::KIND_CONNECTION_ENDED
         | kinds::KIND_CUE_HEARD
+        | kinds::KIND_SOUND_REFUSED
         | kinds::KIND_FRAME_PHASE => read_rules_to_decoder(kind, &mut fields)?,
         kinds::KIND_PAINT_GRADUALLY => ToDecoder::PaintGradually(fields.flag("paint gradually")?),
         kinds::KIND_REDUCED_MOTION => ToDecoder::ReducedMotion(fields.flag("reduced motion")?),

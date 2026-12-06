@@ -13,6 +13,7 @@ mod fonts;
 mod frame_phase;
 #[cfg(test)]
 mod hostile_tests;
+mod instruments;
 mod intents;
 mod invalid_packets;
 mod library;
@@ -313,6 +314,9 @@ struct Core {
     to_interface: Outbox,
     /// The sound helper's pipe, while it runs (decision 55).
     sound: Option<(Helper, Outbox)>,
+    /// The sound helper's instrument processes, one for each channel
+    /// identity whose views play local sounds (DEC-7773 item 2).
+    instruments: instruments::InstrumentProcesses,
     /// History, and the panels of history and bookmarks
     /// (`history-and-bookmarks.md`).
     library: library::Library,
@@ -486,6 +490,7 @@ impl Core {
             phone_view: protocol::keyboard::PhoneView { state: protocol::keyboard::PhoneState::Finished, qr: None, pin: None },
             to_interface,
             sound: None,
+            instruments: instruments::InstrumentProcesses::default(),
             library: library::Library::default(),
             window_moved: None,
             targeted: crate::session::FIRST_WINDOW,

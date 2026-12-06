@@ -510,7 +510,8 @@ fn helpers_started(requests: &[Request], addresses: &[String; 2]) -> Vec<(Progra
             | Request::ReadPicture(_)
             | Request::ReadFont(_)
             | Request::ReadScript { .. }
-            | Request::Save { .. } => {
+            | Request::Save { .. }
+            | Request::Instruments(_) => {
                 panic!("the core asked the broker for {request:?}")
             }
             Request::Kill(_)

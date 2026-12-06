@@ -13,7 +13,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Opens as _, Took, all_lines, limited, lines, opening, tick, timed, view};
-use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, MAX_SOUND_OPERATIONS_PER_CALLBACK, START_TIME_LIMIT, TIME_CHECK_MARGIN, WASM_MEMORY_BYTES};
+use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, SOUND_COMMAND_BUDGET, START_TIME_LIMIT, TIME_CHECK_MARGIN, WASM_MEMORY_BYTES};
 use neoteletext_script::{Container, LinkError};
 use protocol::script::batch::SoundOperation;
 use protocol::script::{Batch, ContextId, FailReason};
@@ -246,16 +246,17 @@ fn recursion_without_end_is_stopped_at_the_stack_limit() {
     });
 }
 
-/// The review's lead (section 3.5): a callback made 2,000 sound stops in
-/// the spike. Here the 65th throws, naming the bound, and the batch holds
-/// no more than the bound.
+/// The review's lead (section 3.5.1): a callback made 2,000 sound stops in
+/// the spike. Here the one past the trusted core's budget a step throws,
+/// naming the bound, and the batch holds no more than the bound.
 #[test]
-fn sound_stops_are_held_to_the_callbacks_rate() {
+fn sound_stops_are_held_to_the_sound_command_budget() {
     common::unless_starved(|| {
         let (container, batch, _) = after_its_callback(hostile!("soundstop"));
-        assert_eq!(view(&batch).sound, vec![SoundOperation::Stop { voice: 0 }; MAX_SOUND_OPERATIONS_PER_CALLBACK as usize]);
+        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS };
+        assert_eq!(view(&batch).sound, vec![stop; SOUND_COMMAND_BUDGET]);
         let log = lines(&batch);
-        assert!(log[0].starts_with("uncaught: RangeError: MAX_SOUND_OPERATIONS_PER_CALLBACK: "), "{log:?}");
+        assert!(log[0].starts_with("uncaught: RangeError: SOUND_COMMAND_BUDGET: "), "{log:?}");
         assert!(!log.iter().any(|line| line == "stopped"));
         assert_eq!(container.stop_reason(), None);
     });

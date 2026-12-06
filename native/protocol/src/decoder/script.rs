@@ -39,7 +39,8 @@ const ORDER_WHEEL: u8 = 6;
 const ORDER_POINTER: u8 = 7;
 const ORDER_NAVIGATING: u8 = 8;
 const ORDER_TAB_SHOWN: u8 = 9;
-const ORDER_PAGE_QUERY: u8 = 10;
+const ORDER_SOUND: u8 = 10;
+const ORDER_PAGE_QUERY: u8 = 11;
 
 // The forms of [`ScriptReport`].
 const REPORT_CLAIMS: u8 = 1;
@@ -50,6 +51,7 @@ const REPORT_LOG: u8 = 5;
 const REPORT_STOPPED: u8 = 6;
 const REPORT_LABEL: u8 = 7;
 const REPORT_WANTED: u8 = 8;
+const REPORT_SOUND: u8 = 9;
 
 /// What only the trusted core knows of a channel, which every context of
 /// its scripts is told (section 3.3 and the fields of `CONTEXT_OPEN`).
@@ -179,6 +181,10 @@ pub enum ScriptOrder {
         /// address, at most [`MAX_URL_BYTES`].
         target: String,
     },
+    /// What the channel's fetcher answered a [`ScriptReport::Sound`] with
+    /// (script API version 2, section 12.5 items 4 and 5): passed on by the
+    /// trusted core unread.
+    Sound(crate::script::sound::SoundAnswer),
     /// The query of the address the page about to open was opened at,
     /// without its `?`, or empty for none (section 3.3's `nt.page.query`;
     /// the browser's REQ-1693 item 6): told before the page
@@ -462,6 +468,10 @@ pub enum ScriptReport {
         /// The script's name (section 12.2).
         name: String,
     },
+    /// A sound file or a stream file the decoder wants of the channel's
+    /// fetcher, by name (script API version 2, section 12.5 items 4 and 5):
+    /// the trusted core counts it and sends it on unread.
+    Sound(crate::script::sound::SoundAsk),
 }
 
 /// Writes a piece of a script: the same fields wherever one travels, from
@@ -549,6 +559,10 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             payload.extend_from_slice(&[ORDER_NAVIGATING, cause.code()]);
             push_bytes(payload, target.as_bytes())?;
         }
+        ScriptOrder::Sound(answer) => {
+            payload.push(ORDER_SOUND);
+            answer.write(payload)?;
+        }
         ScriptOrder::PageQuery(query) => {
             check_query(query)?;
             payload.push(ORDER_PAGE_QUERY);
@@ -601,6 +615,7 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
             check_plain(&target, MAX_URL_BYTES, "navigation target")?;
             ScriptOrder::Navigating { cause, target }
         }
+        ORDER_SOUND => ScriptOrder::Sound(crate::script::sound::SoundAnswer::read(fields)?),
         ORDER_PAGE_QUERY => {
             let query = fields.string(MAX_URL_BYTES, "page query")?;
             check_query(&query)?;
@@ -666,6 +681,10 @@ pub(super) fn push_report(payload: &mut Vec<u8>, report: &ScriptReport) -> Resul
             payload.push(REPORT_WANTED);
             push_named(payload, *page, name)?;
         }
+        ScriptReport::Sound(ask) => {
+            payload.push(REPORT_SOUND);
+            ask.write(payload)?;
+        }
         ScriptReport::Label { page, handle, label } => {
             check_plain(label, MAX_LABEL_BYTES, "label")?;
             payload.push(REPORT_LABEL);
@@ -722,6 +741,7 @@ pub(super) fn read_report(fields: &mut Fields<'_>) -> Result<ScriptReport, Proto
             let (page, name) = read_named(fields)?;
             ScriptReport::Wanted { page, name }
         }
+        REPORT_SOUND => ScriptReport::Sound(crate::script::sound::SoundAsk::read(fields)?),
         _ => return Err(ProtocolError::BadValue("script report")),
     })
 }

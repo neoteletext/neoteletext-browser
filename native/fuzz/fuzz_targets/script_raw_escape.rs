@@ -53,6 +53,7 @@ fn opening(renderer: Renderer) -> ContextOpen {
         zone_minutes: 0,
         keys: Vec::new(),
         sounds: Vec::new(),
+        sound_files: Vec::new(),
         source_bytes: 10,
     }
 }

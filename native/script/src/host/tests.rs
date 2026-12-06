@@ -5,8 +5,12 @@
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic, reason = "tests")]
 
 use super::*;
+use crate::limits::{AUDIO_CHANNELS, MAX_DUCK, MAX_FADE_MS, MAX_PENDING_NOTES, MAX_WATCHED, MIN_FADE_MS};
 use crate::random::SEED_BYTES;
+use protocol::script::batch::{WatchItem, WatchTarget};
+use protocol::script::sound::PLAY_LOOP;
 use protocol::script::{ContextFlags, Level};
+use protocol::script::{Refusal, SoundReport};
 
 const CHANNEL: &str = "https://example.test/chan/";
 const PAGE: i32 = 2;
@@ -32,6 +36,7 @@ fn opening(context: ContextId) -> ContextOpen {
         zone_minutes: 600,
         keys: vec!["Enter".into()],
         sounds: vec![1, 7],
+        sound_files: Vec::new(),
         source_bytes: 1,
     }
 }
@@ -396,7 +401,7 @@ fn the_clock_moves_only_with_the_tick() {
 fn info_gives_each_context_its_own_page() {
     let mut host = host();
     let info = |host: &mut Host, context: i32, field: Info| host.call(context, Op::INFO.number(), &[field.number()], Payload::None);
-    assert_eq!(info(&mut host, PAGE, Info::VERSION), Reply::Int(1));
+    assert_eq!(info(&mut host, PAGE, Info::VERSION), Reply::Int(i32::from(crate::API_VERSION)));
     assert_eq!(info(&mut host, PAGE, Info::LEVEL), Reply::Int(2));
     assert_eq!(info(&mut host, CHANNEL_CONTEXT, Info::LEVEL), Reply::Int(1));
     assert_eq!(info(&mut host, PAGE, Info::PAGE_NUMBER), Reply::Text("1A0".into()));
@@ -436,103 +441,246 @@ fn listening_names_a_real_thing_and_kind() {
     assert_eq!(host.take_batch(2, &[]).watch, None);
 }
 
+/// The fade every test asks for: the profile's shortest.
+const FADE: i32 = MIN_FADE_MS;
+
+/// A call with a payload of bytes.
+fn call_bytes(host: &mut Host, op: Op, ints: &[i32], bytes: &[u8]) -> Reply {
+    host.call(PAGE, op.number(), ints, Payload::Bytes(bytes))
+}
+
+/// A call with a payload of whole numbers.
+fn call_ints(host: &mut Host, op: Op, ints: &[i32], list: &[i32]) -> Reply {
+    let bytes: Vec<u8> = list.iter().flat_map(|value| value.to_le_bytes()).collect();
+    host.call(PAGE, op.number(), ints, Payload::Ints(&bytes))
+}
+
+/// Starts a local sound of `code` and `variant` on `channel` with no
+/// setup, and gives its local id.
+fn start(host: &mut Host, channel: i32, code: i32, variant: i32) -> i32 {
+    match call(host, Op::SYNTH_START, &[channel, code, variant, 100, FADE, 0, 0, 0]) {
+        Reply::Int(local) => local,
+        other => panic!("the start was refused: {other:?}"),
+    }
+}
+
+/// Section 3.5 and section 10.2's operations 22, 30 to 35 (version 3):
+/// each value is held to its bound before anything changes, and what
+/// passes leaves as the batch's typed operations.
 #[test]
 fn sound_operations_are_checked() {
     let mut host = host();
-    let voices = AUDIO_CHANNELS;
-    refuses(&mut host, "MAX_SOUND_NUMBER", |host| call(host, Op::SOUND_PLAY, &[0, 0, 100]));
-    refuses(&mut host, "MAX_SOUND_NUMBER", |host| call(host, Op::SOUND_PLAY, &[256, 0, 100]));
-    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SOUND_PLAY, &[1, voices, 100]));
-    refuses(&mut host, "MAX_GAIN", |host| call(host, Op::SOUND_PLAY, &[1, 0, 101]));
+    let channels = AUDIO_CHANNELS;
+    refuses(&mut host, "MAX_SOUND_NUMBER", |host| call(host, Op::SOUND_PLAY, &[0, 0, 100, 0, FADE, 0]));
+    refuses(&mut host, "MAX_SOUND_NUMBER", |host| call(host, Op::SOUND_PLAY, &[0, 256, 100, 0, FADE, 0]));
+    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SOUND_PLAY, &[channels, 1, 100, 0, FADE, 0]));
+    refuses(&mut host, "MAX_GAIN", |host| call(host, Op::SOUND_PLAY, &[0, 1, 101, 0, FADE, 0]));
+    refuses(&mut host, "MAX_FADE_MS", |host| call(host, Op::SOUND_PLAY, &[0, 1, 100, 0, MAX_FADE_MS + 1, 0]));
+    refuses(&mut host, "MAX_FADE_MS", |host| call(host, Op::SOUND_STOP, &[0, FADE - 1]));
+    refuses(&mut host, "MAX_DUCK", |host| call(host, Op::SOUND_PLAY, &[0, 1, 100, 0, FADE, MAX_DUCK + 1]));
     // A sound the channel did not announce is a forged handle.
-    mistypes(&mut host, |host| call(host, Op::SOUND_PLAY, &[2, 0, 100]));
-    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SOUND_STOP, &[-1]));
-    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SYNTH_START, &[voices, 13, 0, 100]));
-    mistypes(&mut host, |host| call(host, Op::SYNTH_START, &[0, 2, 0, 100]));
-    refuses(&mut host, "MAX_SYNTH_VARIANT", |host| call(host, Op::SYNTH_START, &[0, 13, 256, 100]));
-    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[0, 0xF0, 0, 0]));
-    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[0, 0xA0, 0, 0]));
-    refuses(&mut host, "MAX_MIDI_DATA", |host| call(host, Op::SYNTH_MIDI, &[0, 0x90, 128, 0]));
-    refuses(&mut host, "MAX_MIDI_DATA", |host| call(host, Op::SYNTH_MIDI, &[0, 0x90, 60, -1]));
-    refuses(&mut host, "MAX_NOTE_TICKS", |host| call(host, Op::SYNTH_NOTE, &[0, 60, 100, 0]));
-    refuses(&mut host, "MAX_NOTE_TICKS", |host| call(host, Op::SYNTH_NOTE, &[0, 60, 100, MAX_NOTE_TICKS + 1]));
-    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[7, 3, 50]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_START, &[1, 12, 0, 80]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[1, 0xE0, 0x7F, 0x7F]), Reply::Undefined);
+    mistypes(&mut host, |host| call(host, Op::SOUND_PLAY, &[0, 2, 100, 0, FADE, 0]));
+    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SOUND_GAIN, &[-1, 100, FADE]));
+    refuses(&mut host, "AUDIO_CHANNELS", |host| call(host, Op::SYNTH_START, &[channels, 13, 0, 100, FADE, 0, 0, 0]));
+    // No kind of code 2, and none of synth7's variant 1 (section 3.5.3).
+    mistypes(&mut host, |host| call(host, Op::SYNTH_START, &[0, 2, 0, 100, FADE, 0, 0, 0]));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_START, &[0, 13, 1, 100, FADE, 0, 0, 0]));
+    // The option is synth8's key mode and the chip's clock, nothing else's.
+    refuses(&mut host, "KEY_MODE_SPLIT", |host| call(host, Op::SYNTH_START, &[0, 17, 0, 100, FADE, 0, 3, 60]));
+    refuses(&mut host, "CLOCK_NTSC", |host| call(host, Op::SYNTH_START, &[0, 12, 0, 100, FADE, 0, 2, 0]));
+    refuses(&mut host, "OPTION", |host| call(host, Op::SYNTH_START, &[0, 13, 0, 100, FADE, 0, 1, 0]));
+    // A message to a local sound this context does not hold.
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[1, 0x90, 60, 100]));
+    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[3, 7, 50, PLAY_LOOP.into(), 200, 2]), Reply::Int(0), "a stored sound gives no local id");
+    assert_eq!(call(&mut host, Op::SOUND_GAIN, &[3, 20, 1000]), Reply::Undefined);
+    let synth = start(&mut host, 1, 14, 1);
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth, 0xF0, 0, 0]));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth, 0xA0, 0, 0]));
+    refuses(&mut host, "MAX_MIDI_DATA", |host| call(host, Op::SYNTH_MIDI, &[synth, 0x90, 128, 0]));
+    refuses(&mut host, "MAX_MIDI_DATA", |host| call(host, Op::SYNTH_MIDI, &[synth, 0x90, 60, -1]));
+    refuses(&mut host, "MAX_TIMER_TICKS", |host| call(host, Op::SYNTH_NOTE, &[synth, 1, 60, 100, 0]));
+    refuses(&mut host, "MAX_TIMER_TICKS", |host| call(host, Op::SYNTH_NOTE, &[synth, 1, 60, 100, MAX_TIMER_TICKS + 1]));
+    refuses(&mut host, "MIDI_CHANNELS", |host| call(host, Op::SYNTH_NOTE, &[synth, 17, 60, 100, 5]));
+    // A program change after its bank select, all or nothing: the second
+    // message's data byte is no data byte, so neither leaves.
+    refuses(&mut host, "MAX_MIDI_DATA", |host| call_bytes(host, Op::SYNTH_MIDI, &[synth, 0xB0, 0, 1], &[0xC0, 200, 0]));
+    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[synth, 0xE1, 0x7F, 0x7F]), Reply::Undefined, "any MIDI channel (version 3)");
+    assert_eq!(call(&mut host, Op::SYNTH_STOP, &[synth, 300]), Reply::Undefined);
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth, 0x90, 60, 100]));
     let batch = host.take_batch(1, &[]);
     assert_eq!(
         sound(&batch),
         vec![
-            SoundOperation::Play { voice: 3, sound: 7, gain: 50 },
-            SoundOperation::SynthStart { part: 1, family: 12, variant: 0, gain: 80 },
-            SoundOperation::Midi { part: 1, status: 0xE0, data1: 0x7F, data2: 0x7F }
+            SoundOperation::Play { context: ContextId::Page, channel: 3, sound: 7, gain: 50, flags: PLAY_LOOP, fade_ms: 200, duck: 2, local: 0 },
+            SoundOperation::Gain { channel: 3, gain: 20, fade_ms: 1000 },
+            SoundOperation::LocalStart {
+                context: ContextId::Page,
+                local: 1,
+                channel: 1,
+                code: 14,
+                variant: 1,
+                gain: 100,
+                fade_ms: 5,
+                duck: 0,
+                option: 0,
+                split: 0,
+                setup: Vec::new()
+            },
+            SoundOperation::Midi { local: 1, status: 0xE1, data1: 0x7F, data2: 0x7F },
+            SoundOperation::LocalStop { local: 1, fade_ms: 300 },
         ]
     );
 }
 
-/// The security review's lead (section 3.5): stops count as operations,
-/// for the callback, the step and the second. The spike let one callback
-/// make 2,000 stops.
+/// Section 3.5.4 to 3.5.6 (N1 to N4): a start's setup list becomes one
+/// setup block of the family's own messages; a patch is checked by the
+/// family's patch check and sent as what it stands for; a chip's register
+/// writes are ASID's register data; an effect's setting is its
+/// controller, and the tape length is set only at the start.
 #[test]
-fn sound_stops_are_counted_for_the_callback_the_step_and_the_second() {
+fn starts_patches_registers_and_settings_are_the_engines_own_messages() {
+    use neoteletext_audio_instruments::effects::interface::{ECHO_TIME_COARSE, ECHO_TIME_FINE, setting};
+    use neoteletext_audio_instruments::synth80::PATCH_BYTES;
     let mut host = host();
-    let per_callback = usize::try_from(MAX_SOUND_OPERATIONS_PER_CALLBACK).unwrap();
-    for _ in 0..per_callback {
-        assert_eq!(call(&mut host, Op::SOUND_STOP, &[0]), Reply::Undefined);
+    // synth80 with its 85 control values as a patch on MIDI channel 1 and
+    // a control change on channel 2 (section 3.5.4's start options).
+    let mut list = vec![1, 0, 0, u8::try_from(PATCH_BYTES).unwrap()];
+    list.extend(vec![64; PATCH_BYTES]);
+    list.extend([2, 1, 7, 100]);
+    let Reply::Int(synth) = call_bytes(&mut host, Op::SYNTH_START, &[0, 18, 0, 100, FADE, 0, 0, 0], &list) else { panic!("the start was refused") };
+    let batch = host.take_batch(1, &[]);
+    let Some(SoundOperation::LocalStart { setup, .. }) = sound(&batch).first().cloned() else { panic!("no start: {batch:?}") };
+    assert_eq!(neoteletext_audio_instruments::midi::block::check(&setup), Ok(PATCH_BYTES + 1), "one event for each control value, then the control change");
+    // A patch of the wrong length fails the family's own check.
+    mistypes(&mut host, |host| call_bytes(host, Op::SYNTH_SYSEX, &[synth, 1, 1, 0], &[64; 3]));
+    assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[synth, 1, 1, 0], &[64; PATCH_BYTES]), Reply::Undefined);
+    assert_eq!(sound(&host.take_batch(2, &[])).len(), PATCH_BYTES, "a patch of control values is that many control changes");
+    // synth80 has no system exclusive interface.
+    mistypes(&mut host, |host| call_bytes(host, Op::SYNTH_SYSEX, &[synth, 0, 0, 0], &[0x43, 0x10, 0xF7]));
+    // synth8580 on the NTSC clock: register writes as ASID register data.
+    let Reply::Int(chip) = call(&mut host, Op::SYNTH_START, &[1, 12, 1, 100, FADE, 0, 1, 0]) else { panic!("the chip was refused") };
+    refuses(&mut host, "REGISTER_IDS", |host| call_bytes(host, Op::SYNTH_SYSEX, &[chip, 2, 0, 0], &[28, 1]));
+    mistypes(&mut host, |host| call_bytes(host, Op::SYNTH_SYSEX, &[chip, 2, 0, 0], &[0, 1, 0, 2]));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_NOTE, &[chip, 1, 60, 100, 5]));
+    assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[chip, 2, 0, 0], &[22, 0x21, 0, 0x44]), Reply::Undefined);
+    let batch = host.take_batch(3, &[]);
+    let Some(SoundOperation::SystemExclusive { local, bytes }) = sound(&batch).get(1).cloned() else { panic!("no register data: {batch:?}") };
+    assert_eq!(local, u16::try_from(chip).unwrap());
+    assert_eq!(bytes.get(..2), Some(&[0x2D, 0x4E][..]), "ASID's register data command (S6581-10)");
+    assert_eq!(bytes.last(), Some(&0xF7));
+    // The tape echo: its time in milliseconds as the pair 27 and 59, its
+    // tape length at the start alone (TE-3).
+    let (time, _) = setting(22, "time").unwrap();
+    let (tape, _) = setting(22, "tape_length").unwrap();
+    let tape_entry = [3, u8::try_from(tape).unwrap(), 0, 32];
+    let Reply::Int(echo) = call_bytes(&mut host, Op::SYNTH_START, &[2, 22, 0, 100, FADE, 0, 0, 0], &tape_entry) else { panic!("the echo was refused") };
+    assert_eq!(call(&mut host, Op::SYNTH_SYSEX, &[echo, 3, i32::from(time), 500]), Reply::Undefined);
+    mistypes(&mut host, |host| call(host, Op::SYNTH_SYSEX, &[echo, 3, i32::from(tape), 16]));
+    let after = sound(&host.take_batch(4, &[]));
+    assert_eq!(
+        after.get(1..),
+        Some(
+            &[
+                SoundOperation::Midi { local: 3, status: 0xB0, data1: ECHO_TIME_COARSE, data2: 3 },
+                SoundOperation::Midi { local: 3, status: 0xB0, data1: ECHO_TIME_FINE, data2: 116 }
+            ][..]
+        ),
+        "500 ms is 3 times 128 and 116"
+    );
+}
+
+/// Section 3.5.2 and EFX-9: at most `MOST_LOCAL_SOUNDS` instruments of a
+/// context at once, the one replaced on its own channel not counted and
+/// effects never; a start the instrument process refused ends its local
+/// sound (event 25).
+#[test]
+fn instruments_are_bounded_effects_are_not_and_a_refused_start_ends() {
+    let mut host = host();
+    let first = start(&mut host, 0, 13, 0);
+    let _second = start(&mut host, 1, 15, 0);
+    refuses(&mut host, "MOST_LOCAL_SOUNDS", |host| call(host, Op::SYNTH_START, &[2, 20, 0, 100, FADE, 0, 0, 0]));
+    let _again = start(&mut host, 1, 20, 0);
+    let _hall = start(&mut host, 2, 23, 0);
+    let _echo = start(&mut host, 3, 22, 0);
+    assert_eq!(host.sound_reported(&SoundReport::Refused { channel: 0, local: u16::try_from(first).unwrap(), what: Refusal::Start }), Some(ContextId::Page));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[first, 0x90, 60, 100]));
+}
+
+/// Section 3.5.7: a context's watch list leaves whole when it changes,
+/// at most `MAX_WATCHED` items; the values a step carries are read back
+/// by index, 0 past them.
+#[test]
+fn a_watch_list_leaves_whole_and_its_values_are_read_back() {
+    let mut host = host();
+    let synth = start(&mut host, 1, 15, 0);
+    let _ = host.take_batch(1, &[]);
+    let level = [0, 2, 5, 0, 1, 0, 0];
+    let stage = [1, synth, 6, 0, 0, 5, 0];
+    assert_eq!(call_ints(&mut host, Op::SOUND_WATCH, &[], &[level, stage].concat()), Reply::Undefined);
+    mistypes(&mut host, |host| call_ints(host, Op::SOUND_WATCH, &[], &[0, 2, 7, 0, 0, 0, 0]));
+    refuses(&mut host, "MAX_WATCHED", |host| call_ints(host, Op::SOUND_WATCH, &[], &level.repeat(MAX_WATCHED + 1)));
+    let batch = host.take_batch(2, &[]);
+    let items = vec![
+        WatchItem { target: WatchTarget::Channel(2), space: 5, b: 1, c: 0, d: 0 },
+        WatchItem { target: WatchTarget::Local(u16::try_from(synth).unwrap()), space: 6, b: 0, c: 5, d: 0 },
+    ];
+    assert_eq!(sound(&batch), vec![SoundOperation::Watch { context: ContextId::Page, items }]);
+    assert_eq!(host.take_batch(3, &[]).sound, None, "an unchanged list is not sent again");
+    host.audio_values(ContextId::Page, &[200, 3]);
+    assert_eq!(call(&mut host, Op::SOUND_WATCH, &[1]), Reply::Int(3));
+    assert_eq!(call(&mut host, Op::SOUND_WATCH, &[2]), Reply::Int(0));
+    // A context's end empties its list.
+    host.close(ContextId::Page);
+    let ended = sound(&host.take_batch(4, &[]));
+    assert!(ended.contains(&SoundOperation::Watch { context: ContextId::Page, items: Vec::new() }), "{ended:?}");
+}
+
+/// The security review's lead (section 3.5.1): stops count as sound
+/// commands, from both contexts together, against the trusted core's
+/// budget a step; the spike let one callback make 2,000 stops.
+#[test]
+fn sound_commands_are_counted_against_the_budget_a_step() {
+    let mut host = host();
+    for _ in 0..SOUND_COMMAND_BUDGET {
+        assert_eq!(call(&mut host, Op::SOUND_STOP, &[0, FADE]), Reply::Undefined);
     }
-    refuses(&mut host, "MAX_SOUND_OPERATIONS_PER_CALLBACK", |host| call(host, Op::SOUND_STOP, &[0]));
-    // Another callback of the same step: the step's count is used up too.
+    refuses(&mut host, "SOUND_COMMAND_BUDGET", |host| call(host, Op::SOUND_STOP, &[0, FADE]));
+    host.begin_callback(ContextId::Channel, Some(EventKind::TIMER), 0);
+    assert_range(&host.call(CHANNEL_CONTEXT, Op::SOUND_STOP.number(), &[0, FADE], Payload::None), "SOUND_COMMAND_BUDGET");
+    assert_eq!(sound(&host.take_batch(1, &[])).len(), SOUND_COMMAND_BUDGET);
+    // The next step has the whole budget again.
+    host.begin_step(1, true);
     host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-    refuses(&mut host, "MAX_SOUND_OPERATIONS_PER_STEP", |host| call(host, Op::SOUND_STOP, &[0]));
-    assert_eq!(sound(&host.take_batch(1, &[])).len(), per_callback);
-    // Step after step, the second's count fills.
-    let mut made = per_callback;
-    let mut tick = 1;
-    let per_second = usize::try_from(MAX_SOUND_OPERATIONS_PER_SECOND).unwrap();
-    while made < per_second {
-        host.begin_step(tick, true);
-        host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-        for _ in 0..per_callback.min(per_second - made) {
-            assert_eq!(call(&mut host, Op::SOUND_STOP, &[0]), Reply::Undefined);
-            made += 1;
-        }
-        let _ = host.take_batch(2, &[]);
-        tick += 1;
-    }
-    host.begin_step(tick, true);
-    host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-    refuses(&mut host, "MAX_SOUND_OPERATIONS_PER_SECOND", |host| call(host, Op::SOUND_STOP, &[0]));
-    // A second after the first of them, there is room again.
-    host.begin_step(TICKS_PER_SECOND, true);
-    host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-    assert_eq!(call(&mut host, Op::SOUND_STOP, &[0]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SOUND_STOP, &[0, FADE]), Reply::Undefined);
 }
 
 #[test]
 fn a_note_is_released_on_its_tick_and_sound_with_its_context() {
     let mut host = host();
-    assert_eq!(call(&mut host, Op::SYNTH_START, &[2, 13, 0, 100]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[2, 60, 90, 5]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[1, 0, 100]), Reply::Undefined);
+    let synth = start(&mut host, 2, 13, 0);
+    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[synth, 2, 60, 90, 5]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[0, 1, 100, 0, FADE, 0]), Reply::Int(0));
     assert_eq!(host.next_due(ContextId::Page), Some(5));
     assert_eq!(sound(&host.take_batch(1, &[])).len(), 3);
     host.begin_step(4, true);
     assert_eq!(sound(&host.take_batch(2, &[])), Vec::new());
     host.begin_step(5, true);
-    assert_eq!(sound(&host.take_batch(3, &[])), vec![SoundOperation::Midi { part: 2, status: 0x80, data1: 60, data2: 0 }]);
+    assert_eq!(sound(&host.take_batch(3, &[])), vec![SoundOperation::Midi { local: 1, status: 0x81, data1: 60, data2: 64 }]);
     // A note still held when its context ends is forgotten with the
-    // instrument, and the playing sound stopped.
+    // instrument, and every channel the context played on stopped.
     host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[2, 62, 90, 50]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[synth, 1, 62, 90, 50]), Reply::Undefined);
     let _ = host.take_batch(4, &[]);
     host.close(ContextId::Page);
-    assert_eq!(sound(&host.take_batch(5, &[])), vec![SoundOperation::Stop { voice: 0 }, SoundOperation::SynthStop { part: 2 }]);
+    let stop = |channel: u8| SoundOperation::Stop { channel, fade_ms: neoteletext_audio::MIN_FADE_MS };
+    assert_eq!(sound(&host.take_batch(5, &[])), vec![stop(0), stop(2)]);
     host.begin_step(100, true);
     assert_eq!(sound(&host.take_batch(6, &[])), Vec::new());
 }
 
-/// Section 3.5 (DEC-7282 item 7): until the viewer has pressed a key or
-/// the pointer in the tab, sound does nothing and is logged once.
+/// Section 3.5.1 (DEC-7282 item 7): until the viewer has pressed a key or
+/// the pointer in the tab, sound does nothing and is logged once; a start
+/// is recorded and leaves when sound is allowed.
 #[test]
 fn sound_does_nothing_until_the_viewer_has_acted() {
     let mut host = Host::new();
@@ -542,16 +690,18 @@ fn sound_does_nothing_until_the_viewer_has_acted() {
     host.begin_step(0, false);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     assert_eq!(call(&mut host, Op::INFO, &[Info::SOUND_ALLOWED.number()]), Reply::Int(0));
-    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[1, 0, 100]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[0, 60, 100, 5]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[0, 1, 100, 0, FADE, 0]), Reply::Int(0));
+    let synth = start(&mut host, 1, 15, 0);
+    assert_eq!(call(&mut host, Op::SYNTH_NOTE, &[synth, 1, 60, 100, 5]), Reply::Undefined);
     let batch = host.take_batch(1, &[]);
     assert_eq!(sound(&batch), Vec::new());
     assert_eq!(log(&batch).len(), 1, "the refusal is logged once");
     assert_eq!(host.next_due(ContextId::Page), None);
     host.begin_step(1, true);
     assert_eq!(call(&mut host, Op::INFO, &[Info::SOUND_ALLOWED.number()]), Reply::Int(1));
-    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[1, 0, 100]), Reply::Undefined);
-    assert_eq!(sound(&host.take_batch(2, &[])).len(), 1);
+    assert_eq!(call(&mut host, Op::SOUND_PLAY, &[0, 1, 100, 0, FADE, 0]), Reply::Int(0));
+    let allowed = sound(&host.take_batch(2, &[]));
+    assert!(matches!(allowed.as_slice(), [SoundOperation::LocalStart { local: 1, code: 15, .. }, SoundOperation::Play { .. }]), "{allowed:?}");
 }
 
 /// Section 10.1 rule 7 (the security review's finding S-06, TODO-7272):
@@ -594,20 +744,22 @@ fn with_every_table_full_the_host_holds_no_more_than_its_bounds() {
     host.begin_callback(ContextId::Page, Some(EventKind::KEY_DOWN), 0);
     call_text(&mut host, Op::NAVIGATE, &[], &format!("https://e.test/{}", "a".repeat(MAX_URL_BYTES - 15)));
     assert!(host.navigate.is_some() && host.title.is_some() && host.log.len() == MAX_LOG_LINES - 1);
+    let synth = start(&mut host, 0, 13, 0);
     for tick in 0..TICKS_PER_SECOND {
         host.begin_callback(ContextId::Page, Some(EventKind::TIMER), 0);
-        for _ in 0..MAX_SOUND_OPERATIONS_PER_CALLBACK {
-            call(&mut host, Op::SYNTH_NOTE, &[0, 60, 100, MAX_NOTE_TICKS]);
+        for _ in 0..SOUND_COMMAND_BUDGET {
+            call(&mut host, Op::SYNTH_NOTE, &[synth, 1, 60, 100, MAX_TIMER_TICKS]);
         }
         assert!(host.batch_bytes() <= MAX_BATCH_BYTES, "one step's output is {} bytes", host.batch_bytes());
         assert!(host.state_bytes() <= MAX_HOST_STATE_BYTES, "the host holds {} bytes", host.state_bytes());
         if tick + 1 < TICKS_PER_SECOND {
             // The log, title and navigation stay staged; the sound leaves.
             host.sound.clear();
+            host.sound_step = 0;
             host.begin_step(tick + 1, true);
         }
     }
-    assert!(!host.pending_notes.is_empty());
+    assert_eq!(host.audio.pending_notes.len(), MAX_PENDING_NOTES);
     assert!(host.state_bytes() > MAX_HOST_STATE_BYTES / 2, "the tables were not filled");
 }
 
@@ -639,7 +791,7 @@ fn a_call_past_the_host_state_or_batch_bound_is_refused_by_name() {
     refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::TIMER, &[1, 0]));
     refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::LISTEN, &[0, EventKind::TICK.number(), 1]));
     refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::SCOPE_BEGIN, &[]));
-    refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::SOUND_STOP, &[0]));
+    refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::SOUND_STOP, &[0, MIN_FADE_MS]));
 }
 
 #[test]
@@ -659,7 +811,9 @@ fn the_budget_report_names_every_entry_with_its_limit() {
         "\"listeners\":{\"used\":0,\"limit\":null}".to_owned(),
         format!("\"requests\":{{\"used\":0,\"limit\":{requests}}}"),
         format!("\"sockets\":{{\"used\":0,\"limit\":{sockets}}}"),
-        format!("\"soundOperations\":{{\"used\":0,\"limit\":{MAX_SOUND_OPERATIONS_PER_SECOND}}}"),
+        format!("\"soundCommands\":{{\"used\":0,\"limit\":{SOUND_COMMAND_BUDGET}}}"),
+        format!("\"watchedValues\":{{\"used\":0,\"limit\":{MAX_WATCHED}}}"),
+        format!("\"localSounds\":{{\"used\":0,\"limit\":{MOST_LOCAL_SOUNDS}}}"),
         format!("\"callbackPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),

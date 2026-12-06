@@ -14,7 +14,11 @@
 //! | `keydown NAME [shift] [ctrl] [alt] [meta] [repeat]` | `keydown` |
 //! | `keyup NAME [shift] [ctrl] [alt] [meta] [lost]` | `keyup` |
 //! | `key NAME [shift] [ctrl] [alt] [meta]` | a `keydown` and its `keyup` |
-//! | `text TEXT` | `text`; the rest of the line, with `\n`, `\t` and `\\` |
+//! | `text TEXT` | `text`; the rest of the line, with `\n`, `\t`, `\s` and `\\` |
+//!
+//! A key's `NAME` is read with the escapes a `text` line reads, so that a
+//! key whose name is no word can be given: the space bar, whose W3C UI
+//! Events key value is one space, is `\s` (TODO-7415).
 //! | `pointer ACTION X Y [button=N] [buttons=N] [type=mouse\|touch\|pen] [id=N] [secondary] [thing=H] [local=X,Y] [under=H,H,...]` | `pointerdown`, `pointerup`, `pointermove`, `pointerenter`, `pointerleave`, `pointercancel` for the actions `down`, `up`, `move`, `enter`, `leave`, `cancel` |
 //! | `wheel DX DY [thing=H]` | `wheel` |
 //! | `focus`, `blur` | `focus`, `blur` |
@@ -127,6 +131,7 @@ fn text_event(kind: EventKind, numbers: [i32; 4], text: &str) -> Event {
 /// `keydown` (`repeat`) or a `keyup` (`lost`) may add.
 fn key(words: &[&str], last: Option<&str>) -> Result<(String, i32), String> {
     let (name, modifiers) = words.split_first().ok_or("a key line names its key")?;
+    let name = unescaped(name)?;
     if name.is_empty() || name.len() > MAX_KEY_NAME_BYTES {
         return Err(format!("MAX_KEY_NAME_BYTES: the key name `{name}` is not 1 to {MAX_KEY_NAME_BYTES} bytes"));
     }
@@ -141,7 +146,7 @@ fn key(words: &[&str], last: Option<&str>) -> Result<(String, i32), String> {
             other => return Err(format!("`{other}` is not a modifier this key line takes")),
         };
     }
-    Ok(((*name).to_owned(), bits))
+    Ok((name, bits))
 }
 
 /// The text of a `text` line, its escapes read.
@@ -156,8 +161,9 @@ fn unescaped(text: &str) -> Result<String, String> {
         out.push(match characters.next() {
             Some('n') => '\n',
             Some('t') => '\t',
+            Some('s') => ' ',
             Some('\\') => '\\',
-            _ => return Err("a `\\` in text is followed by `n`, `t` or `\\`".into()),
+            _ => return Err("a `\\` in text is followed by `n`, `t`, `s` or `\\`".into()),
         });
     }
     Ok(out)

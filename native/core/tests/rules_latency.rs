@@ -355,7 +355,7 @@ fn a_key_sounds_and_lights_its_level_within_the_budgets() {
     // trip is in the figures. The shipped deadlines in an optimised build;
     // an unoptimised one renders too slowly to be held to them.
     let (requests, replies) = instruments::in_thread().unwrap();
-    mixers.attach(Link::new(requests, replies, if cfg!(debug_assertions) { Deadlines::PATIENT } else { Deadlines::SHIPPED }));
+    mixers.attach(CHANNEL, Link::new(requests, replies, if cfg!(debug_assertions) { Deadlines::PATIENT } else { Deadlines::SHIPPED }));
     let mixers = Arc::new(Mutex::new(mixers));
 
     let decoder_thread = {

@@ -116,7 +116,8 @@ impl Role {
             Self::Decoder if given(PICTURE_ARGUMENT) => Some(DECODER_PICTURE_MEMORY_BYTES),
             // The instrument process has a decoder's confinement exactly
             // (DEC-7605), its limit too: what it holds, at most
-            // `instruments::MAX_INSTRUMENTS` bounded starts, is far below.
+            // `instruments::MAX_INSTRUMENTS` bounded starts and its effects, asserted
+            // there to fit in half of it, is far below (DEC-7773 item 2).
             Self::Decoder | Self::Instruments => Some(DECODER_MEMORY_BYTES),
             Self::Network if given(WEB_CLIENT_ARGUMENT) => Some(WEB_CLIENT_MEMORY_BYTES),
             Self::Network | Self::Interface | Self::Core | Self::Sound | Self::Updater => None,

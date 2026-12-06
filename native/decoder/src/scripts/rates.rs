@@ -16,8 +16,7 @@ use protocol::script::Batch;
 use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, MAX_DEFINABLE_COLOURS, TeletextSettings};
 
 use super::limits::{
-    MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, MAX_SOUND_OPERATIONS_PER_SECOND, NAPLPS_MAX_BYTES_PER_SECOND,
-    NAPLPS_REPAINT_TICKS, SECOND_TICKS,
+    MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS, SECOND_TICKS,
 };
 
 /// The bytes a teletext row takes in a batch: its number and its codes.
@@ -82,7 +81,6 @@ pub struct Passed(pub &'static str);
 pub struct Rates {
     output: Window,
     naplps: Window,
-    sound: Window,
     navigations: Window,
     /// The tick of the last new generation of the page's NAPLPS picture.
     generation: Option<u64>,
@@ -133,9 +131,10 @@ impl Rates {
                 return Err(Passed("NAPLPS_MAX_BYTES_PER_SECOND"));
             }
         }
-        if self.sound.add(tick, batch.sound.as_ref().map_or(0, Vec::len)) > MAX_SOUND_OPERATIONS_PER_SECOND {
-            return Err(Passed("MAX_SOUND_OPERATIONS_PER_SECOND"));
-        }
+        // Sound commands have one bound, the trusted core's
+        // `SOUND_COMMAND_BUDGET` a tick, which the batch's reader holds a
+        // batch to (script-api.md section 3.5.1; REQ-7743 withdrew the
+        // counts of sound operations a second).
         if self.navigations.add(tick, usize::from(batch.navigate.is_some())) > MAX_NAVIGATIONS_PER_SECOND {
             return Err(Passed("MAX_NAVIGATIONS_PER_SECOND"));
         }
@@ -252,16 +251,16 @@ mod tests {
         assert_eq!(rates.colours[2].1.total, 1);
     }
 
-    /// Section 10.5: sound operations and navigations a second.
+    /// Section 10.5: navigations a second; sound commands are held only to
+    /// the batch's bound, the trusted core's budget a tick (section 3.5.1).
     #[test]
-    fn sound_operations_and_navigations_are_held() {
-        let sounds = |count: usize| Batch { sound: Some(vec![SoundOperation::Stop { voice: 0 }; count]), ..Batch::new(0) };
+    fn navigations_are_held_and_sound_commands_are_not_counted_here() {
+        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS };
+        let sounds = |count: usize| Batch { sound: Some(vec![stop.clone(); count]), ..Batch::new(0) };
         let mut rates = Rates::default();
-        let step = protocol::script::batch::MAX_SOUND_OPERATIONS;
-        for tick in 0..u64::try_from(MAX_SOUND_OPERATIONS_PER_SECOND / step).unwrap() {
-            assert_eq!(rates.count(tick, &sounds(step)), Ok(()));
+        for tick in 0..SECOND_TICKS {
+            assert_eq!(rates.count(tick, &sounds(protocol::script::batch::SOUND_COMMANDS)), Ok(()));
         }
-        assert_eq!(rates.count(10, &sounds(1)), Err(Passed("MAX_SOUND_OPERATIONS_PER_SECOND")));
         let go = Batch { navigate: Some("100".into()), ..Batch::new(0) };
         let mut rates = Rates::default();
         for tick in 0..u64::try_from(MAX_NAVIGATIONS_PER_SECOND).unwrap() {

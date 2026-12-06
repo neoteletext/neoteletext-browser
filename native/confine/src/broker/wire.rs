@@ -8,10 +8,10 @@ use std::io;
 use std::net::SocketAddr;
 
 use super::{
-    ChooseKind, HEADER_BYTES, KIND_CHOOSE, KIND_DONE, KIND_EXITED, KIND_FAILED, KIND_HEALTHY, KIND_KEY, KIND_KILL, KIND_LOCAL_TIME, KIND_LOOK_UP_PROXY,
-    KIND_OPEN_WEB, KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_PROXY_AT, KIND_READ, KIND_READ_FONT, KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE,
-    KIND_SOURCE, KIND_SPAWN, KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE, KIND_VIEWER_KEYS_KEY, KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE,
-    MAX_TEXT, Program, SEALING_KEY_BYTES,
+    ChooseKind, HEADER_BYTES, KIND_CHOOSE, KIND_DONE, KIND_EXITED, KIND_FAILED, KIND_HEALTHY, KIND_INSTRUMENTS, KIND_KEY, KIND_KILL, KIND_LINKED,
+    KIND_LOCAL_TIME, KIND_LOOK_UP_PROXY, KIND_OPEN_WEB, KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_PROXY_AT, KIND_READ, KIND_READ_FONT,
+    KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE, KIND_SOURCE, KIND_SPAWN, KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE, KIND_VIEWER_KEYS_KEY,
+    KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE, MAX_TEXT, Program, SEALING_KEY_BYTES,
 };
 use crate::LocalTime;
 
@@ -156,6 +156,13 @@ pub enum Request {
         /// Its port, never 0.
         port: u16,
     },
+    /// Start an instrument process for the sound helper the core knows by
+    /// this number (DEC-7605, DEC-7773 item 2): one for each channel
+    /// identity whose views play local sounds. Its pipes go to the sound
+    /// helper alone, over the sound helper's own channel; the core is
+    /// answered with [`Reply::Linked`], its number, by which the core
+    /// routes views to it and ends it.
+    Instruments(u32),
 }
 
 /// The broker's answer.
@@ -188,6 +195,15 @@ pub enum Reply {
     /// The address the proxy of [`Request::LookUpProxy`] resolved to: the
     /// first the broker connects as that proxy.
     ProxyAt(SocketAddr),
+    /// The instrument process of [`Request::Instruments`] started, and its
+    /// pipes were handed to the sound helper with this number: no pipe
+    /// travels with this reply.
+    Linked {
+        /// The number the core and the sound helper name it by.
+        id: u32,
+        /// How it was confined.
+        report: String,
+    },
 }
 
 pub(super) fn push_text(payload: &mut Vec<u8>, text: &str) -> io::Result<()> {
@@ -305,6 +321,10 @@ pub fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(&id.to_be_bytes());
             KIND_PROCESSOR_TIME
         }
+        Request::Instruments(sound) => {
+            payload.extend_from_slice(&sound.to_be_bytes());
+            KIND_INSTRUMENTS
+        }
         Request::Read(path) => {
             push_text(&mut payload, path)?;
             KIND_READ
@@ -382,6 +402,7 @@ pub fn decode_request(kind: u8, payload: &[u8]) -> io::Result<Request> {
         KIND_KILL => Request::Kill(fields.u32()?),
         KIND_WAIT => Request::Wait(fields.u32()?),
         KIND_PROCESSOR_TIME => Request::ProcessorTime(fields.u32()?),
+        KIND_INSTRUMENTS => Request::Instruments(fields.u32()?),
         KIND_READ => Request::Read(fields.text()?),
         KIND_OPEN_WEB => Request::OpenWeb(fields.text()?),
         KIND_LOCAL_TIME => Request::LocalTime,
@@ -433,6 +454,11 @@ pub fn encode_reply(reply: &Reply) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(&id.to_be_bytes());
             push_text(&mut payload, report)?;
             KIND_SPAWNED
+        }
+        Reply::Linked { id, report } => {
+            payload.extend_from_slice(&id.to_be_bytes());
+            push_text(&mut payload, report)?;
+            KIND_LINKED
         }
         Reply::Done => KIND_DONE,
         Reply::Exited(exit) => {
@@ -511,6 +537,7 @@ pub fn decode_reply(kind: u8, payload: Vec<u8>) -> io::Result<Reply> {
         KIND_PIPE => Reply::Pipe,
         KIND_SPENT => Reply::Spent(u64::from_be_bytes(fields.take(8)?.try_into().map_err(|_| io::ErrorKind::InvalidData)?)),
         KIND_PROXY_AT => Reply::ProxyAt(super::connect::take_address(&mut fields)?),
+        KIND_LINKED => Reply::Linked { id: fields.u32()?, report: fields.text()? },
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "no such reply")),
     };
     fields.end()?;
@@ -549,6 +576,7 @@ mod tests {
             Request::Kill(7),
             Request::Wait(9),
             Request::ProcessorTime(u32::MAX),
+            Request::Instruments(4),
             Request::Read("/tmp/x.t42".into()),
             Request::OpenWeb("https://a.example/".into()),
             Request::LocalTime,
@@ -588,6 +616,7 @@ mod tests {
             Reply::Key(vec![9; SEALING_KEY_BYTES]),
             Reply::Pipe,
             Reply::Spent(u64::MAX),
+            Reply::Linked { id: 12, report: "landlock".into() },
             Reply::ProxyAt("203.0.113.9:3128".parse().unwrap()),
             Reply::ProxyAt("[2001:db8::1]:1080".parse().unwrap()),
         ] {

@@ -204,10 +204,10 @@ fn the_browser_started_whole_runs_exactly_the_processes_it_names() {
             }
         }
     });
-    // The broker starts the sound helper's instrument process beside it,
-    // on no word of the core's (DEC-7605), and says so as it does a helper.
-    let expected_starts: BTreeMap<&str, usize> =
-        [("decoder", 2), ("fetcher", 1), ("interface", 1), ("sound helper", 1), ("sound helper's instrument process", 1)].into_iter().collect();
+    // No instrument process: one starts for a channel identity only when
+    // one of its views plays a local sound (DEC-7773 item 2), and these
+    // channels' pages play none.
+    let expected_starts: BTreeMap<&str, usize> = [("decoder", 2), ("fetcher", 1), ("interface", 1), ("sound helper", 1)].into_iter().collect();
     let mut starts: BTreeMap<String, usize> = BTreeMap::new();
     let deadline = Instant::now() + STARTS_WITHIN;
     let mut log = Vec::new();
@@ -255,8 +255,6 @@ fn the_browser_started_whole_runs_exactly_the_processes_it_names() {
         ("neoteletext --core", 1),
         ("neoteletext-interface", 1),
         ("neoteletext-sound", sound),
-        // It ends when its sound helper does: its one peer closed its pipe.
-        ("neoteletext-instruments", sound),
         ("neoteletext-decoder", 2),
         ("neoteletext-fetcher", 1),
     ]

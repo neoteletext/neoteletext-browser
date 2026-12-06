@@ -51,15 +51,14 @@ use super::processes::{Decoder, end, end_aside, relay, spawn};
 use super::{Core, Event};
 
 mod reports;
+mod sound;
 mod web;
 
 /// The most script hosts alive at once, browser-wide (the
 /// specification's `MAX_SCRIPT_HOSTS`, section 10.6; DEC-7282 item 8):
-/// one for each tab there may be.
+/// one for each tab there may be. Each is a helper of the broker's,
+/// counted in `processes::HELPERS_NEEDED`.
 pub(super) const MAX_SCRIPT_HOSTS: usize = protocol::MAX_TABS;
-// Each is a helper of the broker's, with the decoders, the fetchers and
-// the web clients beside it.
-const _: () = assert!(MAX_SCRIPT_HOSTS + protocol::web::MAX_WEB_CLIENTS + 2 * protocol::MAX_TABS < confine::broker::MAX_HELPERS);
 
 /// The exit status of a script host its own watchdog ended, because an
 /// entry into the script engine was still running past its limit
@@ -161,6 +160,11 @@ pub(super) struct Scripts {
     /// The scripts each channel's decoder was given, whole, for a decoder
     /// that replaces it: the channel's own and its newest pages'.
     kept: BTreeMap<u32, Vec<reports::Kept>>,
+    /// Each channel's sound-file loads and stream opens in the current
+    /// second (section 10.5).
+    sound_rates: BTreeMap<u32, sound::Counted>,
+    /// The trusted core's own requests of the scripts' stream files.
+    streams: sound::StreamRequests,
     web: web::WebClients,
 }
 

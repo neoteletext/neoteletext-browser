@@ -377,28 +377,33 @@ fn a_change_of_page_and_a_hidden_tab_stop_no_script() {
     assert_eq!(browser.scripts.stopped(), None, "{:?}", browser.reports);
 }
 
-/// Section 3.5, end to end through the real script host (TODO-7379 item
-/// 3): once the viewer has acted, a script's `nt.synth.start` and a note
-/// reach the decoder's sound output as a local sound's start and its
-/// MIDI message, which the trusted core's reader takes; before the
-/// viewer has acted nothing sounds.
+/// Section 3.5 (version 3), end to end through the real script host
+/// (TODO-7379 item 3, TODO-7831): a start asked before the viewer has
+/// acted waits, and nothing sounds; once the viewer has acted the start,
+/// a note and a chip's register writes reach the decoder's sound output
+/// as local sounds' starts, a MIDI message and an ASID register data
+/// message (RULE-63's `LocalSystemExclusive`), which the trusted core's
+/// reader takes.
 #[test]
-fn a_scripts_synthesizer_starts_and_plays_once_the_viewer_has_acted() {
+fn a_scripts_instruments_start_and_play_once_the_viewer_has_acted() {
     use protocol::audio::Audio;
     let page = PageSub::new(0x100, 0);
-    let script = br#"/*! nt {"api":1,"tick":1} */
+    let script = br#"/*! nt {"api":3,"tick":1} */
         let told = false;
+        let keys = null;
+        let chip = null;
         nt.addEventListener("tick", () => {
             if (told) return;
-            nt.synth.start(0, FAMILY_NAME, { gain: 100 });
-            nt.synth.noteOn(0, 60, 100);
+            if (keys === null) keys = nt.sound.channels[0].start("synth7", { gain: 100 });
+            if (chip === null) chip = nt.sound.channels[1].start("synth8580", { clock: "ntsc" });
+            keys.noteOn(60, 100);
+            chip.write({ 0: 0x44, 1: 0x1d, 21: 0x0f });
             if (nt.sound.allowed) { told = true; console.log("played"); }
         });
         console.log("listening");"#;
-    let script = String::from_utf8(script.to_vec()).unwrap().replace("FAMILY_NAME", "\"dx7\"");
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"PN,10000\nSC,0000\nPS,8000\nOL,1,FILE ROW ONE\n");
-        browser.open(page, "100.js", script.as_bytes());
+        browser.open(page, "100.js", script);
         browser.run_until(|browser| browser.logged().iter().any(|line| line == "listening") || browser.scripts.stopped().is_some());
         browser
     });
@@ -411,8 +416,23 @@ fn a_scripts_synthesizer_starts_and_plays_once_the_viewer_has_acted() {
     assert!(browser.run_until(|browser| browser.logged().iter().any(|line| line == "played") || browser.scripts.stopped().is_some()), "{:?}", browser.reports);
     assert!(browser.scripts.stopped().is_none(), "{:?}", browser.reports);
     let sounds = browser.engine.take_sounds();
-    assert!(sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 0, start } if start.gain == 100)), "the synthesizer's start: {sounds:?}");
+    assert!(
+        sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 0, start } if start.gain == 100 && start.family == 13)),
+        "the synthesizer's start: {sounds:?}"
+    );
     assert!(sounds.iter().any(|sound| matches!(sound, Audio::LocalMidi { channel: 0, status: 0x90, data1: 60, data2: 100 })), "its note: {sounds:?}");
+    // synth8580 is the synth6581 family's variant 1, its NTSC clock the
+    // option 1 (S6581-39).
+    assert!(
+        sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 1, start } if (start.family, start.variant, start.option) == (12, 1, 1))),
+        "the chip's start: {sounds:?}"
+    );
+    // ASID's register data, command 0x4E, the IDs 0, 1 and 21 (S6581-10 to S6581-13).
+    let register_data = sounds.iter().find_map(|sound| match sound {
+        Audio::LocalSystemExclusive { channel: 1, bytes } => Some(bytes.clone()),
+        _ => None,
+    });
+    assert_eq!(register_data.as_deref().and_then(|bytes| bytes.get(..2)), Some(&[0x2D, 0x4E][..]), "the chip's register writes: {sounds:?}");
 }
 
 /// TODO-7414, end to end through the real script host: each of
@@ -611,7 +631,6 @@ fn the_decoders_bounds_and_event_packing_are_the_script_librarys() {
     use neoteletext_script::host::naplps::limits as naplps;
     use neoteletext_script::limits as library;
     assert_eq!(limits::MAX_NAVIGATIONS_PER_SECOND, usize::try_from(library::MAX_NAVIGATIONS_PER_SECOND).unwrap());
-    assert_eq!(limits::MAX_SOUND_OPERATIONS_PER_SECOND, usize::try_from(library::MAX_SOUND_OPERATIONS_PER_SECOND).unwrap());
     assert_eq!(limits::MAX_COLOUR_SETS_PER_SECOND, library::MAX_COLOUR_SETS_PER_SECOND);
     assert_eq!(limits::MAX_QUEUED_EVENTS, library::MAX_QUEUED_EVENTS);
     assert_eq!((limits::NAPLPS_REPAINT_TICKS, limits::NAPLPS_MAX_BYTES_PER_SECOND), (naplps::NAPLPS_REPAINT_TICKS, naplps::NAPLPS_MAX_BYTES_PER_SECOND));

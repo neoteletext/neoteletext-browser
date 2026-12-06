@@ -80,6 +80,8 @@ fn opening(context: ContextId, input: &mut Bytes<'_>) -> ContextOpen {
             network: flags & 64 != 0,
             from_disk: false,
             sound_allowed: flags & 16 != 0,
+            // With it, a stream may be opened (version 2, section 3.5).
+            stream: flags & 1 != 0,
         },
         tick_divisor: 1,
         language: "en".into(),
@@ -92,6 +94,7 @@ fn opening(context: ContextId, input: &mut Bytes<'_>) -> ContextOpen {
         zone_minutes: 0,
         keys: vec!["Enter".into(), "a".into()],
         sounds: vec![1, 2, 255],
+        sound_files: Vec::new(),
         source_bytes: 10,
     }
 }

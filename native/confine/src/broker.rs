@@ -36,7 +36,7 @@ pub mod stand_in;
 mod wire;
 
 pub use client::{Broker, Helper};
-pub use linked::{InstrumentsLink, instruments_link};
+pub use linked::{InstrumentsLink, InstrumentsLinks};
 pub(crate) use local_files::CHANNEL_VARIABLE;
 
 /// The variable in which the process that starts a helper names its own
@@ -48,13 +48,22 @@ pub use local_files::{
     ChooseKind, Declaration, Declarer, MAX_DECLARATION, MAX_FILES_AT_ONCE, MAX_OPENING, Opening, decode_declaration, decode_opening, encode_declaration,
     encode_opening, read_opening, write_opening,
 };
-pub use server::{Core, Handlers, INSTRUMENTS_PROGRAM, serve, start_core, start_instruments};
+pub use server::{Core, Handlers, INSTRUMENTS_PROGRAM, serve, start_core};
 pub use wire::{Exit, Reply, Request, decode_reply, decode_request, encode_reply, encode_request};
 pub(crate) use wire::{frame, header};
 
-/// The most helpers alive at once: far more than tabs (`protocol::MAX_TABS`
-/// is 64, each with a decoder and a fetcher), and few enough that a
-/// compromised core cannot exhaust the machine.
+/// The most helpers alive at once, so that a compromised core cannot
+/// exhaust the machine with processes, while an honest one never meets it.
+/// An honest core holds at most 328 (the trusted core's `HELPERS_NEEDED`,
+/// which asserts it is within this bound; TODO-7756, DEC-7773 item 2): for
+/// each of the 64 tabs (`protocol::MAX_TABS`) a decoder, a fetcher, a
+/// script host, a web client and an instrument process, 320; the
+/// interface, the phone keyboard, the sound helper and the updater, 4; and
+/// two snapshot fetches and two snapshot draws at once, 4. The remaining
+/// 184 are for the helpers the viewer starts by hand (a bookmark file read,
+/// a picture converted, a font checked), each ended once it has answered,
+/// which have no bound of their own. An instrument process counts here as
+/// every helper does, though the core holds none of its pipes.
 pub const MAX_HELPERS: usize = 512;
 /// The most arguments a helper is started with, and the longest.
 pub const MAX_ARGUMENTS: usize = 64;
@@ -116,6 +125,11 @@ const KIND_SPENT: u8 = 24;
 /// its reply; in the next numbers free.
 const KIND_LOOK_UP_PROXY: u8 = 27;
 const KIND_PROXY_AT: u8 = 28;
+/// An instrument process for a sound helper (DEC-7773 item 2), and the
+/// reply that names it to the core without its pipes, which go to the
+/// sound helper alone; in the next numbers free.
+const KIND_INSTRUMENTS: u8 = 29;
+const KIND_LINKED: u8 = 30;
 /// The most bytes the broker saves for the core: a converted page, at
 /// most `protocol::picture::MAX_PICTURE_PAGE`, which the core asserts fits.
 pub const MAX_SAVE: usize = 256 * 1024;

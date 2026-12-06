@@ -4,6 +4,7 @@
 use confine::broker::Program;
 use neoteletext::outbox::Outbox;
 use protocol::ToInterface;
+use protocol::audio::Audio;
 use protocol::console::Level;
 use protocol::decoder::ToDecoder;
 use protocol::sound::{ToSound, read_from_sound, write_to_sound};
@@ -13,10 +14,22 @@ use super::{Core, Event};
 
 impl Core {
     /// Passes a checked voice operation or the settings to the sound
-    /// helper; with none, the browser is silent and they go nowhere.
+    /// helper; with none, the browser is silent and they go nowhere. A
+    /// view's local sound goes to its channel identity's instrument
+    /// process, routed first, and a view whose sound is gone leaves it
+    /// (DEC-7773 item 2).
     pub(super) fn tell_sound(&mut self, message: &ToSound) {
+        if self.sound.is_none() {
+            return;
+        }
+        if let ToSound::Audio { channel, audio: Audio::Local { .. } } = message {
+            self.route_instruments(*channel);
+        }
         if let Some((_, input)) = self.sound.as_mut() {
             let _ = write_to_sound(input, message);
+        }
+        if let ToSound::Audio { channel, audio: Audio::Reset } = message {
+            self.instruments_view_gone(*channel);
         }
     }
 

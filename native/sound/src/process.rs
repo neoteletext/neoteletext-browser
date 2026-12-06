@@ -2,7 +2,7 @@
 //! of their own and applied to the mixers, and the channels sounding told
 //! back, the device running only while one does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, BufWriter};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -26,20 +26,52 @@ enum Wake {
     Told(audio::Told),
 }
 
-/// The instrument process's pipes, which the broker hands this helper on
-/// its own channel as it starts (DEC-7605): its local sounds are rendered
-/// there. Without them every other sound plays, and a local sound is
-/// refused.
-fn instruments_link() -> Option<Arc<audio::Link>> {
-    match confine::broker::instruments_link() {
-        Ok(link) => {
-            eprintln!("neoteletext-sound: the instrument process is confined: {}", link.report);
-            Some(audio::Link::new(link.requests, link.replies, audio::Deadlines::SHIPPED))
+/// The most instrument processes this helper holds links to: one for each
+/// channel identity whose views play local sounds (DEC-7773 item 2), and
+/// every identity has a view, each in a tab of its own.
+const MAX_LINKS: usize = protocol::MAX_TABS;
+
+/// The instrument processes' links (DEC-7605, DEC-7773 item 2): the broker
+/// hands this helper each one's pipes on its own channel, and the trusted
+/// core names the one each view's local sounds are rendered by. Without the
+/// channel every other sound plays, and a local sound is refused.
+struct Links {
+    channel: Option<confine::broker::InstrumentsLinks>,
+    held: BTreeMap<u32, Arc<audio::Link>>,
+}
+
+impl Links {
+    fn inherited() -> Self {
+        let channel = confine::broker::InstrumentsLinks::inherited()
+            .inspect_err(|error| eprintln!("neoteletext-sound: no instrument processes, so no local sounds: {error}"))
+            .ok();
+        Self { channel, held: BTreeMap::new() }
+    }
+
+    /// The link the broker handed as `link`, taken from the channel the
+    /// first time a view is routed to it.
+    fn get(&mut self, link: u32) -> Result<Arc<audio::Link>, String> {
+        if let Some(held) = self.held.get(&link) {
+            return Ok(Arc::clone(held));
         }
-        Err(error) => {
-            eprintln!("neoteletext-sound: no instrument process, so no local sounds: {error}");
-            None
+        if self.held.len() >= MAX_LINKS {
+            return Err(String::from("as many instrument processes as there may be tabs are held"));
         }
+        let channel = self.channel.as_mut().ok_or("no channel to the broker")?;
+        let taken = channel.take(link).map_err(|error| error.to_string())?;
+        eprintln!("neoteletext-sound: the instrument process is confined (number {link}): {}", taken.report);
+        let held = audio::Link::new(taken.requests, taken.replies, audio::Deadlines::SHIPPED);
+        self.held.insert(link, Arc::clone(&held));
+        Ok(held)
+    }
+
+    /// The instrument process `link` was ended: its pipes go once its last
+    /// local sound has.
+    fn forget(&mut self, link: u32) -> Option<Arc<audio::Link>> {
+        if let Some(channel) = self.channel.as_mut() {
+            channel.forget(link);
+        }
+        self.held.remove(&link)
     }
 }
 
@@ -50,11 +82,8 @@ fn instruments_link() -> Option<Arc<audio::Link>> {
 /// # Errors
 /// No output device, a malformed message, or a pipe that fails.
 pub fn run() -> Result<(), String> {
-    let link = instruments_link();
+    let mut links = Links::inherited();
     let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
-    if let Some(link) = link {
-        speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attach(link);
-    }
     let trace = std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some();
     let (wakes, woken) = mpsc::channel();
     // The trusted core's messages, read on a thread of their own.
@@ -142,7 +171,7 @@ pub fn run() -> Result<(), String> {
         };
         resize(&mut speaker, &mut output, change, small, trace)?;
         let Some(wake) = wake else { continue };
-        if take(&mut speaker, &mut output, wake, trace)? {
+        if take(&mut speaker, &mut links, &mut output, wake, trace)? {
             return Ok(());
         }
         let now_open = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).locals_open();
@@ -180,13 +209,26 @@ fn resize(speaker: &mut Speaker, output: &mut impl io::Write, change: audio::buf
 }
 
 /// Takes one wake of the loop; whether the helper is to end.
-fn take(speaker: &mut Speaker, output: &mut impl io::Write, wake: Wake, trace: bool) -> Result<bool, String> {
+fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, wake: Wake, trace: bool) -> Result<bool, String> {
     match wake {
+        // A view of a channel identity whose instrument process the broker
+        // started (DEC-7773 item 2): its local sounds go there alone.
+        Wake::Core(Some(ToSound::Instruments { channel, link })) => match links.get(link) {
+            Ok(link) => speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attach(channel, link),
+            Err(reason) => eprintln!("neoteletext-sound: channel {channel}: no instrument process, so no local sounds: {reason}"),
+        },
+        Wake::Core(Some(ToSound::Unlink { link })) => {
+            if let Some(link) = links.forget(link) {
+                speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).detach(&link);
+            }
+        }
         Wake::Core(Some(ToSound::Audio { channel, audio: operation })) => {
             if trace && !matches!(operation, protocol::audio::Audio::Samples { .. } | protocol::audio::Audio::StreamSamples { .. }) {
                 eprintln!("neoteletext-sound: channel {channel}: {operation:?}");
             }
-            audio::apply(&speaker.mixers, channel, operation);
+            if let Some((audio_channel, what)) = audio::apply(&speaker.mixers, channel, operation) {
+                tell(output, &FromSound::LocalRefused { channel, audio_channel, what })?;
+            }
         }
         Wake::Core(Some(ToSound::Settings { sound, volume })) => audio::set_sound(&speaker.mixers, sound, volume),
         Wake::Core(Some(ToSound::Close) | None) => return Ok(true),

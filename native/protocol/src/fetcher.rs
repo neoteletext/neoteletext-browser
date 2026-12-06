@@ -400,6 +400,11 @@ pub enum FromFetcher {
         /// Its name.
         name: String,
     },
+    /// What the channel's fetcher answered a decoder's sound-file or
+    /// stream request with (the script API's specification version 2,
+    /// section 12.5 items 4 and 5). Untrusted: the trusted core passes it
+    /// to the channel's decoder unread.
+    Sound(crate::script::sound::SoundAnswer),
 }
 
 /// The byte of [`ToFetcher::Send`]'s `move_of` when the message is not a
@@ -499,6 +504,11 @@ pub enum ToFetcher {
         /// The script's name (section 12.2).
         name: String,
     },
+    /// Fetch a sound file, or open, feed or close a request of a stream
+    /// file, for the channel's decoder (the script API's specification
+    /// version 2, section 12.5 items 4 and 5): by the file's name, never an
+    /// address (REQ-2948).
+    Sound(crate::script::sound::SoundAsk),
 }
 
 /// The most tabs one fetcher process serves (REQ-6980): the most tabs the
@@ -590,7 +600,8 @@ pub fn name_tab(tab: u32, written: &mut Vec<u8>, out: &mut Vec<u8>) {
     written.drain(..taken);
 }
 
-/// Writes a message about a channel's script, and gives its kind.
+/// Writes a message about a channel's script or a script's sound file,
+/// and gives its kind.
 fn push_script_message(payload: &mut Vec<u8>, message: &FromFetcher) -> Result<u8, ProtocolError> {
     match message {
         FromFetcher::Script(piece) => crate::decoder::script::push_piece(payload, piece).map(|()| kinds::KIND_SCRIPT),
@@ -598,6 +609,7 @@ fn push_script_message(payload: &mut Vec<u8>, message: &FromFetcher) -> Result<u
             payload.push(level.code());
             crate::decoder::script::push_named(payload, *page, name).map(|()| kinds::KIND_SCRIPT_FAILED)
         }
+        FromFetcher::Sound(answer) => answer.write(payload).map(|()| kinds::KIND_SOUND),
         _ => Err(ProtocolError::BadValue("not a script message")),
     }
 }
@@ -660,6 +672,11 @@ pub fn write_to_fetcher(out: &mut dyn Write, message: &ToFetcher) -> Result<(), 
             crate::decoder::script::push_named(&mut payload, *page, name)?;
             write_frame(out, kinds::KIND_FETCH_SCRIPT, &payload)
         }
+        ToFetcher::Sound(ask) => {
+            let mut payload = Vec::new();
+            ask.write(&mut payload)?;
+            write_frame(out, kinds::KIND_FETCH_SOUND, &payload)
+        }
     }
 }
 
@@ -705,6 +722,7 @@ pub fn read_to_fetcher(input: &mut dyn Read) -> Result<Option<ToFetcher>, Protoc
             let (page, name) = crate::decoder::script::read_named(&mut fields)?;
             ToFetcher::FetchScript { page, name }
         }
+        kinds::KIND_FETCH_SOUND => ToFetcher::Sound(crate::script::sound::SoundAsk::read(&mut fields)?),
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -989,7 +1007,7 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromFetcher) -> Result<(), P
             state::push_from_fetcher(&mut payload, message)?
         }
         FromFetcher::SubPages { page, version, part } => push_list_part(&mut payload, *page, version, part)?,
-        FromFetcher::Script(_) | FromFetcher::ScriptFailed { .. } => push_script_message(&mut payload, message)?,
+        FromFetcher::Script(_) | FromFetcher::ScriptFailed { .. } | FromFetcher::Sound(_) => push_script_message(&mut payload, message)?,
         FromFetcher::SubPagesMissing { .. }
         | FromFetcher::SubPagesFailed { .. }
         | FromFetcher::Refused { .. }
@@ -1102,6 +1120,7 @@ pub fn read_from_fetcher(input: &mut dyn Read) -> Result<Option<FromFetcher>, Pr
             read_static_message(kind, &mut fields)?
         }
         kinds::KIND_SCRIPT | kinds::KIND_SCRIPT_FAILED => read_script_message(kind, &mut fields)?,
+        kinds::KIND_SOUND => FromFetcher::Sound(crate::script::sound::SoundAnswer::read(&mut fields)?),
         #[cfg(feature = "interaction")]
         KIND_ROUND_TRIP => FromFetcher::RoundTrip { microseconds: u64::from_be_bytes(fields.array()?) },
         KIND_CHANNEL_LOG

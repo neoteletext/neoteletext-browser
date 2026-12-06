@@ -20,7 +20,7 @@ use neoteletext_audio::port::{LocalStart, SoundFormat, SoundId, Start, VoiceSink
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
 use neoteletext_audio_instruments::watch::Watched;
-use protocol::audio::{Audio, MAX_MESSAGE_SAMPLES, Sound};
+use protocol::audio::{Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, Sound};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
@@ -58,19 +58,29 @@ pub(crate) struct Heard {
     /// holds, by handle with its generation: one for each of the 256
     /// handles at most.
     lengths_ms: BTreeMap<u8, (u16, u64)>,
+    /// The stored sounds refused because the browser does not play one so
+    /// long ([`MAX_SOUND_SAMPLES`]), by handle with its generation: their
+    /// samples and starts are not sent either, and the receiver, which
+    /// holds sounds of up to 65,535 blocks, is not told.
+    refused: BTreeMap<u8, u16>,
 }
 
 impl Default for Heard {
     /// Nothing plays, and what will is heard until the trusted core says
     /// otherwise.
     fn default() -> Self {
-        Self { channels: Default::default(), audible: true, now_ms: 0, lengths_ms: BTreeMap::new() }
+        Self { channels: Default::default(), audible: true, now_ms: 0, lengths_ms: BTreeMap::new(), refused: BTreeMap::new() }
     }
 }
 
 impl Heard {
     fn channel(&mut self, channel: u8) -> Option<&mut ChannelSound> {
         self.channels.get_mut(usize::from(channel))
+    }
+
+    /// Whether `id` is a stored sound refused for its length.
+    fn is_refused(&self, id: SoundId) -> bool {
+        self.refused.get(&id.handle) == Some(&id.generation)
     }
 
     /// The trusted core said whether the view's sound reaches the viewer.
@@ -137,6 +147,17 @@ impl Heard {
         }
     }
 
+    /// A script's system exclusive message was given to the local sound
+    /// on `channel` (script-api.md section 3.5.4, RULE-63's
+    /// `LocalSystemExclusive`): its tracker follows (RULE-30).
+    pub(crate) fn system_exclusive(&mut self, channel: u8, bytes: &[u8]) {
+        let Some(heard) = self.channel(channel) else { return };
+        let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
+        if let Some((_, _, tracker)) = &mut heard.local {
+            tracker.system_exclusive(bytes, &Banks::new(&images));
+        }
+    }
+
     fn started(&mut self, channel: u8, start: &Start) {
         let length_ms = self
             .lengths_ms
@@ -176,6 +197,19 @@ fn sound(id: SoundId) -> Sound {
 
 impl VoiceSink for Outbox<'_> {
     fn define(&mut self, id: SoundId, format: SoundFormat) {
+        // The receiver holds a stored sound of up to 65,535 blocks (21.8
+        // minutes of Opus); the browser plays one of at most
+        // MAX_SOUND_SAMPLES, which bounds what one definition makes the
+        // sound helper allocate. A longer one is refused here, with what
+        // follows of it: a definition the trusted core's reader refuses
+        // fails its writing, and that ended this decoder (TODO-7650 B5).
+        // Long sound is streamed (DEC-7649 item 2).
+        if format.samples > MAX_SOUND_SAMPLES {
+            self.heard.refused.insert(id.handle, id.generation);
+            self.heard.lengths_ms.remove(&id.handle);
+            return;
+        }
+        self.heard.refused.remove(&id.handle);
         // Rounded up: a sound is never taken to have ended before it has.
         let length_ms = u64::from(format.samples).saturating_mul(MILLISECONDS_PER_SECOND).div_ceil(u64::from(format.rate_hz.max(1)));
         self.heard.lengths_ms.insert(id.handle, (id.generation, length_ms));
@@ -183,6 +217,9 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn samples(&mut self, id: SoundId, first: u32, pcm: &[i16]) {
+        if self.heard.is_refused(id) {
+            return;
+        }
         let mut start = first;
         for piece in pcm.chunks(MAX_MESSAGE_SAMPLES) {
             self.sounds.push(Audio::Samples { sound: sound(id), first: start, pcm: piece.to_vec() });
@@ -191,6 +228,10 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn forget(&mut self, id: SoundId) {
+        if self.heard.is_refused(id) {
+            self.heard.refused.remove(&id.handle);
+            return;
+        }
         // A voice already playing it plays to its end, so the end noted
         // for a channel stands.
         if self.heard.lengths_ms.get(&id.handle).is_some_and(|(generation, _)| *generation == id.generation) {
@@ -228,6 +269,11 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn start(&mut self, channel: u8, start: Start) {
+        // A refused sound plays nothing, and what the channel played plays
+        // on, as for a sound the sound helper never held.
+        if self.heard.is_refused(start.sound) {
+            return;
+        }
         self.heard.started(channel, &start);
         self.sounds.push(Audio::Start {
             channel,
@@ -273,20 +319,7 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn local(&mut self, channel: u8, start: LocalStart<'_>) {
-        if start.setup.len() > protocol::audio::MAX_LOCAL_SETUP {
-            return;
-        }
-        if let Some(heard) = self.heard.channel(channel) {
-            let banks = core::mem::take(&mut heard.banks);
-            let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
-            // The tracker is fed the setup, as the instrument is (RULE-30).
-            let tracker = Watched::new(start.family, start.variant, &Banks::new(&images)).map(|mut tracker| {
-                tracker.take_block(start.setup, &Banks::new(&images));
-                (start.family, start.variant, Box::new(tracker))
-            });
-            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker };
-        }
-        self.sounds.push(Audio::Local {
+        let audio = Audio::Local {
             channel,
             start: protocol::audio::LocalStart {
                 sound: sound(start.sound),
@@ -299,6 +332,22 @@ impl VoiceSink for Outbox<'_> {
                 duck_percent: start.duck_percent,
                 setup: start.setup.to_vec(),
             },
-        });
+        };
+        // A start the trusted core's reader refuses would end this decoder
+        // (RULE-63): one is never sent, whoever asked for it.
+        if protocol::decoder::write_to_core(&mut std::io::sink(), &protocol::decoder::FromDecoder::Audio(audio.clone())).is_err() {
+            return;
+        }
+        if let Some(heard) = self.heard.channel(channel) {
+            let banks = core::mem::take(&mut heard.banks);
+            let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
+            // The tracker is fed the setup, as the instrument is (RULE-30).
+            let tracker = Watched::new(start.family, start.variant, &Banks::new(&images)).map(|mut tracker| {
+                tracker.take_block(start.setup, &Banks::new(&images));
+                (start.family, start.variant, Box::new(tracker))
+            });
+            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker };
+        }
+        self.sounds.push(audio);
     }
 }

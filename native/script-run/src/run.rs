@@ -19,8 +19,8 @@ use std::time::Instant;
 use neoteletext_script::{Engine, InProcess, LinkError, ScriptLink, Settings, TimeLimits, Watchdog};
 use protocol::script::batch::Batch;
 use protocol::script::{
-    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_STEP_SOUND_REPORTS,
-    MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
+    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_TRACKED_DRAWINGS,
+    MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
 };
 
 use crate::args::Options;
@@ -275,6 +275,7 @@ fn opening(
             network: manifest.network,
             from_disk: subject.from_disk,
             sound_allowed: options.sound_allowed,
+            stream: manifest.stream,
         },
         tick_divisor: manifest.tick,
         language: manifest.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
@@ -288,6 +289,7 @@ fn opening(
         keys: manifest.keys.clone(),
         // The decoder names no sounds in an opening.
         sounds: Vec::new(),
+        sound_files: manifest.sounds.clone(),
         source_bytes: u32::try_from(source.len()).unwrap_or(u32::MAX),
     }
 }
@@ -315,7 +317,7 @@ fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>,
             }
             Item::Painted(handle) => (step.painted.len() < MAX_WATCHED_PAINTINGS).then(|| step.painted.push(*handle)),
             Item::CycleEnded(handle) => (step.cycle_ended.len() < MAX_CYCLE_ENDS).then(|| step.cycle_ended.push(*handle)),
-            Item::Sound(report) => (step.sound.len() < MAX_STEP_SOUND_REPORTS).then(|| step.sound.push(*report)),
+            Item::Sound(report) => (step.sound.len() < MAX_SOUND_REPORTS).then(|| step.sound.push(report.clone())),
             Item::Fault(fault) => (step.faults.len() < MAX_STEP_FAULTS).then(|| step.faults.push(fault.clone())),
             Item::Bounds(bounds) => (step.bounds.len() < MAX_TRACKED_DRAWINGS).then(|| step.bounds.push(*bounds)),
         };
@@ -367,7 +369,9 @@ impl Running {
             self.stopped.get_or_insert(why);
         }
         for audio in self.screen.take_sounds() {
-            self.speaker.voice(audio);
+            if let Some((channel, what)) = self.speaker.voice(audio) {
+                self.screen.sound_refused(channel, what);
+            }
         }
         if let Some(verdicts) = &batch.verdicts {
             // One letter an event: C its default was cancelled, h a
@@ -495,7 +499,8 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
     let level = screen.level();
     let mut speaker = Speaker::new();
     for audio in screen.take_sounds() {
-        speaker.voice(audio);
+        // The page's own sounds: none is a script's to be told of.
+        let _ = speaker.voice(audio);
     }
 
     // The scripts, through the one link.
@@ -560,6 +565,10 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
                 running.link.network(answer);
             }
             let (mut step, lost, closes) = step_of(sequence, page_tick, &items, first_event.take(), sound_allowed);
+            let room = MAX_SOUND_REPORTS.saturating_sub(step.sound.len());
+            let (audio_values, refused) = running.screen.step_sound(room);
+            step.audio_values = audio_values;
+            step.sound.extend(refused);
             // The decoder's report of the watched drawings that became
             // whole, beside any the input script gives.
             for handle in running.screen.painted() {

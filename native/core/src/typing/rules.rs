@@ -9,7 +9,8 @@ use super::{Send, Typing, together};
 impl Typing {
     /// Whether `page` is the page and sub-code whose table `channel`'s
     /// decoder evaluates, with input going to it (RULE-58, RULE-112).
-    fn rules_page_open(&self, channel: u32, page: PageSub) -> bool {
+    #[must_use]
+    pub fn rules_page_open(&self, channel: u32, page: PageSub) -> bool {
         self.on(channel) && self.rules_open(channel) == Some(page)
     }
 

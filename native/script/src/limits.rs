@@ -189,19 +189,44 @@ const _: () = assert!(neoteletext_rules::limits::AUDIO_CHANNELS <= 8);
 /// The highest handle of a channel's sound.
 pub const MAX_SOUND_NUMBER: i32 = 255;
 const _: () = assert!(MAX_SOUND_NUMBER as usize == protocol::script::MAX_SOUND_HANDLES);
-/// The largest variant of a synthesizer family: the rule table's
-/// `MAX_VARIANT`, which the batch's reader holds a start to.
-pub const MAX_SYNTH_VARIANT: i32 = wide(neoteletext_rules::limits::MAX_VARIANT);
 /// The loudest gain.
 pub const MAX_GAIN: i32 = wide(neoteletext_rules::limits::MAX_GAIN);
-/// The most sound operations (plays, stops, notes, MIDI) one callback may ask for.
-pub const MAX_SOUND_OPERATIONS_PER_CALLBACK: u32 = 64;
-/// The most sound operations one step may ask for.
-pub const MAX_SOUND_OPERATIONS_PER_STEP: u32 = 64;
-/// The most sound operations in any second.
-pub const MAX_SOUND_OPERATIONS_PER_SECOND: u32 = 256;
-/// The longest a synthesizer note may be held, in ticks: ten seconds.
-pub const MAX_NOTE_TICKS: i32 = 600;
+/// The most sound commands of one step from both contexts together
+/// (script-api.md section 3.5.1, version 3): the trusted core's own bound
+/// on a view's sound commands a tick (RULE-52 item 5), which drops what
+/// passes it. It replaces version 1's three counts of sound operations a
+/// callback, a step and a second (REQ-7743).
+pub const SOUND_COMMAND_BUDGET: usize = protocol::script::batch::SOUND_COMMANDS;
+/// The shortest ramp of a play, a stop or a gain, in milliseconds: the
+/// audio profile's (the engine's `MIN_FADE_MS`, EN 300 708 Table 19).
+pub const MIN_FADE_MS: i32 = neoteletext_audio::MIN_FADE_MS as i32;
+/// The longest ramp, in milliseconds: the audio profile's `MAX_FADE_MS`.
+pub const MAX_FADE_MS: i32 = neoteletext_audio::MAX_FADE_MS as i32;
+/// The largest ducking step: the last of EN 300 708 Table 19's, as the
+/// engine's `DUCK_PERCENT` lists them.
+pub const MAX_DUCK: i32 = wide(protocol::script::batch::MAX_DUCK);
+/// The most instruments of one context playing at once, effects not
+/// counted (EFX-9): the engine's `MOST_LOCAL_SOUNDS`, which the trusted
+/// core holds a view to.
+pub const MOST_LOCAL_SOUNDS: usize = neoteletext_audio::MOST_LOCAL_SOUNDS;
+/// The most bytes of a system exclusive message after its `0xF0`: the
+/// engine's `midi::MOST_SYSTEM_EXCLUSIVE_BYTES` (MIDI-27).
+pub const MOST_SYSTEM_EXCLUSIVE_BYTES: usize = neoteletext_audio_instruments::midi::MOST_SYSTEM_EXCLUSIVE_BYTES;
+const _: () = assert!(MOST_SYSTEM_EXCLUSIVE_BYTES == protocol::script::batch::MOST_SYSTEM_EXCLUSIVE_BYTES);
+/// The most bytes of a local start's setup block: one event block
+/// (MIDI-23's `MOST_BLOCK_BYTES`), as RULE-60 carries it.
+pub const MOST_BLOCK_BYTES: usize = neoteletext_audio_instruments::midi::MOST_BLOCK_BYTES;
+const _: () = assert!(MOST_BLOCK_BYTES <= protocol::script::batch::MOST_SETUP_BYTES);
+/// The most values a context watches at once: the rule table's bound on
+/// the page's one watch list (RULE-33's `MAX_WATCHED`).
+pub const MAX_WATCHED: usize = protocol::script::MAX_WATCHED;
+/// The most notes of a container waiting for their note off
+/// (`MAX_PENDING_NOTES`, script-api.md section 3.5.4): each is one held
+/// entry and one sound command when it falls due.
+pub const MAX_PENDING_NOTES: usize = 256;
+/// MIDI's channels, numbered 1 to 16 by MIDI 1.0 and the program protocol
+/// (`server.md` SRV-7); the status byte's low four bits carry n − 1.
+pub const MIDI_CHANNELS: i32 = 16;
 /// MIDI's largest data byte (MIDI 1.0 detailed specification, section
 /// "Data bytes": seven bits).
 pub const MAX_MIDI_DATA: i32 = wide(neoteletext_rules::limits::MAX_MIDI_DATA);
@@ -261,7 +286,7 @@ pub const MAX_STEP_PAINTED: usize = protocol::script::MAX_WATCHED_PAINTINGS;
 pub const MAX_STEP_CYCLE_ENDS: usize = protocol::script::MAX_CYCLE_ENDS;
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
-pub const MAX_STEP_SOUND_REPORTS: usize = protocol::script::MAX_STEP_SOUND_REPORTS;
+pub const MAX_SOUND_REPORTS: usize = protocol::script::MAX_SOUND_REPORTS;
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
 pub const MAX_STEP_FAULTS: usize = protocol::script::MAX_STEP_FAULTS;
@@ -276,8 +301,6 @@ const _: () = assert!(MAX_HOST_BYTES <= MAX_RESULT_BYTES && MAX_ERROR_BYTES <= M
 const _: () = assert!((QUICKJS_HEAP_BYTES as usize) + 8 * 1024 * 1024 <= WASM_MEMORY_BYTES);
 
 // What the two halves of the link must agree on beside the bounds taken
-// by name above: a step's sound operations fit one batch, the audio
-// channels are the batch's voices, and a seed is the message's.
-const _: () = assert!(MAX_SOUND_OPERATIONS_PER_STEP as usize == protocol::script::batch::MAX_SOUND_OPERATIONS);
+// by name above: a seed and an event's payload are the message's.
 const _: () = assert!(crate::random::SEED_BYTES == protocol::script::SEED_BYTES);
 const _: () = assert!(MAX_TEXT_EVENT_BYTES <= protocol::script::MAX_EVENT_PAYLOAD_BYTES);

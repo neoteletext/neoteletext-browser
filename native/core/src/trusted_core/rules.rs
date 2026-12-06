@@ -20,9 +20,15 @@ impl Core {
         match message {
             // What the page's table asks for: its interest mask and wheel
             // rectangles stay with the gate; its watch list goes to the
-            // sound helper, for the open page alone (RULE-33 item 2).
+            // sound helper, for the open page alone (RULE-33 item 2). The
+            // list carries the page's scripts' metered values after the
+            // table's (script-api.md section 3.5.7), so it is passed for
+            // the open page whether or not it has a table (generation 0):
+            // the same bound, the same page, the same view.
             FromDecoder::RulesOpen(told) => {
-                let (sends, open) = self.typing.rules_told(channel, &told, now_us);
+                let page_open = self.typing.rules_page_open(channel, told.page);
+                let (sends, _) = self.typing.rules_told(channel, &told, now_us);
+                let open = page_open;
                 let had = self.watching.remove(&channel);
                 if open && !told.watch.is_empty() {
                     self.watching.insert(channel, (told.page, told.watch.len()));

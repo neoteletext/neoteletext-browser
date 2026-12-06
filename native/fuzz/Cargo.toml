@@ -52,6 +52,11 @@ neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-rendere
 # the security review of 3 December 2026, TODO-7603 section 3). A crate
 # the decoder already links; the same source as the engine's other crates.
 neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "4aa02f17cc4e6f62861095eee66a0652d05524e2", default-features = false }
+# The families' interfaces, by which the sound targets hold every message
+# a script sends to the family's own check (script_sound_operations). A
+# crate the script library and the decoder already link; the same source
+# as the engine's other crates.
+neoteletext-audio-instruments = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "4aa02f17cc4e6f62861095eee66a0652d05524e2", default-features = false, features = ["interface"] }
 
 [workspace]
 members = ["."]
@@ -752,6 +757,20 @@ bench = false
 [[bin]]
 name = "dbus_connection"
 path = "fuzz_targets/dbus_connection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_sound_operations"
+path = "fuzz_targets/script_sound_operations.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "batch_sound_section"
+path = "fuzz_targets/batch_sound_section.rs"
 test = false
 doc = false
 bench = false

@@ -35,6 +35,7 @@ pub mod batch;
 pub mod link;
 pub mod naplps;
 pub mod relay;
+pub mod sound;
 pub mod sprites;
 pub mod teletext;
 
@@ -61,8 +62,9 @@ pub(crate) const KINDS: &[u8] =
     &[KIND_HELLO, KIND_CONTEXT_OPEN, KIND_SOURCE, KIND_STEP, KIND_CONTEXT_CLOSE, KIND_SHUTDOWN, KIND_READY, KIND_BATCH, KIND_FAILED];
 
 /// The version of these messages. A side that is told another ends the
-/// link.
-pub const LINK_VERSION: u16 = 1;
+/// link. Version 2 carries the sound files and streams of the script API's
+/// version 2 (DEC-7649).
+pub const LINK_VERSION: u16 = 2;
 /// The longest script, in bytes (the specification's `MAX_SCRIPT_BYTES`).
 pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// The most bytes of a script's source in one message.
@@ -102,8 +104,7 @@ pub const MAX_WATCHED_PAINTINGS: usize = 32;
 pub const MAX_CYCLE_ENDS: usize = neoteletext_core::limits::MAX_CYCLING_OBJECTS;
 /// The most drawings whose bounds a step reports.
 pub const MAX_TRACKED_DRAWINGS: usize = 64;
-/// The most sound cues and ends a step reports.
-pub const MAX_STEP_SOUND_REPORTS: usize = 8;
+pub use sound::MAX_SOUND_REPORTS;
 /// The most faults a step reports.
 pub const MAX_STEP_FAULTS: usize = 8;
 /// The longest name of a bound, in bytes.
@@ -127,18 +128,28 @@ const CONTEXT_OPEN_FIXED: usize = 256;
 const EVENT_FIXED: usize = 1 + 4 * 4 + 4;
 /// The bytes of a step outside its events: more than its numbers, its
 /// reports at their bounds and its faults take.
-const STEP_FIXED: usize = 8 * 1024;
+const STEP_FIXED: usize = 40 * 1024;
 
 // Every message fits one payload.
-const _: () = assert!(CONTEXT_OPEN_FIXED + 3 * MAX_URL_BYTES + MAX_TITLE_BYTES + MAX_KEY_ASKS * (4 + MAX_KEY_NAME_BYTES) + MAX_SOUND_HANDLES <= MAX_PAYLOAD);
+const _: () = assert!(
+    CONTEXT_OPEN_FIXED
+        + 3 * MAX_URL_BYTES
+        + MAX_TITLE_BYTES
+        + MAX_KEY_ASKS * (4 + MAX_KEY_NAME_BYTES)
+        + MAX_SOUND_HANDLES
+        + sound::MAX_SOUND_FILES * (4 + sound::MAX_SOUND_NAME)
+        <= MAX_PAYLOAD
+);
 const _: () = assert!(MAX_SOURCE_PIECE_BYTES + 16 <= MAX_PAYLOAD);
 const _: () = assert!(STEP_FIXED + MAX_STEP_EVENTS * (EVENT_FIXED + MAX_EVENT_PAYLOAD_BYTES) <= MAX_PAYLOAD);
 const _: () = assert!(
     4 + MAX_WATCHED_PAINTINGS * 4
         + MAX_CYCLE_ENDS * 4
         + MAX_TRACKED_DRAWINGS * 20
-        + MAX_STEP_SOUND_REPORTS * 6
+        + MAX_SOUND_REPORTS * sound::MAX_REPORT_BYTES
         + MAX_STEP_FAULTS * (8 + MAX_BOUND_NAME_BYTES)
+        + 2
+        + MAX_AUDIO_VALUE_LISTS * (1 + 2 + MAX_WATCHED * 4)
         + 64
         <= STEP_FIXED
 );
@@ -289,19 +300,22 @@ pub struct ContextFlags {
     /// specification's section 3.5; DEC-7334 item 17). Until it is so,
     /// they do nothing.
     pub sound_allowed: bool,
+    /// The manifest's `stream: true` (version 2): the context may stream
+    /// sound files (the specification's section 3.1).
+    pub stream: bool,
 }
 
 /// The bits of [`ContextFlags`], in its fields' order from bit 0.
-const CONTEXT_FLAG_BITS: u32 = 7;
+const CONTEXT_FLAG_BITS: u32 = 8;
 
 impl ContextFlags {
     fn list(self) -> [bool; CONTEXT_FLAG_BITS as usize] {
-        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.sound_allowed]
+        [self.pointer_press, self.pointer_move, self.wheel, self.text, self.network, self.from_disk, self.sound_allowed, self.stream]
     }
 
     fn of(byte: u8) -> Result<Self, ProtocolError> {
-        let [pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed] = unpack(byte, "context flags")?;
-        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed })
+        let [pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream] = unpack(byte, "context flags")?;
+        Ok(Self { pointer_press, pointer_move, wheel, text, network, from_disk, sound_allowed, stream })
     }
 }
 
@@ -419,6 +433,10 @@ pub struct ContextOpen {
     pub keys: Vec<String>,
     /// The sounds the page has, by handle, at most [`MAX_SOUND_HANDLES`].
     pub sounds: Vec<u8>,
+    /// The sound files the manifest's `sounds` names (version 2), the only
+    /// ones `nt.sound.load` may load: at most [`sound::MAX_SOUND_FILES`],
+    /// none twice.
+    pub sound_files: Vec<neoteletext_core::types::SoundName>,
     /// The length of the script's source, which follows in
     /// [`ToScriptHost::Source`] messages: 1 to [`MAX_SCRIPT_BYTES`].
     pub source_bytes: u32,
@@ -459,6 +477,11 @@ impl ContextOpen {
         if self.sounds.len() > MAX_SOUND_HANDLES {
             return Err(ProtocolError::BadValue("too many sounds"));
         }
+        if self.sound_files.len() > sound::MAX_SOUND_FILES
+            || self.sound_files.iter().enumerate().any(|(place, name)| self.sound_files.get(..place).is_some_and(|before| before.contains(name)))
+        {
+            return Err(ProtocolError::BadValue("sound files"));
+        }
         check_source_length(self.source_bytes)
     }
 
@@ -484,6 +507,10 @@ impl ContextOpen {
         }
         push_count(payload, self.sounds.len(), MAX_SOUND_HANDLES, "too many sounds")?;
         payload.extend_from_slice(&self.sounds);
+        push_count(payload, self.sound_files.len(), sound::MAX_SOUND_FILES, "sound files")?;
+        for name in &self.sound_files {
+            sound::push_name(payload, name)?;
+        }
         payload.extend_from_slice(&self.source_bytes.to_be_bytes());
         Ok(())
     }
@@ -512,6 +539,11 @@ impl ContextOpen {
         }
         let count = fields.count_u16(MAX_SOUND_HANDLES, "too many sounds")?;
         let sounds = fields.take(count)?.to_vec();
+        let count = fields.count_u16(sound::MAX_SOUND_FILES, "sound files")?;
+        let mut sound_files = Vec::with_capacity(count);
+        for _ in 0..count {
+            sound_files.push(sound::read_name(fields)?);
+        }
         let source_bytes = fields.u32()?;
         let open = Self {
             context,
@@ -532,6 +564,7 @@ impl ContextOpen {
             zone_minutes,
             keys,
             sounds,
+            sound_files,
             source_bytes,
         };
         open.check()?;
@@ -583,8 +616,8 @@ pub struct Bounds {
     pub height: i32,
 }
 
-/// What a voice did since the last step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a voice, a load or a stream did since the last step.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundReport {
     /// A sound reached a cue.
     Cue {
@@ -598,10 +631,62 @@ pub enum SoundReport {
         /// The voice.
         voice: u8,
     },
+    /// A load of a sound file ended (version 2, event 23).
+    Loaded {
+        /// The script host's number for the load.
+        load: u16,
+        /// What became of it.
+        outcome: sound::LoadOutcome,
+    },
+    /// A stream's state (version 2, event 24).
+    Stream(sound::StreamReport),
+    /// Something the browser refused of a script's sound after its call
+    /// (version 3, event 25; script-api.md section 3.5.9).
+    Refused {
+        /// The audio channel.
+        channel: u8,
+        /// The local sound's local id, or 0 when the refusal names none.
+        local: u16,
+        /// Why.
+        what: Refusal,
+    },
+}
+
+coded! {
+    /// Why event 25 tells a script of its sound (script-api.md section
+    /// 10.3, `SOUND_REFUSED`).
+    Refusal, "sound refusal" {
+        /// The instrument process refused the local sound's start
+        /// (`MOST_LOCAL_SOUNDS`, or `MOST_EFFECT_BYTES` for an effect).
+        Start = 1,
+        /// The sound helper dropped messages past `MAX_QUEUED_MIDI`.
+        Queue = 2,
+        /// The trusted core dropped commands past `SOUND_COMMAND_BUDGET`.
+        Budget = 3,
+    }
 }
 
 const SOUND_CUE: u8 = 1;
 const SOUND_ENDED: u8 = 2;
+/// After [`sound::REPORT_LOADED`] and [`sound::REPORT_STREAM`].
+const SOUND_REFUSED: u8 = 5;
+const _: () = assert!(SOUND_REFUSED != sound::REPORT_LOADED && SOUND_REFUSED != sound::REPORT_STREAM);
+
+/// The most values a context watches (script-api.md section 3.5.7): the
+/// rule table's own bound on watched values (RULE-33,
+/// `neoteletext_rules::limits::MAX_WATCHED`), since metered values share
+/// the page's one watch list.
+pub const MAX_WATCHED: usize = crate::audio::MAX_WATCH_SLOTS;
+
+/// A context's watched values as they stand before a step (version 3,
+/// section 11.2's `audio_values`), in the order of its watch list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioValues {
+    /// Whose watch list they answer.
+    pub context: ContextId,
+    /// One signed value for each watched value, at most [`MAX_WATCHED`].
+    pub values: Vec<i32>,
+}
 
 /// A bound the decoder held a script to since the last step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -632,11 +717,18 @@ pub struct Step {
     pub cycle_ended: Vec<i32>,
     /// The tracked drawings' bounds, at most [`MAX_TRACKED_DRAWINGS`].
     pub bounds: Vec<Bounds>,
-    /// The voices' cues and ends, at most [`MAX_STEP_SOUND_REPORTS`].
+    /// The voices' cues and ends, and the loads' and streams' reports, at
+    /// most [`MAX_SOUND_REPORTS`].
     pub sound: Vec<SoundReport>,
     /// The faults, at most [`MAX_STEP_FAULTS`].
     pub faults: Vec<FaultReport>,
+    /// The contexts' watched values, sent for a context whenever one of
+    /// them changed (version 3): at most one entry for each context.
+    pub audio_values: Vec<AudioValues>,
 }
+
+/// The most entries of a step's `audio_values`: one for each context.
+const MAX_AUDIO_VALUE_LISTS: usize = 2;
 
 fn check_bound_name(name: &str) -> Result<(), ProtocolError> {
     let named = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_';
@@ -667,7 +759,7 @@ impl Step {
             (self.painted.len(), MAX_WATCHED_PAINTINGS, "too many painted"),
             (self.cycle_ended.len(), MAX_CYCLE_ENDS, "too many cycle ends"),
             (self.bounds.len(), MAX_TRACKED_DRAWINGS, "too many bounds"),
-            (self.sound.len(), MAX_STEP_SOUND_REPORTS, "too many sound reports"),
+            (self.sound.len(), MAX_SOUND_REPORTS, "too many sound reports"),
             (self.faults.len(), MAX_STEP_FAULTS, "too many faults"),
         ];
         if let Some(&(_, _, what)) = within.iter().find(|(count, most, _)| count > most) {
@@ -675,6 +767,11 @@ impl Step {
         }
         if self.events.iter().any(|event| event.payload.len() > MAX_EVENT_PAYLOAD_BYTES) {
             return Err(ProtocolError::BadValue("event payload"));
+        }
+        let lists = &self.audio_values;
+        let twice = lists.iter().enumerate().any(|(at, list)| lists.iter().skip(at.saturating_add(1)).any(|other| other.context == list.context));
+        if lists.len() > MAX_AUDIO_VALUE_LISTS || twice || lists.iter().any(|list| list.values.len() > MAX_WATCHED) {
+            return Err(ProtocolError::BadValue("audio values"));
         }
         self.faults.iter().try_for_each(|fault| check_bound_name(&fault.bound))
     }
@@ -701,20 +798,41 @@ impl Step {
                 payload.extend_from_slice(&number.to_be_bytes());
             }
         }
-        push_count(payload, self.sound.len(), MAX_STEP_SOUND_REPORTS, "too many sound reports")?;
+        push_count(payload, self.sound.len(), MAX_SOUND_REPORTS, "too many sound reports")?;
         for report in &self.sound {
-            match *report {
+            match report {
                 SoundReport::Cue { voice, cue } => {
-                    payload.extend_from_slice(&[SOUND_CUE, voice]);
+                    payload.extend_from_slice(&[SOUND_CUE, *voice]);
                     payload.extend_from_slice(&cue.to_be_bytes());
                 }
-                SoundReport::Ended { voice } => payload.extend_from_slice(&[SOUND_ENDED, voice]),
+                SoundReport::Ended { voice } => payload.extend_from_slice(&[SOUND_ENDED, *voice]),
+                SoundReport::Loaded { load, outcome } => {
+                    payload.push(sound::REPORT_LOADED);
+                    sound::push_loaded(payload, *load, outcome)?;
+                }
+                SoundReport::Stream(stream) => {
+                    payload.push(sound::REPORT_STREAM);
+                    stream.write(payload)?;
+                }
+                SoundReport::Refused { channel, local, what } => {
+                    payload.extend_from_slice(&[SOUND_REFUSED, *channel]);
+                    payload.extend_from_slice(&local.to_be_bytes());
+                    payload.push(what.code());
+                }
             }
         }
         push_count(payload, self.faults.len(), MAX_STEP_FAULTS, "too many faults")?;
         for fault in &self.faults {
             payload.extend_from_slice(&fault.code.to_be_bytes());
             push_bytes(payload, fault.bound.as_bytes())?;
+        }
+        push_count(payload, self.audio_values.len(), MAX_AUDIO_VALUE_LISTS, "audio values")?;
+        for list in &self.audio_values {
+            payload.push(list.context.code());
+            push_count(payload, list.values.len(), MAX_WATCHED, "audio values")?;
+            for value in &list.values {
+                payload.extend_from_slice(&value.to_be_bytes());
+            }
         }
         Ok(())
     }
@@ -738,12 +856,18 @@ impl Step {
         for _ in 0..count {
             bounds.push(Bounds { handle: fields.i32()?, x: fields.i32()?, y: fields.i32()?, width: fields.i32()?, height: fields.i32()? });
         }
-        let count = fields.count_u16(MAX_STEP_SOUND_REPORTS, "too many sound reports")?;
+        let count = fields.count_u16(MAX_SOUND_REPORTS, "too many sound reports")?;
         let mut sound = Vec::with_capacity(count);
         for _ in 0..count {
             sound.push(match fields.u8()? {
                 SOUND_CUE => SoundReport::Cue { voice: fields.u8()?, cue: fields.i32()? },
                 SOUND_ENDED => SoundReport::Ended { voice: fields.u8()? },
+                sound::REPORT_LOADED => {
+                    let (load, outcome) = sound::read_loaded(fields)?;
+                    SoundReport::Loaded { load, outcome }
+                }
+                sound::REPORT_STREAM => SoundReport::Stream(sound::StreamReport::read(fields)?),
+                SOUND_REFUSED => SoundReport::Refused { channel: fields.u8()?, local: fields.u16()?, what: Refusal::of(fields.u8()?)? },
                 _ => return Err(ProtocolError::BadValue("sound report")),
             });
         }
@@ -752,7 +876,14 @@ impl Step {
         for _ in 0..count {
             faults.push(FaultReport { code: fields.i32()?, bound: fields.string(MAX_BOUND_NAME_BYTES, "bound name")? });
         }
-        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults };
+        let count = fields.count_u16(MAX_AUDIO_VALUE_LISTS, "audio values")?;
+        let mut audio_values = Vec::with_capacity(count);
+        for _ in 0..count {
+            let context = ContextId::of(fields.u8()?)?;
+            let values = take_handles(fields, MAX_WATCHED, "audio values")?;
+            audio_values.push(AudioValues { context, values });
+        }
+        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults, audio_values };
         step.check()?;
         Ok(step)
     }

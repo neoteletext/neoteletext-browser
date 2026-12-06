@@ -12,6 +12,7 @@
 use libfuzzer_sys::fuzz_target;
 use neoteletext_input::event::{Item, is_page_input, read_message};
 use protocol::fetcher::{MAX_LIST_PARTS, ToFetcher, read_to_fetcher, read_to_fetcher_for};
+use protocol::script::sound::{MAX_STREAM_FILE_BYTES, STREAM_BUFFER_BYTES, SoundAsk};
 
 /// Holds one message to what its reader promises.
 fn check(message: ToFetcher) {
@@ -41,6 +42,14 @@ fn check(message: ToFetcher) {
             ToFetcher::FetchScript { name, .. } => {
                 assert!(!name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')), "{name:?}");
             }
+            // A sound file asked for by its name, never an address (the
+            // script API's specification version 2, section 12.5 items 4
+            // and 5); a stream's place and credit within their bounds.
+            ToFetcher::Sound(ask) => match ask {
+                SoundAsk::StreamOpen { from_byte, .. } => assert!(from_byte <= MAX_STREAM_FILE_BYTES),
+                SoundAsk::StreamMore { bytes, .. } => assert!(usize::try_from(bytes).is_ok_and(|bytes| (1..=STREAM_BUFFER_BYTES).contains(&bytes))),
+                _ => {}
+            },
             ToFetcher::StateAnswer { .. }
             | ToFetcher::StateSendOffer
             | ToFetcher::StateSendNone(_)

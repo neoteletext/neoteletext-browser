@@ -97,6 +97,7 @@ fn opening(renderer: Renderer, page: u16, sub: u16) -> ContextOpen {
         zone_minutes: 0,
         keys: Vec::new(),
         sounds: vec![1],
+        sound_files: Vec::new(),
         source_bytes: 10,
     }
 }

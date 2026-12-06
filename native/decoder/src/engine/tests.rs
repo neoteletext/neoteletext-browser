@@ -615,13 +615,13 @@ fn a_new_version_of_a_page_is_reported_as_updated() {
 }
 
 /// A constant-rate 16 kbit/s Opus packet is 40 bytes (decision E.124).
-pub(super) const OPUS_PACKET: u16 = 40;
+pub(crate) const OPUS_PACKET: u16 = 40;
 /// Samples of one 20 ms Opus frame at 48 kHz.
-pub(super) const OPUS_FRAME_SAMPLES: usize = 960;
+pub(crate) const OPUS_FRAME_SAMPLES: usize = 960;
 
 /// `count` CELT-only full-band 20 ms Opus frames (RFC 6716 configuration
 /// 31) from a seed: no recording is kept in the repository.
-pub(super) fn opus_frames(count: usize) -> Vec<u8> {
+pub(crate) fn opus_frames(count: usize) -> Vec<u8> {
     const CELT_FULL_BAND_20_MS: u8 = 31 << 3;
     let mut state: u32 = 9;
     (0..count)
@@ -817,6 +817,44 @@ fn a_stored_synth303_sound_streams_from_its_bank() {
     assert_eq!(sounds.last(), Some(&Audio::EndStream { channel: 1, sound }), "{:?}", sounds.last());
 }
 
+/// REQ-6415 and the engine's DEC-7774: a stored synth808 sound (codec 21)
+/// naming a bank for family 21 is rendered by the engine's synth808 in
+/// the decoder process as it plays, and given to the sound helper as a
+/// stream, as every other family's is; a decoder built without the
+/// feature `synth808` ignores the codec and streams nothing.
+#[test]
+fn a_stored_synth808_sound_streams_from_its_bank() {
+    use neoteletext_audio::encode::{Command, Sound as Writer, packets};
+    use neoteletext_audio_instruments::midi::status;
+    /// The bank's handle, the sound's, and the key: the acoustic snare of
+    /// the General MIDI percussion map (the engine's `synth808::patch::drum_of_key`), struck accented.
+    const BANK: u8 = 2;
+    const SOUND: u8 = 3;
+    const SNARE: u8 = 38;
+    const ACCENTED: u8 = 127;
+    let bank = Writer::bank(BANK, 1, neoteletext_audio::Codec::Synth808, &neoteletext_audio_instruments::synth808::patch::DEFAULT_BYTES).unwrap();
+    let blocks = vec![vec![0, status::NOTE_ON, SNARE, ACCENTED], Vec::new(), Vec::new()];
+    let mut stored = Writer::events(SOUND, 1, neoteletext_audio::Codec::Synth808, &blocks).unwrap();
+    stored.banks = vec![BANK];
+    let play =
+        Command { channel: 1, sequence: 1, operation: 1, handle: SOUND, generation: 1, gain: 100, fade_ms: 0, flags: 0, duck: 0, page: None, music: None };
+    let mut records = vec![bank.object_record().unwrap()];
+    records.extend(bank.data_records());
+    records.push(stored.object_record().unwrap());
+    records.extend(stored.data_records());
+    records.push(play.record());
+    let mut engine = Engine::new();
+    engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+    engine.finish();
+    let sounds = engine.take_sounds();
+    let sound = Sound { handle: SOUND, generation: 1 };
+    assert_eq!(sounds.first(), Some(&Audio::Stream { channel: 1, sound, rate_hz: 48_000 }), "{sounds:?}");
+    let pcm: Vec<i16> =
+        sounds.iter().flat_map(|audio| if let Audio::StreamSamples { channel: 1, pcm, .. } = audio { pcm.clone() } else { Vec::new() }).collect();
+    assert!(pcm.iter().any(|sample| sample.unsigned_abs() > 500), "synth808 sounds");
+    assert_eq!(sounds.last(), Some(&Audio::EndStream { channel: 1, sound }), "{:?}", sounds.last());
+}
+
 /// Decision 114: an Opus sound (the engine's codec 2, decision E.124) is
 /// decoded in the decoder process and given to the sound helper as samples
 /// at 48 kHz, stored and live alike.
@@ -856,6 +894,56 @@ fn opus_sounds_are_decoded_into_samples_for_the_sound_helper() {
     assert_eq!(sounds.first(), Some(&Audio::Stream { channel: 0, sound, rate_hz: 48_000 }), "{sounds:?}");
     let streamed: usize = sounds.iter().map(|audio| if let Audio::StreamSamples { pcm, .. } = audio { pcm.len() } else { 0 }).sum();
     assert_eq!(streamed, 4 * OPUS_FRAME_SAMPLES, "four 20 ms frames");
+}
+
+/// A stored sound longer than the browser plays (`MAX_SOUND_SAMPLES`, two
+/// minutes at 48 kHz) is one the receiver holds: its block count allows
+/// 65,535 Opus frames, 21.8 minutes. Its definition, its samples and its
+/// start are refused here, and nothing else changes: every message the
+/// decoder gives the trusted core is one the core's reader takes, since
+/// one it refused on writing ended the decoder (`send_sounds`), with the
+/// page and every other sound of its channel (design section 1.5 fault 1,
+/// TODO-7650 B5). A sound within the bound still plays beside it.
+#[test]
+fn a_stored_sound_longer_than_the_browser_plays_is_refused_and_the_decoder_goes_on() {
+    use neoteletext_audio::encode::{Command, Sound as Writer, packets};
+    use protocol::audio::MAX_SOUND_SAMPLES;
+    use protocol::decoder::{FromDecoder, write_to_core};
+    const LONG: u8 = 7;
+    const SHORT: u8 = 8;
+    let frames = usize::try_from(MAX_SOUND_SAMPLES).unwrap() / OPUS_FRAME_SAMPLES + 1;
+    let samples = u32::try_from(frames * OPUS_FRAME_SAMPLES).unwrap();
+    assert!(samples > MAX_SOUND_SAMPLES);
+    let long = Writer::opus(LONG, 1, OPUS_PACKET, &opus_frames(frames), samples).unwrap();
+    let short = Writer::opus(SHORT, 1, OPUS_PACKET, &opus_frames(10), 9_000).unwrap();
+    let play = |channel: u8, handle: u8| {
+        Command { channel, sequence: u16::from(handle), operation: 1, handle, generation: 1, gain: 90, fade_ms: 0, flags: 0, duck: 0, page: None, music: None }
+            .record()
+    };
+    let mut records = vec![long.object_record().unwrap()];
+    records.extend(long.data_records());
+    records.push(play(2, LONG));
+    records.push(short.object_record().unwrap());
+    records.extend(short.data_records());
+    records.push(play(3, SHORT));
+    let mut engine = Engine::new();
+    engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+    engine.finish();
+    let sounds = engine.take_sounds();
+    for audio in &sounds {
+        let message = FromDecoder::Audio(audio.clone());
+        assert!(write_to_core(&mut std::io::sink(), &message).is_ok(), "the trusted core refuses {:?}", Audio::clone(audio));
+    }
+    let long = Sound { handle: LONG, generation: 1 };
+    let of_long = |audio: &Audio| match audio {
+        Audio::Define { sound, .. } | Audio::Samples { sound, .. } | Audio::Forget(sound) | Audio::Start { sound, .. } => *sound == long,
+        _ => false,
+    };
+    assert_eq!(sounds.iter().filter(|audio| of_long(audio)).count(), 0, "nothing of the long sound reaches the sound helper");
+    let short = Sound { handle: SHORT, generation: 1 };
+    assert!(sounds.contains(&Audio::Define { sound: short, rate_hz: 48_000, samples: 9_000 }), "{sounds:?}");
+    assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: 3, sound, .. } if *sound == short)));
+    assert!(!engine.heard.state(2).playing, "a page's rules do not hear the refused sound play");
 }
 
 /// Decision 42: in NeoTeletext only links are underlined, so the page's

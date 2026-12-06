@@ -20,8 +20,8 @@ const show = (event) => {
 };
 for (const type of ["keydown", "keyup", "text", "pointerdown", "pointerup", "pointermove", "pointercancel", "wheel", "focus", "blur",
                     "visibilitychange", "navigate", "fault", "close"]) nt.addEventListener(type, show);
-nt.sound.addEventListener("cue", (event) => console.log("cue", event.voice, event.cue));
-nt.sound.addEventListener("ended", (event) => console.log("ended", event.voice));
+nt.sound.addEventListener("cue", (event) => console.log("cue", event.channel, event.cue));
+nt.sound.addEventListener("ended", (event) => console.log("ended", event.channel));
 "#;
 
 const INPUT: &str = "\
@@ -119,4 +119,21 @@ fn the_reader_refuses_what_is_not_an_input_script() {
     assert_eq!(read.at(3).count(), 6);
     assert_eq!(read.at(2).count(), 0);
     assert!(matches!(read.items[2], (3, Item::Painted(7))));
+}
+
+/// The space bar, whose key value is one space and so no word of a line,
+/// is written `\s` (TODO-7415); a key line with no name is still refused.
+#[test]
+fn a_key_line_can_name_the_space_bar() {
+    let read = parse(b"5 key \\s shift\n").unwrap();
+    let names: Vec<&[u8]> = read
+        .items
+        .iter()
+        .map(|(_, item)| match item {
+            Item::Event(event) => event.payload.as_slice(),
+            _ => b"",
+        })
+        .collect();
+    assert_eq!(names, [b" ".as_slice(), b" ".as_slice()]);
+    assert!(parse(b"5 key\n").expect_err("no name").contains("names its key"));
 }

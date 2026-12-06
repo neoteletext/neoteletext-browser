@@ -64,6 +64,12 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
         Event::Sound(FromSound::LocalOverrun { channel, count }) => core.local_overrun(channel, count)?,
         Event::Sound(FromSound::CueHeard { channel, audio_channel, number }) => core.cue_heard(channel, audio_channel, number),
         Event::Sound(FromSound::Spent { channel, microseconds }) => core.sound_spent(channel, microseconds),
+        // What the sound helper refused of a local sound goes to the view's
+        // decoder, for the script that sent it (script-api.md section
+        // 3.5.9); the decoder tells only a script whose local sound it is.
+        Event::Sound(FromSound::LocalRefused { channel, audio_channel, what }) => {
+            core.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, what });
+        }
         Event::SoundEnded(reason) => {
             let broke = reason.is_some();
             core.log(Level::Error, None, &format!("no sound: the sound helper ended{}", reason.map(|reason| format!(": {reason}")).unwrap_or_default()));
@@ -71,6 +77,8 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
                 drop(input);
                 end_aside(helper);
             }
+            // The broker ends its instrument processes with it.
+            core.instruments.forget();
             core.sounding(&[])?;
             // No page's rules read a sound as playing from here (RULE-27).
             core.tell_sound_heard_all();

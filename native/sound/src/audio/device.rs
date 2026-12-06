@@ -134,7 +134,7 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
     let mixers = Arc::clone(mixers);
     let peak = Arc::clone(peak);
     let (late, failed) = (trouble.clone(), trouble.clone());
-    let mut scratch = vec![0_i32; SCRATCH_FRAMES * 2];
+    let mut scratch = vec![0_i32; SCRATCH_FRAMES];
     let size = match size {
         Size::Own => sound_output::Size::Own,
         Size::Frames(frames) => sound_output::Size::Frames(frames),
@@ -143,16 +143,6 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
         let started = std::time::Instant::now();
         let loudest = render(&mixers, data, CHANNELS, &mut scratch);
         peak.fetch_max(loudest, Ordering::Relaxed);
-        // RULE-66: the first sample of a note that is not silence is handed
-        // to the device as this returns; and the size the device fills,
-        // which RULE-64's bound follows.
-        #[cfg(feature = "timed-test")]
-        {
-            let frames = data.len().checked_div(CHANNELS).unwrap_or(0);
-            if super::local::NOTE_SOUNDED.swap(false, Ordering::Relaxed) {
-                protocol::timed_test::mark("sound", "sample", std::time::Instant::now(), format_args!("{frames}"));
-            }
-        }
         // RULE-97 item 3: a buffer that took longer to fill than its own
         // time is an overrun, told without waiting.
         let frames = u128::try_from(data.len().checked_div(CHANNELS).unwrap_or(0)).unwrap_or(u128::MAX);
@@ -170,24 +160,32 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
 }
 
 /// Fills `data`, interleaved frames of `channels`, with the mixers' mono
-/// sum, limited (REQ-6933), in every channel, and returns the loudest
-/// sample's magnitude. `scratch` is split in two: the sum, and each
-/// mixer's part of it.
+/// sum, resampled to the device's rate and limited (REQ-6933), in every
+/// channel, and returns the loudest sample's magnitude. `scratch` holds
+/// the mono sum, a piece of `data` at a time.
 pub fn render(mixers: &Mutex<Mixers>, data: &mut [i16], channels: usize, scratch: &mut [i32]) -> u16 {
     let mut loudest = 0;
     let channels = channels.max(1);
-    let (sum, part) = scratch.split_at_mut(scratch.len() / 2);
+    let sum = scratch;
     let frames_per_piece = sum.len().max(1);
     let mut mixers = mixers.lock().unwrap_or_else(PoisonError::into_inner);
     for piece in data.chunks_mut(frames_per_piece.saturating_mul(channels)) {
         let frames = piece.len().checked_div(channels).unwrap_or(0);
         let Some(mono) = sum.get_mut(..frames) else { return loudest };
-        mixers.render(mono, part);
+        mixers.render(mono);
         for (frame, &sample) in piece.chunks_mut(channels).zip(mono.iter()) {
             let sample = narrowed(sample);
             loudest = loudest.max(sample.unsigned_abs());
             frame.fill(sample);
         }
+    }
+    // RULE-66: the first sample of a note that is not silence is in `data`,
+    // handed to the device as this returns; and the size the device fills,
+    // which RULE-64's bound follows.
+    #[cfg(feature = "timed-test")]
+    if mixers.take_note_handed() {
+        let frames = data.len().checked_div(channels).unwrap_or(0);
+        protocol::timed_test::mark("sound", "sample", std::time::Instant::now(), format_args!("{frames}"));
     }
     loudest
 }

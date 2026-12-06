@@ -57,8 +57,11 @@ impl Engine {
         let now_us = self.now_us();
         let produced = match message {
             ToDecoder::RuleInput { page, sequence, input } => self.rule_input(page, sequence, input),
+            // The table's values, before the scripts' (script-api.md
+            // section 3.5.7).
             ToDecoder::Metered { page, values } => {
-                self.rules.metered(page, &values);
+                let table = self.split_metered(&values);
+                self.rules.metered(page, table);
                 Vec::new()
             }
             ToDecoder::RulesQuery { page, identifier } => {
@@ -80,6 +83,8 @@ impl Engine {
             }
             other => return Err(other),
         };
+        let mut produced = produced;
+        self.merge_script_watch(&mut produced);
         Ok(produced)
     }
 
@@ -215,7 +220,7 @@ impl Engine {
     /// no sixty-a-second wake for rules (RULE-58).
     #[must_use]
     pub fn rules_due_us(&self) -> Option<u64> {
-        if !self.rule_out.is_empty() {
+        if !self.rule_out.is_empty() || self.script_watch_changed() {
             return Some(0);
         }
         self.rules.due_us()
@@ -236,6 +241,7 @@ impl Engine {
         produced.extend(self.after_rules());
         // The frames finished late are the lock's, told with the table's
         // counters (RULE-98 item 5, RULE-72).
+        self.merge_script_watch(&mut produced);
         let late_frames = self.lock.late_frames();
         for message in &mut produced {
             if let FromDecoder::RuleCounters(counters) = message {

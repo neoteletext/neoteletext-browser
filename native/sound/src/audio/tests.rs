@@ -271,7 +271,7 @@ fn a_sound_plays_the_buffer_allocated_before_the_lock() {
     let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false };
     let _ = mixers.apply(1, Operation::Other(start));
     let mut data = vec![0_i32; 400];
-    mixers.render(&mut data, &mut [0; 400]);
+    mixers.render(&mut data);
     // After the 5 ms ramp, 40 samples at 8 kHz.
     assert!((7_900..=8_100).contains(&data[300]), "{}", data[300]);
 }
@@ -306,6 +306,71 @@ fn a_refused_ring_is_handed_back_to_be_freed_outside_the_lock() {
     let _ = mixers.apply(3, Operation::Other(start));
     let _ = mixers.apply(3, Operation::Other(Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] }));
     assert_eq!(mixers.sounding(), BTreeSet::new(), "no live sound to play");
+}
+
+/// Whether `handle` of channel 1, given a level and started on `voice`,
+/// sounds: a sound refused was never defined, so it plays nothing.
+fn sounds(mixers: &Mutex<Mixers>, handle: u8, voice: u8) -> bool {
+    const FRAMES: usize = 800;
+    const SETTLED: usize = 600;
+    let sound = Sound { handle, generation: 1 };
+    apply(mixers, 1, Audio::Samples { sound, first: 0, pcm: vec![8_000; FRAMES] });
+    apply(mixers, 1, Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false });
+    let mut data = vec![0_i16; FRAMES];
+    render(mixers, &mut data, 1, &mut [0; FRAMES]);
+    data[SETTLED..].iter().any(|&sample| sample != 0)
+}
+
+/// The sound helper holds no more than REQ-5524 lets it, counting what its
+/// mixer holds (design section 1.5 fault 2, TODO-7650 B5): the trusted
+/// core's ledger releases a sound as soon as it is forgotten, but a voice
+/// may still be playing it out, and a decoder that forgot what it looped
+/// or queued, then defined more, held beyond the ledger. A definition
+/// beyond `MAX_HELD_SAMPLES` for a channel, or `MAX_TOTAL_HELD_SAMPLES`
+/// for all, is refused and plays nothing, while what is held plays on. A
+/// sound let go of that a voice still plays stays counted until the voices
+/// are done with it, and one never played is let go of at once.
+#[test]
+fn the_sound_helper_holds_no_more_than_its_bound_counting_what_voices_play_out() {
+    use protocol::audio::{MAX_HELD_SAMPLES, MAX_SOUND_SAMPLES, MAX_TOTAL_HELD_SAMPLES};
+    const RATE: u32 = 48_000;
+    let longest = u64::from(MAX_SOUND_SAMPLES);
+    // Two of the longest sounds fit in a channel, five in all, and the
+    // tests below rest on it.
+    assert_eq!((MAX_HELD_SAMPLES / longest, MAX_TOTAL_HELD_SAMPLES / longest), (2, 5));
+    let mixers = Mutex::new(Mixers::new(RATE));
+    let define =
+        |channel: u32, handle: u8| apply(&mixers, channel, Audio::Define { sound: Sound { handle, generation: 1 }, rate_hz: RATE, samples: MAX_SOUND_SAMPLES });
+    for handle in 0..3 {
+        define(1, handle);
+    }
+    assert!(!sounds(&mixers, 2, 0), "the third sound of channel 1 was refused");
+    assert!(sounds(&mixers, 0, 1), "what the channel holds plays on");
+
+    // Handle 0 plays on: let go of, it is still held.
+    apply(&mixers, 1, Audio::Forget(Sound { handle: 0, generation: 1 }));
+    define(1, 3);
+    assert!(!sounds(&mixers, 3, 2), "no room while a voice plays the sound let go of");
+    // Handle 1 never played: let go of, its room is free at once.
+    apply(&mixers, 1, Audio::Forget(Sound { handle: 1, generation: 1 }));
+    define(1, 4);
+    assert!(sounds(&mixers, 4, 2));
+    // Every voice stopped and done: handle 0's room is free too.
+    for voice in [1, 2] {
+        apply(&mixers, 1, Audio::Stop { channel: voice, fade_ms: 5 });
+    }
+    render(&mixers, &mut [0_i16; 800], 1, &mut [0; 800]);
+    define(1, 5);
+    assert!(sounds(&mixers, 5, 3));
+
+    // Channel 1 holds two; channels 2 and 3 hold three more between them,
+    // and the sixth is refused though its channel holds only one.
+    for (channel, handle) in [(2, 0), (2, 1), (3, 0), (3, 1)] {
+        define(channel, handle);
+    }
+    let held = |channel: u32| mixers.lock().unwrap().channels.get(&channel).map_or(0, |held| held.held.samples());
+    let longest = usize::try_from(longest).unwrap();
+    assert_eq!([held(1), held(2), held(3)], [2 * longest, 2 * longest, longest]);
 }
 
 /// A start of `SOUND` on audio channel `voice` at full gain.
@@ -466,11 +531,12 @@ fn the_cost_of_filling_a_device_buffer_is_printed() {
     }
 }
 
-/// REQ-6933 item 3: the end of a sound is still in the limiter when its
+/// REQ-6933 item 3: the end of a sound is still in the limiter, and what
+/// the resampler holds of the mix rendered ahead (TODO-7796), when its
 /// mixer falls silent, so the device is wanted until it has gone out, and
 /// nothing of one sound waits there to be heard at the start of the next.
 #[test]
-fn the_device_runs_on_until_the_limiter_has_let_the_last_sound_out() {
+fn the_device_runs_on_until_the_resampler_and_the_limiter_have_let_the_last_sound_out() {
     let mixers = playing(8_000);
     let delay = mixers.lock().unwrap().delay_frames();
     apply(&mixers, 1, Audio::Reset);
@@ -484,8 +550,15 @@ fn the_device_runs_on_until_the_limiter_has_let_the_last_sound_out() {
     render(&mixers, &mut data, 1, &mut [0; 800]);
     apply(&mixers, 1, Audio::Reset);
     assert!(mixers.lock().unwrap().device_wanted(), "the limiter holds the end of the sound");
-    let mut tail = vec![0_i16; delay];
-    render(&mixers, &mut tail, 1, &mut [0; 800]);
-    assert!(tail.iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
-    assert!(!mixers.lock().unwrap().device_wanted(), "and then the device may stop");
+    // At most the limiter's delay and the mix the resampler holds, frame
+    // by frame until the device is no longer wanted.
+    let most = delay.saturating_add(resample::MOST_DELAY_SAMPLES);
+    let mut tail = Vec::new();
+    while mixers.lock().unwrap().device_wanted() && tail.len() < most {
+        let mut frame = [0_i16; 1];
+        render(&mixers, &mut frame, 1, &mut [0; 2]);
+        tail.extend(frame);
+    }
+    assert!(!mixers.lock().unwrap().device_wanted(), "and then the device may stop, after {} frames", tail.len());
+    assert!(tail.len() >= delay && tail[..delay].iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
 }

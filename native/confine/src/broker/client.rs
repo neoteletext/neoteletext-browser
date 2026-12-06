@@ -69,6 +69,17 @@ impl Helper {
         Self { stdin, stdout, report, how: How::Local(process) }
     }
 
+    /// The number the broker started it under, which an instrument
+    /// process's link carries to the sound helper; none for a helper a
+    /// test started itself.
+    #[must_use]
+    pub fn number(&self) -> Option<u32> {
+        match &self.how {
+            How::Brokered { id, .. } => Some(*id),
+            How::Local(_) => None,
+        }
+    }
+
     /// Ends it at once.
     ///
     /// # Errors
@@ -194,6 +205,28 @@ impl Broker {
                     report: Report { layers: vec![report] },
                     how: How::Brokered { id, broker: Arc::clone(self) },
                 })
+            }
+            (Reply::Failed(reason), _) => Err(io::Error::other(reason)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unexpected reply")),
+        }
+    }
+
+    /// Starts an instrument process for the sound helper `sound`
+    /// (DEC-7605, DEC-7773 item 2): the broker hands its pipes to that
+    /// sound helper alone, so the helper returned has none. Its number,
+    /// which the sound helper's link carries, is how the core routes views
+    /// to it ([`Helper::number`]), and it is ended as any helper is.
+    ///
+    /// # Errors
+    /// When `sound` is not a sound helper this broker started, or the
+    /// broker cannot or will not start it.
+    pub fn start_instruments(self: &Arc<Self>, sound: &Helper) -> io::Result<Helper> {
+        let How::Brokered { id: sound, .. } = &sound.how else {
+            return Err(io::Error::other("the sound helper was not started by the broker"));
+        };
+        match self.ask(&Request::Instruments(*sound))? {
+            (Reply::Linked { id, report }, pipes) if pipes.is_empty() => {
+                Ok(Helper { stdin: None, stdout: None, report: Report { layers: vec![report] }, how: How::Brokered { id, broker: Arc::clone(self) } })
             }
             (Reply::Failed(reason), _) => Err(io::Error::other(reason)),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unexpected reply")),

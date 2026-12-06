@@ -18,7 +18,6 @@
 //! first, then the picture's changes in the batch's order. That is the
 //! FRAME begin and end around a step, without the records.
 
-use neoteletext_audio::record::{Control, Operation as ControlOperation};
 use neoteletext_core::consts::{
     C4_ERASE, CELL_HEIGHT, CELL_WIDTH, COLOUR_MAP_DEFAULTS, COLUMNS, COMPOSITIONAL_LINKS, DATA_BYTES, DESIGNATION_CODES, HEADER_DISPLAY_BYTES,
     LINK_FUNCTION_GPOP, LINK_FUNCTION_POP, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING, ROWS, SPACE, TRIPLETS_PER_PACKET,
@@ -28,15 +27,12 @@ use neoteletext_core::packet::{
     CompositionalLink, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Packet, PacketMeta, PageFormat, Triplet, TripletFunction, encode,
 };
 use neoteletext_core::types::{ControlBits, DefaultColourFields, Designations, PageAddress, PageNumber, PresentationFields, Rgb12, SubCode};
-use protocol::audio::Audio;
-use protocol::decoder::FromDecoder;
-use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, NaplpsObject, NaplpsObjectKind, SoundOperation, TeletextSettings};
+use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, NaplpsObject, NaplpsObjectKind, TeletextSettings};
 use protocol::script::sprites::{SCRIPT_OBJECT_PAGE, object_place};
 use protocol::script::{Batch, Renderer};
 
 use super::Engine;
 use crate::animation::frames::{Held, Language};
-use crate::voice_sink::Outbox;
 
 /// The generation of the stream a script starts on a sub-page that had
 /// none: the first a channel's record may name.
@@ -55,15 +51,7 @@ const HEADER_DISPLAY_COLUMN: usize = COLUMNS - HEADER_DISPLAY_BYTES;
 const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
 /// A sound a script plays is at the fade the audio profile allows at
 /// least, in milliseconds (EN 300 708 Table 19 has no shorter).
-const SCRIPT_FADE_MS: u16 = 5;
-
-/// The level the other audio channels keep while a script's synthesizer
-/// plays: all of it, the first step of the audio profile's table (EN 300
-/// 708 Table 19). A local sound's start names a step of that table by
-/// its percentage, and 0 is none of them: a start that named it was
-/// refused by this process's own check of what it sends and dropped, so
-/// that no synthesizer a script started was ever heard.
-const NO_DUCKING_PERCENT: u8 = neoteletext_audio::DUCK_PERCENT[0];
+pub(super) const SCRIPT_FADE_MS: u16 = 5;
 
 /// The page a batch is applied to: the decoder's own knowledge of what
 /// is open, never anything a batch says.
@@ -449,62 +437,6 @@ impl Engine {
         Ok(self.arrivals())
     }
 
-    /// Carries out a batch's sound operations for the open page `page`
-    /// (section 3.5): a play or a stop of one of the channel's sounds as
-    /// a CONTROL record of the channel for its page is carried out, and
-    /// a synthesizer's messages as a local sound's are. An operation the
-    /// audio profile would refuse is dropped.
-    pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation]) {
-        for operation in operations {
-            let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8| Control {
-                channel,
-                sequence: 0,
-                operation,
-                handle,
-                generation: 1,
-                gain,
-                fade_ms: SCRIPT_FADE_MS,
-                flags: 0,
-                duck: 0,
-                page: Some(page),
-                music: None,
-            };
-            let voice = match *operation {
-                SoundOperation::Play { voice, sound, gain } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Play, sound, gain), &mut Outbox::new(&mut self.sounds, &mut self.heard));
-                    continue;
-                }
-                SoundOperation::Stop { voice } | SoundOperation::SynthStop { part: voice } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Stop, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
-                    continue;
-                }
-                SoundOperation::SynthStart { part, family, variant, gain } => Audio::Local {
-                    channel: part,
-                    start: protocol::audio::LocalStart {
-                        sound: protocol::audio::Sound { handle: 0, generation: 0 },
-                        family,
-                        variant,
-                        option: 0,
-                        split: 0,
-                        gain,
-                        fade_ms: SCRIPT_FADE_MS,
-                        duck_percent: NO_DUCKING_PERCENT,
-                        setup: Vec::new(),
-                    },
-                },
-                SoundOperation::Midi { part, status, data1, data2 } => Audio::LocalMidi { channel: part, status, data1, data2 },
-            };
-            // Only what the trusted core's reader takes is sent: a message
-            // it refused would end this decoder.
-            let message = FromDecoder::Audio(voice);
-            if protocol::decoder::write_to_core(&mut std::io::sink(), &message).is_ok()
-                && let FromDecoder::Audio(voice) = message
-            {
-                self.sounds.push(voice);
-            }
-        }
-    }
-
     /// The numbered drawings of the open ReGIS sub-page whose painting a
     /// script watches (the batch's section WATCH, at most the renderer's
     /// `MAX_WATCHED_PAINTINGS`).
@@ -579,4 +511,12 @@ impl Engine {
             }
         }
     }
+}
+
+/// A script's play flags (version 2: `loop` and `after`) as the audio
+/// profile's CONTROL flags.
+pub(super) const fn play_flags(flags: u8) -> u8 {
+    use neoteletext_audio::record::{FLAG_AFTER_CURRENT, FLAG_LOOP};
+    use protocol::script::sound::{PLAY_AFTER, PLAY_LOOP};
+    (if flags & PLAY_LOOP != 0 { FLAG_LOOP } else { 0 }) | (if flags & PLAY_AFTER != 0 { FLAG_AFTER_CURRENT } else { 0 })
 }

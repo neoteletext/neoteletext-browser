@@ -47,6 +47,7 @@ fuzz_target!(|data: &[u8]| {
         zone_minutes: 0,
         keys: manifest.keys.clone(),
         sounds: Vec::new(),
+        sound_files: Vec::new(),
         source_bytes: u32::try_from(data.len()).unwrap_or(u32::MAX),
     };
     if let Err(error) = open.check() {

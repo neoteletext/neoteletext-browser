@@ -11,7 +11,7 @@ g.drawing({ layer: 0 }).draw((p) => {                        // layer 0 is kept 
 });
 const caption = g.drawing({ x: 60, y: 420, paintRate: 20 }); // 2,000 work units a second
 caption.draw((p) => p.ink(ink).text("Press the button or Enter."));
-caption.addEventListener("painted", () => nt.sound.play(1));
+caption.addEventListener("painted", () => nt.sound.channels[0].play(1));
 const face = (c) => g.symbol((p) => { p.ink(c).fill((q) => q.rect(0, 0, 160, 40)); p.ink(0).moveTo(40, 10).text("START"); });
 const button = g.drawing({ x: 320, y: 300, source: face(ink), hover: face(hot), pressed: face(sky), detectable: true, label: "Start" });
 const start = () => nt.navigate("106");

@@ -410,6 +410,25 @@ impl Reach {
     }
 }
 
+/// The helpers that come with the tabs, at most (TODO-7756, DEC-7773 item
+/// 2): each tab's decoder and fetcher, a script host for each tab, a web
+/// client for each partition, and an instrument process for each channel
+/// identity, every one of which has a tab.
+const HELPERS_FOR_TABS: usize =
+    2 * protocol::MAX_TABS + super::scripts::MAX_SCRIPT_HOSTS + protocol::web::MAX_WEB_CLIENTS + super::instruments::MAX_INSTRUMENT_PROCESSES;
+/// The helpers of which a browser runs one at most: the interface, the
+/// phone keyboard, the sound helper and the updater.
+const ONE_OF_EACH: [Program; 4] = [Program::Interface, Program::Keyboard, Program::Sound, Program::Updater];
+/// The most helpers a full browser holds at once, by its own bounds: those
+/// of the tabs, one of each of [`ONE_OF_EACH`], and the snapshots fetched
+/// and drawn at once (REQ-6885). The broker's `MAX_HELPERS` holds them,
+/// and its room past them is for the helpers the viewer starts by hand and
+/// that end when they have answered (a bookmark file read, a picture
+/// converted, a font checked), which have no bound of their own.
+pub(super) const HELPERS_NEEDED: usize =
+    HELPERS_FOR_TABS + ONE_OF_EACH.len() + neoteletext::snapshots::SNAPSHOT_FETCHES_AT_ONCE + neoteletext::snapshots::SNAPSHOT_DRAWS_AT_ONCE;
+const _: () = assert!(HELPERS_NEEDED <= confine::broker::MAX_HELPERS, "the broker allows every helper a full browser holds");
+
 /// Asks the broker for a helper (decision 56): it starts it confined as
 /// its program's role says (decision 52), with an environment of only
 /// what it needs, and passes the trusted core its pipes.

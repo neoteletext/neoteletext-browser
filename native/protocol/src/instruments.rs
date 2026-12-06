@@ -9,6 +9,13 @@
 //! samples at the pulled rate and one meter of each part, each field
 //! bounded here.
 //!
+//! An effect (neoteletext-common `docs/audio/effects.md`, the engine's
+//! DEC-7769) is a local sound too, which makes its samples from the audio
+//! channels below its own: a render request carries the newest samples
+//! of the channels the effect's last block asked for ([`TapBlock`], at
+//! most [`TAP_CHANNELS`] of them), and a block carries back which it wants
+//! next and which channels' direct sound it replaces ([`ChannelMasks`]).
+//!
 //! The framing is the other pipes' (`framing.rs`), with a bound of its own
 //! for each direction, far below theirs. A render request is written on
 //! the sound helper's audio thread, which never allocates, so it is
@@ -16,7 +23,7 @@
 
 use std::io::{self, Read, Write};
 
-use neoteletext_audio::MOST_BANKS;
+use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_rules::limits::MAX_PART;
 
 use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, check_instrument, check_midi};
@@ -41,6 +48,17 @@ pub const METER_PARTS: usize = MAX_PART as usize + 1;
 /// 2 decay, 3 sustain, 4 release); the instrument process asserts that the
 /// instruments' release stage has this code.
 pub const MAX_ENVELOPE_STAGE: u8 = 4;
+/// The audio channels whose taps a render request may carry: every one
+/// below the highest, since an effect hears only the channels numbered
+/// below its own (effects.md section 2, the engine's DEC-7022 item 1), so
+/// the highest channel is never heard.
+pub const TAP_CHANNELS: usize = CHANNELS as usize - 1;
+/// Every bit a request's tap mask may set: bit `n` is audio channel `n`.
+pub const TAP_MASK_ALL: u8 = (1 << TAP_CHANNELS) - 1;
+/// Every bit a block's masks may set: one for each audio channel.
+pub const CHANNEL_MASK_ALL: u8 = (1 << CHANNELS) - 1;
+// A mask holds a bit for each channel.
+const _: () = assert!((CHANNELS as u32) <= u8::BITS);
 /// The bytes of one MIDI message: its status and two data bytes.
 const MIDI_BYTES: usize = 3;
 /// The bytes of one part's meter: its stage, level and voice count.
@@ -52,6 +70,10 @@ const SAMPLE_BYTES: usize = 2;
 const KIND_START: u8 = 1;
 const KIND_RENDER: u8 = 2;
 const KIND_END: u8 = 3;
+/// One system exclusive message for a local sound (RULE-63's
+/// `LocalSystemExclusive`, N2), after the kinds the instrument process
+/// sends.
+const KIND_SYSTEM_EXCLUSIVE: u8 = 6;
 const KIND_STARTED: u8 = 4;
 const KIND_BLOCK: u8 = 5;
 
@@ -59,16 +81,18 @@ const KIND_BLOCK: u8 = 5;
 /// bank count, every bank after its four-byte length, and the setup block.
 const MAX_START_PAYLOAD: usize = 4 + 4 + 1 + MOST_BANKS * (4 + MAX_BANK_IMAGE) + MAX_LOCAL_SETUP;
 /// A render request's fixed fields: the local sound's number, the
-/// sequence, the release flag, the samples asked for and the message count.
-const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 2 + 2;
-/// A render request's largest payload.
-const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_QUEUED_MIDI * MIDI_BYTES;
+/// sequence, the release flag, the samples asked for, the message count
+/// and the tap mask.
+const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 2 + 2 + 1;
+/// A render request's largest payload: its fixed fields, every MIDI
+/// message queued, and a whole block of every channel's taps.
+const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_QUEUED_MIDI * MIDI_BYTES + TAP_CHANNELS * MAX_BLOCK_SAMPLES * SAMPLE_BYTES;
 /// The most bytes the sound helper may write in one message.
 const MAX_TO_INSTRUMENTS: usize = MAX_START_PAYLOAD;
 const _: () = assert!(MAX_TO_INSTRUMENTS >= MAX_RENDER_PAYLOAD && MAX_TO_INSTRUMENTS <= crate::MAX_PAYLOAD);
-/// A block's largest payload: the sequence, the count, the samples and the
-/// meters.
-const MAX_BLOCK_PAYLOAD: usize = 4 + 2 + MAX_BLOCK_SAMPLES * SAMPLE_BYTES + METER_PARTS * METER_BYTES;
+/// A block's largest payload: the sequence, the count, the samples, the
+/// meters and the two channel masks.
+const MAX_BLOCK_PAYLOAD: usize = 4 + 2 + MAX_BLOCK_SAMPLES * SAMPLE_BYTES + METER_PARTS * METER_BYTES + 2;
 /// The most bytes the instrument process may write in one message: a
 /// block, which is longer than a start's answer.
 const MAX_FROM_INSTRUMENTS: usize = MAX_BLOCK_PAYLOAD;
@@ -85,7 +109,8 @@ pub struct Start {
     /// The sound helper's number for this local sound, which names it in
     /// every later message.
     pub local: u32,
-    /// The family's codec code, 13 to 18 or 20.
+    /// The family's codec code, 13 to 18, 20 or 21, or an effect's, 22 to
+    /// 24.
     pub family: u8,
     /// The family's variant.
     pub variant: u8,
@@ -98,6 +123,42 @@ pub struct Start {
     pub banks: Vec<Vec<u8>>,
     /// The setup block, at most [`MAX_LOCAL_SETUP`] bytes.
     pub setup: Vec<u8>,
+}
+
+/// The taps a render request carries (effects.md section 2): for each
+/// channel `mask` names, its newest samples, as many as the block asks
+/// for, the oldest first, so that the last is the sample mixed just before
+/// the block. Fixed in size, so that the audio thread fills it on its
+/// stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TapBlock {
+    /// The channels carried: bit `n` is audio channel `n`, within
+    /// [`TAP_MASK_ALL`].
+    pub mask: u8,
+    /// Each channel's samples, of which the block's first `samples` are
+    /// carried for each channel `mask` names.
+    pub samples: [[i16; MAX_BLOCK_SAMPLES]; TAP_CHANNELS],
+}
+
+impl TapBlock {
+    /// No taps: what an instrument's request carries, and an effect's
+    /// first.
+    pub const NONE: Self = Self { mask: 0, samples: [[0; MAX_BLOCK_SAMPLES]; TAP_CHANNELS] };
+
+    /// Channel `channel`'s first `length` samples, if `mask` names it; else
+    /// none.
+    #[must_use]
+    pub fn channel(&self, channel: usize, length: usize) -> &[i16] {
+        if !names(self.mask, channel) {
+            return &[];
+        }
+        self.samples.get(channel).and_then(|samples| samples.get(..length)).unwrap_or(&[])
+    }
+}
+
+/// Whether `mask` names channel `channel`.
+fn names(mask: u8, channel: usize) -> bool {
+    u32::try_from(channel).ok().and_then(|channel| mask.checked_shr(channel)).is_some_and(|bits| bits & 1 == 1)
 }
 
 /// The next block of a local sound (RULE-62): its waiting MIDI messages,
@@ -118,6 +179,10 @@ pub struct Render {
     /// The rule MIDI messages waiting, at most [`MAX_QUEUED_MIDI`], each a
     /// status and two data bytes as RULE-21 allows.
     pub midi: Vec<[u8; 3]>,
+    /// The taps of the channels the effect asked for, `samples` of each:
+    /// boxed, since a render is read and written whole only off the audio
+    /// thread, which encodes its own on its stack ([`encode_render`]).
+    pub taps: Box<TapBlock>,
 }
 
 /// From the sound helper to its instrument process.
@@ -132,6 +197,17 @@ pub enum ToInstruments {
         /// The local sound.
         local: u32,
     },
+    /// One system exclusive message for a local sound, from a script
+    /// (RULE-63's `LocalSystemExclusive`): the instrument process checks
+    /// it against the family's interface again (`watch::accepts`) and
+    /// gives it to the instrument (`Local::system_exclusive`).
+    SystemExclusive {
+        /// The local sound.
+        local: u32,
+        /// The bytes after the `0xF0`: one whole message, at most
+        /// [`crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE`].
+        bytes: Vec<u8>,
+    },
 }
 
 /// One part's meter, as a page's rules read it (RULE-31).
@@ -143,6 +219,18 @@ pub struct PartMeter {
     pub level: u8,
     /// How many of the instrument's voices are not idle.
     pub voices: u8,
+}
+
+/// What a local sound asks of the mixer after a block (effects.md section
+/// 2): an effect's channel masks, empty for an instrument. The sound helper
+/// holds both to the channels below the sound's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelMasks {
+    /// The channels whose taps the sound wants with its next request.
+    pub reads: u8,
+    /// The channels whose direct sound the sound replaces (the engine's
+    /// take mask, DEC-7022 item 1).
+    pub take: u8,
 }
 
 /// A rendered block, fixed in size, so that it reaches the audio thread
@@ -158,6 +246,8 @@ pub struct Block {
     pub samples: [i16; MAX_BLOCK_SAMPLES],
     /// Each part's meter after the block.
     pub meters: [PartMeter; METER_PARTS],
+    /// What the sound asks of the mixer after the block.
+    pub masks: ChannelMasks,
 }
 
 impl Block {
@@ -166,7 +256,7 @@ impl Block {
     /// for.
     #[must_use]
     pub fn silent(sequence: u32, count: usize) -> Self {
-        Self { sequence, count, samples: [0; MAX_BLOCK_SAMPLES], meters: [PartMeter::default(); METER_PARTS] }
+        Self { sequence, count, samples: [0; MAX_BLOCK_SAMPLES], meters: [PartMeter::default(); METER_PARTS], masks: ChannelMasks::default() }
     }
 
     /// The block's samples.
@@ -215,11 +305,22 @@ impl Cursor<'_> {
 ///
 /// # Errors
 /// When a field is out of its bounds: no samples or more than
-/// [`MAX_BLOCK_SAMPLES`], more than [`MAX_QUEUED_MIDI`] messages, or a
-/// message RULE-21 does not allow.
-pub fn encode_render(out: &mut RenderBytes, local: u32, sequence: u32, release: bool, samples: usize, midi: &[[u8; 3]]) -> Result<usize, ProtocolError> {
+/// [`MAX_BLOCK_SAMPLES`], more than [`MAX_QUEUED_MIDI`] messages, a
+/// message RULE-21 does not allow, or a tap mask past [`TAP_MASK_ALL`].
+pub fn encode_render(
+    out: &mut RenderBytes,
+    local: u32,
+    sequence: u32,
+    release: bool,
+    samples: usize,
+    midi: &[[u8; 3]],
+    taps: &TapBlock,
+) -> Result<usize, ProtocolError> {
     if samples == 0 || samples > MAX_BLOCK_SAMPLES {
         return Err(ProtocolError::BadValue("block samples"));
+    }
+    if taps.mask & !TAP_MASK_ALL != 0 {
+        return Err(ProtocolError::BadValue("tap mask"));
     }
     if midi.len() > MAX_QUEUED_MIDI {
         return Err(ProtocolError::BadValue("queued midi"));
@@ -227,7 +328,14 @@ pub fn encode_render(out: &mut RenderBytes, local: u32, sequence: u32, release: 
     for &[status, data1, data2] in midi {
         check_midi(status, data1, data2)?;
     }
-    let payload = midi.len().checked_mul(MIDI_BYTES).and_then(|bytes| bytes.checked_add(RENDER_FIXED_PAYLOAD)).ok_or(ProtocolError::TooLong(usize::MAX))?;
+    let tap_channels = usize::try_from(taps.mask.count_ones()).map_err(|_| ProtocolError::BadValue("tap mask"))?;
+    let tap_bytes = tap_channels.checked_mul(samples).and_then(|count| count.checked_mul(SAMPLE_BYTES)).ok_or(ProtocolError::TooLong(usize::MAX))?;
+    let payload = midi
+        .len()
+        .checked_mul(MIDI_BYTES)
+        .and_then(|bytes| bytes.checked_add(RENDER_FIXED_PAYLOAD))
+        .and_then(|bytes| bytes.checked_add(tap_bytes))
+        .ok_or(ProtocolError::TooLong(usize::MAX))?;
     let length = u32::try_from(payload).map_err(|_| ProtocolError::TooLong(payload))?;
     let samples = u16::try_from(samples).map_err(|_| ProtocolError::BadValue("block samples"))?;
     let count = u16::try_from(midi.len()).map_err(|_| ProtocolError::BadValue("queued midi"))?;
@@ -239,8 +347,14 @@ pub fn encode_render(out: &mut RenderBytes, local: u32, sequence: u32, release: 
     cursor.put(&[u8::from(release)])?;
     cursor.put(&samples.to_be_bytes())?;
     cursor.put(&count.to_be_bytes())?;
+    cursor.put(&[taps.mask])?;
     for message in midi {
         cursor.put(message)?;
+    }
+    for channel in 0..TAP_CHANNELS {
+        for sample in taps.channel(channel, usize::from(samples)) {
+            cursor.put(&sample.to_le_bytes())?;
+        }
     }
     Ok(cursor.at)
 }
@@ -271,13 +385,21 @@ pub fn write_to_instruments(out: &mut dyn Write, message: &ToInstruments) -> Res
         }
         ToInstruments::Render(render) => {
             let mut bytes = [0_u8; MAX_RENDER_BYTES];
-            let written = encode_render(&mut bytes, render.local, render.sequence, render.release, render.samples, &render.midi)?;
+            let written = encode_render(&mut bytes, render.local, render.sequence, render.release, render.samples, &render.midi, &render.taps)?;
             out.write_all(bytes.get(..written).unwrap_or_default())?;
             return Ok(());
         }
         ToInstruments::End { local } => {
             payload.extend_from_slice(&local.to_be_bytes());
             KIND_END
+        }
+        ToInstruments::SystemExclusive { local, bytes } => {
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            payload.extend_from_slice(&local.to_be_bytes());
+            payload.extend_from_slice(bytes);
+            KIND_SYSTEM_EXCLUSIVE
         }
     };
     write_frame(out, kind, &payload)
@@ -319,6 +441,10 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
                 return Err(ProtocolError::BadValue("block samples"));
             }
             let count = fields.count_u16(MAX_QUEUED_MIDI, "queued midi")?;
+            let mask = fields.u8()?;
+            if mask & !TAP_MASK_ALL != 0 {
+                return Err(ProtocolError::BadValue("tap mask"));
+            }
             let mut midi = Vec::with_capacity(count);
             for _ in 0..count {
                 let message: [u8; MIDI_BYTES] = fields.array()?;
@@ -326,9 +452,25 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
                 check_midi(status, data1, data2)?;
                 midi.push(message);
             }
-            ToInstruments::Render(Render { local, sequence, release, samples, midi })
+            let mut taps = Box::new(TapBlock { mask, ..TapBlock::NONE });
+            for (channel, tap) in taps.samples.iter_mut().enumerate() {
+                if names(mask, channel) {
+                    for sample in tap.iter_mut().take(samples) {
+                        *sample = i16::from_le_bytes(fields.array()?);
+                    }
+                }
+            }
+            ToInstruments::Render(Render { local, sequence, release, samples, midi, taps })
         }
         KIND_END => ToInstruments::End { local: fields.u32()? },
+        KIND_SYSTEM_EXCLUSIVE => {
+            let local = fields.u32()?;
+            let bytes = fields.rest();
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            ToInstruments::SystemExclusive { local, bytes: bytes.to_vec() }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -354,6 +496,9 @@ pub fn write_from_instruments(out: &mut dyn Write, message: &FromInstruments) ->
             if block.meters.iter().any(|meter| meter.stage > MAX_ENVELOPE_STAGE) {
                 return Err(ProtocolError::BadValue("envelope stage"));
             }
+            if (block.masks.reads | block.masks.take) & !CHANNEL_MASK_ALL != 0 {
+                return Err(ProtocolError::BadValue("channel mask"));
+            }
             payload.extend_from_slice(&block.sequence.to_be_bytes());
             payload.extend_from_slice(&u16::try_from(block.count).map_err(|_| ProtocolError::BadValue("block samples"))?.to_be_bytes());
             for sample in block.samples() {
@@ -362,6 +507,7 @@ pub fn write_from_instruments(out: &mut dyn Write, message: &FromInstruments) ->
             for meter in &block.meters {
                 payload.extend_from_slice(&[meter.stage, meter.level, meter.voices]);
             }
+            payload.extend_from_slice(&[block.masks.reads, block.masks.take]);
             KIND_BLOCK
         }
     };
@@ -396,6 +542,11 @@ pub fn read_from_instruments(input: &mut dyn Read) -> Result<Option<FromInstrume
                 }
                 *meter = PartMeter { stage, level, voices };
             }
+            let (reads, take) = (fields.u8()?, fields.u8()?);
+            if (reads | take) & !CHANNEL_MASK_ALL != 0 {
+                return Err(ProtocolError::BadValue("channel mask"));
+            }
+            block.masks = ChannelMasks { reads, take };
             FromInstruments::Block(block)
         }
         other => return Err(ProtocolError::UnknownKind(other)),

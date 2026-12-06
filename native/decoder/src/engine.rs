@@ -39,7 +39,11 @@ mod painting_tests;
 mod render;
 mod rules;
 pub mod script;
+pub mod script_locals;
+#[cfg(test)]
+mod script_locals_tests;
 pub mod script_reports;
+pub mod script_sound;
 #[cfg(test)]
 mod script_tests;
 #[cfg(test)]
@@ -51,7 +55,7 @@ mod snapshot_tests;
 mod sprite_pixel_tests;
 mod storage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod wire_vectors_tests;
 
@@ -260,6 +264,9 @@ pub struct Engine {
     /// What the rule table produced outside the loop's own calls for it,
     /// for the trusted core at the next.
     rule_out: Vec<protocol::decoder::FromDecoder>,
+    /// The scripts' local sounds and watched values (script-api.md
+    /// section 3.5).
+    script_audio: script_locals::ScriptSound,
     /// The presentation clock locked to the interface's frames, and the
     /// paint points (page-rules.md RULE-98, RULE-65).
     lock: crate::frame_lock::FrameLock,
@@ -353,6 +360,7 @@ impl Engine {
             cache: RefCell::new(PageCache::default()),
             rules: crate::rules::host::Rules::default(),
             rule_out: Vec::new(),
+            script_audio: script_locals::ScriptSound::default(),
             lock: crate::frame_lock::FrameLock::default(),
             #[cfg(any(test, feature = "stepped-clock"))]
             fixed_now_us: None,
