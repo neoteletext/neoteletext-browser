@@ -140,7 +140,8 @@ pub enum PageError {
     Size,
     /// An index past the end of the palette.
     Index,
-    /// Not a ReGIS picture's 800 by 480 pixels, two to a byte.
+    /// Not a picture's pixels, or a part's, two to a byte, within a
+    /// picture's 960 by 540 (DEC-7715, DEC-7789).
     RegisSize,
 }
 

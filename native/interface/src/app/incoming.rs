@@ -256,8 +256,10 @@ impl App {
         };
         let kept = drawn && painter.keep_still(channel, THUMBNAIL_PAGE);
         painter.retain_pages(|key| *key != THUMBNAIL_PAGE);
-        let regis = matches!(image, protocol::ThumbnailImage::Regis(picture) if picture.language == interface_core::canvas::PictureLanguage::Regis);
-        self.view.browser.thumbnail_kept(channel, page, regis, kept);
+        // A picture page of either language is laid out in the picture's
+        // shape, 960 by 540 (DEC-7716 item 11).
+        let picture = matches!(image, protocol::ThumbnailImage::Regis(_));
+        self.view.browser.thumbnail_kept(channel, page, picture, kept);
         self.request_redraw();
     }
 

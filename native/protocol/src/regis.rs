@@ -576,65 +576,96 @@ mod tests {
         assert!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Regis).is_err());
     }
 
-    /// REQ-5819: the pointer on a NAPLPS picture may be on any dot of the
-    /// teletext raster, down to line 499, which no ReGIS picture has; a
-    /// pixel beyond every picture is refused.
+    /// DEC-7716 item 7, DEC-7789: the pointer may be on any pixel of a
+    /// picture, 960 by 540 in either language, down to its last line and
+    /// across to its last column; a pixel beyond it is refused.
     #[test]
-    fn a_pointer_may_be_on_the_rasters_last_line() {
+    fn a_pointer_may_be_on_the_pictures_last_line_and_column() {
         let key = interface_core::canvas::PageKey { channel: 1, page: 0x100 };
-        for (at, accepted) in [((479, 499), true), ((799, 479), true), ((800, 0), false), ((0, 500), false)] {
+        for (at, accepted) in [((959, 539), true), ((0, 539), true), ((960, 0), false), ((0, 540), false)] {
             let mut bytes = Vec::new();
             push_pointer(&mut bytes, &RegisPointer { key, at: Some(at), pressed: false, finger: false, span: 1 });
             assert_eq!(read_pointer(&mut Fields::new(&bytes)).is_ok(), accepted, "{at:?}");
         }
     }
 
-    /// REQ-5819, DEC-6667: a NAPLPS picture is the teletext raster, 480 by
-    /// 500: it packs, is written and is read at that size, and a part or a
-    /// whole of a ReGIS picture's size is refused for it, as a NAPLPS
-    /// picture's size is for a ReGIS one; its pick record covers the
-    /// raster's pixels.
+    /// A picture of either language with its fields, numbered 1 with no
+    /// base: `area` of it, `packed` its pixels.
+    fn picture(language: PictureLanguage, area: RegisArea, packed: Vec<u8>) -> RegisPicture {
+        RegisPicture { commits: 1, work: 2, language, palette: [[0; 3]; REGIS_COLOURS], number: 1, base: 0, area, packed }
+    }
+
+    /// DEC-7715, DEC-7789: a NAPLPS picture is the 960 by 540 raster, the
+    /// ReGIS screen's size: it packs at that size, and its pick record
+    /// covers the raster's pixels down to line 539.
     #[test]
-    fn a_naplps_picture_is_the_teletext_raster() {
-        assert_eq!((PictureLanguage::Naplps.width(), PictureLanguage::Naplps.height()), (480, 500));
+    fn a_naplps_picture_is_the_960_by_540_raster() {
+        for language in [PictureLanguage::Naplps, PictureLanguage::Regis] {
+            assert_eq!((usize::from(language.width()), usize::from(language.height())), (960, 540));
+        }
         let mut pixels = vec![2_u8; PictureLanguage::Naplps.pixels()];
-        pixels[479] = 5;
+        pixels[PICTURE_PIXELS - 1] = 5;
         let packed = pack(&pixels, PictureLanguage::Naplps).unwrap();
-        assert_eq!(packed.len(), 120_000);
-        let picture = |language, area: RegisArea, packed: Vec<u8>| RegisPicture {
-            commits: 1,
-            work: 2,
-            language,
-            palette: [[0; 3]; REGIS_COLOURS],
-            number: 1,
-            base: 0,
-            area,
-            packed,
-        };
-        let naplps = picture(PictureLanguage::Naplps, RegisArea::whole(PictureLanguage::Naplps), packed.clone());
-        let mut bytes = Vec::new();
-        push_picture(&mut bytes, &naplps).unwrap();
-        let mut fields = Fields::new(&bytes);
-        assert_eq!(read_picture(&mut fields).unwrap(), naplps);
-        fields.end().unwrap();
-        assert!(
-            push_picture(&mut Vec::new(), &picture(PictureLanguage::Naplps, RegisArea::whole(PictureLanguage::Regis), vec![0; PICTURE_PACKED])).is_err(),
-            "a ReGIS size for NAPLPS"
-        );
-        assert!(
-            push_picture(&mut Vec::new(), &picture(PictureLanguage::Regis, RegisArea::whole(PictureLanguage::Naplps), packed)).is_err(),
-            "a NAPLPS size for ReGIS"
-        );
-        let tall = RegisArea { x: 0, y: 499, width: 2, height: 1 };
-        assert!(tall.fits(PictureLanguage::Naplps) && !tall.fits(PictureLanguage::Regis), "line 499 is the raster's");
+        assert_eq!((packed.len(), packed[PICTURE_PACKED - 1]), (259_200, 0x25));
+        let foot = RegisArea { x: 958, y: 539, width: 2, height: 1 };
+        assert!(foot.fits(PictureLanguage::Naplps) && !RegisArea { y: 540, ..foot }.fits(PictureLanguage::Naplps), "line 539 is the raster's last");
         let mut record = vec![0_u16; PictureLanguage::Naplps.pixels()];
-        record[499 * 480 + 10] = 3;
-        let pick = RegisPick::of(&record, [(3, 10, 499)].into_iter(), PictureLanguage::Naplps);
-        assert_eq!(pick.at(PictureLanguage::Naplps, 10, 499), Picked { drawing: 3, x: 0, y: 0 });
+        record[539 * PICTURE_WIDTH + 10] = 3;
+        let pick = RegisPick::of(&record, [(3, 10, 539)].into_iter(), PictureLanguage::Naplps);
+        assert_eq!(pick.at(PictureLanguage::Naplps, 10, 539), Picked { drawing: 3, x: 0, y: 0 });
         let mut bytes = Vec::new();
         push_pick(&mut bytes, &pick, PictureLanguage::Naplps).unwrap();
         assert_eq!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Naplps).unwrap(), pick);
-        assert!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Regis).is_err(), "it does not cover a ReGIS picture");
+    }
+
+    /// DEC-7716 item 12, DEC-7792 item 12: a whole picture sent as it is
+    /// drawn begins with its first band, lines 0 to 399 across its width,
+    /// which is written and read; a whole picture in one, or any other
+    /// rectangle with no base, is refused on that path, and a part over a
+    /// band's bytes is refused. A snapshot's picture is whole in one, and
+    /// a first band is refused on its path.
+    #[test]
+    fn a_picture_sent_as_it_is_drawn_is_held_to_a_band() {
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            let band = RegisArea::first_band(language);
+            assert_eq!(band, RegisArea { x: 0, y: 0, width: 960, height: 400 });
+            let first = picture(language, band, vec![0x12; MAX_PART_PACKED]);
+            let mut bytes = Vec::new();
+            push_picture(&mut bytes, &first).unwrap();
+            let mut fields = Fields::new(&bytes);
+            assert_eq!(read_picture(&mut fields).unwrap(), first);
+            fields.end().unwrap();
+            assert!(!first.complete(), "a first band is not the whole picture");
+            let whole = picture(language, RegisArea::whole(language), vec![0x12; PICTURE_PACKED]);
+            assert!(whole.complete());
+            assert!(push_picture(&mut Vec::new(), &whole).is_err(), "a whole picture in one, as it is drawn");
+            let lower = RegisArea { y: 1, ..band };
+            assert!(push_picture(&mut Vec::new(), &picture(language, lower, vec![0; MAX_PART_PACKED])).is_err(), "no base, not the first band");
+            let tall = RegisArea { x: 0, y: 0, width: 960, height: 402 };
+            let over = RegisPicture { number: 2, base: 1, ..picture(language, tall, vec![0; tall.pixels() / 2]) };
+            assert!(push_picture(&mut Vec::new(), &over).is_err(), "a part over a band");
+            let mut bytes = Vec::new();
+            push_whole_picture(&mut bytes, &whole).unwrap();
+            assert_eq!(read_whole_picture(&mut Fields::new(&bytes)).unwrap(), whole);
+            assert!(push_whole_picture(&mut Vec::new(), &first).is_err(), "a snapshot's picture is whole");
+        }
+    }
+
+    /// DEC-7716 item 12: a rectangle splits into bands of at most 400
+    /// lines, top first, which together are it; the whole picture is its
+    /// first band and lines 400 to 539.
+    #[test]
+    fn an_area_splits_into_bands_of_400_lines() {
+        let whole = RegisArea::whole(PictureLanguage::Regis);
+        assert_eq!(whole.bands(), [RegisArea::first_band(PictureLanguage::Regis), RegisArea { x: 0, y: 400, width: 960, height: 140 }]);
+        let short = RegisArea { x: 10, y: 20, width: 30, height: 40 };
+        assert_eq!(short.bands(), [short]);
+        let exactly = RegisArea { x: 2, y: 100, width: 4, height: 400 };
+        assert_eq!(exactly.bands(), [exactly]);
+        let tall = RegisArea { x: 2, y: 100, width: 4, height: 401 };
+        assert_eq!(tall.bands(), [RegisArea { height: 400, ..tall }, RegisArea { y: 500, height: 1, ..tall }]);
+        let empty = RegisArea::default();
+        assert_eq!(empty.bands(), [empty], "nowhere changed is one empty part");
     }
 }
 

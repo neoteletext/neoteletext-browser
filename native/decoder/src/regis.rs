@@ -44,9 +44,11 @@ use crate::animation::{Counters, WholePicture, next_cycle_tick};
 use crate::parts::{Changed, Figures, Sent, parts_to_send};
 use crate::work_meter::Meter;
 
-/// The most sub-pages whose ReGIS is kept. Each holds two pages of pixels,
-/// a picture and its drawings: about a megabyte and a half before any
-/// drawing is defined. One more arriving forgets the one fed longest ago.
+/// The most sub-pages whose ReGIS is kept. Each holds the renderer's two
+/// pages of 960 by 540 pixels, its canvas, its pick record of a `u16` a
+/// pixel, the decoder's copy of that record and the last picture sent:
+/// about 4.15 MB before any drawing is defined, 16.6 MB for four
+/// (DEC-7792 item 8). One more arriving forgets the one fed longest ago.
 pub const MAX_REGIS_PAGES: usize = 4;
 
 /// Microseconds in a millisecond: the decoder's clock counts the first,
@@ -207,7 +209,7 @@ impl Picked {
     /// The pick of `record` and `origins`: the one held when neither
     /// changed, else built again and held. Comparing the record is one
     /// comparison of memory; building the pick reads it entry by entry,
-    /// 384,000 of them, which took up to milliseconds at every repaint
+    /// 518,400 of them, which took up to milliseconds at every repaint
     /// (RULE-65). The whole record is compared, not only the rows whose
     /// pixels changed: a drawing can become detectable, or stop being,
     /// without a pixel changing.

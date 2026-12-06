@@ -74,12 +74,12 @@ pub(crate) struct RegisImage {
     number: u64,
     /// Which picture of its page the decoder sent it as: a part is laid
     /// over the picture it names as its base and no other.
-    sequence: u32,
+    pub(crate) sequence: u32,
     /// Its sixteen colours and each pixel's index into them: a part that
     /// changes only the colours, as a NAPLPS BLINK does, carries no pixels
     /// and the picture is coloured again here (animation.md ANIM-5).
     palette: [[u8; 3]; REGIS_COLOURS],
-    indices: Vec<u8>,
+    pub(crate) indices: Vec<u8>,
 }
 
 /// Which pixels of a ReGIS or NAPLPS picture a message carries (REQ-6399):
@@ -426,9 +426,9 @@ impl Painter {
 
     pub(crate) fn draw_page(&mut self, key: PageKey, area: Rect) {
         if let Some(regis) = self.regis.get(&key) {
-            // A ReGIS picture across the image's width, its own proportions
-            // kept, on its own background; a NAPLPS picture over the whole
-            // image, as the teletext raster it is (REQ-5819).
+            // A ReGIS or NAPLPS picture across the image's width, its own
+            // proportions kept, on its own background (layout H2, DEC-7716
+            // item 11).
             let (pixels, background, language) = (Arc::clone(&regis.pixels), regis.background, regis.language);
             let layout = interface_core::canvas::picture_layout(area, self.regis_contain, self.regis_keyed.contains(&key));
             let place = layout.picture;

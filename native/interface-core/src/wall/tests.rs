@@ -519,14 +519,13 @@ fn image_alone(wall: &mut Wall, width: f64, scale: f64) -> Rect {
 /// REQ-6387: as the window grows, the page open alone grows with it but
 /// for a stretch at each whole multiple of its actual size, where it
 /// stays exactly that size, centred: 480 display pixels and 960 for a
-/// teletext page, 800 for a page drawn in ReGIS, on displays of scale 1
-/// and 2. A page drawn in NAPLPS is the teletext raster (REQ-5819), so it
-/// is held at the teletext page's multiples.
+/// teletext page, 960 for a page drawn in ReGIS or NAPLPS (DEC-7716 item
+/// 11), on displays of scale 1 and 2.
 #[test]
 fn the_page_alone_is_held_at_whole_multiples_as_its_room_grows() {
     use crate::canvas::{PICTURE_WIDTH, STICK_SHARE};
     let key = pages(1)[0].key;
-    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(PICTURE_WIDTH)), (Some(true), f64::from(PAGE_WIDTH))] {
+    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(PICTURE_WIDTH)), (Some(true), f64::from(PICTURE_WIDTH))] {
         for scale in [1.0, 2.0] {
             let mut wall = Wall::new();
             if let Some(naplps) = picture {

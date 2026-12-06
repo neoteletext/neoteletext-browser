@@ -210,8 +210,8 @@ mod tests {
             palette: [[0; 3]; REGIS_COLOURS],
             number: 1,
             base: 0,
-            area: RegisArea::whole(language),
-            packed: vec![0; PICTURE_PIXELS / 2],
+            area: RegisArea::first_band(language),
+            packed: vec![0; RegisArea::first_band(language).pixels() / 2],
         };
         core.decoded(channel, FromDecoder::Regis { page: key.page, sub: 0, picture, pick: Some(pick) }).unwrap();
         core.decoded(channel, FromDecoder::RegisLinks { page: key.page, sub: 0, links: vec![(3, "200".into())] }).unwrap();

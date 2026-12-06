@@ -260,4 +260,36 @@ mod tests {
         let (again, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
         assert_eq!(again[0].packed, [] as [u8; 0], "what the rows kept is the picture sent");
     }
+
+    /// DEC-7716 item 12, DEC-7792 item 12: a whole picture is sent as its
+    /// first band, lines 0 to 399 with no base, and a part of lines 400 to
+    /// 539 laid over it, each within the band's bytes; a changed rectangle
+    /// taller than a band is sent as bands of it, each laid over the last.
+    #[test]
+    fn a_whole_picture_and_a_tall_change_are_sent_in_bands() {
+        use protocol::regis::{BAND_LINES, MAX_PART_PACKED};
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            let mut pixels: Vec<u8> = (0..language.pixels()).map(|pixel| u8::try_from(pixel / PICTURE_WIDTH % 16).unwrap()).collect();
+            let palette = [[0_u8; 3]; REGIS_COLOURS];
+            let figures = Figures { commits: 0, work: 0, language };
+            let mut sent = None;
+            let (parts, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let shape: Vec<_> = parts.iter().map(|part| (part.number, part.base, part.area)).collect();
+            assert_eq!(shape, [(1, 0, RegisArea::first_band(language)), (2, 1, RegisArea { x: 0, y: 400, width: 960, height: 140 })]);
+            assert!(parts.iter().all(|part| part.packed.len() <= MAX_PART_PACKED));
+            let mut laid = vec![0_u8; language.pixels()];
+            for part in &parts {
+                let start = usize::from(part.area.y) * PICTURE_WIDTH;
+                laid[start..start + part.area.pixels()].copy_from_slice(&protocol::regis::unpack(&part.packed));
+            }
+            assert_eq!(laid, pixels, "the bands together are the picture");
+            // A column changed from line 10 to line 529: 520 lines.
+            for row in 10..530 {
+                pixels[row * PICTURE_WIDTH + 40] = 15 - pixels[row * PICTURE_WIDTH + 40];
+            }
+            let (tall, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let shape: Vec<_> = tall.iter().map(|part| (part.number, part.base, part.area.y, part.area.height)).collect();
+            assert_eq!(shape, [(3, 2, 10, u16::try_from(BAND_LINES).unwrap()), (4, 3, 410, 120)]);
+        }
+    }
 }

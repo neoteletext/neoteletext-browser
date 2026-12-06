@@ -227,8 +227,8 @@ fn every_message_to_the_interface_round_trips() {
                 palette: [[9; 3]; crate::regis::REGIS_COLOURS],
                 number: 4,
                 base: 0,
-                area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
-                packed: vec![0x3A; crate::regis::PICTURE_PACKED],
+                area: crate::regis::RegisArea::first_band(crate::regis::PictureLanguage::Regis),
+                packed: vec![0x3A; crate::regis::MAX_PART_PACKED],
             },
         },
         ToInterface::Settings(settings::SettingsView {

@@ -248,12 +248,12 @@ mod tests {
     fn a_picture_is_contained_at_its_own_shape() {
         use crate::canvas::{regis_contained, regis_within};
         use crate::geometry::Rect;
-        let wide = regis_contained(Rect::new(0.0, 0.0, 1_000.0, 300.0));
-        assert_eq!((wide.x0, wide.y0, wide.x1, wide.y1), (250.0, 0.0, 750.0, 300.0), "limited by the height, centred across");
+        let wide = regis_contained(Rect::new(0.0, 0.0, 1_000.0, 270.0));
+        assert_eq!((wide.x0, wide.y0, wide.x1, wide.y1), (260.0, 0.0, 740.0, 270.0), "limited by the height, centred across");
         let tall = regis_contained(Rect::new(0.0, 0.0, 480.0, 500.0));
-        assert_eq!((tall.x0, tall.y0, tall.x1, tall.y1), (0.0, 106.0, 480.0, 394.0), "limited by the width, centred down");
+        assert_eq!((tall.x0, tall.y0, tall.x1, tall.y1), (0.0, 115.0, 480.0, 385.0), "limited by the width, centred down");
         assert_eq!(tall, regis_within(Rect::new(0.0, 0.0, 480.0, 500.0)), "in a page of the teletext shape, the teletext band");
-        let own = Rect::new(10.0, 20.0, 810.0, 500.0);
+        let own = Rect::new(10.0, 20.0, 970.0, 560.0);
         assert_eq!(regis_contained(own), own, "in its own shape, the whole area");
     }
 }
@@ -269,19 +269,19 @@ mod key_row_tests {
     }
 
     /// REQ-6379 item 3: contained in the page area, the row of prompts
-    /// lies directly beneath the picture, as wide as it and a teletext
-    /// row's height for that width, one twenty-fourth; the picture keeps
+    /// lies directly beneath the picture, as wide as it and 20 lines of
+    /// its 960, one forty-eighth (DEC-7716 item 11); the picture keeps
     /// its shape; the two together are as large as fits, centred.
     #[test]
     fn the_row_of_prompts_lies_directly_beneath_a_contained_picture() {
-        for area in [Rect::new(0.0, 0.0, 800.0, 480.0 + 800.0 / 24.0), Rect::new(10.0, 20.0, 1500.0, 700.0), Rect::new(0.0, 0.0, 300.0, 900.0)] {
+        for area in [Rect::new(0.0, 0.0, 960.0, 580.0), Rect::new(10.0, 20.0, 1500.0, 700.0), Rect::new(0.0, 0.0, 300.0, 900.0)] {
             let layout = picture_layout(area, true, true);
             let (header, picture, keys) = (layout.header, layout.picture, layout.keys.unwrap());
             assert!(layout.stacked);
             assert!(close(picture.height() / picture.width(), REGIS_HEIGHT_PER_WIDTH), "{area:?}");
             assert!(close(header.y1, picture.y0) && close(header.height(), keys.height()) && close(header.x0, picture.x0), "row 0 directly above: {area:?}");
             assert!(close(keys.y0, picture.y1) && close(keys.x0, picture.x0) && close(keys.x1, picture.x1), "{area:?}");
-            assert!(close(keys.height(), picture.width() * ROW_HEIGHT_PER_WIDTH) && close(keys.height(), picture.width() / 24.0), "{area:?}");
+            assert!(close(keys.height(), picture.width() * ROW_HEIGHT_PER_WIDTH) && close(keys.height(), picture.width() / 48.0), "{area:?}");
             assert!(picture.x0 >= area.x0 - 1e-9 && keys.y1 <= area.y1 + 1e-9, "inside the area: {area:?}");
             assert!(close(picture.width(), area.width()) || close(keys.y1 - header.y0, area.height()), "as large as fits: {area:?}");
         }

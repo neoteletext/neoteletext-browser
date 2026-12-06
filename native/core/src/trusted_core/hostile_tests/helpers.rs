@@ -189,7 +189,7 @@ fn samples(helper: Helper, channel: u32) -> Vec<Vec<u8>> {
 /// reader must refuse or the core must stand.
 fn picture(random: &mut Random) -> Vec<u8> {
     let language = if random.below(4) == 0 { PictureLanguage::Naplps } else { PictureLanguage::Regis };
-    let area = RegisArea::whole(language);
+    let area = RegisArea::first_band(language);
     let packed = vec![random.byte(); area.pixels() / 2];
     let picture = RegisPicture { commits: 1, work: 0, language, palette: [[0; 3]; REGIS_COLOURS], number: 1, base: 0, area, packed };
     let drawing = |random: &mut Random| u16::try_from(random.below(usize::from(u16::MAX))).unwrap_or(0).saturating_add(1);

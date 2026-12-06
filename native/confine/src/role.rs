@@ -16,7 +16,9 @@ pub const SCRIPT_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// (security review of 3 December 2026, P10-2; TODO-7601): 512 MiB. What
 /// an honest channel's decoder holds is bounded by its own limits: a page
 /// store of at most `MAX_STORE_PAGES` sub-pages, four ReGIS and four
-/// NAPLPS sub-pages each within its renderer's `MAX_HELD_BYTES`, 32 MiB
+/// NAPLPS sub-pages of 960 by 540 (about 4.15 MB each for ReGIS's
+/// screens, canvas and pick records before any drawing, DEC-7792 item 8)
+/// each within its renderer's `MAX_HELD_BYTES`, 32 MiB
 /// of kept picture source a tab, sheets of 64 KiB, and the receiver's
 /// instruments; the figure leaves room over those. Measured on macOS (6
 /// December 2026, `sandboxing.md` section 15): a full page store of 4,096

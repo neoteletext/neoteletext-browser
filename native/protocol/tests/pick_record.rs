@@ -5,17 +5,18 @@
 //! not tell the interface of its targets, which ended the browser.
 
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
-use protocol::regis::{MAX_PICK_ORIGINS, PICTURE_PACKED, PICTURE_PIXELS, PickOrigin, PictureLanguage, REGIS_COLOURS, RegisArea, RegisPick, RegisPicture};
+use protocol::regis::{MAX_PART_PACKED, MAX_PICK_ORIGINS, PICTURE_PIXELS, PickOrigin, PictureLanguage, REGIS_COLOURS, RegisArea, RegisPick, RegisPicture};
 
 /// The drawings the hostile record names: more than `MAX_PICK_ORIGINS`.
-const DRAWINGS: u16 = 2000;
+const DRAWINGS: u16 = 2025;
 /// The pixels each of its runs covers, so that the runs cover a ReGIS
-/// picture exactly.
-const RUN: u16 = 192;
+/// picture of 960 by 540 exactly.
+const RUN: u16 = 256;
 /// The bytes one run is sent in: its drawing and its length, 16 bits each.
 const RUN_BYTES: usize = 4;
 
-/// A whole ReGIS picture, every pixel colour 0.
+/// The first band of a ReGIS picture, every pixel colour 0: what carries
+/// a pick record (DEC-7716 item 12).
 fn picture() -> RegisPicture {
     let language = PictureLanguage::Regis;
     RegisPicture {
@@ -25,8 +26,8 @@ fn picture() -> RegisPicture {
         palette: [[0; 3]; REGIS_COLOURS],
         number: 1,
         base: 0,
-        area: RegisArea::whole(language),
-        packed: vec![0; PICTURE_PACKED],
+        area: RegisArea::first_band(language),
+        packed: vec![0; MAX_PART_PACKED],
     }
 }
 
@@ -55,7 +56,7 @@ fn a_pick_record_naming_drawings_with_no_origin_is_refused_by_the_reader() {
     for (run, drawing) in bytes[runs_at..].as_chunks_mut::<RUN_BYTES>().0.iter_mut().zip(1..=DRAWINGS) {
         run[..2].copy_from_slice(&drawing.to_be_bytes());
     }
-    assert!(read_from_decoder(&mut bytes.as_slice()).is_err(), "2,000 drawings named, one origin");
+    assert!(read_from_decoder(&mut bytes.as_slice()).is_err(), "2,025 drawings named, one origin");
 }
 
 #[test]

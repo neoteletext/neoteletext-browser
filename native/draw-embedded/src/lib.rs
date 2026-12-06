@@ -72,7 +72,7 @@ struct PageImage {
 }
 
 /// A page's picture (renderer parity PAR-37): its language, which says its
-/// size (800 by 480, or the 480 by 500 teletext raster), its colour map and
+/// size (960 by 540 in either, DEC-7715 and DEC-7789), its colour map and
 /// one index a pixel.
 struct PictureImage {
     language: PictureLanguage,

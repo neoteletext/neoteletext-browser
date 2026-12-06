@@ -1,9 +1,9 @@
 //! The pointer on a page drawn in ReGIS (REQ-6377): which pixel of the
 //! picture it is over, found from the rectangle the picture is drawn in.
 //!
-//! A picture is 800 by 480 pixels and its page's image 480 dots across, so
-//! a place found through the image's dots can name only three of every
-//! five columns. Every lookup in the picture's pick record (what a click
+//! A picture is 960 by 540 pixels (DEC-7715, DEC-7789) and a teletext
+//! page's image 480 dots across, so a place found through the image's dots
+//! could name only every other column. Every lookup in the picture's pick record (what a click
 //! lands on, what the pointer is over) uses the pixel found here.
 
 use crate::canvas::{PageKey, PictureLanguage};
@@ -116,68 +116,60 @@ pub fn pixel_under(language: PictureLanguage, rect: Rect, point: Point) -> Optio
 mod tests {
     use super::*;
 
-    /// REQ-6377: in a picture shown at twice its size every pixel pair of
-    /// the screen maps to its picture pixel, and every one of the 800
-    /// columns and 480 rows is reached.
+    /// REQ-6377: the span is how many picture pixels one screen pixel
+    /// covers (PAR-29): at its own size or larger, one; at a third of its
+    /// size, three.
     #[test]
     fn a_span_is_the_picture_pixels_one_screen_pixel_covers() {
-        // PAR-29: at its own size or larger, one; at a third of its size, three.
-        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(0.0, 0.0, 800.0, 480.0)), 1);
-        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(0.0, 0.0, 1600.0, 960.0)), 1);
-        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(10.0, 10.0, 10.0 + 800.0 / 3.0, 170.0)), 3);
-        assert_eq!(span_of(PictureLanguage::Naplps, Rect::new(0.0, 0.0, 48.0, 50.0)), 10);
+        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(0.0, 0.0, 960.0, 540.0)), 1);
+        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(0.0, 0.0, 1920.0, 1080.0)), 1);
+        assert_eq!(span_of(PictureLanguage::Regis, Rect::new(10.0, 10.0, 10.0 + 960.0 / 3.0, 190.0)), 3);
+        assert_eq!(span_of(PictureLanguage::Naplps, Rect::new(0.0, 0.0, 96.0, 54.0)), 10);
         assert_eq!(span_of(PictureLanguage::Regis, Rect::new(0.0, 0.0, 0.0, 0.0)), 1, "no rectangle: one");
     }
 
+    /// REQ-6377: in a picture shown at twice its size every pixel pair of
+    /// the screen maps to its picture pixel, and every one of the 960
+    /// columns and 540 rows is reached, in either language.
     #[test]
     fn every_pixel_of_a_picture_shown_larger_can_be_pointed_at() {
-        let rect = Rect::new(100.0, 50.0, 1700.0, 1010.0);
-        let mut columns = alloc::collections::BTreeSet::new();
-        let mut rows = alloc::collections::BTreeSet::new();
-        for step in 0..1600_u32 {
-            let (x, _) = pixel_under(PictureLanguage::Regis, rect, Point::new(100.0 + f64::from(step) + 0.5, 60.0)).unwrap();
-            assert_eq!(u32::from(x), step / 2);
-            columns.insert(x);
+        let rect = Rect::new(100.0, 50.0, 2020.0, 1130.0);
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            let mut columns = alloc::collections::BTreeSet::new();
+            let mut rows = alloc::collections::BTreeSet::new();
+            for step in 0..1920_u32 {
+                let (x, _) = pixel_under(language, rect, Point::new(100.0 + f64::from(step) + 0.5, 60.0)).unwrap();
+                assert_eq!(u32::from(x), step / 2);
+                columns.insert(x);
+            }
+            for step in 0..1080_u32 {
+                let (_, y) = pixel_under(language, rect, Point::new(110.0, 50.0 + f64::from(step) + 0.5)).unwrap();
+                assert_eq!(u32::from(y), step / 2);
+                rows.insert(y);
+            }
+            assert_eq!((columns.len(), rows.len()), (960, 540));
         }
-        for step in 0..960_u32 {
-            let (_, y) = pixel_under(PictureLanguage::Regis, rect, Point::new(110.0, 50.0 + f64::from(step) + 0.5)).unwrap();
-            assert_eq!(u32::from(y), step / 2);
-            rows.insert(y);
-        }
-        assert_eq!((columns.len(), rows.len()), (800, 480));
     }
 
     /// The corners are the picture's corners, and a point outside the
     /// rectangle is on no pixel.
     #[test]
     fn the_corners_are_the_pictures_and_outside_is_nothing() {
-        let rect = Rect::new(10.0, 20.0, 410.0, 260.0);
-        assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(10.0, 20.0)), Some((0, 0)));
-        assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(409.9, 259.9)), Some((799, 479)));
-        assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(9.9, 100.0)), None);
-        assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(100.0, 260.5)), None);
+        let rect = Rect::new(10.0, 20.0, 490.0, 290.0);
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            assert_eq!(pixel_under(language, rect, Point::new(10.0, 20.0)), Some((0, 0)));
+            assert_eq!(pixel_under(language, rect, Point::new(489.9, 289.9)), Some((959, 539)));
+            assert_eq!(pixel_under(language, rect, Point::new(9.9, 100.0)), None);
+            assert_eq!(pixel_under(language, rect, Point::new(100.0, 290.5)), None);
+        }
     }
 
     /// Shown at half its size, a screen pixel names the first of the
     /// picture pixels that share it.
     #[test]
     fn a_picture_shown_smaller_names_the_first_pixel_under_each_screen_pixel() {
-        let rect = Rect::new(0.0, 0.0, 400.0, 240.0);
+        let rect = Rect::new(0.0, 0.0, 480.0, 270.0);
         assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(200.0, 120.0)), Some((400, 240)));
         assert_eq!(pixel_under(PictureLanguage::Regis, rect, Point::new(201.0, 121.0)), Some((402, 242)));
-    }
-
-    /// REQ-5819, DEC-6853: a NAPLPS picture is the teletext raster, so a
-    /// page image drawn at its own size names each dot of the raster, and
-    /// its far corner is the raster's last pixel, 479 by 499: the cell of
-    /// a dot is the teletext page's cell there.
-    #[test]
-    fn a_naplps_picture_is_pointed_at_in_the_rasters_dots() {
-        let rect = Rect::new(0.0, 0.0, 480.0, 500.0);
-        assert_eq!(pixel_under(PictureLanguage::Naplps, rect, Point::new(12.5, 20.5)), Some((12, 20)), "the first dot of cell (1, 1)");
-        assert_eq!(pixel_under(PictureLanguage::Naplps, rect, Point::new(479.9, 499.9)), Some((479, 499)));
-        let twice = Rect::new(0.0, 0.0, 960.0, 1000.0);
-        assert_eq!(pixel_under(PictureLanguage::Naplps, twice, Point::new(241.0, 39.0)), Some((120, 19)), "row 0's last line, outside the display area");
-        assert_eq!(pixel_under(PictureLanguage::Naplps, twice, Point::new(241.0, 41.0)), Some((120, 20)), "the display area's first line (DEC-6857)");
     }
 }

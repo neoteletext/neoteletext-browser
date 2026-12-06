@@ -119,11 +119,9 @@ fn the_browser_draws_with_its_pages() {
     assert!(found, "no page colours inside {place:?}");
 }
 
-/// Renderer parity PAR-37: the embedded back end draws a ReGIS picture, 800
-/// by 480, and a NAPLPS picture, the 480 by 500 raster, in a page's place,
-/// each pixel where the layout of PAR-31 puts it: the ReGIS picture with its
-/// page's row 0 above it, the NAPLPS one over the whole place with row 0
-/// over its first twenty lines.
+/// Renderer parity PAR-37: the embedded back end draws a ReGIS picture and
+/// a NAPLPS picture, each 960 by 540, in a page's place, each pixel where
+/// layout H2 puts it (DEC-7716 item 11): with its page's row 0 above it.
 #[test]
 fn a_regis_and_a_naplps_picture_are_drawn_where_their_layout_puts_them() {
     use interface_core::canvas::{Canvas, PictureLanguage, picture_layout};
