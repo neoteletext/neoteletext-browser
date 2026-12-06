@@ -12,11 +12,10 @@ use protocol::audio::{Audio, Sound};
 use protocol::decoder::ToDecoder;
 use protocol::sound::ToSound;
 
-/// The most samples of sound the sound helper holds for one channel: 32 MB
-/// of 16-bit PCM.
-pub const MAX_HELD_SAMPLES: u64 = 16 * 1024 * 1024;
-/// The most it holds for every channel together: two channels' worth.
-pub const MAX_TOTAL_HELD_SAMPLES: u64 = 2 * MAX_HELD_SAMPLES;
+/// The most samples of sound the sound helper holds for one channel and
+/// for every channel together (REQ-5524), which the sound helper also
+/// holds itself to.
+pub use protocol::audio::{MAX_HELD_SAMPLES, MAX_TOTAL_HELD_SAMPLES};
 /// What a stream is charged in the ledger: two seconds at the highest
 /// rate, above the 1.6-second ring the interface's mixer keeps of one, and
 /// what the engine says a sink holds of a stream (its `STREAM_HELD_MS`).

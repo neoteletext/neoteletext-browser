@@ -55,12 +55,14 @@ use neoteletext_audio_mix::{Mixer, Start};
 use neoteletext_rules::table::WATCH_LEVEL;
 use protocol::audio::{Audio, MAX_WATCH_SLOTS, Sound, WatchSlot};
 
+use held::Held;
 use limiter::Limiter;
 use local::{LocalVoice, Locals, VOICES};
 use names::{Name, Names};
 
 pub mod buffer;
 mod device;
+mod held;
 mod limiter;
 mod link;
 mod local;
@@ -161,6 +163,9 @@ struct Channel {
     mixer: Mixer,
     names: Names,
     locals: Locals,
+    /// The samples its mixer holds, against what the helper may hold
+    /// (REQ-5524).
+    held: Held,
     /// Whether its output was other than silence lately, and for how many
     /// frames it has been silent.
     heard: bool,
@@ -175,7 +180,16 @@ struct Channel {
 
 impl Channel {
     fn new(rate_hz: u32) -> Self {
-        Self { mixer: Mixer::new(rate_hz), names: Names::default(), locals: Locals::default(), heard: false, silent_frames: 0, spent_us: 0, noted: false }
+        Self {
+            mixer: Mixer::new(rate_hz),
+            names: Names::default(),
+            locals: Locals::default(),
+            held: Held::default(),
+            heard: false,
+            silent_frames: 0,
+            spent_us: 0,
+            noted: false,
+        }
     }
 
     /// Whether the view's tab shows it sounds: something plays or is about
@@ -503,6 +517,13 @@ pub fn set_sound(mixers: &Mutex<Mixers>, sound: bool, volume: u8) {
 /// buffer is allocated before the lock is taken, and what it leaves to
 /// free is freed after the lock is let go (finding F-55).
 pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) {
+    // A definition beyond the channel's share is refused before its
+    // buffer is allocated: only this thread changes what a channel holds.
+    if let Audio::Define { sound, samples, .. } = audio
+        && !mixers.lock().unwrap_or_else(PoisonError::into_inner).has_room(channel, sound, usize::try_from(samples).unwrap_or(usize::MAX))
+    {
+        return;
+    }
     let operation = match audio {
         // A local sound's instrument is made and given its setup in the
         // instrument process before the lock is taken for it, with the
@@ -566,6 +587,27 @@ struct Leftover {
 }
 
 impl Mixers {
+    /// The samples every channel but `channel` holds, each settled first.
+    fn held_by_others(&mut self, channel: u32) -> usize {
+        self.channels.iter_mut().filter(|(number, _)| **number != channel).fold(0_usize, |sum, (_, other)| {
+            other.settle();
+            sum.saturating_add(other.held.samples())
+        })
+    }
+
+    /// Whether `channel` has room for a definition of `sound` of `samples`.
+    fn has_room(&mut self, channel: u32, sound: Sound, samples: usize) -> bool {
+        let others = self.held_by_others(channel);
+        match self.channels.get_mut(&channel) {
+            Some(held) => {
+                held.settle();
+                let replaced = held.names.get(Name::Stored(sound)).map_or(0, |key| held.held.of(key));
+                held.held.has_room(samples, replaced, others)
+            }
+            None => Held::default().has_room(samples, 0, others),
+        }
+    }
+
     /// The banks given for the local sound about to start on audio channel
     /// `voice` of `channel`, taken: it allocates nothing.
     fn take_banks(&mut self, channel: u32, voice: u8) -> Vec<Vec<u8>> {
@@ -639,8 +681,9 @@ impl Mixers {
             }
             Operation::Other(_) => {}
         }
+        let others = self.held_by_others(channel);
         let leftover = match self.channels.get_mut(&channel) {
-            Some(held) => held.apply(operation),
+            Some(held) => held.apply(operation, others),
             None => Leftover::default(),
         };
         // A sound starts here, on the reader's thread, while the device
@@ -653,29 +696,62 @@ impl Mixers {
 impl Channel {
     /// Applies one voice operation to this channel's mixer.
     #[must_use]
-    fn apply(&mut self, operation: Operation) -> Leftover {
-        let Self { mixer, names, locals, .. } = self;
+    fn apply(&mut self, operation: Operation, others: usize) -> Leftover {
+        self.settle();
+        let leftover = self.apply_settled(operation, others);
+        self.settle();
+        leftover
+    }
+
+    /// With no voice playing, the mixer frees every buffer it let go of
+    /// the next time it is given or told to forget one, before it keeps
+    /// another: none is counted any more.
+    fn settle(&mut self) {
+        if !self.mixer.active() {
+            self.held.settled();
+        }
+    }
+
+    /// [`Channel::apply`], what the channel holds counted, while the other
+    /// channels hold `others`.
+    #[must_use]
+    fn apply_settled(&mut self, operation: Operation, others: usize) -> Leftover {
+        let Self { mixer, names, locals, held, .. } = self;
         let mut leftover = Leftover::default();
         match operation {
+            // Beyond what the helper may hold, refused (REQ-5524, TODO-7650
+            // B5).
+            Operation::Define { sound, samples, .. } if !held.has_room(samples.len(), names.get(Name::Stored(sound)).map_or(0, |key| held.of(key)), others) => {
+                leftover.buffer = Some(samples);
+            }
             Operation::Define { sound, rate_hz, samples } => match names.keep(Name::Stored(sound)) {
-                Some(key) => mixer.define_with(key, rate_hz, samples),
+                Some(key) => {
+                    held.given(key, samples.len());
+                    mixer.define_with(key, rate_hz, samples);
+                }
                 None => leftover.buffer = Some(samples),
             },
             // A stream under a name still held replaces it (the engine's
             // INT-37): the old one's voice plays out what it holds.
+            Operation::Stream { ring, .. } if !held.has_room(ring.len(), 0, others) => leftover.buffer = Some(ring),
             Operation::Stream { channel: voice, sound, rate_hz, ring } => match names.renew(Name::Stream(voice, sound)) {
                 Some((key, old)) => {
                     if let Some(old) = old {
                         mixer.forget(old);
+                        held.let_go(old);
                     }
-                    if let Err(ring) = mixer.stream_with(key, rate_hz, ring) {
-                        names.release(Name::Stream(voice, sound));
-                        leftover.buffer = Some(ring);
+                    let samples = ring.len();
+                    match mixer.stream_with(key, rate_hz, ring) {
+                        Ok(()) => held.given(key, samples),
+                        Err(ring) => {
+                            names.release(Name::Stream(voice, sound));
+                            leftover.buffer = Some(ring);
+                        }
                     }
                 }
                 None => leftover.buffer = Some(ring),
             },
-            Operation::Local { voice, start, ring, local } => return self.start_local(voice, &start, ring, local),
+            Operation::Local { voice, start, ring, local } => return self.start_local(voice, &start, ring, local, others),
             Operation::Other(audio) => match audio {
                 // One bank of the local sound about to start on an audio
                 // channel: the banks of a start come in index order.
@@ -702,6 +778,7 @@ impl Channel {
                 Audio::Forget(sound) => {
                     for key in names.release_sound(sound) {
                         mixer.forget(key);
+                        held.let_go(key);
                     }
                 }
                 // A live sound forgotten plays what it holds, then ends,
@@ -709,10 +786,12 @@ impl Channel {
                 Audio::EndStream { channel: voice, sound } => {
                     if let Some(key) = names.release(Name::Stream(voice, sound)) {
                         mixer.forget(key);
+                        held.let_go(key);
                     }
                 }
                 Audio::Start { channel: voice, sound, gain, fade_ms, looped, duck_percent, after_current } => {
                     if let Some(key) = names.started(voice, sound) {
+                        held.started(key);
                         // What replaces a local sound ends it, its notes
                         // released as it ramps out.
                         if let Some(local) = locals.voices.get_mut(usize::from(voice)).and_then(Option::as_mut).filter(|local| local.key != key) {
@@ -754,17 +833,24 @@ impl Channel {
     /// A local sound starts (RULE-60): its pulled voice replaces what the
     /// audio channel played, and the instrument it had.
     #[must_use]
-    fn start_local(&mut self, voice: u8, start: &protocol::audio::LocalStart, ring: Vec<i16>, local: Option<Box<LocalVoice>>) -> Leftover {
-        let Self { mixer, names, locals, .. } = self;
+    fn start_local(&mut self, voice: u8, start: &protocol::audio::LocalStart, ring: Vec<i16>, local: Option<Box<LocalVoice>>, others: usize) -> Leftover {
+        let Self { mixer, names, locals, held, .. } = self;
         let mut leftover = Leftover::default();
+        if !held.has_room(ring.len(), 0, others) {
+            return Leftover { mixer: None, buffer: Some(ring), local };
+        }
         let place = locals.voices.get_mut(usize::from(voice));
         match (local, place, names.renew(Name::Stream(voice, start.sound))) {
             (Some(mut local), Some(place), Some((key, old))) => {
                 if let Some(old) = old {
                     mixer.forget(old);
+                    held.let_go(old);
                 }
+                let samples = ring.len();
                 match mixer.pulled_with(key, ring) {
                     Ok(()) => {
+                        held.given(key, samples);
+                        held.started(key);
                         local.key = key;
                         leftover.local = place.replace(local);
                         let begin =
@@ -778,7 +864,17 @@ impl Channel {
                     }
                 }
             }
-            (local, _, _) => {
+            (local, _, renewed) => {
+                // The name was renewed for a start that cannot be made:
+                // the old sound under it is let go of, as a start would
+                // have, and the new key given back.
+                if let Some((_, old)) = renewed {
+                    names.release(Name::Stream(voice, start.sound));
+                    if let Some(old) = old {
+                        mixer.forget(old);
+                        held.let_go(old);
+                    }
+                }
                 leftover.buffer = Some(ring);
                 leftover.local = local;
             }
