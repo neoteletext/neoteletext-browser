@@ -112,7 +112,7 @@ impl Helper {
                 (Reply::Failed(reason), _) => Err(io::Error::other(reason)),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unexpected reply")),
             },
-            How::Local(process) => process.wait().map(Exit::from),
+            How::Local(process) => process.wait().map(|status| Exit::of(status, process.memory_stop())),
         }
     }
 }

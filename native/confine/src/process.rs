@@ -48,12 +48,38 @@ pub struct Process {
     /// As on Unix.
     #[cfg(windows)]
     pub(crate) connector_side: Option<crate::windows::ConnectorEnd>,
+    /// Its memory bound, held from outside on macOS (DEC-7828), until it
+    /// has ended.
+    #[cfg(target_os = "macos")]
+    pub(crate) memory_bound: Option<crate::unix::Bounded>,
+    /// Set once it has ended, if its parent ended it for its memory.
+    memory_stop: Option<MemoryStop>,
+}
+
+/// A helper its parent ended for holding more memory than its bound
+/// (DEC-7828): what it held when it was seen, and the bound, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryStop {
+    /// What it held when it was ended.
+    pub held: u64,
+    /// Its bound.
+    pub bound: u64,
 }
 
 impl Process {
     /// A started helper, from its pipes, its process and its report.
     pub(crate) fn new(stdin: Option<Input>, stdout: Option<Output>, inner: Inner, report: Report) -> Self {
-        Self { stdin, stdout, inner, report, broker_side: None, connector_side: None }
+        Self {
+            stdin,
+            stdout,
+            inner,
+            report,
+            broker_side: None,
+            connector_side: None,
+            #[cfg(target_os = "macos")]
+            memory_bound: None,
+            memory_stop: None,
+        }
     }
 
     /// Ends the helper at once.
@@ -69,7 +95,22 @@ impl Process {
     /// # Errors
     /// When the operating system refuses.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        // Its bound is let go once it has ended and before it is reaped,
+        // so its process number is never another's when it is read
+        // (`unix::memory_bound`).
+        #[cfg(target_os = "macos")]
+        if let Some(bound) = self.memory_bound.take() {
+            bound.wait_until_ended();
+            self.memory_stop = bound.stopped_at().map(|held| MemoryStop { held, bound: bound.bound() });
+        }
         self.inner.wait()
+    }
+
+    /// Whether its parent ended it for its memory: known once it has been
+    /// waited for.
+    #[must_use]
+    pub fn memory_stop(&self) -> Option<MemoryStop> {
+        self.memory_stop
     }
 
     /// The processor time the helper has used since it started, in

@@ -72,8 +72,52 @@ mod macos {
     const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
 
     /// Names what the probe tries, when it is not files: `run-page` or
-    /// `executable-memory` (`tests/executable_memory_macos.rs`).
+    /// `executable-memory` (`tests/executable_memory_macos.rs`), or
+    /// `grow-memory` (`tests/memory_bound_macos.rs`).
     const PROBE: &str = "NEOTELETEXT_CONFINE_PROBE";
+    /// The role a `grow-memory` probe confines itself as: `script`,
+    /// `decoder` or `network`.
+    const ROLE: &str = "NEOTELETEXT_CONFINE_PROBE_ROLE";
+    /// What a `grow-memory` probe writes at a time.
+    const GROWTH_STEP: usize = 1024 * 1024;
+    /// The smallest page of any Mac, Intel's 4 KiB (Apple silicon's is
+    /// 16 KiB), so one byte written in every one makes all of it resident.
+    const PAGE: usize = 4 * 1024;
+    /// Where a `grow-memory` probe stops by itself, so that a bound not
+    /// held ends the test rather than the machine: four times the largest
+    /// bound, a decoder's converting a picture.
+    const GROWTH_CEILING: usize = 4 * confine::DECODER_PICTURE_MEMORY_BYTES;
+
+    /// Confines itself as a helper of `role` does, then writes fresh
+    /// memory as fast as it can, one byte a page, and keeps it, until its
+    /// parent ends it or it reaches [`GROWTH_CEILING`].
+    fn grow_memory(role: &str) {
+        let role = match role {
+            "script" => confine::Role::Script,
+            "decoder" => confine::Role::Decoder,
+            "network" => confine::Role::Network,
+            other => {
+                println!("PROBE unknown role {other}");
+                return;
+            }
+        };
+        match confine::apply(role, None) {
+            Ok(report) => println!("PROBE confined={report}"),
+            Err(error) => {
+                println!("PROBE not confined: {error}");
+                return;
+            }
+        }
+        let mut held: Vec<Vec<u8>> = Vec::new();
+        while held.len() * GROWTH_STEP < GROWTH_CEILING {
+            let mut block = vec![0_u8; GROWTH_STEP];
+            for byte in block.iter_mut().step_by(PAGE) {
+                *byte = 1;
+            }
+            held.push(std::hint::black_box(block));
+        }
+        println!("PROBE grew to {} MiB", held.len() * GROWTH_STEP / (1024 * 1024));
+    }
 
     /// What became of a call: allowed, or refused with its error.
     fn outcome(result: std::io::Result<()>) -> String {
@@ -90,6 +134,10 @@ mod macos {
             Ok("run-page") => {
                 let ran = outcome(confine::probe::run_unsigned_page());
                 println!("PROBE run-page={ran}");
+                return;
+            }
+            Ok("grow-memory") => {
+                grow_memory(&std::env::var(ROLE).unwrap_or_default());
                 return;
             }
             Ok("executable-memory") => {

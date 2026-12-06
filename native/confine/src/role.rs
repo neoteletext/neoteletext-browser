@@ -96,12 +96,15 @@ pub enum Role {
 }
 
 impl Role {
-    /// The operating system's limit on the memory of a helper of this role
-    /// started with `arguments`, set before it reads anything; `None` for
-    /// a role not limited. A property of the role and its mode (TODO-7601
-    /// common step 1), so that every platform applies the same figure:
-    /// the script host's, a decoder's by its mode, and the fetcher
-    /// program's only as a web client.
+    /// The bound on the memory of a helper of this role started with
+    /// `arguments`, in force before it reads anything; `None` for a role
+    /// not bounded. A property of the role and its mode (TODO-7601 common
+    /// step 1), so that every platform applies the same figure: the
+    /// script host's, a decoder's by its mode, and the fetcher program's
+    /// only as a web client. Linux holds it as `RLIMIT_DATA`, which the
+    /// helper sets on itself; Windows as its job object's limit; macOS,
+    /// which refuses such a limit, by the broker reading the helper's
+    /// footprint from outside (DEC-7828).
     #[must_use]
     pub fn memory_limit<A: AsRef<OsStr>>(self, arguments: &[A]) -> Option<usize> {
         let given = |flag: &str| arguments.iter().any(|argument| argument.as_ref() == OsStr::new(flag));

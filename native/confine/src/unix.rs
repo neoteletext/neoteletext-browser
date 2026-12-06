@@ -21,7 +21,10 @@ mod connector;
 mod descriptors;
 mod hang_up;
 mod limits;
+#[cfg(target_os = "linux")]
 mod memory;
+#[cfg(target_os = "macos")]
+mod memory_bound;
 mod opening;
 mod own_time;
 mod termination;
@@ -38,7 +41,10 @@ pub(crate) use descriptors::open_descriptors;
 pub(crate) use descriptors::{hold_only, receive, send, take_inherited};
 pub(crate) use hang_up::wait_for_hang_up;
 pub use limits::{DESCRIPTORS_NEEDED, raise_descriptor_limit};
+#[cfg(target_os = "linux")]
 pub(crate) use memory::limit_memory;
+#[cfg(target_os = "macos")]
+pub(crate) use memory_bound::Bounded;
 pub use opening::{Opening, create_in, open_without_links, opened_path};
 pub(crate) use own_time::processor_time;
 pub use termination::{TERMINATION_SIGNALS, termination_requests};
@@ -114,10 +120,22 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     relay_standard_error(&mut child)?;
     #[cfg(target_os = "macos")]
-    let report = Report { layers: vec![String::from("sandbox-exec")] };
+    let bound = hold_memory(&mut child, spawn)?;
+    #[cfg(target_os = "macos")]
+    let report = {
+        let mut layers = vec![String::from("sandbox-exec")];
+        if bound.is_some() {
+            layers.push(String::from(MEMORY_BOUND_LAYER));
+        }
+        Report { layers }
+    };
     #[cfg(not(target_os = "macos"))]
     let report = Report { layers: vec![String::from("confines itself at its start")] };
     let mut process = Process::new(child.stdin.take(), child.stdout.take(), child, report);
+    #[cfg(target_os = "macos")]
+    {
+        process.memory_bound = bound;
+    }
     // Their end closes here: the helper holds its own.
     if let Some((ours, _theirs)) = channel {
         if spawn.role.has_broker_channel() {
@@ -127,6 +145,23 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
         }
     }
     Ok(process)
+}
+
+/// How a helper held to its memory bound by its parent reports it.
+#[cfg(target_os = "macos")]
+pub(crate) const MEMORY_BOUND_LAYER: &str = "memory bound, held by its parent";
+
+/// Holds a helper of a role with a memory bound to it from outside, on
+/// macOS, where it cannot set one on itself (`memory_bound`; DEC-7828).
+/// A helper whose bound cannot be held is ended, never left running
+/// without it (decision 58).
+#[cfg(target_os = "macos")]
+fn hold_memory(child: &mut Child, spawn: &Spawn<'_>) -> io::Result<Option<Bounded>> {
+    let Some(bytes) = spawn.role.memory_limit(spawn.arguments) else { return Ok(None) };
+    Bounded::start(child.id(), bytes, spawn.role.name()).map(Some).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })
 }
 
 /// Starts the trusted core confined, its standard input the broker's

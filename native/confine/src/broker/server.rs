@@ -193,11 +193,11 @@ fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Ha
             None => Reply::Failed(String::from("no such helper")),
         },
         Request::Wait(id) => {
-            let waited = helpers.alive.remove(&id).map(|mut helper| helper.wait());
+            let waited = helpers.alive.remove(&id).map(|mut helper| helper.wait().map(|status| Exit::of(status, helper.memory_stop())));
             // A sound helper's instrument process goes with it (DEC-7605).
             helpers.end_partner(id);
             match waited {
-                Some(Ok(status)) => Reply::Exited(Exit::from(status)),
+                Some(Ok(exit)) => Reply::Exited(exit),
                 Some(Err(error)) => Reply::Failed(error.to_string()),
                 None => Reply::Failed(String::from("no such helper")),
             }
