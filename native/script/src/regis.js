@@ -152,6 +152,82 @@
     move(id, x, y) { operate({ operation: "move", id, x, y }); },
   });
 
+  // ---------------------------------------------------------------- events (section 6.11)
+
+  // The drawings by id: each an event target the host knows by its
+  // drawing number, which the script never sees (section 3.9). What is
+  // kept here only routes events and makes section 4.3's TypeError; the
+  // host checks every listener again (LISTEN).
+  const byId = new Map(); // id -> { target, number, className, detectable }
+  class RegisThing extends EventTarget {}
+  Object.freeze(RegisThing.prototype);
+  function remember(id, number, drawing) {
+    const target = new RegisThing();
+    core.handleOf.set(target, number);
+    core.things.set(number, target);
+    byId.set(id, { target, number, className: drawing ? drawing.class : undefined, detectable: !!(drawing && drawing.detectable === true) });
+  }
+  function matches(target, id, held) {
+    return target.startsWith(".") ? held.className === target.slice(1) : id === target;
+  }
+  function matching(target) {
+    if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class (section 4.1)");
+    const found = [];
+    for (const [id, held] of byId) if (matches(target, id, held)) found.push([id, held]);
+    return found;
+  }
+  function forget(target) {
+    for (const [id, held] of matching(target)) {
+      core.things.delete(held.number);
+      byId.delete(id);
+    }
+  }
+  function forgetAll() {
+    for (const held of byId.values()) core.things.delete(held.number);
+    byId.clear();
+  }
+  function changed(target, attributes) {
+    if (attributes === null || typeof attributes !== "object") return;
+    for (const [, held] of matching(target)) {
+      if (typeof attributes.class === "string") held.className = attributes.class;
+      if (typeof attributes.detectable === "boolean") held.detectable = attributes.detectable;
+    }
+  }
+  // The pointer types a drawing is listened to for; `click` is heard as
+  // the release over the drawing that was pressed, which is the press's
+  // own target (section 4.2).
+  const POINTER_TYPES = ["click", "pointerdown", "pointerup", "pointerenter", "pointerleave", "pointermove"];
+  function regisEvent(type, id, event) {
+    return Object.freeze({
+      type, id, x: event.x, y: event.y, localX: event.localX, localY: event.localY,
+      button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
+      deltaX: event.deltaX, deltaY: event.deltaY,
+      preventDefault() { event.preventDefault(); },
+      stopPropagation() { event.stopPropagation(); },
+    });
+  }
+  function on(type, target, handler) {
+    if (typeof handler !== "function") throw new TypeError("a handler is a function");
+    const pointer = POINTER_TYPES.includes(type);
+    if (!pointer && type !== "wheel" && type !== "painted") {
+      throw new TypeError("nt.regis.on: " + JSON.stringify(type) + " is not an event of a drawing (section 6.11)");
+    }
+    const found = matching(target);
+    if (found.length === 0) throw new TypeError("nt.regis.on: no drawing matches " + JSON.stringify(target));
+    // Section 4.3: picking never reports a drawing that is not detectable.
+    if (pointer && found.some(([, held]) => !held.detectable)) {
+      throw new TypeError("nt.regis.on: a pointer listener is on a detectable drawing only: " + JSON.stringify(target) + " (section 4.3)");
+    }
+    const heard = type === "click" ? "pointerup" : type;
+    const added = [];
+    for (const [id, held] of found) {
+      const listener = type === "painted" ? () => handler(Object.freeze({ type, id })) : (event) => handler(regisEvent(type, id, event));
+      held.target.addEventListener(heard, listener);
+      added.push([held.target, listener]);
+    }
+    return Object.freeze({ remove() { for (const [thing, listener] of added) thing.removeEventListener(heard, listener); } });
+  }
+
   // ---------------------------------------------------------------- a refused commit (section 6.4, "Commit")
 
   // The host puts its tables back and tells each context that held
@@ -175,11 +251,23 @@
     outputMap,
     animation,
     screen(commands) { host(OP.RG_SCREEN, json(commands)); },
-    drawing(id, drawing) { host(OP.RG_DRAWING, json(drawing === undefined ? { id } : { id, drawing })); },
+    drawing(id, drawing) { remember(id, host(OP.RG_DRAWING, json(drawing === undefined ? { id } : { id, drawing })), drawing); },
     define(id, contents) { host(OP.RG_DEFINE, json({ id, contents })); },
-    set(target, attributes) { return host(OP.RG_SET, json({ target, attributes })); },
-    remove(target) { return host(OP.RG_REMOVE, json(target)); },
-    removeAll() { host(OP.RG_REMOVE_ALL); },
+    set(target, attributes) {
+      const count = host(OP.RG_SET, json({ target, attributes }));
+      changed(target, attributes);
+      return count;
+    },
+    remove(target) {
+      const count = host(OP.RG_REMOVE, json(target));
+      forget(target);
+      return count;
+    },
+    removeAll() {
+      host(OP.RG_REMOVE_ALL);
+      forgetAll();
+    },
+    on,
     macrograph(id, contents) {
       const letter = String.fromCharCode(host(OP.RG_MACROGRAPH, json({ id, contents })));
       return Object.freeze({ regisText: "@" + letter, letter });

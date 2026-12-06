@@ -110,7 +110,8 @@ fn example_01_through_the_host() {
     assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_SET, &[15], r#"{ "h": 0, "l": 100, "s": 0 }"#), Reply::Undefined);
     let expected = "P[0,0]V(W(I8,S1[,289]))[959]P[,290]V(W(I9,S1[,539]))[959]W(I(Y))P[720,145]F(C[+50])W(I(W))P[40,40]T(S3)'Harbour'";
     let drawing = format!(r#"{{ "id": "picture", "drawing": {{ "layer": 0, "contents": {{ "regisText": "{expected}" }} }} }}"#);
-    assert_eq!(call(&mut host, Op::RG_DRAWING, &[], &drawing), Reply::Undefined);
+    // The drawing's number, the handle the prelude's events name.
+    assert_eq!(call(&mut host, Op::RG_DRAWING, &[], &drawing), Reply::Int(1));
     assert_eq!(sent(&mut host), format!("D(S1(G0))D(B1){expected}D(E)S(M8(H315L50S100))S(M9(H0L27S100))S(M15(H0L100S0))D(C)"));
 }
 
@@ -217,7 +218,7 @@ fn fill_with_a_macrograph() {
     );
     assert_eq!(
         call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "d", "drawing": { "contents": [{ "position": [[50, 50]] }, { "fill": [{ "call": "dot" }] }] } }"#),
-        Reply::Undefined
+        Reply::Int(1)
     );
     assert_eq!(sent(&mut host), "@:AC[+5]@;D(S1(X0))D(B1)P[50,50]F(@A)D(E)D(C)");
     // Text inside a fill is refused (VT chapter 11).
@@ -283,9 +284,9 @@ fn refusals() {
 #[test]
 fn ids_and_classes() {
     let mut host = host();
-    for id in ["a", "b", "c"] {
+    for (number, id) in (1..).zip(["a", "b", "c"]) {
         let class = if id == "c" { "" } else { "rock" };
-        assert_eq!(call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}", "drawing": {{ "class": "{class}" }} }}"#)), Reply::Undefined);
+        assert_eq!(call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}", "drawing": {{ "class": "{class}" }} }}"#)), Reply::Int(number));
     }
     assert!(matches!(call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a" }"#), Reply::Type(_)));
     assert!(matches!(call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": ".a" }"#), Reply::Type(_)));

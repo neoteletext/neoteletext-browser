@@ -1344,7 +1344,9 @@ impl Host {
         if let Some((bytes, _)) = contents_bytes {
             self.regis_define_contents(context, number, bytes)?;
         }
-        Ok(Reply::Undefined)
+        // The prelude's own: the number is the handle its events name
+        // (section 10.3); the script never sees it (section 3.9).
+        Ok(Reply::Int(i32::from(number)))
     }
 
     /// Takes the attributes `read` for drawing `number`.

@@ -81,7 +81,7 @@ fn a_scripts_own_operations_do_not_reach_a_components_drawings() {
         assert!(matches!(drawing(&mut host, "child", Some(&target)), Reply::Type(_)), "a script's drawing does not hang from a component's");
     }
     // The script's own drawing is the next number, and is its own.
-    assert_eq!(drawing(&mut host, "own", None), Reply::Undefined);
+    assert_eq!(drawing(&mut host, "own", None), Reply::Int(6));
     assert_eq!(host.regis.find(ContextId::Page, "own"), Some(6));
     assert_eq!(call(&mut host, Op::RG_SET, r#"{ "target": "own", "attributes": { "x": 50 } }"#), Reply::Int(1));
     // Removing all deletes the script's drawings alone.
@@ -101,7 +101,7 @@ fn a_component_the_page_has_no_room_for_changes_nothing() {
     let share = REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS;
     while host.regis.drawings.len() < share - 10 {
         let id = format!("d{}", host.regis.drawings.len());
-        assert_eq!(drawing(&mut host, &id, None), Reply::Undefined);
+        assert!(matches!(drawing(&mut host, &id, None), Reply::Int(_)));
     }
     let before = (host.regis.drawings.clone(), host.regis.out.clone(), host.regis.contents, host.regis.ui.nodes.clone(), host.budget(ContextId::Page));
     // A menu of ten rows wants twenty-seven drawings: the eleventh is
