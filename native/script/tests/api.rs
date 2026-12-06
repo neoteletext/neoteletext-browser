@@ -27,7 +27,7 @@ fn the_realm_holds_nt_and_none_of_the_hosts_own_names() {
           check("no binding " + name, !reached);
         }
         check("nt is frozen", Object.isFrozen(nt) && Object.isFrozen(Object.getPrototypeOf(nt)));
-        equal("version", nt.version, 1);
+        equal("version", nt.version, 2);
         equal("level", nt.level, "page");
         equal("channel", nt.channel.url, "https://example.test/chan/");
         equal("channel title", nt.channel.title, "Example");

@@ -446,7 +446,11 @@ struct RawOpen {
     zone: i16,
     keys: (usize, Vec<Vec<u8>>),
     sounds: (usize, Vec<u8>),
+    sound_files: (usize, Vec<Vec<u8>>),
     source: u32,
+    /// Bytes cut from the payload's end, and bytes added after it.
+    cut: usize,
+    after: Vec<u8>,
 }
 
 impl RawOpen {
@@ -460,7 +464,10 @@ impl RawOpen {
             zone: open.zone_minutes,
             keys: (open.keys.len(), open.keys.into_iter().map(String::into_bytes).collect()),
             sounds: (open.sounds.len(), open.sounds),
+            sound_files: (open.sound_files.len(), open.sound_files.iter().map(|name| name.as_bytes().to_vec()).collect()),
             source: open.source_bytes,
+            cut: 0,
+            after: Vec::new(),
         }
     }
 
@@ -474,7 +481,10 @@ impl RawOpen {
         payload.extend_from_slice(&self.zone.to_be_bytes());
         payload.extend_from_slice(&list(self.keys.0, &self.keys.1.iter().flat_map(|key| field(key)).collect::<Vec<u8>>()));
         payload.extend_from_slice(&list(self.sounds.0, &self.sounds.1));
+        payload.extend_from_slice(&list(self.sound_files.0, &self.sound_files.1.iter().flat_map(|name| field(name)).collect::<Vec<u8>>()));
         payload.extend_from_slice(&self.source.to_be_bytes());
+        payload.truncate(payload.len().saturating_sub(self.cut));
+        payload.extend_from_slice(&self.after);
         payload
     }
 
@@ -495,7 +505,7 @@ fn an_opening_one_past_a_bound_is_not_read() {
         ("level", Box::new(|raw| raw.fixed[4] = 20)),
         ("page number", Box::new(|raw| raw.fixed[5] = 0x09)),
         ("sub-code", Box::new(|raw| (raw.fixed[7], raw.fixed[8]) = (0x3F, 0x7F))),
-        ("context flags", Box::new(|raw| raw.fixed[9] = 0b1000_0000)),
+        // No flags byte is wrong: its eighth bit is version 2's stream.
         ("tick divisor", Box::new(|raw| raw.fixed[10] = MAX_TICK_DIVISOR + 1)),
         ("language", Box::new(|raw| raw.texts[0] = vec![b'a'; MAX_LANGUAGE_BYTES + 1])),
         ("channel address", Box::new(|raw| raw.texts[1] = vec![b'c'; MAX_URL_BYTES + 1])),
@@ -509,10 +519,14 @@ fn an_opening_one_past_a_bound_is_not_read() {
         ("key name", Box::new(|raw| raw.keys = (1, vec![vec![b'k'; MAX_KEY_NAME_BYTES + 1]]))),
         ("key name", Box::new(|raw| raw.keys = (1, vec![Vec::new()]))),
         ("too many sounds", Box::new(|raw| raw.sounds = (MAX_SOUND_HANDLES + 1, vec![1; MAX_SOUND_HANDLES + 1]))),
+        ("sound files", Box::new(|raw| raw.sound_files = (sound::MAX_SOUND_FILES + 1, vec![b"a.ttau".to_vec(); sound::MAX_SOUND_FILES + 1]))),
+        ("sound files", Box::new(|raw| raw.sound_files = (2, vec![b"a.ttau".to_vec(), b"a.ttau".to_vec()]))),
+        ("sound name", Box::new(|raw| raw.sound_files = (1, vec![b"../a.ttau".to_vec()]))),
+        ("sound name", Box::new(|raw| raw.sound_files = (1, vec![b"a.wav".to_vec()]))),
         ("source length", Box::new(|raw| raw.source = 0)),
         ("source length", Box::new(|raw| raw.source = u32::try_from(MAX_SCRIPT_BYTES + 1).unwrap())),
-        ("payload ends early", Box::new(|raw| raw.sounds.0 += 1)),
-        ("payload longer than its fields", Box::new(|raw| raw.sounds.1.push(0))),
+        ("payload ends early", Box::new(|raw| raw.cut = 1)),
+        ("payload longer than its fields", Box::new(|raw| raw.after.push(0))),
     ];
     for (what, change) in wrong {
         let mut raw = RawOpen::new();
