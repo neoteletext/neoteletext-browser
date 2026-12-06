@@ -55,11 +55,9 @@ mod web;
 
 /// The most script hosts alive at once, browser-wide (the
 /// specification's `MAX_SCRIPT_HOSTS`, section 10.6; DEC-7282 item 8):
-/// one for each tab there may be.
+/// one for each tab there may be. Each is a helper of the broker's,
+/// counted in `processes::HELPERS_NEEDED`.
 pub(super) const MAX_SCRIPT_HOSTS: usize = protocol::MAX_TABS;
-// Each is a helper of the broker's, with the decoders, the fetchers and
-// the web clients beside it.
-const _: () = assert!(MAX_SCRIPT_HOSTS + protocol::web::MAX_WEB_CLIENTS + 2 * protocol::MAX_TABS < confine::broker::MAX_HELPERS);
 
 /// The exit status of a script host its own watchdog ended, because an
 /// entry into the script engine was still running past its limit

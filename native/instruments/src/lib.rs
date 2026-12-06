@@ -50,12 +50,25 @@ use protocol::instruments::{
     write_from_instruments,
 };
 
-/// The most instruments held at once: every audio channel of the most tabs
-/// a browser has (`protocol::MAX_TABS`, `neoteletext_audio::CHANNELS`), the
-/// most local sounds the sound helper can hold open. A start beyond it is
-/// refused, so the sound helper cannot be made to grow this process
+/// The most instruments held at once. A process serves the views of one
+/// channel identity (DEC-7773 item 2), and every tab a browser has
+/// (`protocol::MAX_TABS`) may show the same channel, so it is every audio
+/// channel (`neoteletext_audio::CHANNELS`) of every tab: the most local
+/// sounds the sound helper can hold open for one identity. A start beyond
+/// it is refused, so the sound helper cannot be made to grow this process
 /// without bound.
 pub const MAX_INSTRUMENTS: usize = protocol::MAX_TABS * CHANNELS as usize;
+/// The most one held instrument costs: itself, made in place over no
+/// memory of its own (19,984 bytes on x86-64 Linux, 6 December 2026), and
+/// its banks at their bound, which it keeps for its program changes. Its
+/// setup block is read at its start and not kept.
+const MOST_HELD_BYTES: usize = size_of::<Held>() + MOST_BANKS * protocol::audio::MAX_BANK_IMAGE;
+// Every instrument held and every effect's memory fit in half the role's
+// memory bound (`confine::DECODER_MEMORY_BYTES`, 512 MiB, held by the
+// operating system on Linux and by the broker on macOS): about 77 MiB of
+// 256. The other half is the process's code, stacks, pipe buffers and the
+// allocator's own room.
+const _: () = assert!(MAX_INSTRUMENTS * MOST_HELD_BYTES + MOST_EFFECT_BYTES <= confine::DECODER_MEMORY_BYTES / 2);
 
 // The link's highest stage is the instruments' release (RULE-28).
 const _: () = assert!(MeterStage::Release.code() == MAX_ENVELOPE_STAGE);

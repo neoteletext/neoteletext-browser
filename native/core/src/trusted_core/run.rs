@@ -71,6 +71,8 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
                 drop(input);
                 end_aside(helper);
             }
+            // The broker ends its instrument processes with it.
+            core.instruments.forget();
             core.sounding(&[])?;
             // No page's rules read a sound as playing from here (RULE-27).
             core.tell_sound_heard_all();

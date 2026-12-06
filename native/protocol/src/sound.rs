@@ -23,6 +23,11 @@ const KIND_LOCAL_OVERRUN: u8 = 6;
 const KIND_CUE_HEARD: u8 = 7;
 /// The processor time spent rendering one view's sounds (REQ-6626).
 const KIND_SPENT: u8 = 8;
+/// A view's local sounds are rendered by the instrument process of its
+/// channel identity (DEC-7773 item 2), and that process was ended: the
+/// next numbers free.
+const KIND_INSTRUMENTS: u8 = 9;
+const KIND_UNLINK: u8 = 10;
 
 /// From the trusted core to the sound helper.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +48,23 @@ pub enum ToSound {
     },
     /// Stop.
     Close,
+    /// The local sounds of view `channel` are rendered by the instrument
+    /// process the broker handed the sound helper as `link`: the one of
+    /// the view's channel identity (DEC-7773 item 2), which no view of
+    /// another identity is given. A view never routed has no local sounds.
+    Instruments {
+        /// The view.
+        channel: u32,
+        /// The broker's number for the instrument process, which came with
+        /// its pipes on the sound helper's channel to the broker.
+        link: u32,
+    },
+    /// The instrument process `link` was ended, its identity's last view
+    /// gone: the sound helper lets its pipes go.
+    Unlink {
+        /// The broker's number for it.
+        link: u32,
+    },
 }
 
 /// From the sound helper to the trusted core.
@@ -115,6 +137,15 @@ pub fn write_to_sound(out: &mut dyn Write, message: &ToSound) -> Result<(), Prot
             KIND_SETTINGS
         }
         ToSound::Close => KIND_CLOSE,
+        ToSound::Instruments { channel, link } => {
+            payload.extend_from_slice(&channel.to_be_bytes());
+            payload.extend_from_slice(&link.to_be_bytes());
+            KIND_INSTRUMENTS
+        }
+        ToSound::Unlink { link } => {
+            payload.extend_from_slice(&link.to_be_bytes());
+            KIND_UNLINK
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -137,6 +168,8 @@ pub fn read_to_sound(input: &mut dyn Read) -> Result<Option<ToSound>, ProtocolEr
             ToSound::Settings { sound, volume }
         }
         KIND_CLOSE => ToSound::Close,
+        KIND_INSTRUMENTS => ToSound::Instruments { channel: fields.u32()?, link: fields.u32()? },
+        KIND_UNLINK => ToSound::Unlink { link: fields.u32()? },
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -220,6 +253,8 @@ mod tests {
             ToSound::Audio { channel: 3, audio: Audio::Mute(true) },
             ToSound::Settings { sound: false, volume: 40 },
             ToSound::Close,
+            ToSound::Instruments { channel: 3, link: u32::MAX },
+            ToSound::Unlink { link: 9 },
         ] {
             let mut bytes = Vec::new();
             write_to_sound(&mut bytes, &message).unwrap();

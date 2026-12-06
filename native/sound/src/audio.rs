@@ -239,10 +239,12 @@ pub struct Mixers {
     /// back goes on into the next buffer when the device is opened again
     /// (RULE-97), and the audio thread takes no lock for it.
     limiter: Limiter,
-    /// The link to the instrument process that renders the local sounds
-    /// (DEC-7605); with none, a local sound is refused as one of a family
-    /// with no instrument is.
-    link: Option<Arc<Link>>,
+    /// Each view's link to the instrument process of its channel identity,
+    /// which renders its local sounds (DEC-7605, DEC-7773 item 2): views of
+    /// other identities have other processes, so none hears another's MIDI
+    /// or taps. A view with none has its local sounds refused, as one of a
+    /// family with no instrument is.
+    links: BTreeMap<u32, Arc<Link>>,
     /// The timed test's mark (RULE-66): the number of the mix's sample that
     /// is a note's first not silent, until the device is handed it; and
     /// that it has been, until the mark is written.
@@ -270,7 +272,7 @@ impl Mixers {
             told: None,
             wake: None,
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
-            link: None,
+            links: BTreeMap::new(),
             resampler: Resampler::new(rate_hz),
             #[cfg(feature = "timed-test")]
             note_at: None,
@@ -286,9 +288,17 @@ impl Mixers {
         core::mem::take(&mut self.note_handed)
     }
 
-    /// Gives the local sounds their instrument process (DEC-7605).
-    pub fn attach(&mut self, link: Arc<Link>) {
-        self.link = Some(link);
+    /// Gives view `channel`'s local sounds their instrument process, the
+    /// one of the view's channel identity (DEC-7605, DEC-7773 item 2): the
+    /// local sounds it starts from now on are made and rendered there.
+    pub fn attach(&mut self, channel: u32, link: Arc<Link>) {
+        self.links.insert(channel, link);
+    }
+
+    /// The views given `link`, whose process was ended, have no instrument
+    /// process from now on: their local sounds already made fail with it.
+    pub fn detach(&mut self, link: &Arc<Link>) {
+        self.links.retain(|_, held| !Arc::ptr_eq(held, link));
     }
 
     /// The frames by which what the device is given lags the mixers' sum
@@ -493,10 +503,10 @@ impl Mixers {
             }
         }
         let mut overran = None;
-        // Local sounds are held to their buffers' time only where a device
-        // waits for each buffer (RULE-62, DEC-7681).
-        let overrun_stops = self.link.as_ref().is_some_and(|link| link.overrun_stops());
         for (&number, channel) in self.channels.iter_mut().filter(|(_, channel)| channel.mixer.active() && channel.locals.any()) {
+            // Local sounds are held to their buffers' time only where a
+            // device waits for each buffer (RULE-62, DEC-7681).
+            let overrun_stops = self.links.get(&number).is_some_and(|link| link.overrun_stops());
             let Channel { mixer, locals, buffer_us, .. } = channel;
             // A view whose instrument process failed is stopped and told
             // as one that overran (DEC-7605), and its sounds end, so it is
@@ -624,7 +634,7 @@ pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) {
         Audio::Local { channel: voice, start } => {
             let (banks, link) = {
                 let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
-                (locked.take_banks(channel, voice), locked.link.clone())
+                (locked.take_banks(channel, voice), locked.links.get(&channel).cloned())
             };
             let local = link.and_then(|link| LocalVoice::new((0, 0), &link, &start, banks));
             Operation::Local { voice, start, ring: vec![0; Mixer::pulled_ring()], local }
@@ -699,6 +709,7 @@ impl Mixers {
             // freed once the audio thread can have the lock again.
             Operation::Other(Audio::Reset) => {
                 let mixer = self.channels.remove(&channel);
+                self.links.remove(&channel);
                 self.muted.remove(&channel);
                 self.watches.remove(&channel);
                 self.note_activity();

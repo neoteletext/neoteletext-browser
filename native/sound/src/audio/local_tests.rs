@@ -68,7 +68,7 @@ fn unlinked() -> (Mixers, Receiver<Told>) {
 fn mixers() -> (Mutex<Mixers>, Receiver<Told>) {
     let (mut mixers, told) = unlinked();
     let (requests, replies) = instruments::in_thread().unwrap();
-    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
     (Mutex::new(mixers), told)
 }
 
@@ -383,7 +383,7 @@ fn only_a_waiting_device_stops_local_sounds_that_overrun() {
     let played = |deadlines: Deadlines| {
         let (mut mixers, told) = unlinked();
         let (requests, replies) = slow_instruments(delay);
-        mixers.attach(Link::new(requests, replies, deadlines));
+        mixers.attach(VIEW, Link::new(requests, replies, deadlines));
         let mixers = Mutex::new(mixers);
         start(&mixers, FAMILIES[1].1, FAMILIES[1].2);
         midi(&mixers, 0x90, 60, 100);
@@ -442,7 +442,7 @@ fn a_lost_instrument_process_stops_the_views_local_sounds_once() {
         }
     });
     let (mut mixers, told) = unlinked();
-    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
     let mixers = Mutex::new(mixers);
     start(&mixers, FAMILIES[0].1, FAMILIES[0].2);
     assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the instrument was made");
@@ -508,7 +508,7 @@ fn play_under_an_effect(rate_hz: u32, take: u8) -> (Vec<Seen>, Vec<i16>) {
     let mut mixers = Mixers::new(rate_hz);
     mixers.tell(tell);
     let (requests, replies) = scripted_effect(ChannelMasks { reads: READS, take }, seen_sender);
-    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
     let mixers = Mutex::new(mixers);
     let source = Sound { handle: 2, generation: 1 };
     apply(&mixers, VIEW, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
@@ -579,7 +579,7 @@ fn mixers_at(rate_hz: u32) -> Mutex<Mixers> {
     let mut mixers = Mixers::new(rate_hz);
     mixers.tell(tell);
     let (requests, replies) = instruments::in_thread().unwrap();
-    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
     Mutex::new(mixers)
 }
 
@@ -724,4 +724,94 @@ fn the_timed_tests_mark_comes_with_the_buffer_that_hands_the_notes_first_sample(
             assert_eq!(marked, sounded, "{frames} frames, {before} before: the buffer marked, and the first not silent");
         }
     }
+}
+
+/// What one scripted instrument process heard of a render request: the
+/// MIDI messages it carried and every tap sample.
+type Heard = (Vec<[u8; 3]>, Vec<i16>);
+
+/// An instrument process that makes every start and answers every block
+/// with silence and an effect's masks asking for channel 0's taps, telling
+/// `heard` the MIDI messages and the tap samples of every render request:
+/// the sound helper's ends of its two pipes.
+fn listening_instruments(heard: SyncSender<Heard>) -> (PipeWriter, PipeReader) {
+    let (requests_read, requests) = std::io::pipe().unwrap();
+    let (replies, mut replies_written) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut requests_read = std::io::BufReader::new(requests_read);
+        while let Ok(Some(request)) = read_to_instruments(&mut requests_read) {
+            let answer = match request {
+                ToInstruments::Start(start) => FromInstruments::Started { local: start.local, made: true },
+                ToInstruments::Render(render) => {
+                    let taps = (0..TAP_CHANNELS).flat_map(|channel| render.taps.channel(channel, render.samples).to_vec()).collect();
+                    let _ = heard.try_send((render.midi.clone(), taps));
+                    let mut block = Block::silent(render.sequence, render.samples);
+                    block.masks = ChannelMasks { reads: 0b0001, take: 0 };
+                    FromInstruments::Block(block)
+                }
+                ToInstruments::End { .. } => continue,
+            };
+            if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
+                return;
+            }
+        }
+    });
+    (requests, replies)
+}
+
+/// DEC-7773 item 2: two channels' views have two instrument processes, and
+/// neither channel's sound reaches the other's. Each view plays a steady
+/// level of its own sign on audio channel 0, under a tape echo on channel
+/// 1 that asks for channel 0's taps, and sends its echo a note of its own;
+/// each instrument process hears its own view's note and level and nothing
+/// of the other's. With one instrument process for every view, as before,
+/// one process heard both.
+#[test]
+fn two_channels_views_have_their_own_instrument_processes_and_hear_nothing_of_each_other() {
+    /// The second channel's view, beside [`VIEW`].
+    const OTHER_VIEW: u32 = VIEW + 1;
+    const LEVEL: i16 = 8_000;
+    const SOURCE_SAMPLES: u32 = 48_000;
+    const EFFECT_VOICE: u8 = 1;
+    let (tell, _told) = sync_channel(TOLD_QUEUE);
+    let mut mixers = Mixers::new(RATE);
+    mixers.tell(tell);
+    let (heard_by_one, one_heard) = sync_channel(1_024);
+    let (heard_by_other, other_heard) = sync_channel(1_024);
+    let (requests, replies) = listening_instruments(heard_by_one);
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
+    let (requests, replies) = listening_instruments(heard_by_other);
+    mixers.attach(OTHER_VIEW, Link::new(requests, replies, Deadlines::PATIENT));
+    let mixers = Mutex::new(mixers);
+    // The first view's level is positive and its note 60; the other's
+    // negative and 72.
+    for (view, level, note) in [(VIEW, LEVEL, 60), (OTHER_VIEW, -LEVEL, 72)] {
+        let source = Sound { handle: 2, generation: 1 };
+        apply(&mixers, view, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
+        apply(&mixers, view, Audio::Samples { sound: source, first: 0, pcm: vec![level; usize::try_from(SOURCE_SAMPLES).unwrap()] });
+        apply(&mixers, view, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
+        let start =
+            LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
+        apply(&mixers, view, Audio::Local { channel: EFFECT_VOICE, start });
+        apply(&mixers, view, Audio::LocalMidi { channel: EFFECT_VOICE, status: 0x90, data1: note, data2: 100 });
+    }
+    for _ in 0..8 {
+        buffer(&mixers, BUFFER);
+    }
+    let gather = |heard: &Receiver<Heard>| {
+        let (mut notes, mut taps) = (Vec::new(), Vec::new());
+        for (midi, samples) in heard.try_iter() {
+            notes.extend(midi.iter().map(|message| message[1]));
+            taps.extend(samples);
+        }
+        (notes, taps)
+    };
+    let (one_notes, one_taps) = gather(&one_heard);
+    let (other_notes, other_taps) = gather(&other_heard);
+    assert_eq!(one_notes, [60], "the first channel's process hears its own note alone");
+    assert_eq!(other_notes, [72], "the other channel's process hears its own note alone");
+    assert!(one_taps.iter().any(|&sample| sample > 0), "the first channel's process hears its own level");
+    assert!(one_taps.iter().all(|&sample| sample >= 0), "and nothing of the other channel's");
+    assert!(other_taps.iter().any(|&sample| sample < 0), "the other channel's process hears its own level");
+    assert!(other_taps.iter().all(|&sample| sample <= 0), "and nothing of the first channel's");
 }
