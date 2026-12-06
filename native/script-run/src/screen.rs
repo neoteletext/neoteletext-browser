@@ -29,7 +29,7 @@
 
 use decoder::scripts::rates::{Rates, output_bytes};
 use decoder::scripts::sound::Keeper;
-use decoder::{Engine, ScriptPage};
+use decoder::{Engine, ScriptHit, ScriptPage};
 use neoteletext_core::config::PresentationLevel;
 use neoteletext_core::consts::{CELL_HEIGHT, CELL_WIDTH, PAGE_WIDTH};
 use neoteletext_core::limits::SUBCODE_ANY;
@@ -330,16 +330,18 @@ impl Screen {
 
     /// What is under the pointer at `x`, `y` in the renderer's own units
     /// (section 4.4: a teletext page's cell, else the picture's pixel or
-    /// dot), by the script host's handles, topmost first: the decoder's
-    /// picking.
+    /// dot): the things by the script host's handles, topmost first, and
+    /// the place within the thing hit (`localX`, `localY`), as the
+    /// decoder gives them for the browser's pointer (`Engine::script_hit`).
+    /// None off the picture.
     #[must_use]
-    pub fn pick(&self, x: i32, y: i32) -> Vec<i32> {
-        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else { return Vec::new() };
+    pub fn hit(&self, x: i32, y: i32) -> Option<ScriptHit> {
+        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else { return None };
         // The decoder picks by the picture's pixel; a cell is picked at
         // its top left.
         let pixel = |cell: u16, size: usize| u16::try_from(usize::from(cell).saturating_mul(size)).unwrap_or(u16::MAX);
         let (x, y) = if self.renderer == Renderer::Teletext { (pixel(x, CELL_WIDTH), pixel(y, CELL_HEIGHT)) } else { (x, y) };
-        self.engine.script_pick(self.at(), x, y)
+        Some(self.engine.script_hit(self.at(), x, y))
     }
 
     /// The voice operations the page's own records and the scripts'

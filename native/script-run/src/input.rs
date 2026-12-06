@@ -69,6 +69,16 @@ pub const POINTER_TYPES: [&str; 3] = ["mouse", "touch", "pen"];
 pub enum Item {
     /// An event the step carries.
     Event(Event),
+    /// A pointer event, which the runner completes as the decoder does
+    /// before the step carries it: the things under it when the line
+    /// names none, and its place within the thing hit unless the line
+    /// gives it with `local=` (section 4.4).
+    Pointer {
+        /// The event as the line gives it.
+        event: Event,
+        /// Whether the line gave `local=`.
+        local_given: bool,
+    },
     /// The tab is hidden: this step is the last before the pause.
     Hide,
     /// The tab is shown again.
@@ -191,7 +201,7 @@ fn handles(list: &str) -> Result<Vec<i32>, String> {
     list.split(',').map(|word| whole(word, "the handle")).collect()
 }
 
-fn pointer(words: &[&str]) -> Result<Event, String> {
+fn pointer(words: &[&str]) -> Result<Item, String> {
     let [action, x, y, options @ ..] = words else { return Err("a pointer line is `pointer ACTION X Y` and its options".into()) };
     let action = match *action {
         "down" => PointerAction::DOWN,
@@ -202,7 +212,7 @@ fn pointer(words: &[&str]) -> Result<Event, String> {
         "cancel" => PointerAction::CANCEL,
         other => return Err(format!("`{other}` is not a pointer action: down, up, move, enter, leave or cancel")),
     };
-    let (mut button, mut buttons, mut kind, mut id, mut primary, mut thing, mut local, mut under) = (0, 0, 0, 1, true, 0, (0, 0), Vec::new());
+    let (mut button, mut buttons, mut kind, mut id, mut primary, mut thing, mut local, mut under) = (0, 0, 0, 1, true, 0, None, Vec::new());
     for option in options {
         match option.split_once('=') {
             None if *option == "secondary" => primary = false,
@@ -222,7 +232,7 @@ fn pointer(words: &[&str]) -> Result<Event, String> {
             Some(("thing", value)) => thing = whole(value, "the thing's handle")?,
             Some(("local", value)) => {
                 let (local_x, local_y) = value.split_once(',').ok_or("`local=` takes X,Y")?;
-                local = (whole(local_x, "the local x")?, whole(local_y, "the local y")?);
+                local = Some((whole(local_x, "the local x")?, whole(local_y, "the local y")?));
             }
             Some(("under", value)) => {
                 under = handles(value)?;
@@ -234,12 +244,14 @@ fn pointer(words: &[&str]) -> Result<Event, String> {
         }
     }
     let first = action.number() | (button << POINTER_BUTTON_SHIFT) | (kind << POINTER_TYPE_SHIFT) | if primary { POINTER_PRIMARY_BIT } else { 0 };
-    let ints = [id, buttons, local.0, local.1].into_iter().chain(under);
-    Ok(Event {
+    let (local_x, local_y) = local.unwrap_or_default();
+    let ints = [id, buttons, local_x, local_y].into_iter().chain(under);
+    let event = Event {
         kind: EventKind::Pointer,
         numbers: [first, whole(x, "the pointer's x")?, whole(y, "the pointer's y")?, thing],
         payload: ints.flat_map(i32::to_be_bytes).collect(),
-    })
+    };
+    Ok(Item::Pointer { event, local_given: local.is_some() })
 }
 
 fn voice(word: &str) -> Result<u8, String> {
@@ -272,7 +284,7 @@ fn items(kind: &str, rest: &str) -> Result<Vec<Item>, String> {
             }
             event(text_event(EventKind::Text, [0; 4], &text))
         }
-        "pointer" => event(pointer(&words)?),
+        "pointer" => Ok(vec![pointer(&words)?]),
         "wheel" => {
             let (delta_x, delta_y, thing) = match words.as_slice() {
                 [delta_x, delta_y] => (delta_x, delta_y, 0),

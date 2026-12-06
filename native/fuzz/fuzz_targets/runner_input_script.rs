@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
         // Each item alone is a step the link's own check takes.
         let mut step = Step::default();
         match item {
-            Item::Event(event) => {
+            Item::Event(event) | Item::Pointer { event, .. } => {
                 assert!(event.payload.len() <= MAX_EVENT_PAYLOAD_BYTES);
                 step.events.push(event.clone());
             }
