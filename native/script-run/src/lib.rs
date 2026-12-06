@@ -42,17 +42,21 @@
 
 pub mod args;
 pub mod blobs;
+pub mod channel_files;
 pub mod expect;
 pub mod files;
+pub mod flac;
 pub mod input;
 pub mod json;
 pub mod limits;
 pub mod live;
 pub mod network;
+pub mod remote;
 pub mod report;
 pub mod run;
 pub mod screen;
 pub mod sound;
+pub mod sound_service;
 pub mod worker;
 
 /// How a run ended, as the process's exit status (section 16).

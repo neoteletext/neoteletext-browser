@@ -67,6 +67,11 @@ use local::{LocalVoice, Locals, VOICES};
 use names::{Name, Names};
 use resample::{BLOCK_SAMPLES, MIX_RATE_HZ, Resampler};
 
+// A script's stream is fed holding, on average, the lead the mixer trims
+// a live sound's rate to keep buffered; otherwise the stream is played
+// away early, or late, by the difference (TODO-7928).
+const _: () = assert!(protocol::script::sound::STREAM_LEAD_MS == neoteletext_audio_mix::STREAM_TARGET_MS);
+
 pub mod buffer;
 mod device;
 mod held;

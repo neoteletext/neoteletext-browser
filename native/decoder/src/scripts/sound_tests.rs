@@ -120,3 +120,76 @@ fn a_script_plays_a_loaded_sound_at_the_generation_it_was_loaded_with() {
     let sounds = engine.take_sounds();
     assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: VOICE, sound: started, .. } if *started == sound)), "{sounds:?}");
 }
+
+/// A stream is given to the sound helper whole, from its first block,
+/// and fed so that what the sound helper holds ahead of what it has
+/// played is, on average, the lead the mixer trims a live sound's rate to
+/// keep (`STREAM_LEAD_MS`, its `STREAM_TARGET_MS`). The keeper is woken
+/// as the decoder's loop wakes it, when `due_us` says.
+///
+/// Before (TODO-7928), the keeper pushed its whole lead of 600
+/// milliseconds and then played, and the receiver, which joins a live
+/// sound at its newest block, began at the lead's last block: the first
+/// 29 blocks never reached the sound helper. And it let the lead fall to
+/// 400 milliseconds before filling it to 600 again, about 500 on average,
+/// so the mixer played the stream fast until it held 400, and the stream
+/// was heard early by the difference.
+#[test]
+fn a_stream_is_given_whole_from_its_first_block_with_its_lead_held_at_the_mixers_target() {
+    const VOICE: u8 = 2;
+    const STREAM: u8 = 1;
+    /// Ten seconds of blocks.
+    const BLOCKS: usize = 10 * FRAMES_PER_SECOND;
+    /// Samples a millisecond at the Opus rate, 48 kHz.
+    const SAMPLES_PER_MS: i64 = 48;
+    /// The decoder's loop is stepped a millisecond at a time.
+    const STEP_US: u64 = 1_000;
+    /// The lead is averaged from a second after the start to a second
+    /// before the end, while the lead is held.
+    const AVERAGED_MS: std::ops::Range<i64> = 1_000..9_000;
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    engine.set_now_us(0);
+    let mut keeper = Keeper::default();
+    let file = neoteletext_audio::encode::stream_file(1, 1, b"talk", OPUS_PACKET, &opus_frames(BLOCKS)).unwrap();
+    let name = SoundName::parse(b"talk.ttau").unwrap();
+    let mut out = Vec::new();
+    let open = SoundOperation::StreamOpen { context: ContextId::Page, stream: STREAM, channel: VOICE, from_ms: 0, gain: 100, flags: 0, name };
+    keeper.operations(&[open], &|_, _| true, &|_| true, PAGE, &mut engine, &mut out).unwrap();
+    let request = keeper.feeder.as_ref().unwrap().request;
+    let total_bytes = Some(u64::try_from(file.len()).unwrap());
+    keeper.answered(SoundAnswer::StreamHead { stream: STREAM, request, start_byte: 0, total_bytes }, &mut engine, &mut out).unwrap();
+    keeper.answered(SoundAnswer::StreamPiece { stream: STREAM, request, bytes: file }, &mut engine, &mut out).unwrap();
+
+    // The samples given, when the voice started, and the lead the sound
+    // helper held at each millisecond after it.
+    let (mut given, mut started_ms, mut leads) = (0_i64, None, Vec::new());
+    let mut due = 0_u64;
+    for now_ms in 0..12_000_u64 {
+        let now = now_ms * STEP_US;
+        engine.set_now_us(now);
+        engine.tick_audio(now_ms);
+        if now >= due {
+            keeper.feed(&mut engine, &mut out).unwrap();
+            due = keeper.due_us(now).unwrap_or(u64::MAX);
+        }
+        for audio in engine.take_sounds() {
+            match audio {
+                Audio::StreamSamples { channel: VOICE, pcm, .. } => given += i64::try_from(pcm.len()).unwrap(),
+                Audio::Start { channel: VOICE, .. } if started_ms.is_none() => started_ms = Some(i64::try_from(now_ms).unwrap()),
+                _ => {}
+            }
+        }
+        if let Some(started) = started_ms {
+            leads.push((i64::try_from(now_ms).unwrap() - started, given - (i64::try_from(now_ms).unwrap() - started) * SAMPLES_PER_MS));
+        }
+    }
+    assert_eq!(started_ms, Some(0), "the stream started when its bytes came");
+    let block_samples = i64::try_from(OPUS_FRAME_SAMPLES).unwrap();
+    assert_eq!(given, i64::try_from(BLOCKS).unwrap() * block_samples, "every block reached the sound helper, from the first");
+    let held: Vec<i64> = leads.iter().filter(|(ms, _)| AVERAGED_MS.contains(ms)).map(|(_, lead)| *lead).collect();
+    let average_ms = held.iter().sum::<i64>() / i64::try_from(held.len()).unwrap() / SAMPLES_PER_MS;
+    let target_ms = i64::from(STREAM_LEAD_MS);
+    let half_block_ms = i64::from(BLOCK_MILLISECONDS) / 2;
+    assert!((average_ms - target_ms).abs() <= half_block_ms, "the lead averaged {average_ms} ms, not the mixer's {target_ms} ms");
+}

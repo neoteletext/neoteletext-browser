@@ -155,6 +155,15 @@ impl Network for Live {
     }
 }
 
+impl Live {
+    /// The next answer, waiting at most `within` for it: what a caller
+    /// that needs an answer before it goes on, the runner's reader of a
+    /// channel on the web ([`crate::remote`]), waits on.
+    pub fn next_answer(&mut self, within: core::time::Duration) -> Option<FromWebClient> {
+        self.answers.recv_timeout(within).ok()
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // Its pipe closed, the web client ends by itself.
@@ -165,7 +174,8 @@ impl Drop for Live {
 
 /// The media type a served file is given, by its extension: what a
 /// channel's files are, and a script's must be (section 12.2).
-fn media_type(path: &Path) -> &'static str {
+#[must_use]
+pub fn media_type(path: &Path) -> &'static str {
     match path.extension().and_then(|extension| extension.to_str()).unwrap_or_default() {
         "js" => "text/javascript",
         "json" | "ttx" => "application/json",
@@ -173,6 +183,7 @@ fn media_type(path: &Path) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "png" => "image/png",
         "wav" => "audio/wav",
+        "ttau" => "application/x-teletext-audio",
         _ => "application/octet-stream",
     }
 }

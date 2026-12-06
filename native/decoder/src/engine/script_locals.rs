@@ -85,6 +85,11 @@ pub struct ScriptSound {
     changed: bool,
     /// Refusals for the scripts' next step.
     refusals: Vec<SoundReport>,
+    /// No device waits for this decoder's sound: it is rendered offline
+    /// by the standalone runner (script-api.md section 3.5.11), so the
+    /// count of instruments that bounds the sound helper's audio thread
+    /// (`MOST_LOCAL_SOUNDS`) has nothing to protect and is not applied.
+    offline: bool,
 }
 
 /// Whether `code` is an effect's.
@@ -165,7 +170,17 @@ impl ScriptSound {
     /// The scripts stopped: nothing of theirs is watched or kept.
     pub fn forget(&mut self) {
         let changed = self.watches.iter().any(|watch| !watch.is_empty());
-        *self = Self { table: self.table.take(), changed, ..Self::default() };
+        *self = Self { table: self.table.take(), changed, offline: self.offline, ..Self::default() };
+    }
+
+    /// The sound is rendered offline, where no device waits for it
+    /// (script-api.md section 3.5.11): a script's instruments are not
+    /// counted against `MOST_LOCAL_SOUNDS`, a proxy for the time the
+    /// sound helper's audio thread has for each buffer (DEC-7888). What
+    /// binds the devices themselves still binds: the view's channels and
+    /// each family's own checks.
+    pub fn render_offline(&mut self) {
+        self.offline = true;
     }
 
     /// The scripts' metered slots: each item whose value the sound helper
@@ -339,7 +354,7 @@ impl Engine {
         let made = watch::fields(code, variant).is_some()
             && option_allowed(code, *option)
             && setup_accepted(code, variant, setup)
-            && (is_effect(code) || instruments < MOST_LOCAL_SOUNDS);
+            && (is_effect(code) || self.script_audio.offline || instruments < MOST_LOCAL_SOUNDS);
         let Some(&duck_percent) = DUCK_PERCENT.get(usize::from(*duck)).filter(|_| made) else {
             if let Some(slot) = self.script_audio.slot(channel) {
                 *slot = Some(ScriptLocal { id: local, code, variant });

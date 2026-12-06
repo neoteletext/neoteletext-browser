@@ -72,11 +72,24 @@ pub const MAX_STREAM_FILE_BYTES: u64 = (MAX_STREAM_BLOCKS as u64 + 1) * MAX_RECO
 /// The decoder's buffer of a stream's fetched bytes, and the most credit
 /// it grants the fetcher.
 pub const STREAM_BUFFER_BYTES: usize = 65_536;
-/// The least lead of a playing stream: the blocks pushed ahead of what
-/// is heard, in milliseconds.
-pub const STREAM_LEAD_MIN_MS: u32 = 400;
-/// The most lead.
-pub const STREAM_LEAD_MAX_MS: u32 = 600;
+/// The lead a playing stream holds on average: the blocks pushed ahead of
+/// what is heard, in milliseconds. It is the sound helper's target for a
+/// live sound (the engine mixer's `STREAM_TARGET_MS`, asserted equal in
+/// the sound helper), because the mixer trims a live sound's rate to keep
+/// that much buffered: a lead held higher on average was played away
+/// faster than the stream's own rate until it came down to the target,
+/// and the stream was heard early by the difference (TODO-7928).
+pub const STREAM_LEAD_MS: u32 = 400;
+/// The least lead of a playing stream, at which the feeder pushes again:
+/// half a push below [`STREAM_LEAD_MS`], so that pushes of
+/// [`STREAM_PUSH_BLOCKS`] made when it is reached hold the lead's average
+/// at [`STREAM_LEAD_MS`].
+pub const STREAM_LEAD_MIN_MS: u32 = STREAM_LEAD_MS - STREAM_PUSH_MS / 2;
+/// The most lead: half a push above [`STREAM_LEAD_MS`].
+pub const STREAM_LEAD_MAX_MS: u32 = STREAM_LEAD_MS + STREAM_PUSH_MS / 2;
+/// The milliseconds of one push of [`STREAM_PUSH_BLOCKS`].
+const STREAM_PUSH_MS: u32 = STREAM_PUSH_BLOCKS as u32 * BLOCK_MILLISECONDS;
+const _: () = assert!(STREAM_PUSH_MS.is_multiple_of(2) && STREAM_LEAD_MAX_MS - STREAM_LEAD_MIN_MS == STREAM_PUSH_MS);
 /// The receiver's ring of a live sound's blocks, which the sender does not
 /// choose.
 pub const STREAM_RING_BLOCKS: u16 = LIVE_RING_BLOCKS;

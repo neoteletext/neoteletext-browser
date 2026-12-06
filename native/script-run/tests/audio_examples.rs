@@ -5,11 +5,28 @@
 //! sound where the example makes one, silence where it does not, and the
 //! example's own control making the difference.
 //!
-//! The runner serves no sound file and no stream (TODO-7650 item B6), so
-//! the examples that load one (a02, a05, a11 and a14) wait for ever for
-//! their load and sound nothing; they are run to show that nothing
-//! faults. The runner has no sound helper to meter, so a watched level,
-//! envelope or voice count reads 0.
+//! The examples that load a sound file or play a stream (a02, a05, a11,
+//! a12 and a14) are given the files beside them in `pages/audio-examples/`,
+//! which the runner serves as the trusted core and the fetcher would
+//! (TODO-7650 step B6). The runner has no sound helper to meter, so a
+//! watched level, envelope or voice count reads 0.
+//!
+//! # The sound files
+//!
+//! Each is small, made for these tests with the engine's `neottx sound`
+//! (with its variants) and ffmpeg's Opus encoder, at 48 kHz mono, 16
+//! kbit/s at a constant rate, in 20-millisecond frames (`ffmpeg -f lavfi -i
+//! sine=frequency=F:duration=D -ac 1 -ar 48000 -c:a libopus -b:a 16k -vbr off
+//! -frame_duration 20`):
+//!
+//! | File | Holds | Made by |
+//! |---|---|---|
+//! | `synth7-bank.ttau` | the bank `synth7 patches` and the local `synth7` | the audio demonstration channel's `synth7-keyboard.ttau` |
+//! | `synth53-banks.ttau` | the bank `synth52 bank` and the local `synth52` | `neottx sound pack --bank "synth52 bank=synth52,IMAGE" --local "synth52=synth52,synth52 bank,EMPTY"`, the image the audio demonstration's `synth53-patches.ttau` holds for synth52 |
+//! | `voice.ttau` | the Opus sound `hello`: 440 Hz for one second | `neottx sound pack` |
+//! | `jingles.ttau` | the Opus sound `start`: 660 Hz for half a second | `neottx sound pack` |
+//! | `radio.ttau` | a stream: 330 Hz for eight seconds | `neottx sound stream --label Radio` |
+//! | `talk.ttau` | a stream: 220 Hz for four seconds | `neottx sound stream --label Talk` |
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "tests")]
 
 mod common;
@@ -44,14 +61,31 @@ impl Heard {
     }
 }
 
+/// The channel's sound files and streams the examples load and play.
+const FILES: &[(&str, &[u8])] = &[
+    ("synth7-bank.ttau", include_bytes!("pages/audio-examples/synth7-bank.ttau")),
+    ("synth53-banks.ttau", include_bytes!("pages/audio-examples/synth53-banks.ttau")),
+    ("voice.ttau", include_bytes!("pages/audio-examples/voice.ttau")),
+    ("jingles.ttau", include_bytes!("pages/audio-examples/jingles.ttau")),
+    ("radio.ttau", include_bytes!("pages/audio-examples/radio.ttau")),
+    ("talk.ttau", include_bytes!("pages/audio-examples/talk.ttau")),
+];
+
 /// Runs `source` for [`TICKS`] ticks with `input`, sound allowed from the
 /// start or not, and holds that it ran to its end with nothing uncaught.
 fn heard(source: &str, input: Option<&str>, allowed: bool) -> Heard {
+    let heard = heard_with(source, input, allowed, FILES);
+    assert!(!heard.log.iter().any(|line| line.contains("uncaught") || line.contains("Error")), "{:#?}", heard.log);
+    heard
+}
+
+/// [`heard`], with the channel's files `files`, and whatever the script
+/// logs.
+fn heard_with(source: &str, input: Option<&str>, allowed: bool, files: &[(&str, &[u8])]) -> Heard {
     let arguments: &[&str] = if allowed { &["--ticks", TICKS, "--sound-allowed"] } else { &["--ticks", TICKS] };
-    let made = run(&Given { arguments, page: Some(source), input, ..Given::default() });
+    let made = run(&Given { arguments, page: Some(source), input, files, ..Given::default() });
     let log = log(&made);
     assert_eq!(status(&made), Status::Matched, "{log:#?}");
-    assert!(!log.iter().any(|line| line.contains("uncaught") || line.contains("Error")), "{log:#?}");
     let wav = find(&made, SOUND_FILE).unwrap();
     let samples = wav[WAV_HEADER_BYTES..].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
     Heard { samples, log }
@@ -133,12 +167,22 @@ fn a10_the_tape_echo_repeats_the_note() {
     assert!(wet_after > dry_after * 2, "after the note, the echo holds {wet_after}, the dry sound {dry_after}");
 }
 
-/// a12: the vocoder starts; with no stream as its modulator (the runner
-/// serves none), its carrier alone is heard as the vocoder passes it, or
-/// not at all; either way nothing faults.
+/// a12: the vocoder takes the stream `talk.ttau` on channel 0 as its
+/// modulator; a key plays its carrier through it, so it sounds once the
+/// key is down, and the stream is opened from its start.
 #[test]
-fn a12_the_vocoder_starts_with_no_stream() {
-    let _ = heard(include_str!("pages/audio-examples/a12.js"), Some("30 key a\n"), true);
+fn a12_the_vocoder_sounds_with_its_stream() {
+    let played = heard(
+        include_str!("pages/audio-examples/a12.js"),
+        Some(
+            "30 keydown a
+200 keyup a
+",
+        ),
+        true,
+    );
+    assert!(played.log.iter().any(|line| line.ends_with("runner note stream talk.ttau opened at byte 0")), "{:#?}", played.log);
+    assert!(played.energy(40, 190) > 0, "the carrier through the vocoder");
 }
 
 /// a13: the chain sounds, and Escape stops every channel: the last
@@ -154,17 +198,68 @@ fn a13_the_chain_sounds_and_escape_stops_it() {
     assert!(heard(source, Some("10 key Enter\n"), false).silent(), "the note asked before the press did nothing");
 }
 
-/// a02, a05, a11 and a14 load a sound file, which the runner does not
-/// serve (TODO-7650 item B6): they run with nothing uncaught, and sound
-/// nothing.
+/// a02, a05, a11 and a14 load a sound file, which the runner serves from
+/// the channel's files as the browser's fetcher does (TODO-7650 step
+/// B6): each is loaded, and each sounds. Without the file, the load fails
+/// and the example is silent.
 #[test]
-fn the_examples_that_load_a_file_wait_for_it_and_fault_nothing() {
-    for source in [
-        include_str!("pages/audio-examples/a02.js"),
-        include_str!("pages/audio-examples/a05.js"),
-        include_str!("pages/audio-examples/a11.js"),
-        include_str!("pages/audio-examples/a14.js"),
+fn the_examples_that_load_a_file_sound() {
+    for (source, file) in [
+        (include_str!("pages/audio-examples/a02.js"), "synth7-bank.ttau"),
+        (include_str!("pages/audio-examples/a05.js"), "synth53-banks.ttau"),
+        (include_str!("pages/audio-examples/a11.js"), "voice.ttau"),
+        (include_str!("pages/audio-examples/a14.js"), "jingles.ttau"),
     ] {
-        assert!(heard(source, None, true).silent());
+        let played = heard(source, None, true);
+        assert!(played.log.iter().any(|line| line.ends_with(&format!("runner note sound file {file} loaded"))), "{file}: {:#?}", played.log);
+        assert!(played.energy(0, 240) > 0, "{file}: no sound");
+        let missing = heard_with(source, None, true, &[]);
+        assert!(missing.silent(), "{file}: sound with no file");
+        assert!(missing.log.iter().any(|line| line.ends_with(&format!("runner note sound file {file} not given: Status"))), "{file}: {:#?}", missing.log);
     }
+}
+
+/// a14 plays its jingle from the loaded file, and the stream `radio.ttau`
+/// from the clock's place: the run's fixed clock puts it 6.26 seconds into
+/// the 8.02-second stream, so it sounds for 1.76 seconds, past the end of
+/// the half-second jingle (30 ticks), and is silent once it has ended.
+#[test]
+fn a14_plays_the_stream_beside_the_jingle() {
+    let played = heard(include_str!("pages/audio-examples/a14.js"), None, true);
+    assert!(played.log.iter().any(|line| line.ends_with("runner note stream radio.ttau opened at byte 0")), "{:#?}", played.log);
+    assert!(played.energy(45, 100) > 0, "the stream, after the jingle");
+    assert_eq!(played.energy(130, 240), 0, "the stream has ended");
+}
+
+/// A stream opened from its start is heard from its first block, when it
+/// is opened, and for its whole length: `radio.ttau` is 401 blocks of 20
+/// milliseconds, 8.02 seconds, of a 330 Hz tone. The page opens it at its
+/// first step, and its bytes are served within that step.
+///
+/// Before (TODO-7928), the decoder pushed the stream's first 600
+/// milliseconds and only then played it, and the receiver, which joins a
+/// live sound at its newest block, began at the last of them: the tone
+/// was heard about 0.45 seconds late and 0.6 seconds short.
+#[test]
+fn a_stream_is_heard_from_its_first_block_for_its_whole_length() {
+    /// The stream's length: 401 blocks of 960 samples.
+    const STREAM_SAMPLES: usize = 401 * 960;
+    /// One block, the tolerance: an Opus frame of 20 milliseconds.
+    const BLOCK_SAMPLES: usize = 960;
+    /// A sample louder than -60 dBFS is heard (the runner's own rule for
+    /// silence, `SILENCE_PEAK`).
+    const HEARD: u16 = 32;
+    let source = r#"/*! nt {"api": 3, "stream": true} */
+nt.sound.stream(1, "radio.ttau");
+"#;
+    let made = run(&Given { arguments: &["--ticks", "600", "--sound-allowed"], page: Some(source), files: FILES, ..Given::default() });
+    let log = log(&made);
+    assert_eq!(status(&made), Status::Matched, "{log:#?}");
+    let wav = find(&made, SOUND_FILE).unwrap();
+    let samples: Vec<i16> = wav[WAV_HEADER_BYTES..].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+    let first = samples.iter().position(|sample| sample.unsigned_abs() > HEARD).unwrap();
+    let last = samples.iter().rposition(|sample| sample.unsigned_abs() > HEARD).unwrap();
+    assert!(first < SAMPLES_PER_TICK + BLOCK_SAMPLES, "the tone began at sample {first}, not at the first step");
+    let heard = last + 1 - first;
+    assert!(heard.abs_diff(STREAM_SAMPLES) <= BLOCK_SAMPLES, "the tone was heard for {heard} samples, not the stream's {STREAM_SAMPLES}");
 }

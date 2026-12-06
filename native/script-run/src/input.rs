@@ -42,11 +42,13 @@
 //! it; `x` and `y` are in the renderer's own units (section 4.4). The
 //! browser's developer view records a session in this form.
 
+use core::fmt::Write as _;
+
 use neoteletext_script::limits::{MAX_KEY_NAME_BYTES, MAX_POINTER_OBJECTS, MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES};
 use neoteletext_script::ops::{KeyBit, NavigateCause, PointerAction};
 use protocol::script::{Bounds, Event, EventKind, FaultReport, MAX_BOUND_NAME_BYTES, MAX_EVENT_PAYLOAD_BYTES, SoundReport};
 
-use crate::limits::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, MAX_INPUT_LINE_BYTES, MAX_TICKS};
+use crate::limits::{KEY_HOLD_TICKS, KEY_SPACING_TICKS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS, MAX_INPUT_LINE_BYTES, MAX_TICKS};
 
 /// Where a pointer event's first number holds its button: bits 4 to 7,
 /// above the action (DEC-7334's packing of event 5, which the script
@@ -100,6 +102,9 @@ impl Item {
     }
 }
 
+/// How `render --keys` names the space bar.
+pub const SPACE_NAME: &str = "Space";
+
 /// The bits of a pointer event's first number that hold its action.
 pub const POINTER_ACTION_MASK: i32 = (1 << POINTER_BUTTON_SHIFT) - 1;
 
@@ -112,6 +117,34 @@ pub struct InputScript {
 }
 
 impl InputScript {
+    /// The keys `render --keys` presses, each held for
+    /// [`KEY_HOLD_TICKS`], as a person's finger holds it, so that an
+    /// instrument a key plays sounds; [`KEY_SPACING_TICKS`] apart, the
+    /// first that long after the page opens, once its scripts have had
+    /// their first steps: as the input script
+    /// `TICK keydown NAME` and `TICK keyup NAME` would give them.
+    ///
+    /// # Errors
+    /// A name the input script's reader refuses, said by it.
+    pub fn of_keys(keys: &[String]) -> Result<Self, String> {
+        let mut text = String::new();
+        for (index, name) in keys.iter().enumerate() {
+            let tick = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1).saturating_mul(KEY_SPACING_TICKS);
+            // The space bar's key value is one space (W3C UI Events), which
+            // a comma-separated list cannot hold: it is given as `Space`.
+            let written = if name == SPACE_NAME { String::from("\\s") } else { name.replace('\\', "\\\\") };
+            let _ = writeln!(text, "{tick} keydown {written}");
+            let _ = writeln!(text, "{} keyup {written}", tick.saturating_add(KEY_HOLD_TICKS));
+        }
+        parse(text.as_bytes())
+    }
+
+    /// The tick of the last item, when there is one.
+    #[must_use]
+    pub fn last_tick(&self) -> Option<u64> {
+        self.items.last().map(|(tick, _)| *tick)
+    }
+
     /// The items of `tick`, in the order written.
     pub fn at(&self, tick: u64) -> impl Iterator<Item = &Item> {
         let start = self.items.partition_point(|(at, _)| *at < tick);
