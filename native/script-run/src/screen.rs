@@ -105,10 +105,13 @@ impl Screen {
         ScriptPage { page: self.place.page, sub: self.place.subcode, renderer: self.renderer, designation: self.designation }
     }
 
-    /// Feeds a page file, a T42 or a TTI file as the engine's readers
-    /// tell them apart, whole.
-    pub fn page_file(&mut self, bytes: &[u8]) {
-        self.engine.feed_whole(false, false, bytes);
+    /// Feeds a page file whole: a file of packets (`packets`, a `.t42`
+    /// file) as the browser feeds a fetched one of the media type
+    /// `application/x-teletext-t42`, so that the picture records beside
+    /// its rows are read and drawn, its ReGIS or NAPLPS picture included;
+    /// a TTI file as pages.
+    pub fn page_file(&mut self, bytes: &[u8], packets: bool) {
+        self.engine.feed_whole(packets, false, bytes);
         self.engine.finish();
     }
 
