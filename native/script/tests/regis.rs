@@ -254,13 +254,15 @@ g.clear();
 equal("cleared", nt.budget().drawings.used, 0);
 throws("cleared", TypeError, "the drawing was removed", () => master.x);
 const budget = nt.budget();
-check("the budget's ReGIS entries", ["drawings", "contentBytes", "stagedBytes", "animated", "cycling", "watched", "macrographBytes", "colours", "rebuildWork"].every((name) => typeof budget[name].used === "number" && budget[name].limit > 0));
+check("the budget's ReGIS entries", ["drawings", "contentBytes", "stagedBytes", "watched", "macrographBytes", "colours", "rebuildWork"].every((name) => typeof budget[name].used === "number" && budget[name].limit > 0));
+// Animated and cycling drawings have no count of their own (REQ-7743).
+check("animation has no count", ["animated", "cycling"].every((name) => typeof budget[name].used === "number" && budget[name].limit === null));
 check("nt.regis is frozen", Object.isFrozen(nt.regis) && Object.isFrozen(nt.regis.colours));
 done();
 "##;
     let mut container = regis_page(&script(body));
     let batch = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&batch), 53);
+    assert_checks(&lines(&batch), 54);
     // Made, changed, removed and cleared in one step: one commit, which
     // a receiver takes.
     let mut receiver = Receiver::new();

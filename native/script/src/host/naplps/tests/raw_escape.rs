@@ -26,7 +26,9 @@ fn a_backdrop_fragment_s_waits_count_against_the_wait_budget() {
     program.extend(raw(&[SO, 0x3D, 0x5C, 0x45, 0x3D, 0x5C, 0x47]));
     assert_eq!(paint(&mut host, Op::NP_PAINT, &program), Reply::Undefined);
     let Reply::Text(budget) = call(&mut host, Op::BUDGET, &[]) else { panic!("the budget is text") };
-    assert!(budget.contains("\"waitTicks\":{\"used\":102,\"limit\":3600}"), "{budget}");
+    // A WAIT is bounded by one PDI's length (MAX_WAIT_TENTHS), not by a
+    // budget of the generation; the ticks are reported, with no limit.
+    assert!(budget.contains("\"waitTicks\":{\"used\":102,\"limit\":null}"), "{budget}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::batch::NaplpsObjectKind;
 use protocol::script::{ContextFlags, Level};
 
-use super::limits::MAX_CYCLE_PERIOD;
+use super::limits::{CHANNEL_SHARE_ACTORS, MAX_CYCLE_PERIOD, MAX_OBJECTS};
 use super::program::Paint;
 use super::*;
 use crate::host::EventKind;
@@ -282,9 +282,10 @@ fn blinks_are_bounded_and_replace_one_another() {
     // Every pair a script may blink blinks at once: each of the eight
     // definable entries with each of the sixteen (the renderer withdrew
     // its count of 32).
-    at(&mut host, 100);
-    for entry in 8..16 {
-        for to in 0..16 {
+    // One change of each entry a second, within MAX_COLOUR_SETS_PER_SECOND.
+    for to in 0..16 {
+        at(&mut host, 100 + u64::try_from(to).unwrap() * TICKS_PER_SECOND);
+        for entry in 8..16 {
             assert_eq!(call(&mut host, Op::NP_BLINK, &[entry, to, 5, 5, 0]), Reply::Undefined, "{entry} to {to}");
         }
     }
@@ -304,7 +305,7 @@ fn blinks_are_bounded_and_replace_one_another() {
     assert_range(&call(&mut host, Op::NP_BLINK, &[10, 1, 64, 5, 0]), "MAX_BLINK_TENTHS");
     assert_range(&call(&mut host, Op::NP_BLINK, &[10, 1, 5, 5, -1]), "MAX_BLINK_TENTHS");
     // The entry's changes are held to the colour rate, by a RangeError: a blink cannot wait.
-    at(&mut host, 200);
+    at(&mut host, 100 + 17 * TICKS_PER_SECOND);
     for to in 0..6 {
         assert_eq!(call(&mut host, Op::NP_BLINK, &[15, to, 0, 0, 0]), Reply::Undefined);
     }
@@ -804,16 +805,19 @@ fn actors_are_animated_by_operations_and_redefined_alone() {
     // A symbol an actor draws with is not removed, and keeps its height.
     assert_type(&call(&mut host, Op::NP_REMOVE, &[box_symbol]));
     assert_type(&symbol_in(&mut host, PAGE, box_symbol, (8, 9), &RECT));
-    // The wheel: the things that take it are told to the decoder, sixteen at most.
+    // The wheel: the things that take it are told to the decoder. Every
+    // actor a page may hold takes it: MAX_WHEEL_THINGS, the rule table's
+    // MAX_POINTER_OBJECTS, is more than the page's actors.
+    const { assert!(MAX_OBJECTS - CHANNEL_SHARE_ACTORS <= protocol::script::batch::MAX_WHEEL_THINGS) };
     let mut host = self::host();
     let box_symbol = symbol(&mut host, &RECT);
-    let wheels: Vec<i32> = (0..16)
+    let wheels: Vec<i32> = (0..MAX_OBJECTS - CHANNEL_SHARE_ACTORS)
         .map(|_| match actor_in(&mut host, PAGE, actor_ints(0, 0, 0, 2, 5), &[box_symbol]) {
             Reply::Int(handle) => handle,
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_range(&actor_in(&mut host, PAGE, actor_ints(0, 0, 0, 2, 5), &[box_symbol]), "MAX_WHEEL_THINGS");
+    assert_range(&actor_in(&mut host, PAGE, actor_ints(0, 0, 0, 2, 5), &[box_symbol]), "MAX_OBJECTS");
     assert_eq!(host.take_batch(0, &[]).watch.and_then(|watch| watch.wheel), Some(wheels.clone()));
     // An actor is a thing to listen to; removed, it is not, and its listeners are forgotten.
     assert_eq!(call(&mut host, Op::LISTEN, &[wheels[0], EventKind::POINTER.number(), 1]), Reply::Undefined);

@@ -300,6 +300,9 @@ fn a_hostile_page_cannot_pass_the_sprites_or_the_object_page_or_grow_the_host() 
     }
     assert_eq!(receiver.refused, Vec::<String>::new());
     assert_eq!(said.len(), 12, "{said:#?}");
+    // MAX_WHEEL_THINGS, the rule table's MAX_POINTER_OBJECTS, is past the
+    // sprites a page may hold, so the wheel refuses none of them.
+    const { assert!(PAGE_SHARE_SPRITES < protocol::script::batch::MAX_WHEEL_THINGS) };
     let last = said.last().unwrap();
     for bound in [
         "MAX_SPRITES",
@@ -308,7 +311,6 @@ fn a_hostile_page_cannot_pass_the_sprites_or_the_object_page_or_grow_the_host() 
         "MAX_OBJECT_FRAMES",
         "MAX_SPRITE_ROW",
         "MAX_CYCLING_OBJECTS",
-        "MAX_WHEEL_THINGS",
         "LAST_LAYER",
         "SPRITE_ORDER",
         "TypeError",

@@ -421,8 +421,9 @@ fn tables_held_to_their_bounds() {
     }
     let batch = host.take_batch(2, &[]);
     let watch = batch.watch.unwrap();
-    assert_eq!(watch.tracked.unwrap(), (1..=64).collect::<Vec<i32>>());
-    assert_eq!(watch.wheel.unwrap(), (1..=16).collect::<Vec<i32>>());
+    let first = |most: usize| (1..=i32::try_from(most).unwrap()).collect::<Vec<i32>>();
+    assert_eq!(watch.tracked.unwrap(), first(MAX_TRACKED_DRAWINGS));
+    assert_eq!(watch.wheel.unwrap(), first(MAX_WHEEL_THINGS));
     // Animation state: any drawing holds it and cycles (the renderer
     // withdrew MAX_ANIMATED_DRAWINGS and MAX_CYCLING_OBJECTS); one step's
     // batch carries MAX_ANIMATE_OPERATIONS operations.
@@ -777,6 +778,10 @@ fn stage_raw(host: &mut Host, text: &[u8]) {
 /// and the next step commits as if the refused one had not been.
 #[test]
 fn each_commit_error_is_caught_at_the_host_and_nothing_is_sent() {
+    on_deep_stack(each_commit_error_caught_at_the_host);
+}
+
+fn each_commit_error_caught_at_the_host() {
     // What a step does to earn each error. The first five are beyond
     // what the host's own operations can stage (their bounds are far
     // inside the renderer's, as the limits assert), so the step's text is
@@ -805,8 +810,16 @@ fn each_commit_error_is_caught_at_the_host_and_nothing_is_sent() {
             }
             stage_raw(host, &text);
         }),
-        // Seventeen deep: a chain of nine set under a chain of eight.
-        (CommitError::Depth, None, |host, handles| assert_eq!(set(host, handles[8], Property::PARENT, handles[7]), Reply::Undefined)),
+        // One deeper than MAX_DRAWING_DEPTH, staged raw past the host's own
+        // check of the depth.
+        (CommitError::Depth, None, |host, _| {
+            host.set_limits_for_test(usize::MAX, usize::MAX);
+            let mut text = b"D(S2000(X1))".to_vec();
+            for number in 2001..=2000 + MAX_DRAWING_DEPTH {
+                put(&mut text, format_args!("D(S{number}(P{}))", number - 1));
+            }
+            stage_raw(host, &text);
+        }),
         // A drawing drawn in its own place, through its child's source.
         (CommitError::Cycle, None, |host, handles| assert_eq!(set(host, handles[1], Property::SOURCE, handles[0]), Reply::Undefined)),
         // A filled screen drawn through 400 visible sources costs more
