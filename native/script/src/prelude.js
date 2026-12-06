@@ -479,20 +479,25 @@ define("crypto", Object.freeze({
 
 // Scopes (section 3.3) ----------------------------------------------------------
 
+// A scope made inside another is one of the things made during it, so it
+// ends with it: the scopes inside first, deepest first, then its own.
+function endScope(record) {
+  if (record.ended) return;
+  record.ended = true;
+  while (record.inner.length > 0) endScope(record.inner.pop());
+  if (record.outer && !record.outer.ended) record.outer.inner.splice(record.outer.inner.indexOf(record), 1);
+  for (const [target, type, listener] of record.listeners) removeRecord(target, type, listener);
+  for (const id of record.timers) timers.delete(id);
+  for (const end of record.ends) end();
+  // The host removes everything of the scope it holds: its timers, and
+  // the things later parts of the API add.
+  host(OP.SCOPE_END, record.id);
+}
+
 class Scope {
   #record;
   constructor(record) { this.#record = record; }
-  end() {
-    const record = this.#record;
-    if (record.ended) return;
-    record.ended = true;
-    for (const [target, type, listener] of record.listeners) removeRecord(target, type, listener);
-    for (const id of record.timers) timers.delete(id);
-    for (const end of record.ends) end();
-    // The host removes everything of the scope it holds: its timers, and
-    // the things later parts of the API add.
-    host(OP.SCOPE_END, record.id);
-  }
+  end() { endScope(this.#record); }
 }
 
 // nt (section 3.3) ----------------------------------------------------------------
@@ -629,8 +634,9 @@ class Nt extends EventTarget {
   }
   scope(fn) {
     if (typeof fn !== "function") throw new TypeError("scope takes a function");
-    const record = { id: host(OP.SCOPE_BEGIN), listeners: [], timers: [], ends: [], ended: false };
     const outer = currentScope;
+    const record = { id: host(OP.SCOPE_BEGIN), listeners: [], timers: [], ends: [], inner: [], outer, ended: false };
+    if (outer) outer.inner.push(record);
     currentScope = record;
     try {
       fn();

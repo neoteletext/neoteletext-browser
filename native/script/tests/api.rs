@@ -437,6 +437,41 @@ fn a_scope_ends_with_its_listeners_and_timers() {
     assert_checks(&all_lines(&run(&mut container, 0, 12)), 7);
 }
 
+/// Section 3.3 (TODO-7833): a scope made inside another is a thing made
+/// during it, so ending the outer one ends every scope inside it, the
+/// deepest first, with their timers and listeners.
+#[test]
+fn ending_a_scope_ends_the_scopes_made_inside_it() {
+    let mut container = page(&script(
+        r#"
+        const fired = [0, 0, 0], heard = [0, 0, 0], order = [];
+        const nest = (depth) => {
+          setInterval(() => fired[depth]++, 1);
+          nt.addEventListener("tick", () => heard[depth]++);
+          if (depth < 2) nt.scope(() => nest(depth + 1));
+        };
+        const outermost = nt.scope(() => nest(0));
+        let early;
+        const other = nt.scope(() => { early = nt.scope(() => setInterval(() => order.push("early"), 1)); });
+        setTimeout(() => { early.end(); outermost.end(); other.end(); }, 30);
+        setTimeout(() => {
+          const [a, b, c] = fired;
+          check("the timers ran before " + fired, a > 0 && a === b && b === c);
+          check("the listeners heard before " + heard, heard[0] > 0 && heard[0] === heard[1] && heard[1] === heard[2]);
+          const ended = { fired: fired.join(), heard: heard.join(), early: order.length };
+          setTimeout(() => {
+            equal("no timer of any depth fired after", fired.join(), ended.fired);
+            equal("no listener of any depth heard after", heard.join(), ended.heard);
+            equal("an inner scope ended first stays ended", order.length, ended.early);
+            equal("timers left", nt.budget().timers.used, 0);
+            done();
+          }, 40);
+        }, 40);
+        "#,
+    ));
+    assert_checks(&all_lines(&run(&mut container, 0, 12)), 6);
+}
+
 /// Section 3.3's standard globals: `crypto`, `structuredClone` (departure
 /// D17), `console`, and the budget report (section 3.7).
 #[test]
