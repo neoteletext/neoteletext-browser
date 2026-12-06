@@ -4,6 +4,8 @@
 //! at most once, in their order, each read to its exact length.
 
 use neoteletext_audio::{MAX_FADE_MS, MIN_FADE_MS};
+use neoteletext_core::consts::COLOUR_TRANSPARENT;
+use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::{
     AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_VARIANT,
@@ -159,7 +161,19 @@ fn object(number: u16) -> Target {
 }
 
 fn sprite(number: u16) -> Sprite {
-    Sprite { number, shown: true, detectable: false, layer: 2, order: -3, column: -39, row: 24, width: 40, height: 25, objects: vec![1, MAX_OBJECT_NUMBER] }
+    let frame = |source, kind, number| FrameRef { source, kind, number: ObjectNumber(number) };
+    Sprite {
+        number,
+        shown: true,
+        detectable: false,
+        layer: 2,
+        order: -3,
+        column: -39,
+        row: 24,
+        width: 40,
+        height: 25,
+        frames: vec![frame(ObjectSource::Local, ObjectKind::Passive, 1), frame(ObjectSource::Global, ObjectKind::Adaptive, MAX_OBJECT_NUMBER)],
+    }
 }
 
 fn naplps_object(number: u16) -> NaplpsObject {
@@ -291,12 +305,10 @@ fn batch() -> Batch {
             screen_colour: LAST_COLOUR_ENTRY,
             row_colour: 0,
             substitution: true,
-            colours: vec![(FIRST_DEFINABLE_ENTRY, MAX_RGB12), (LAST_COLOUR_ENTRY, 0)],
+            remapping: LAST_REMAPPING,
+            side_panels: Some(TeletextSidePanels { left: true, right: false, status_flag: true, left_columns: LAST_SIDE_PANEL_COLUMNS }),
+            colours: vec![(0, 1), (FIRST_DEFINABLE_ENTRY, MAX_RGB12), (LAST_COLOUR_ENTRY, 0)],
         }),
-        teletext_objects: Some(vec![
-            TeletextObject { number: 0, triplets: Vec::new() },
-            TeletextObject { number: MAX_OBJECT_NUMBER, triplets: vec![Triplet { address: 1, mode: 2, data: 3 }] },
-        ]),
         sprites: Some(vec![sprite(1), sprite(65_535)]),
         animate: Some(operations()),
         regis: Some(b"P[100,100]V[200,200]".to_vec()),
@@ -785,7 +797,7 @@ fn a_message_cut_short_or_running_on_is_refused() {
 #[test]
 fn a_batch_holds_each_section_once_and_in_order() {
     let sections = sections_of(&batch());
-    assert_eq!(sections.iter().map(|(tag, _)| *tag).collect::<Vec<u8>>(), (1..=17).collect::<Vec<u8>>(), "every section, in its order");
+    assert_eq!(sections.iter().map(|(tag, _)| *tag).collect::<Vec<u8>>(), (1..=STATE).collect::<Vec<u8>>(), "every section, in its order");
     assert_eq!(read_batch(&raw_batch(&sections)).unwrap(), Some(FromScriptHost::Batch(Box::new(batch()))));
     for place in 0..sections.len() {
         let mut twice = sections.clone();
@@ -799,7 +811,7 @@ fn a_batch_holds_each_section_once_and_in_order() {
         // Each alone is a batch.
         assert!(read_batch(&raw_batch(&sections[place..=place])).is_ok(), "section {} alone", sections[place].0);
     }
-    for unknown in [0, 18, 23, 24, 36, 255] {
+    for unknown in [0, STATE + 1, 23, 24, 36, 255] {
         let read = read_batch(&raw_batch(&[(unknown, Vec::new())]));
         assert!(refused(&read, if unknown == 0 { "section order" } else { "section" }), "tag {unknown}: {read:?}");
     }
@@ -855,8 +867,7 @@ fn a_section_with_one_item_too_many_is_not_read() {
     let counted = [
         Counted { what: "too many rows", tag: TELETEXT_ROWS, most: MAX_SCRIPT_ROWS, before: Vec::new(), item: [vec![1], vec![0x20; 40]].concat() },
         Counted { what: "too many triplets", tag: TELETEXT_ENHANCEMENT, most: MAX_LOCAL_TRIPLETS, before: Vec::new(), item: vec![0; 3] },
-        Counted { what: "too many colours", tag: TELETEXT_SETTINGS, most: MAX_DEFINABLE_COLOURS, before: vec![0, 0, 0], item: vec![16, 0, 0] },
-        Counted { what: "too many objects", tag: TELETEXT_OBJECTS, most: MAX_TELETEXT_OBJECTS, before: Vec::new(), item: vec![0; 4] },
+        Counted { what: "too many colours", tag: TELETEXT_SETTINGS, most: MAX_REDEFINED_COLOURS, before: vec![0; 9], item: vec![16, 0, 0] },
         Counted { what: "too many sprites", tag: SPRITES, most: MAX_SPRITES, before: Vec::new(), item: vec![0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0] },
         Counted { what: "animate operations", tag: ANIMATE, most: MAX_ANIMATE_OPERATIONS, before: Vec::new(), item: vec![5, 2, 0, 1] },
         Counted { what: "too many objects", tag: NAPLPS_OBJECTS, most: MAX_NAPLPS_OBJECTS, before: [vec![0], field(b"")].concat(), item: Vec::new() },
@@ -876,9 +887,7 @@ fn a_section_with_one_item_too_many_is_not_read() {
     let verdicts = read_batch(&raw_batch(&[(VERDICTS, vec![0; MAX_STEP_EVENTS + 1])]));
     assert!(refused(&verdicts, "too many verdicts"), "{verdicts:?}");
     assert!(read_batch(&raw_batch(&[(VERDICTS, vec![3; MAX_STEP_EVENTS])])).is_ok());
-    // An object's own triplets, and a sprite's and an object's frames.
-    let triplets = [vec![0, 0], list(MAX_OBJECT_TRIPLETS + 1, &vec![0; 3 * (MAX_OBJECT_TRIPLETS + 1)])].concat();
-    assert!(refused(&read_batch(&raw_batch(&[(TELETEXT_OBJECTS, list(1, &triplets))])), "too many triplets"));
+    // A sprite's frames.
     let frames = [vec![0, 1, 0, 1, 0, 0, 0, 1, 1], list(MAX_OBJECT_FRAMES + 1, &[0; 2 * (MAX_OBJECT_FRAMES + 1)])].concat();
     assert!(refused(&read_batch(&raw_batch(&[(SPRITES, list(1, &frames))])), "sprite frames"));
 }
@@ -895,23 +904,13 @@ fn a_section_at_its_bound_round_trips() {
         Batch { teletext_enhancement: Some(vec![Triplet { address: 1, mode: 1, data: 1 }; MAX_LOCAL_TRIPLETS]), ..Batch::new(1) },
         Batch {
             teletext_settings: Some(TeletextSettings {
-                colours: (FIRST_DEFINABLE_ENTRY..=LAST_COLOUR_ENTRY).map(|entry| (entry, 0x123)).collect(),
+                colours: (0..=LAST_COLOUR_ENTRY).filter(|entry| *entry != COLOUR_TRANSPARENT).map(|entry| (entry, 0x123)).collect(),
                 ..TeletextSettings::default()
             }),
             ..Batch::new(1)
         },
         Batch {
-            teletext_objects: Some(
-                (0..most(MAX_TELETEXT_OBJECTS)).map(|number| TeletextObject { number, triplets: vec![Triplet { address: 1, mode: 1, data: 1 }; 8] }).collect(),
-            ),
-            ..Batch::new(1)
-        },
-        Batch {
-            teletext_objects: Some(vec![TeletextObject { number: 1, triplets: vec![Triplet { address: 1, mode: 1, data: 1 }; MAX_OBJECT_TRIPLETS] }]),
-            ..Batch::new(1)
-        },
-        Batch {
-            sprites: Some((1..=most(MAX_SPRITES)).map(|number| Sprite { objects: vec![1; MAX_OBJECT_FRAMES], ..sprite(number) }).collect()),
+            sprites: Some((1..=most(MAX_SPRITES)).map(|number| Sprite { frames: vec![sprite(1).frames[0]; MAX_OBJECT_FRAMES], ..sprite(number) }).collect()),
             ..Batch::new(1)
         },
         Batch { animate: Some(vec![operations()[6]; MAX_ANIMATE_OPERATIONS]), ..Batch::new(1) },
@@ -992,21 +991,19 @@ fn a_teletext_section_one_past_a_bound_is_not_written() {
         ("triplet", Box::new(move |batch| batch.teletext_enhancement = Some(vec![Triplet { data: MAX_TRIPLET_DATA + 1, ..triplet }]))),
         ("default colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().screen_colour = LAST_COLOUR_ENTRY + 1)),
         ("default colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().row_colour = LAST_COLOUR_ENTRY + 1)),
-        ("too many colours", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, 0); MAX_DEFINABLE_COLOURS + 1])),
-        ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(FIRST_DEFINABLE_ENTRY - 1, 0)])),
+        ("too many colours", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, 0); MAX_REDEFINED_COLOURS + 1])),
+        ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(COLOUR_TRANSPARENT, 0)])),
+        ("colour table re-mapping", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().remapping = LAST_REMAPPING + 1)),
+        (
+            "side panel columns",
+            Box::new(|batch| {
+                batch.teletext_settings.as_mut().unwrap().side_panels =
+                    Some(TeletextSidePanels { left: true, right: true, status_flag: false, left_columns: LAST_SIDE_PANEL_COLUMNS + 1 });
+            }),
+        ),
         ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(LAST_COLOUR_ENTRY + 1, 0)])),
         ("colour", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(16, MAX_RGB12 + 1)])),
         ("colours out of order", Box::new(|batch| batch.teletext_settings.as_mut().unwrap().colours = vec![(17, 0), (17, 1)])),
-        (
-            "too many objects",
-            Box::new(|batch| batch.teletext_objects = Some(vec![TeletextObject { number: 0, triplets: Vec::new() }; MAX_TELETEXT_OBJECTS + 1])),
-        ),
-        ("object number", Box::new(|batch| batch.teletext_objects = Some(vec![TeletextObject { number: MAX_OBJECT_NUMBER + 1, triplets: Vec::new() }]))),
-        ("objects out of order", Box::new(|batch| batch.teletext_objects.as_mut().unwrap().reverse())),
-        (
-            "too many triplets",
-            Box::new(move |batch| batch.teletext_objects = Some(vec![TeletextObject { number: 0, triplets: vec![triplet; MAX_OBJECT_TRIPLETS + 1] }])),
-        ),
         ("too many sprites", Box::new(|batch| batch.sprites = Some((1..=u16::try_from(MAX_SPRITES + 1).unwrap()).map(sprite).collect()))),
         ("sprite number", Box::new(|batch| batch.sprites = Some(vec![sprite(0)]))),
         ("sprite numbers", Box::new(|batch| batch.sprites = Some(vec![sprite(4), sprite(5), sprite(4)]))),
@@ -1019,9 +1016,17 @@ fn a_teletext_section_one_past_a_bound_is_not_written() {
         ("sprite size", Box::new(|batch| batch.sprites = Some(vec![Sprite { width: 0, ..sprite(1) }]))),
         ("sprite size", Box::new(|batch| batch.sprites = Some(vec![Sprite { width: MAX_SPRITE_WIDTH + 1, ..sprite(1) }]))),
         ("sprite size", Box::new(|batch| batch.sprites = Some(vec![Sprite { height: MAX_SPRITE_HEIGHT + 1, ..sprite(1) }]))),
-        ("sprite frames", Box::new(|batch| batch.sprites = Some(vec![Sprite { objects: Vec::new(), ..sprite(1) }]))),
-        ("sprite frames", Box::new(|batch| batch.sprites = Some(vec![Sprite { objects: vec![1; MAX_OBJECT_FRAMES + 1], ..sprite(1) }]))),
-        ("object number", Box::new(|batch| batch.sprites = Some(vec![Sprite { objects: vec![MAX_OBJECT_NUMBER + 1], ..sprite(1) }]))),
+        ("sprite frames", Box::new(|batch| batch.sprites = Some(vec![Sprite { frames: Vec::new(), ..sprite(1) }]))),
+        ("sprite frames", Box::new(|batch| batch.sprites = Some(vec![Sprite { frames: vec![sprite(1).frames[0]; MAX_OBJECT_FRAMES + 1], ..sprite(1) }]))),
+        (
+            "sprite frame",
+            Box::new(|batch| {
+                batch.sprites = Some(vec![Sprite {
+                    frames: vec![FrameRef { source: ObjectSource::Local, kind: ObjectKind::Passive, number: ObjectNumber(MAX_OBJECT_NUMBER + 1) }],
+                    ..sprite(1)
+                }]);
+            }),
+        ),
     ];
     refuse_each(wrong);
 }
@@ -1248,8 +1253,20 @@ fn a_section_of_a_shape_no_writer_makes_is_not_read() {
     let settings = || Batch { teletext_settings: Some(TeletextSettings { colours: vec![(20, 0x0ABC)], ..TeletextSettings::default() }), ..Batch::new(1) };
     assert!(refused(&patched(settings(), 0, 32), "default colour"));
     assert!(refused(&patched(settings(), 2, 2), "substitution"));
-    assert!(refused(&patched(settings(), 5, 15), "colour"));
-    assert!(refused(&patched(settings(), 6, 0x10), "colour"));
+    // After the three: the re-mapping, the side panels' presence and
+    // four fields, the count, then each entry and its colour.
+    assert!(refused(&patched(settings(), 3, LAST_REMAPPING + 1), "colour table re-mapping"));
+    assert!(refused(&patched(settings(), 4, 2), "side panels"));
+    assert!(refused(&patched(settings(), 11, COLOUR_TRANSPARENT), "colour"), "CLUT 1 entry 0 is fixed transparent");
+    assert!(refused(&patched(settings(), 12, 0x10), "colour"));
+    let panels = || Batch {
+        teletext_settings: Some(TeletextSettings {
+            side_panels: Some(TeletextSidePanels { left: true, right: false, status_flag: false, left_columns: 0 }),
+            ..TeletextSettings::default()
+        }),
+        ..Batch::new(1)
+    };
+    assert!(refused(&patched(panels(), 8, LAST_SIDE_PANEL_COLUMNS + 1), "side panel columns"));
     let sprites = || Batch { sprites: Some(vec![sprite(1)]), ..Batch::new(1) };
     assert!(refused(&patched(sprites(), 3, 0), "sprite number"));
     assert!(refused(&patched(sprites(), 4, 0b100), "sprite flags"));
@@ -1257,7 +1274,9 @@ fn a_section_of_a_shape_no_writer_makes_is_not_read() {
     assert!(refused(&patched(sprites(), 7, 40), "sprite origin"));
     assert!(refused(&patched(sprites(), 9, 41), "sprite size"));
     assert!(refused(&patched(sprites(), 12, 0), "sprite frames"));
-    assert!(refused(&patched(sprites(), 13, 0x02), "object number"));
+    // A frame's source 00 is illegal, and bits 15 to 13 are zero (ANIM-7).
+    assert!(refused(&patched(sprites(), 13, 0x02), "sprite frame"));
+    assert!(refused(&patched(sprites(), 13, 0x2E), "sprite frame"));
     let animate = |kind| Batch { animate: Some(vec![Operation { target: object(2), kind }]), ..Batch::new(1) };
     assert!(refused(&patched(animate(OperationKind::Show), 2, 20), "animate operation"), "`reset` is never a script's");
     assert!(refused(&patched(animate(OperationKind::Show), 2, 4), "animate operation"), "a code no operation has");
@@ -1325,7 +1344,7 @@ fn the_bounds_are_their_owners() {
     assert_eq!(MAX_WATCHED_PAINTINGS, regis::limits::MAX_WATCHED_PAINTINGS);
     assert_eq!(MAX_STEP_EVENTS, 32);
     assert_eq!((FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_SCRIPT_ROWS), (1, 23, 23));
-    assert_eq!((MAX_LOCAL_TRIPLETS, MAX_OBJECT_TRIPLETS, MAX_TELETEXT_OBJECTS, MAX_OBJECT_NUMBER), (208, 507, 512, 511));
+    assert_eq!((MAX_LOCAL_TRIPLETS, MAX_OBJECT_NUMBER), (208, 511));
     assert_eq!(pack(ContextFlags { network: true, ..ContextFlags::default() }.list()), 0b01_0000);
     assert_eq!(pack(ContextFlags { from_disk: true, pointer_press: true, ..ContextFlags::default() }.list()), 0b10_0001);
     assert_eq!(pack(StepFlags { closing: true, tick: true, ..StepFlags::default() }.list()), 0b1001);

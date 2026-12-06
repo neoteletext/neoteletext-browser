@@ -6,6 +6,20 @@
 //! itself; TODO-7754 steps 3 and 6), and the renderer's state is charged
 //! to `MAX_HOST_STATE_BYTES` through its `held_bytes`.
 
+/// The screen's width and height in pixels as the API gives them,
+/// default addressing x 0 to 959 and y 0 to 539 (DEC-7789 items 1 and 3;
+/// script-api.md section 6.1). The renderer's own `SCREEN_WIDTH` and
+/// `SCREEN_HEIGHT` are still the manual's 800 by 480 until DEC-7789 is
+/// built there.
+pub const API_SCREEN_WIDTH: i32 = 960;
+/// See [`API_SCREEN_WIDTH`].
+pub const API_SCREEN_HEIGHT: i32 = 540;
+/// The output-map locations `outputMap.define` allocates, 8 to 14
+/// (script-api.md section 6.3; DEC-7732 version 5 item 3).
+pub const DEFINABLE_LOCATIONS: usize = 7;
+/// The longest id of a drawing or macrograph, in bytes (`NtId`,
+/// script-api.md section 3.9).
+pub const MAX_ID_BYTES: usize = 64;
 /// The entries of the ReGIS colour map (the VT340's sixteen; `S(M n(…))`,
 /// the manual's chapter 2, "Output Mapping").
 pub const REGIS_COLOURS: usize = 16;
@@ -69,14 +83,11 @@ pub const MAX_WATCHED_PAINTINGS: usize = protocol::script::MAX_WATCHED_PAINTINGS
 pub const MAX_TRACKED_DRAWINGS: usize = protocol::script::MAX_TRACKED_DRAWINGS;
 /// The most drawings that take the wheel (the link's).
 pub const MAX_WHEEL_THINGS: usize = protocol::script::batch::MAX_WHEEL_THINGS;
-/// The most whole numbers of one painter program (section 10.6): as many
-/// as one host call's payload holds.
-pub const MAX_PAINTER_WORDS: usize = 65_536;
 /// The most points of one `polyline` or `polygon`: the library's one bound.
 pub use super::MAX_POINTS;
 /// The most vertices one `fill` may trace (the renderer's, by name).
 pub const MAX_FILL_VERTICES: usize = regis::limits::MAX_FILL_VERTICES;
-/// The most characters of one string a painter draws: the library's one bound.
+/// The most characters of one text command's string: the library's one bound.
 pub use super::MAX_TEXT_CHARS;
 /// The largest standard character size (the manual's chapter 7, table
 /// 7-3: sizes 0 to 16).
@@ -88,40 +99,19 @@ pub const MAX_CELL_SIDE: i32 = regis::limits::MAX_CELL_SIDE;
 /// "Height Multiplier": 1 to 256).
 pub const MAX_TEXT_HEIGHT: i32 = 256;
 /// The step of a string's tilt, in degrees, and the greatest tilt either
-/// way (the manual's chapter 7, "String/Character Tilt").
-pub const TILT_STEP: i32 = 45;
+/// way (VT section 7.8: "any 45 degree increment, for a full 360
+/// degrees").
+pub const TILT_STEP: i64 = 45;
 /// See [`TILT_STEP`].
-pub const MAX_TILT: i32 = 360;
-/// The italic slants ReGIS draws, in degrees either way (the manual's
-/// chapter 7, "Italics").
-pub const ITALIC_ANGLES: [i32; 3] = [0, 22, 45];
-/// The standard patterns of `W(P n)` (the manual's chapter 3, table 3-2:
-/// 0 to 9).
-pub const MAX_STANDARD_PATTERN: i32 = 9;
-/// The greatest pattern of eight bits.
-pub const MAX_PATTERN_BITS: i32 = 0xFF;
+pub const MAX_TILT: i64 = 360;
+/// The standard patterns of `W(P n)` (VT table 3-1: 0 to 9).
+pub const MAX_STANDARD_PATTERN: i64 = 9;
 /// The greatest pattern multiplier (the renderer's, by name).
 pub const MAX_PATTERN_MULTIPLIER: i32 = regis::limits::MAX_PATTERN_MULTIPLIER.cast_signed();
-/// The planes a pixel has: a mask of four bits (the manual's chapter 3,
-/// table 3-3).
-pub const MAX_PLANES: i32 = 15;
-/// The directions of a pixel vector: 0, east, anticlockwise to 7 (the
-/// manual's chapter 4, "Pixel Vector").
-pub const PIXEL_VECTOR_DIRECTIONS: i32 = 8;
-/// The greatest arc either way, in degrees: a whole circle.
-pub const MAX_ARC_DEGREES: i32 = 360;
 /// The macrographs of a page: the letters A to Z (the renderer's).
 pub const MACROGRAPHS: usize = regis::limits::MACROGRAPHS;
 /// The bytes all macrographs hold together (the renderer's cap, by name).
 pub const MAX_MACROGRAPH_BYTES: usize = regis::limits::MAX_MACROGRAPH_BYTES;
-/// What a painter program gives for an option of `text` that was not
-/// given (work package R2's choice: no whole number an option takes).
-pub const OPTION_NOT_GIVEN: i32 = i32::MIN;
-/// The redefinitions of one colour entry that take effect in a second:
-/// three flashes, the most that is safe for viewers (section 10.5). It is
-/// one rule for every renderer, defined once, in the library's limits;
-/// a later value waits for the next tick the rate allows.
-pub use super::MAX_COLOUR_SETS_PER_SECOND;
 /// The longest name `colours.define` takes, in bytes (this work package's
 /// choice: the specification bounds no name).
 pub const MAX_COLOUR_NAME_BYTES: usize = 32;
@@ -143,8 +133,6 @@ const _: () = assert!(2 * MOST_DRAWINGS < (LAST_DRAWING_NUMBER - LAST_PAGE_DRAWI
 // commit errors are not reached through the host's calls.
 const _: () = assert!(MOST_DRAWINGS * DRAWING_HELD_BYTES <= MAX_DRAWING_RECORD_BYTES);
 const _: () = assert!(super::MAX_BATCH_BYTES <= regis::limits::MAX_STAGED_BYTES);
-// A painter program is one host call's payload, four bytes a number.
-const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= super::MAX_HOST_BYTES);
 // The link's bounds are the renderer's.
 const _: () = assert!(MAX_WATCHED_PAINTINGS == regis::limits::MAX_WATCHED_PAINTINGS);
 // A label the link carries is one the renderer takes (its string bound).

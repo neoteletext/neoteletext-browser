@@ -8,16 +8,18 @@ use neoteletext_core::charset::language::language_value;
 use neoteletext_core::consts::{
     ALPHA_WHITE, ALPHA_YELLOW, BLACK_BACKGROUND, COLUMNS, CONCEAL, CONTROL_JOINED, DOUBLE_HEIGHT, FLASH, FLASH_MODE_NORMAL, FLASH_MODE_STEADY, HOLD_MOSAICS,
     MODE_ADDITIONAL_FLASH, MODE_BACKGROUND_COLOUR, MODE_CONTROL, MODE_FOREGROUND_COLOUR, MODE_G0_LEVEL_25, MODE_G0_NO_DIACRITIC, MODE_MODIFIED_DESIGNATION,
-    MODE_ROW_SET, MODE_SET_ACTIVE_POSITION, MODE_TERMINATION, MOSAIC_RED, NEW_BACKGROUND, ROW_ADDRESS_BASE, ROW_ADDRESS_LAST, SEPARATED_MOSAICS, SPACE,
-    START_BOX, TERMINATION_LOCAL_DATA_END,
+    MODE_ORIGIN_MODIFIER, MODE_ROW_SET, MODE_SET_ACTIVE_POSITION, MODE_TERMINATION, MOSAIC_RED, NEW_BACKGROUND, ROW_ADDRESS_BASE, ROW_ADDRESS_LAST,
+    SEPARATED_MOSAICS, SPACE, START_BOX, TERMINATION_LOCAL_DATA_END, TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW, TERMINATION_LOCAL_OBJECT_LAST,
 };
+use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, TripletFunction};
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
-use protocol::script::batch::{Label, TeletextRow, TeletextSettings};
+use protocol::script::batch::{Label, TeletextRow, TeletextSettings, TeletextSidePanels};
 use protocol::script::teletext::control_handle;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
-use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
+use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, TELETEXT_DEFINABLE_COLOURS};
+use super::sprites::limits::PAGE_SHARE_SPRITES;
 use super::{BOX_SHIFT, CONCEAL_SHIFT, FLASH_SHIFT, HOLD_SHIFT, MOSAIC_SHIFT, NONE, ON, SEPARATED};
 use crate::host::{Host, Payload, Reply};
 use crate::limits::TICKS_PER_SECOND;
@@ -82,6 +84,17 @@ fn bytes(host: &mut Host, op: Op, ints: &[i32], bytes: &[u8]) -> Reply {
 }
 
 /// `page.put` in the page's language: ink, paper, height and flags.
+/// `control(id, row, column, columns, options)`: the four whole numbers
+/// and the document of the id, label and classes.
+fn control(host: &mut Host, numbers: [i32; 4], document: &str) -> Reply {
+    text(host, Op::TT_CONTROL, &numbers, document)
+}
+
+/// One `nt.teletext.animation` operation as its document.
+fn animate(host: &mut Host, document: &str) -> Reply {
+    text(host, Op::TT_ANIMATE, &[], document)
+}
+
 fn put(host: &mut Host, row: i32, column: i32, words: &str, style: [i32; 4]) -> Reply {
     let [ink, paper, height, flags] = style;
     text(host, Op::TT_PUT, &[row, column, ink, paper, height, flags, NONE], words)
@@ -252,9 +265,16 @@ fn the_page_planes_bounds_are_named_and_change_nothing() {
     // Double height takes the row below, which must be a row of the plane.
     let reply = put(&mut host, 23, 5, "x", [NONE, NONE, 2, 0]);
     refused(&mut host, &reply, "DOUBLE_HEIGHT_LAST_ROW");
+    let reply = put(&mut host, 23, 5, "x", [NONE, NONE, 4, 0]);
+    refused(&mut host, &reply, "DOUBLE_HEIGHT_LAST_ROW");
     assert_eq!(put(&mut host, 22, 5, "x", [NONE, NONE, 2, 0]), Reply::Int(2));
     let _ = batch(&mut host);
-    let reply = put(&mut host, 1, 5, "x", [NONE, NONE, 3, 0]);
+    // Double width takes the cell after each character (Annex C.3).
+    assert_eq!(put(&mut host, 2, 37, "xy", [NONE, NONE, 3, 0]), Reply::Int(4));
+    let _ = batch(&mut host);
+    let reply = put(&mut host, 1, 38, "xy", [NONE, NONE, 3, 0]);
+    refused(&mut host, &reply, "COLUMNS");
+    let reply = put(&mut host, 1, 5, "x", [NONE, NONE, 5, 0]);
     type_refused(&mut host, &reply);
     let reply = put(&mut host, 1, 5, "x", [NONE, NONE, 0, 1 << 10]);
     type_refused(&mut host, &reply);
@@ -272,7 +292,7 @@ fn the_page_planes_bounds_are_named_and_change_nothing() {
     refused(&mut host, &reply, "TELETEXT_ROWS");
     let reply = call(&mut host, Op::TT_SCROLL, &[1, 24, 1]);
     refused(&mut host, &reply, "TELETEXT_ROWS");
-    let reply = call(&mut host, Op::TT_SETTINGS, &[32, NONE, NONE]);
+    let reply = text(&mut host, Op::TT_SETTINGS, &[], r#"{"defaultScreenColour":32}"#);
     refused(&mut host, &reply, "COLOUR_MAP_ENTRIES");
     let reply = call(&mut host, Op::TT_AT, &[0, 0]);
     refused(&mut host, &reply, "TELETEXT_ROWS");
@@ -316,20 +336,26 @@ fn codes_blit_at_clear_and_scroll_write_the_plane_and_only_changed_rows_leave() 
     assert_eq!(call(&mut host, Op::TT_AT, &[19, 0]), Reply::Int(i32::from(b'S')));
 }
 
-/// Section 5.2 and EN 300 706 clause 12.3: the overlay is the page's
-/// local enhancement data, whole, in the standard's order: each row's
-/// address triplet, its column triplets by column, the Termination
-/// Marker. An overlay cell carries its own look and does not touch a
-/// neighbour: the plane's own colours are written again at the first
-/// cell after it.
+/// Sections 5.2 and 5.3 and EN 300 706 clause 12.3: `enhancement.put`
+/// writes Set Active Position, its non-spacing attributes at the run's
+/// first column, a character triplet where the Level 1 page shows another
+/// character, and after the run the page plane's own look again, so it
+/// touches no neighbour; it gives the triplets back as documents.
+/// `enhancement.fill` colours a rectangle the same way, `clear` empties
+/// the data, and every bound is named with nothing changed.
 #[test]
-fn the_overlay_is_written_as_local_enhancement_data_and_touches_no_neighbour() {
+fn the_encoders_write_local_enhancement_data_and_touch_no_neighbour() {
     let mut host = host();
-    assert_eq!(text(&mut host, Op::TT_OVERLAY_PUT, &[5, 10, 3, 4, ON << FLASH_SHIFT, NONE], "AB"), Reply::Undefined);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[5, 10], r#"{"text":"AB","style":{"foreground":3,"background":"blue","flash":true}}"#);
+    let Reply::Text(documents) = reply else { panic!("{reply:?}") };
+    assert!(
+        documents.starts_with(r#"[{"function":"setActivePosition","row":5,"column":10},{"function":"foregroundColour","column":10,"colour":3},"#),
+        "{documents}"
+    );
     assert_eq!(
         triplets(&batch(&mut host)),
         vec![
-            at_row(5),
+            (ROW_ADDRESS_BASE + 5, MODE_SET_ACTIVE_POSITION, 10),
             (10, MODE_FOREGROUND_COLOUR, 3),
             (10, MODE_BACKGROUND_COLOUR, 4),
             (10, MODE_ADDITIONAL_FLASH, FLASH_MODE_NORMAL),
@@ -343,158 +369,240 @@ fn the_overlay_is_written_as_local_enhancement_data_and_touches_no_neighbour() {
         ]
     );
     assert_eq!(budget(&mut host, "triplets"), 10);
-    // The plane was not written.
+    // The plane was not written; with a fallback it is, and a character
+    // the plane already shows costs no triplet.
     assert_eq!(call(&mut host, Op::TT_AT, &[5, 10]), Reply::Int(i32::from(SPACE)));
-    // A Flash code on the plane makes the row flash from the next cell;
-    // an overlay cell there that names no flash takes the row's, and
-    // costs only its own colour and the plane's again after it.
-    assert_eq!(bytes(&mut host, Op::TT_CODES, &[5, 20], &[FLASH]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[5, 21, 1, 1, NONE, 6]), Reply::Undefined);
-    let flashing = triplets(&batch(&mut host));
-    assert_eq!(flashing[9..], [(21, MODE_BACKGROUND_COLOUR, 6), (22, MODE_BACKGROUND_COLOUR, 0), END]);
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
+    assert_eq!(
+        text(&mut host, Op::TT_ENHANCEMENT_PUT, &[2, 0], r#"{"text":"caf\u00e9","style":{"fallback":"cafe"}}"#),
+        Reply::Text(
+            r#"[{"function":"setActivePosition","row":2,"column":0},{"function":"g0CharacterWithDiacriticalMark","column":3,"code":101,"diacriticalMark":2}]"#
+                .into()
+        )
+    );
+    let written = batch(&mut host);
+    assert_eq!(rows(&written)[0].codes[..4], *b"cafe");
+    assert_eq!(triplets(&written), vec![(ROW_ADDRESS_BASE + 2, MODE_SET_ACTIVE_POSITION, 0), (3, MODE_G0_NO_DIACRITIC | 2, b'e'), END]);
 
     // A band across a whole row has no cell after it to restore.
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_CLEAR, &[0, 0, 0, 0]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_CLEAR, &[1, 23]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[22, 0, 1, 40, 0, 16]), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(22), (0, MODE_FOREGROUND_COLOUR, 0), (0, MODE_BACKGROUND_COLOUR, 16), END]);
-    // The worked example's clock is put on that row with a white ink: the
-    // spacing attribute changes the row's foreground from column 31, and
-    // the band's own ink is written again there, so the band stays whole.
-    assert_eq!(put(&mut host, 22, 31, "12:00:00", [7, NONE, 0, 0]), Reply::Int(9));
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
+    assert_eq!(text(&mut host, Op::TT_ENHANCEMENT_FILL, &[22, 0, 1, 40], r#"{"foreground":0,"background":16}"#), Reply::Text(
+        r#"[{"function":"setActivePosition","row":22,"column":0},{"function":"foregroundColour","column":0,"colour":0},{"function":"backgroundColour","column":0,"colour":16}]"#.into()
+    ));
     assert_eq!(
         triplets(&batch(&mut host)),
-        vec![at_row(22), (0, MODE_FOREGROUND_COLOUR, 0), (0, MODE_BACKGROUND_COLOUR, 16), (31, MODE_FOREGROUND_COLOUR, 0), END]
+        vec![(ROW_ADDRESS_BASE + 22, MODE_SET_ACTIVE_POSITION, 0), (0, MODE_FOREGROUND_COLOUR, 0), (0, MODE_BACKGROUND_COLOUR, 16), END]
     );
-    // Clearing a rectangle removes those cells alone: from column 10 the
-    // plane's own colours, which from column 31 are the clock's white.
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_CLEAR, &[22, 10, 1, 30]), Reply::Undefined);
+    // A shorter fill restores the plane's colours after it.
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
+    assert!(matches!(text(&mut host, Op::TT_ENHANCEMENT_FILL, &[3, 5, 1, 1], r#"{"background":2}"#), Reply::Text(_)));
     assert_eq!(
         triplets(&batch(&mut host)),
-        vec![
-            at_row(22),
-            (0, MODE_FOREGROUND_COLOUR, 0),
-            (0, MODE_BACKGROUND_COLOUR, 16),
-            (10, MODE_FOREGROUND_COLOUR, 7),
-            (10, MODE_BACKGROUND_COLOUR, 0),
-            END
-        ]
+        vec![(ROW_ADDRESS_BASE + 3, MODE_SET_ACTIVE_POSITION, 5), (5, MODE_BACKGROUND_COLOUR, 2), (6, MODE_BACKGROUND_COLOUR, 0), END]
     );
-    // `fill` keeps a cell's character; `put` replaces the whole cell.
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_CLEAR, &[0, 0, 0, 0]), Reply::Undefined);
-    assert_eq!(text(&mut host, Op::TT_OVERLAY_PUT, &[2, 0, NONE, NONE, 0, NONE], "Z"), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[2, 0, 1, 1, 1, NONE]), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(2), (0, MODE_FOREGROUND_COLOUR, 1), (0, MODE_G0_LEVEL_25, b'Z'), (1, MODE_FOREGROUND_COLOUR, 7), END]);
-    assert_eq!(text(&mut host, Op::TT_OVERLAY_PUT, &[2, 0, NONE, 2, 0, NONE], "Q"), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(2), (0, MODE_BACKGROUND_COLOUR, 2), (0, MODE_G0_LEVEL_25, b'Q'), (1, MODE_BACKGROUND_COLOUR, 0), END]);
-    // No overlay, no enhancement data at all.
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_CLEAR, &[0, 0, 0, 0]), Reply::Undefined);
+    // No data, no enhancement data at all.
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
     assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
     assert_eq!(budget(&mut host, "triplets"), 0);
 
-    let reply = call(&mut host, Op::TT_OVERLAY_FILL, &[1, 0, 1, 1, 32, NONE]);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_FILL, &[1, 0, 1, 1], r#"{"foreground":32}"#);
     refused(&mut host, &reply, "COLOUR_MAP_ENTRIES");
-    let reply = call(&mut host, Op::TT_OVERLAY_FILL, &[20, 0, 5, 1, 1, NONE]);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_FILL, &[20, 0, 5, 1], r#"{"foreground":1}"#);
     refused(&mut host, &reply, "TELETEXT_ROWS");
-    let reply = call(&mut host, Op::TT_OVERLAY_FILL, &[1, 30, 1, 11, 1, NONE]);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_FILL, &[1, 30, 1, 11], r#"{"foreground":1}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = text(&mut host, Op::TT_OVERLAY_PUT, &[1, 39, 1, NONE, 0, NONE], "AB");
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[1, 39], r#"{"text":"AB"}"#);
     refused(&mut host, &reply, "COLUMNS");
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[1, 0], r#"{"text":"A","style":{"colour":1}}"#);
+    type_refused(&mut host, &reply);
 }
 
-/// Section 5.2: every overlay cell, mark and control is paid for from the
-/// page's 208 local triplets; a call that would pass them is `RangeError
-/// LOCAL_TRIPLETS` and changes nothing, whichever call it is: here an
-/// overlay fill, a control, overlay text, and a plain write of a code
-/// whose attribute makes the overlay restate its colour.
+/// Sections 5.2 and 5.4 and EN 300 706 clause 13: a program's triplets
+/// by their Table 28 and 29 names; a Local Object after the Termination
+/// Marker, invoked by the place of its definition; the nesting of clauses
+/// 13.3 to 13.5, the Origin Modifier's rule and the local references
+/// checked; defining the same object again stages nothing; the cost
+/// report counts by function and by object.
+#[test]
+fn programs_and_local_objects_are_laid_out_as_clause_13_places_them() {
+    let mut host = host();
+    let define = r#"{"id":"mark","definition":{"type":"passive","triplets":[{"function":"g0Character","column":0,"code":42}]}}"#;
+    assert_eq!(text(&mut host, Op::TT_OBJECT_DEFINE, &[], define), Reply::Int(2));
+    let program = r#"[{"function":"setActivePosition","row":3,"column":4},{"function":"originModifier","rowOffset":0,"columnOffset":1},{"function":"passiveObjectInvocation","object":{"source":"local","id":"mark"}}]"#;
+    assert_eq!(text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], program), Reply::Int(3));
+    // The definition is triplet 4: designation code 0, triplet number 4.
+    let invocation = TripletFunction::ObjectInvocation { source: ObjectSource::Local, kind: ObjectKind::Passive, number: ObjectNumber(4) }.to_triplet();
+    let definition = TripletFunction::ObjectDefinition { usage: ObjectUsage(0b11), kind: ObjectKind::Passive, number: ObjectNumber(4) }.to_triplet();
+    assert_eq!(
+        triplets(&batch(&mut host)),
+        vec![
+            (ROW_ADDRESS_BASE + 3, MODE_SET_ACTIVE_POSITION, 4),
+            (ROW_ADDRESS_BASE, MODE_ORIGIN_MODIFIER, 1),
+            (invocation.address, invocation.mode, invocation.data),
+            (ROW_ADDRESS_LAST, MODE_TERMINATION, TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW),
+            (definition.address, definition.mode, definition.data),
+            (0, MODE_G0_LEVEL_25, 42),
+            (ROW_ADDRESS_LAST, MODE_TERMINATION, TERMINATION_LOCAL_OBJECT_LAST),
+        ]
+    );
+    let Reply::Text(cost) = call(&mut host, Op::TT_ENHANCEMENT_COST, &[]) else { panic!("no cost") };
+    assert_eq!(
+        cost,
+        r#"{"limit":208,"used":7,"packets":1,"byFunction":{"setActivePosition":1,"originModifier":1,"passiveObjectInvocation":1,"terminationMarker":2,"passiveObjectDefinition":1,"g0Character":1},"byObject":{"mark":2}}"#
+    );
+    // The same definition again stages nothing.
+    assert_eq!(text(&mut host, Op::TT_OBJECT_DEFINE, &[], define), Reply::Int(2));
+    unchanged(&mut host);
+
+    // Clauses 13.4 and 13.5: a Passive Object invokes nothing, an Adaptive
+    // one Passive Objects only; an Active one is invoked from the local
+    // enhancement data alone.
+    let passive_invoking =
+        r#"{"id":"p","definition":{"type":"passive","triplets":[{"function":"passiveObjectInvocation","object":{"source":"public","objectNumber":1}}]}}"#;
+    let reply = text(&mut host, Op::TT_OBJECT_DEFINE, &[], passive_invoking);
+    refused(&mut host, &reply, "TELETEXT_OBJECT_NESTING");
+    let adaptive_invoking =
+        r#"{"id":"a","definition":{"type":"adaptive","triplets":[{"function":"adaptiveObjectInvocation","object":{"source":"global","objectNumber":1}}]}}"#;
+    let reply = text(&mut host, Op::TT_OBJECT_DEFINE, &[], adaptive_invoking);
+    refused(&mut host, &reply, "TELETEXT_OBJECT_NESTING");
+    let active_invoking =
+        r#"{"id":"b","definition":{"type":"active","triplets":[{"function":"activeObjectInvocation","object":{"source":"public","objectNumber":1}}]}}"#;
+    let reply = text(&mut host, Op::TT_OBJECT_DEFINE, &[], active_invoking);
+    refused(&mut host, &reply, "TELETEXT_OBJECT_NESTING");
+    // An Origin Modifier not followed at once by an invocation.
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"originModifier","rowOffset":0,"columnOffset":1}]"#);
+    refused(&mut host, &reply, "ORIGIN_MODIFIER");
+    // A local id never defined, and one of another type.
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"passiveObjectInvocation","object":{"source":"local","id":"none"}}]"#);
+    refused(&mut host, &reply, "LOCAL_OBJECT");
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"adaptiveObjectInvocation","object":{"source":"local","id":"mark"}}]"#);
+    type_refused(&mut host, &reply);
+    // No DRCS triplet of any kind (REQ-2196, DEC-7800), and the nearest
+    // name for a misspelt one.
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"drcsCharacterInvocation","column":0,"code":33}]"#);
+    type_refused(&mut host, &reply);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"g0Charcter","column":0,"code":33}]"#);
+    let Reply::Type(message) = &reply else { panic!("{reply:?}") };
+    assert!(message.contains("g0Character"), "{message}");
+    unchanged(&mut host);
+
+    // Removing the object leaves its invocation, which the next program
+    // change refuses (DEC-7834 item 56).
+    assert_eq!(text(&mut host, Op::TT_OBJECT_REMOVE, &[], "mark"), Reply::Undefined);
+    let _ = batch(&mut host);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], r#"[{"function":"setActivePosition","row":9}]"#);
+    refused(&mut host, &reply, "LOCAL_OBJECT");
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
+    assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
+}
+
+/// Sections 5.2 and 5.3: the program, the encoders, the controls and the
+/// Local Objects are paid for from the page's 208 local triplets; a call
+/// that would pass them is `RangeError LOCAL_TRIPLETS` naming clauses 9.4
+/// and 10.3.1, and changes nothing, whichever call it is.
 #[test]
 fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     let mut host = host();
-    // Each cell of a checkerboard row costs two triplets (its colour and
-    // the plane's again after it) and the row one: 41 a row. A band of
-    // one ink across a whole row costs the row's triplet and one more.
-    for row in 1..=5 {
-        for column in (0..40).step_by(2) {
-            assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[row, column, 1, 1, 1, NONE]), Reply::Undefined);
-        }
-    }
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[6, 0, 1, 40, 1, NONE]), Reply::Undefined);
+    let colour = r#"{"function":"foregroundColour","column":0,"colour":1}"#;
+    let program = |count: usize| format!("[{{\"function\":\"setActivePosition\",\"row\":1}}{}]", format!(",{colour}").repeat(count - 1));
     // With the Termination Marker, exactly the page's triplets.
-    assert_eq!(5 * 41 + 2 + 1, LOCAL_TRIPLETS);
+    assert_eq!(text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &program(LOCAL_TRIPLETS - 1)), Reply::Int(i32::try_from(LOCAL_TRIPLETS - 1).unwrap()));
     assert_eq!(budget(&mut host, "triplets"), LOCAL_TRIPLETS);
     assert_eq!(triplets(&batch(&mut host)).len(), LOCAL_TRIPLETS);
-    let reply = call(&mut host, Op::TT_OVERLAY_FILL, &[7, 0, 1, 1, 1, NONE]);
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{colour}]"));
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 0, 5, 0]);
+    let Reply::Range(message) = &reply else { panic!() };
+    assert!(message.contains("clauses 9.4 and 10.3.1"), "{message}");
+    let reply = control(&mut host, [9, 0, 5, 0], r#"{"id":"c"}"#);
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
-    let reply = text(&mut host, Op::TT_OVERLAY_PUT, &[8, 0, NONE, NONE, 0, NONE], "A");
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[8, 0], r#"{"text":"A"}"#);
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
-    // A green ink code in the band's row changes the row's foreground
-    // from the next cell, where the band must then state its own ink
-    // again: one triplet more than the page has, so the plane itself
-    // refuses the code.
-    let reply = bytes(&mut host, Op::TT_CODES, &[6, 10], &[0x02]);
+    let reply = text(&mut host, Op::TT_OBJECT_DEFINE, &[], r#"{"id":"o","definition":{"type":"passive","triplets":[]}}"#);
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
-    assert_eq!(call(&mut host, Op::TT_AT, &[6, 10]), Reply::Int(i32::from(SPACE)));
-    assert_eq!(budget(&mut host, "triplets"), LOCAL_TRIPLETS);
-    // Removing pays back: with the band gone the control fits.
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_CLEAR, &[6, 0, 1, 40]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[9, 0, 5, 0]), Reply::Int(control_handle(9, 0).unwrap()));
-    assert_eq!(budget(&mut host, "triplets"), LOCAL_TRIPLETS);
+    // A mark on the plane costs a triplet and its row's address: the
+    // plane itself is refused.
+    let reply = text(&mut host, Op::TT_PUT, &[6, 0, NONE, NONE, 0, 0, NONE], "\u{e9}");
+    refused(&mut host, &reply, "LOCAL_TRIPLETS");
+    assert_eq!(call(&mut host, Op::TT_AT, &[6, 0]), Reply::Int(i32::from(SPACE)));
+    // One program is at most 207, the page less its Termination Marker.
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &program(LOCAL_TRIPLETS));
+    refused(&mut host, &reply, "LOCAL_TRIPLETS");
+    // Clearing pays back: then the control fits.
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
+    assert_eq!(control(&mut host, [9, 0, 5, 0], r#"{"id":"c"}"#), Reply::Int(control_handle(9, 0).unwrap()));
+    assert_eq!(budget(&mut host, "triplets"), 3);
 }
 
-/// Section 5.4 and the engine's decision E.127: a control is one control
-/// triplet for each of its rows; at most 32; its handle names its first
-/// cell; a forced look is an `ANIMATE` look operation on the number the
-/// engine gives the control, which is its place in the enhancement data,
-/// so a control declared before it renumbers it and the looks are told
-/// again by number.
+/// Sections 5.4 and 5.7 and the engine's decision E.127: a control,
+/// named by the script's id, is one control triplet for each of its rows;
+/// at most 32; its handle names its first cell; a forced look and a
+/// hiding are `ANIMATE` operations on the number the engine gives the
+/// control, which is its place in the enhancement data, so a control
+/// declared before it renumbers it and its state is told again by
+/// number; and the id given again redefines the control.
 #[test]
-fn controls_are_control_triplets_and_looks_follow_the_engines_numbering() {
+fn controls_by_id_are_control_triplets_and_looks_follow_the_engines_numbering() {
     let mut host = host();
     let forecast = control_handle(4, 1).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[4, 1, 19, 0]), Reply::Int(forecast));
-    assert_eq!(text(&mut host, Op::TT_LABEL, &[forecast], "Shipping forecast"), Reply::Undefined);
+    assert_eq!(control(&mut host, [4, 1, 19, 0], r#"{"id":"forecast","label":"Shipping forecast","class":"menu"}"#), Reply::Int(forecast));
     let first = batch(&mut host);
     assert_eq!(triplets(&first), vec![at_row(4), (1, MODE_CONTROL, 19), END]);
     assert_eq!(first.labels, Some(vec![Label { handle: forecast, label: "Shipping forecast".into() }]));
     assert_eq!(first.animate, None);
-    // A joined run is one more row of the same control, the same handle.
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[5, 1, 19, 1]), Reply::Int(forecast));
+    // A joined run is one more row of the control of the same id, the
+    // same handle.
+    assert_eq!(control(&mut host, [5, 1, 19, 1], r#"{"id":"forecast"}"#), Reply::Int(forecast));
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(4), (1, MODE_CONTROL, 19), at_row(5), (1, MODE_CONTROL, CONTROL_JOINED + 19), END]);
     assert_eq!(budget(&mut host, "controls"), 1);
 
     // A forced look: control 1 until another is declared above it.
-    assert_eq!(call(&mut host, Op::TT_ANIMATE, &[forecast, 7, 2, 0, 0, 0]), Reply::Undefined);
+    assert_eq!(animate(&mut host, r#"{"operation":"look","id":"forecast","look":"pressed"}"#), Reply::Undefined);
     let look = |number, look| Operation { target: Target::control(number), kind: OperationKind::Look(look) };
     assert_eq!(batch(&mut host).animate, Some(vec![look(1, 2)]));
     let tides = control_handle(2, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[2, 0, 40, 0]), Reply::Int(tides));
+    assert_eq!(control(&mut host, [2, 0, 40, 0], r#"{"id":"tides","class":"menu extra"}"#), Reply::Int(tides));
     assert_eq!(batch(&mut host).animate, Some(vec![look(1, 0), look(2, 2)]));
-    assert_eq!(call(&mut host, Op::TT_REMOVE, &[tides]), Reply::Undefined);
-    assert_eq!(batch(&mut host).animate, Some(vec![look(1, 2), look(2, 0)]));
+    // Hidden, a control is not drawn and not picked; shown, it is again.
+    assert_eq!(animate(&mut host, r#"{"operation":"hide","id":"tides"}"#), Reply::Undefined);
+    let hide = Operation { target: Target::control(1), kind: OperationKind::Hide };
+    assert_eq!(batch(&mut host).animate, Some(vec![hide]));
+    assert_eq!(text(&mut host, Op::TT_QUERY, &[0], r#"{"id":"tides"}"#), Reply::Text("null".into()));
+    assert_eq!(animate(&mut host, r#"{"operation":"reset","id":"tides"}"#), Reply::Undefined);
+    assert_eq!(batch(&mut host).animate, Some(vec![Operation { target: Target::control(1), kind: OperationKind::Show }]));
+    assert_eq!(text(&mut host, Op::TT_QUERY, &[0], r#"{"id":"tides"}"#), Reply::Text(r#"{"x":0,"y":2,"width":40,"height":1}"#.into()));
+    // Removed by class, both go: the count is two.
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], ".menu"), Reply::Int(2));
+    assert_eq!(batch(&mut host).animate, Some(vec![look(2, 0)]));
+    assert_eq!(control(&mut host, [4, 1, 19, 0], r#"{"id":"forecast"}"#), Reply::Int(forecast));
+    let _ = batch(&mut host);
 
     // What a control may not be.
-    let reply = call(&mut host, Op::TT_CONTROL, &[5, 10, 5, 0]);
+    let reply = control(&mut host, [4, 10, 5, 0], r#"{"id":"other"}"#);
     type_refused(&mut host, &reply);
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 1, 19, 1]);
+    let reply = control(&mut host, [9, 1, 19, 1], r#"{"id":"forecast"}"#);
     type_refused(&mut host, &reply);
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 30, 11, 0]);
+    let reply = control(&mut host, [5, 1, 19, 1], r#"{"id":"other"}"#);
+    type_refused(&mut host, &reply);
+    let reply = control(&mut host, [9, 30, 11, 0], r#"{"id":"other"}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 30, 0, 0]);
+    let reply = control(&mut host, [9, 30, 0, 0], r#"{"id":"other"}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = call(&mut host, Op::TT_ANIMATE, &[forecast, 7, 3, 0, 0, 0]);
-    refused(&mut host, &reply, "MAX_LOOK");
-    let reply = call(&mut host, Op::TT_ANIMATE, &[forecast, 15, 1, 0, 0, 0]);
-    type_refused(&mut host, &reply);
-    let reply = text(&mut host, Op::TT_LABEL, &[forecast], &"l".repeat(65));
+    let reply = control(&mut host, [9, 30, 1, 0], &format!(r#"{{"id":"other","label":"{}"}}"#, "l".repeat(65)));
     refused(&mut host, &reply, "MAX_LABEL_BYTES");
-    let reply = text(&mut host, Op::TT_LABEL, &[forecast], "two\nlines");
+    let reply = control(&mut host, [9, 30, 1, 0], r#"{"id":"other","label":"two\nlines"}"#);
     type_refused(&mut host, &reply);
-    // A stale, forged or foreign handle is a TypeError (section 10.1 rule 4).
-    for handle in [tides, 1, i32::MAX, i32::MIN, forecast + 1] {
-        let reply = call(&mut host, Op::TT_REMOVE, &[handle]);
+    let reply = control(&mut host, [9, 30, 1, 0], r#"{"id":"other","colour":1}"#);
+    type_refused(&mut host, &reply);
+    let reply = animate(&mut host, r#"{"operation":"look","id":"forecast","look":"alternative"}"#);
+    type_refused(&mut host, &reply);
+    let reply = animate(&mut host, r#"{"operation":"move","id":"forecast","row":1,"column":1}"#);
+    type_refused(&mut host, &reply);
+    // An id no control has is a TypeError (section 10.1 rule 4).
+    for id in ["tides", "nothing", "#forecast"] {
+        let reply = animate(&mut host, &format!(r#"{{"operation":"show","id":"{id}"}}"#));
         type_refused(&mut host, &reply);
+    }
+    for handle in [tides, 1, i32::MAX, i32::MIN, forecast + 1] {
         let reply = call(&mut host, Op::LISTEN, &[handle, EventKind::POINTER.number(), 1]);
         assert!(matches!(reply, Reply::Type(_)), "{handle}: {reply:?}");
     }
@@ -502,17 +610,23 @@ fn controls_are_control_triplets_and_looks_follow_the_engines_numbering() {
     // the control.
     assert_eq!(call(&mut host, Op::LISTEN, &[forecast, EventKind::POINTER.number(), 1]), Reply::Undefined);
     assert!(host.listens_to(ContextId::Page, forecast, EventKind::POINTER));
-    assert_eq!(call(&mut host, Op::TT_REMOVE, &[forecast]), Reply::Undefined);
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(1));
     assert!(!host.listens_to(ContextId::Page, forecast, EventKind::POINTER));
     assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(0));
 
-    // At most MAX_CONTROLS: one a cell along row 10, and one more refused.
-    for column in 0..i32::try_from(MAX_CONTROLS).unwrap() {
-        assert!(matches!(call(&mut host, Op::TT_CONTROL, &[10, column, 1, 0]), Reply::Int(_)));
+    // The page's controls share its places with its sprites (section
+    // 5.7): one a cell along row 10 until the share is full, and one
+    // more refused, as a sprite is.
+    for column in 0..i32::try_from(PAGE_SHARE_SPRITES).unwrap() {
+        assert!(matches!(control(&mut host, [10, column, 1, 0], &format!(r#"{{"id":"c{column}"}}"#)), Reply::Int(_)));
     }
     let _ = batch(&mut host);
-    let reply = call(&mut host, Op::TT_CONTROL, &[11, 0, 1, 0]);
-    refused(&mut host, &reply, "MAX_CONTROLS");
+    let reply = control(&mut host, [11, 0, 1, 0], r#"{"id":"one-more"}"#);
+    refused(&mut host, &reply, "MAX_SPRITES");
+    let reply =
+        text(&mut host, Op::TT_SPRITE, &[], r#"{"id":"s","sprite":{"frames":[{"source":"public","objectNumber":0}],"row":1,"column":1,"rows":1,"columns":1}}"#);
+    refused(&mut host, &reply, "MAX_SPRITES");
 }
 
 /// Section 3.3: a control made in a scope is removed when the scope ends.
@@ -521,52 +635,62 @@ fn a_scopes_controls_go_with_the_scope() {
     let mut host = host();
     let Reply::Int(scope) = call(&mut host, Op::SCOPE_BEGIN, &[]) else { panic!("no scope") };
     let inside = control_handle(3, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[3, 0, 4, 0]), Reply::Int(inside));
+    assert_eq!(control(&mut host, [3, 0, 4, 0], r#"{"id":"inside"}"#), Reply::Int(inside));
     assert_eq!(call(&mut host, Op::LISTEN, &[inside, EventKind::POINTER.number(), 1]), Reply::Undefined);
     assert_eq!(call(&mut host, Op::SCOPE_LEAVE, &[scope]), Reply::Undefined);
     let outside = control_handle(6, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[6, 0, 4, 0]), Reply::Int(outside));
+    assert_eq!(control(&mut host, [6, 0, 4, 0], r#"{"id":"outside"}"#), Reply::Int(outside));
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(3), (0, MODE_CONTROL, 4), at_row(6), (0, MODE_CONTROL, 4), END]);
     assert_eq!(call(&mut host, Op::SCOPE_END, &[scope]), Reply::Undefined);
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(6), (0, MODE_CONTROL, 4), END]);
     assert!(!host.listens_to(ContextId::Page, inside, EventKind::POINTER));
-    assert!(matches!(call(&mut host, Op::TT_REMOVE, &[inside]), Reply::Type(_)));
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "inside"), Reply::Int(0));
     assert_eq!(budget(&mut host, "triplets"), 3);
 }
 
-/// Section 5.5 and EN 300 706 clause 9.4.2.2: `define` gives the entries
-/// 16 to 31 in turn, sixteen and no more; `set` redefines one; both leave
-/// as the settings section.
+/// Section 5.6 and EN 300 706 clause 12.4 and Table 30: `define` gives
+/// the entries 16 to 31 in turn, sixteen and no more at Level 2.5, and
+/// with `level35` CLUTs 0 and 1 too but never entry 8; `set` redefines
+/// any entry but entry 8, which is fixed transparent; all leave as the
+/// settings section.
 #[test]
-fn the_colour_map_defines_entries_16_to_31() {
+fn the_colour_map_defines_entries_and_never_entry_8() {
     let mut host = host();
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0xFA0], "amber"), Reply::Int(16));
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x024], "sea"), Reply::Int(17));
+    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0xFA0, 0], "amber"), Reply::Int(16));
+    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x024, 0], "sea"), Reply::Int(17));
     let settings = |colours: &[(u8, u16)]| Some(TeletextSettings { colours: colours.to_vec(), ..TeletextSettings::default() });
     assert_eq!(batch(&mut host).teletext_settings, settings(&[(16, 0xFA0), (17, 0x024)]));
     assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[17, 0x400]), Reply::Undefined);
-    assert_eq!(batch(&mut host).teletext_settings, settings(&[(16, 0xFA0), (17, 0x400)]));
-    assert_eq!(budget(&mut host, "colours"), 2);
+    assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[2, 0x0A0]), Reply::Undefined);
+    assert_eq!(batch(&mut host).teletext_settings, settings(&[(2, 0x0A0), (16, 0xFA0), (17, 0x400)]));
 
-    let reply = call(&mut host, Op::TT_COLOUR_SET, &[15, 0x400]);
-    refused(&mut host, &reply, "TELETEXT_DEFINABLE_COLOURS");
+    let reply = call(&mut host, Op::TT_COLOUR_SET, &[8, 0x400]);
+    refused(&mut host, &reply, "COLOUR_TRANSPARENT");
+    let Reply::Range(message) = &reply else { panic!() };
+    assert!(message.contains("Table 30"), "{message}");
     let reply = call(&mut host, Op::TT_COLOUR_SET, &[32, 0x400]);
-    refused(&mut host, &reply, "TELETEXT_DEFINABLE_COLOURS");
+    refused(&mut host, &reply, "COLOUR_MAP_ENTRIES");
     let reply = call(&mut host, Op::TT_COLOUR_SET, &[17, 0x1000]);
     refused(&mut host, &reply, "MAX_RGB12");
-    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[-1], "none");
+    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[-1, 0], "none");
     refused(&mut host, &reply, "MAX_RGB12");
-    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0], &"n".repeat(65));
+    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0, 0], &"n".repeat(65));
     refused(&mut host, &reply, "MAX_LABEL_BYTES");
-    // An entry `define` never gave is not the script's to set.
-    let reply = call(&mut host, Op::TT_COLOUR_SET, &[18, 0x400]);
+    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0, 2], "level");
     type_refused(&mut host, &reply);
     for entry in 18..16 + i32::try_from(TELETEXT_DEFINABLE_COLOURS).unwrap() {
-        assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x111], "more"), Reply::Int(entry));
+        assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x111, 0], "more"), Reply::Int(entry));
     }
     let _ = batch(&mut host);
-    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0x111], "seventeenth");
+    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0x111, 0], "seventeenth");
     refused(&mut host, &reply, "TELETEXT_DEFINABLE_COLOURS");
+    // With level35, CLUT 1 but its transparent entry, then CLUT 0 but the
+    // entry `set` took.
+    let mut given = Vec::new();
+    while let Reply::Int(entry) = text(&mut host, Op::TT_COLOUR_DEFINE, &[0x222, 1], "level 3.5") {
+        given.push(entry);
+    }
+    assert_eq!(given, vec![9, 10, 11, 12, 13, 14, 15, 0, 1, 3, 4, 5, 6, 7]);
 }
 
 /// Section 10.5 and the security review's finding S-10 (TODO-7276): one
@@ -577,7 +701,7 @@ fn the_colour_map_defines_entries_16_to_31() {
 #[test]
 fn a_colour_entry_changes_at_most_six_times_a_second() {
     let mut host = host();
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000], "flasher"), Reply::Int(16));
+    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000, 0], "flasher"), Reply::Int(16));
     let _ = batch(&mut host);
     // Every tick for three seconds, alternating black and white: the
     // review's flashing page.
@@ -599,7 +723,7 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     // A value that waits is applied with no further call, and the decoder
     // is told the tick to wake at.
     let mut host = self::host();
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000], "flasher"), Reply::Int(16));
+    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000, 0], "flasher"), Reply::Int(16));
     for colour in 1..=6 {
         assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[16, colour]), Reply::Undefined);
     }
@@ -615,22 +739,35 @@ fn a_colour_entry_changes_at_most_six_times_a_second() {
     assert_eq!(later.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap().next_due, None);
 }
 
-/// Section 5.1 and EN 300 706 clause 9.4.2: the page's settings, each
-/// left as it is when not given; under black background substitution the
-/// plane's black background is the row colour, which is what the overlay
-/// restores after a cell.
+/// Sections 5.1, 5.5 and 5.6 and EN 300 706 Table 4: the page's settings
+/// by X/28/0 Format 1's names, each left as it is when not given; the
+/// re-mapping is one of Table 4's eight pairs; the side panels need every
+/// field. Under black background substitution the plane's black
+/// background is the row colour, which is what a fill restores.
 #[test]
-fn settings_are_the_default_colours_and_substitution() {
+fn settings_are_x28_format_1_by_name() {
     let mut host = host();
-    assert_eq!(call(&mut host, Op::TT_SETTINGS, &[4, NONE, NONE]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_SETTINGS, &[NONE, 17, 1]), Reply::Undefined);
-    let expected = TeletextSettings { screen_colour: 4, row_colour: 17, substitution: true, colours: Vec::new() };
-    assert_eq!(batch(&mut host).teletext_settings, Some(expected));
-    assert_eq!(call(&mut host, Op::TT_OVERLAY_FILL, &[3, 5, 1, 1, NONE, 2]), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(3), (5, MODE_BACKGROUND_COLOUR, 2), (6, MODE_BACKGROUND_COLOUR, 17), END]);
-    assert_eq!(call(&mut host, Op::TT_SETTINGS, &[NONE, NONE, 0]), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(3), (5, MODE_BACKGROUND_COLOUR, 2), (6, MODE_BACKGROUND_COLOUR, 0), END]);
-    let reply = call(&mut host, Op::TT_SETTINGS, &[NONE, NONE, 2]);
+    assert_eq!(text(&mut host, Op::TT_SETTINGS, &[], r#"{"defaultScreenColour":"blue"}"#), Reply::Undefined);
+    assert_eq!(text(&mut host, Op::TT_SETTINGS, &[], r#"{"defaultRowColour":17,"blackBackgroundColourSubstitution":true}"#), Reply::Undefined);
+    let expected = TeletextSettings { screen_colour: 4, row_colour: 17, substitution: true, ..TeletextSettings::default() };
+    assert_eq!(batch(&mut host).teletext_settings, Some(expected.clone()));
+    assert!(matches!(text(&mut host, Op::TT_ENHANCEMENT_FILL, &[3, 5, 1, 1], r#"{"background":2}"#), Reply::Text(_)));
+    assert_eq!(
+        triplets(&batch(&mut host)),
+        vec![(ROW_ADDRESS_BASE + 3, MODE_SET_ACTIVE_POSITION, 5), (5, MODE_BACKGROUND_COLOUR, 2), (6, MODE_BACKGROUND_COLOUR, 17), END]
+    );
+    let full = r#"{"colourTableRemapping":{"foregroundClut":2,"backgroundClut":3},"sidePanels":{"leftSidePanel":false,"rightSidePanel":true,"sidePanelStatusFlag":"levels-2.5-and-3.5","numberOfColumnsInSidePanels":0}}"#;
+    assert_eq!(text(&mut host, Op::TT_SETTINGS, &[], full), Reply::Undefined);
+    let panels = TeletextSidePanels { left: false, right: true, status_flag: true, left_columns: 0 };
+    assert_eq!(batch(&mut host).teletext_settings, Some(TeletextSettings { remapping: 0b111, side_panels: Some(panels), ..expected }));
+
+    let reply = text(&mut host, Op::TT_SETTINGS, &[], r#"{"colourTableRemapping":{"foregroundClut":3,"backgroundClut":0}}"#);
+    refused(&mut host, &reply, "COLOUR_TABLE_REMAPPING");
+    let reply = text(&mut host, Op::TT_SETTINGS, &[], r#"{"sidePanels":{"leftSidePanel":true}}"#);
+    type_refused(&mut host, &reply);
+    let reply = text(&mut host, Op::TT_SETTINGS, &[], r#"{"blackBackgroundColourSubstitution":2}"#);
+    type_refused(&mut host, &reply);
+    let reply = text(&mut host, Op::TT_SETTINGS, &[], r#"{"screen":4}"#);
     type_refused(&mut host, &reply);
 }
 
@@ -676,7 +813,7 @@ fn text_is_encoded_by_the_engines_encoder_for_the_pages_language_or_a_runs_own()
     assert!(message.contains("'\u{2603}'") && message.contains("U+2603"), "{message}");
     unchanged(&mut host);
     assert_eq!(call(&mut host, Op::TT_AT, &[8, 0]), Reply::Int(i32::from(SPACE)));
-    let reply = text(&mut host, Op::TT_OVERLAY_PUT, &[8, 0, NONE, NONE, 0, NONE], "\u{2603}");
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[8, 0], "{\"text\":\"\u{2603}\"}");
     type_refused(&mut host, &reply);
     let reply = text(&mut host, Op::TT_PUT, &[8, 0, NONE, NONE, 0, 0, 10_000], "a");
     type_refused(&mut host, &reply);
@@ -690,29 +827,31 @@ fn text_is_encoded_by_the_engines_encoder_for_the_pages_language_or_a_runs_own()
     unchanged(&mut host);
 }
 
-/// Section 5.6: overlay text is characters by X/26 triplets alone, which
-/// take no national option, so a set other than the page's is named by a
-/// Modified G0 and G2 Character Set Designation where the overlay's
-/// characters begin; and a German page's own text keeps its national
-/// option in the row.
+/// Sections 5.3 and 5.8: `enhancement.put`'s characters are X/26
+/// triplets, which take no national option, so a set other than the
+/// page's is named by a Modified G0 and G2 Character Set Designation where
+/// the characters begin and the page's named again after them; and a
+/// German page's own text keeps its national option in the row.
 #[test]
-fn overlay_text_is_triplets_in_the_runs_own_sets() {
+fn enhancement_text_is_triplets_in_the_runs_own_sets() {
     let mut host = host_in("de");
     assert_eq!(put(&mut host, 2, 0, "\u{fc}", PLAIN), Reply::Int(1));
     let first = batch(&mut host);
     assert_eq!((rows(&first)[0].codes[0], first.teletext_enhancement), (0x7D, None));
-    // The same letter on the overlay: the base letter with the umlaut,
-    // mark 8, since a triplet's G0 set has no national option.
-    assert_eq!(text(&mut host, Op::TT_OVERLAY_PUT, &[3, 0, NONE, NONE, 0, NONE], "\u{fc}"), Reply::Undefined);
-    assert_eq!(triplets(&batch(&mut host)), vec![at_row(3), (0, MODE_G0_NO_DIACRITIC | 8, b'u'), END]);
-    // Greek on a German page: the designation, then the letters.
-    let greek = language(&mut host, "el");
+    // The same letter by X/26: the base letter with the umlaut, mark 8,
+    // since a triplet's G0 set has no national option.
+    assert!(matches!(text(&mut host, Op::TT_ENHANCEMENT_PUT, &[3, 0], "{\"text\":\"\u{fc}\"}"), Reply::Text(_)));
+    assert_eq!(triplets(&batch(&mut host)), vec![(ROW_ADDRESS_BASE + 3, MODE_SET_ACTIVE_POSITION, 0), (0, MODE_G0_NO_DIACRITIC | 8, b'u'), END]);
+    // Greek on a German page: the designation, the letters, the page's
+    // designation again.
+    assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
     let greek_value = language_value("el", false).unwrap();
-    assert_eq!(text(&mut host, Op::TT_OVERLAY_PUT, &[3, 0, NONE, NONE, 0, greek], "\u{3b1}\u{3b2}"), Reply::Undefined);
+    assert!(matches!(text(&mut host, Op::TT_ENHANCEMENT_PUT, &[3, 0], "{\"text\":\"\u{3b1}\u{3b2}\",\"style\":{\"language\":\"el\"}}"), Reply::Text(_)));
     let greek_triplets = triplets(&batch(&mut host));
-    assert_eq!(greek_triplets[..2], [at_row(3), (0, MODE_MODIFIED_DESIGNATION, greek_value)]);
+    assert_eq!(greek_triplets[..2], [(ROW_ADDRESS_BASE + 3, MODE_SET_ACTIVE_POSITION, 0), (0, MODE_MODIFIED_DESIGNATION, greek_value)]);
     assert_eq!(greek_triplets.iter().filter(|triplet| triplet.1 == MODE_G0_LEVEL_25).count(), 2);
-    assert_eq!(greek_triplets.len(), 5);
+    assert_eq!(greek_triplets[4].1, MODE_MODIFIED_DESIGNATION);
+    assert_eq!(greek_triplets.len(), 6);
 }
 
 /// Section 5.6: `measure` gives the cells a text takes, also when they
@@ -735,9 +874,7 @@ fn measure_languages_and_level_are_every_contexts_and_drawing_is_the_pages() {
 
     assert_eq!(host.call(CHANNEL, Op::TT_LEVEL.number(), &[], Payload::None), Reply::Int(25));
     assert_eq!(host.call(CHANNEL, Op::TT_MEASURE.number(), &[NONE], Payload::Text(b"abc")), Reply::Int(3));
-    for (op, ints) in
-        [(Op::TT_CLEAR, vec![1, 23]), (Op::TT_OVERLAY_CLEAR, vec![0, 0, 0, 0]), (Op::TT_CONTROL, vec![1, 0, 1, 0]), (Op::TT_COLOUR_SET, vec![16, 0])]
-    {
+    for (op, ints) in [(Op::TT_CLEAR, vec![1, 23]), (Op::TT_ENHANCEMENT_CLEAR, vec![]), (Op::TT_CONTROL, vec![1, 0, 1, 0]), (Op::TT_COLOUR_SET, vec![16, 0])] {
         let reply = host.call(CHANNEL, op.number(), &ints, Payload::None);
         type_refused(&mut host, &reply);
     }

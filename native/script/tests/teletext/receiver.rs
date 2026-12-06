@@ -10,13 +10,16 @@ use neoteletext_core::charset::language::language_value;
 use neoteletext_core::charset::to_unicode;
 use neoteletext_core::config::{Config, PresentationLevel};
 use neoteletext_core::consts::{
-    COLOUR_MAP_DEFAULTS, COLUMNS, DATA_BYTES, HEADER_DISPLAY_BYTES, MAGAZINES, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING, SPACE,
+    COLOUR_MAP_DEFAULTS, COLUMNS, DATA_BYTES, DESIGNATION_LEVEL_35_DATA, HEADER_DISPLAY_BYTES, MAGAZINES, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING,
+    SPACE,
 };
 use neoteletext_core::ecc::with_odd_parity;
 use neoteletext_core::enhance;
 use neoteletext_core::level1::{DisplayOptions, Glyph, Grid, build_grid};
 use neoteletext_core::packet::{Packet, PacketMeta, PageFormat, Triplet, encode};
-use neoteletext_core::types::{ControlBits, DefaultColourFields, Designations, Instant, Magazine, PageAddress, PresentationFields, Rgb12, SubCode};
+use neoteletext_core::types::{
+    ControlBits, DefaultColourFields, Designations, Instant, Magazine, PageAddress, PresentationFields, Rgb12, SidePanelFields, SubCode,
+};
 use neoteletext_formats::write_text::packets as enhancement_packets;
 use protocol::script::Batch;
 use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, FIRST_SCRIPT_ROW, MAX_SCRIPT_ROWS, TeletextSettings};
@@ -65,25 +68,41 @@ impl Receiver {
             encode::header(address.magazine, address.page, SubCode::new(0), ControlBits(0), &[with_odd_parity(SPACE); HEADER_DISPLAY_BYTES]).unwrap()
         };
         let mut packets = vec![header(PAGE)];
-        let mut words = [Rgb12(0); 16];
-        for (word, default) in words.iter_mut().zip(&COLOUR_MAP_DEFAULTS[usize::from(FIRST_DEFINABLE_ENTRY)..]) {
-            *word = Rgb12(*default);
-        }
-        for (entry, colour) in &self.settings.colours {
-            words[usize::from(entry - FIRST_DEFINABLE_ENTRY)] = Rgb12(*colour);
-        }
+        // Sixteen colour words from `first`: CLUTs 2 and 3 for X/28/0,
+        // CLUTs 0 and 1 for X/28/4 (Table 30).
+        let words = |first: u8| {
+            let mut words = [Rgb12(0); 16];
+            for (word, default) in words.iter_mut().zip(&COLOUR_MAP_DEFAULTS[usize::from(first)..]) {
+                *word = Rgb12(*default);
+            }
+            for (entry, colour) in &self.settings.colours {
+                if let Some(word) = entry.checked_sub(first).and_then(|at| words.get_mut(usize::from(at))) {
+                    *word = Rgb12(*colour);
+                }
+            }
+            words
+        };
         let fields = PresentationFields {
             designations: Some(Designations { default: language_value(self.language, true).unwrap(), second: NO_SECOND_G0 }),
-            side_panels: None,
-            colour_words: Some(words),
+            side_panels: self.settings.side_panels.map(|panels| SidePanelFields {
+                left: panels.left,
+                right: panels.right,
+                status_flag: panels.status_flag,
+                left_columns: panels.left_columns,
+            }),
+            colour_words: Some(words(FIRST_DEFINABLE_ENTRY)),
             colours: Some(DefaultColourFields {
                 screen: self.settings.screen_colour,
                 row: self.settings.row_colour,
                 black_background_substitution: self.settings.substitution,
-                remapping: 0,
+                remapping: self.settings.remapping,
             }),
         };
         packets.push(encode::page_enhancement(address.magazine, 0, PageFormat { function: 0, coding: 0 }, &fields));
+        if self.settings.colours.iter().any(|(entry, _)| *entry < FIRST_DEFINABLE_ENTRY) {
+            let level_35 = PresentationFields { designations: None, side_panels: None, colour_words: Some(words(0)), colours: None };
+            packets.push(encode::page_enhancement(address.magazine, DESIGNATION_LEVEL_35_DATA, PageFormat { function: 0, coding: 0 }, &level_35));
+        }
         for (designation, triplets) in (0_u8..).zip(enhancement_packets(&self.triplets)) {
             packets.push(encode::triplet_packet(address.magazine, PACKET_ENHANCEMENT, designation, &triplets));
         }
@@ -104,6 +123,23 @@ impl Receiver {
     /// The page as a Level 2.5 receiver resolves it.
     pub fn grid(&self) -> Box<Grid> {
         self.grid_at(PresentationLevel::Level25)
+    }
+
+    /// The page as the engine's decoder stores it from the packets: its
+    /// packets X/26 decoded into triplets, its X/28/0 and X/28/4 read.
+    #[allow(dead_code, reason = "each test file that includes this receiver uses its own part of it")]
+    pub fn stored(&self) -> StoredPage {
+        let config = Config::default();
+        let mut pages = vec![StoredPage::EMPTY; 16];
+        let mut sub_pages = vec![EnhancementSubPage::EMPTY; 16];
+        let mut held = vec![EnhancementPacket::EMPTY; 64];
+        let mut decoder = Decoder::with_enhancement_store(&mut pages, EnhancementStore::new(&mut sub_pages, &mut held), config);
+        for (at, packet) in (0_u64..).zip(&self.packets()) {
+            decoder.push(packet, &PacketMeta::default(), Instant(at * PACKET_INTERVAL), &mut |_| {});
+        }
+        decoder.tick(Instant(CLOSING_TIME), &mut |_| {});
+        let address = PageAddress::from_mpp(PAGE).unwrap();
+        *decoder.store().get(address, SubCode::ANY).expect("the page is stored")
     }
 
     /// The page as a receiver of `level` resolves it.

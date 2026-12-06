@@ -1,9 +1,10 @@
-//! The ReGIS API as a script sees it (script-api.md sections 6.1, 6.2,
-//! 4.4 and 10.1; work package R1, rdm TODO-7298): numbered drawings made,
-//! moved, given looks and frames and watched, each step one commit that a
-//! receiver built on the renderer itself takes and paints; a commit the
-//! renderer would refuse caught at the host; and the security review's
-//! two scripts that attack this API held to their bounds (TODO-7272).
+//! The ReGIS API as a script sees it (script-api.md section 6, version 3;
+//! rdm TODO-7734): drawings by id whose contents the host encodes from
+//! typed commands or ReGIS text, each step one commit that a receiver
+//! built on the renderer itself takes and paints; a commit the renderer
+//! would refuse caught at the host, the base still sent; the channel
+//! context in the overlay layer; and the security review's scripts that
+//! attack this API held to their bounds (TODO-7272).
 //!
 //! The receiver here is the renderer's own `Terminal`, fed exactly the
 //! bytes and animation operations each batch carries, as the decoder
@@ -18,18 +19,16 @@ mod receiver;
 
 use std::time::Duration;
 
-use common::{
-    Opens as _, all_lines, assert_checks, claim, container, ints_event, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events,
-};
+use common::{Opens as _, all_lines, assert_checks, claim, container, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events};
 use neoteletext_script::Container;
 use neoteletext_script::limits::regis::MOST_DRAWINGS;
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, WASM_MEMORY_BYTES};
-use neoteletext_script::ops::PointerAction;
-use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer, Step};
+use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer};
 use receiver::{GOLDEN_FORMAT, Receiver, keep};
 use regis::ViewerState;
 
 const GOLDEN: &str = include_str!("golden/regis.txt");
+
 /// How long the decoder waits for a step's answer before it ends the
 /// script (script-api.md section 10.6, `STEP_DEADLINE`; the decoder's to
 /// hold, work package F4).
@@ -50,266 +49,141 @@ fn regis_page(source: &str) -> Container {
     container
 }
 
-/// A pointer event on the drawing `handle` (0 for none) at `x`, `y`:
-/// the primary mouse pointer's.
-fn pointer(action: PointerAction, x: i32, y: i32, handle: i32, local: (i32, i32), others: &[i32]) -> protocol::script::Event {
-    const PRIMARY: i32 = 1024;
-    let mut payload = vec![1, i32::from(action == PointerAction::DOWN), local.0, local.1];
-    payload.extend_from_slice(others);
-    ints_event(EventKind::Pointer, [action.number() | PRIMARY, x, y, handle], &payload)
+/// Example 01 of neoteletext-common `api/examples`, "Hello, picture", as
+/// JavaScript: its typed form, or with `text` its ReGIS-text twin
+/// through the `regis` template.
+fn hello_picture(text: bool) -> String {
+    let contents = if text {
+        "regis`P[0,0]V(W(I${sky},S1[,289]))[959]P[,290]V(W(I${sea},S1[,539]))[959]W(I(Y))P[720,145]F(C[+50])W(I(W))P[40,40]T(S3)${\"Harbour\"}`"
+    } else {
+        r#"[
+    { position: [[0, 0]] }, { vector: [[959, null]], write: { foregroundIntensity: sky, shading: { toY: 289 } } },
+    { position: [[null, 290]] }, { vector: [[959, null]], write: { foregroundIntensity: sea, shading: { toY: 539 } } },
+    { write: { foregroundIntensity: "Y" } }, { position: [[720, 145]] }, { fill: [{ curve: { circle: { through: ["+50", null] } } }] },
+    { write: { foregroundIntensity: "W" } }, { position: [[40, 40]] }, { text: "Harbour", options: { size: 3 } },
+  ]"#
+    };
+    format!(
+        r#"
+const g = nt.regis;
+const sky = g.outputMap.define("sky", {{ h: 315, l: 50, s: 100 }});
+const sea = g.outputMap.define("sea", {{ h: 0, l: 27, s: 100 }});
+g.outputMap.set(15, {{ h: 0, l: 100, s: 0 }});
+g.drawing("picture", {{ layer: 0, contents: {contents} }});
+"#
+    )
 }
 
-/// The page of section 6.4, without its text (text is work package
-/// R2's): a background in layer 0, a panel painted gradually and watched,
-/// a button with receiver-run looks, and a four-frame sprite.
-const PAGE: &str = r##"
-const g = nt.regis;
-const sky = g.colours.define("sky", { h: 0, l: 25, s: 60 });
-const ink = g.colours.define("ink", "#fff");
-const hot = g.colours.define("hot", "#f80");
-g.drawing({ layer: 0 }).draw((p) => {
-  p.ink(sky).fill((q) => q.rect(0, 0, 800, 480));
-  p.ink(ink).polyline([[60, 60], [740, 60]]).moveTo(60, 64).lineTo(740, 64);
-});
-const caption = g.drawing({ x: 60, y: 420, paintRate: 20, label: "Press the button" });
-caption.draw((p) => p.ink(ink).rect(0, 0, 400, 30).moveTo(10, 15).lineBy(380, 0));
-caption.addEventListener("painted", () => console.log("painted " + nt.now()));
-const face = (c) => g.symbol((p) => { p.ink(c).fill((q) => q.rect(0, 0, 160, 40)); p.ink(0).polygon([[60, 10], [100, 20], [60, 30]]); });
-const panel = g.group({ x: 300, y: 280, clip: { x: 0, y: 0, width: 200, height: 80 }, detectable: true });
-const button = g.drawing({ parent: panel, x: 20, y: 20, source: face(ink), hover: face(hot), pressed: face(sky), detectable: true, label: "Start" });
-const heard = [];
-button.addEventListener("pointerdown", (e) => heard.push("button " + e.localX + "," + e.localY + " " + (e.target === button) + " " + e.things.length));
-panel.addEventListener("pointerdown", (e) => heard.push("panel " + (e.target === button) + " " + (e.currentTarget === panel)));
-nt.addEventListener("pointerdown", (e) => { heard.push("nt " + (e.target === button)); console.log(heard.join("; ")); });
-button.addEventListener("pointerup", (e) => { e.preventDefault(); console.log("released on " + e.target.label); });
-const frames = [1, 2, 3, 4].map((n) => g.symbol((p) => p.ink(hot).fill((q) => q.rect(0, 0, 10 * n, 10 * n))));
-const sprite = g.drawing({ x: 600, y: 300, layer: 2, frames, track: true });
-nt.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { sprite.frame = 2; button.look = "pressed"; }
-  if (e.key === "ArrowRight") { sprite.moveBy(40, -20); sprite.cycle(1, 3, 6); button.look = null; }
-  if (e.key === "ArrowLeft") console.log("bounds " + JSON.stringify(sprite.bounds()) + " " + sprite.overlaps(sprite) + " " + caption.overlaps(sprite));
-});
-"##;
+/// Example 01's expected contents (its own comment), and the step that
+/// carries it: the drawing in layer 0, then the three colours.
+const HELLO_CONTENTS: &str = "P[0,0]V(W(I8,S1[,289]))[959]P[,290]V(W(I9,S1[,539]))[959]W(I(Y))P[720,145]F(C[+50])W(I(W))P[40,40]T(S3)'Harbour'";
 
-/// Section 6.4's page, and what "done" means for work package R1:
-/// drawings made, moved, given looks and frames, and watched, with kept
-/// pictures. Each step is one commit the receiver takes; the painted
-/// report raises `painted` (section 6.2); a press goes to the drawing
-/// the renderer's pick record names and up its parent chain to `nt`
-/// (section 4.4); `frame`, `cycle` and `look` are the receiver's
-/// animation state; and a tracked drawing's bounds are the renderer's.
+/// Example 01 through the whole script host, both forms: the commit is
+/// the example's expected contents in one drawing, with the output map,
+/// and the receiver paints it.
 #[test]
-fn the_worked_page_is_drawn_watched_pressed_and_animated() {
-    let mut container = regis_page(PAGE);
-    let mut receiver = Receiver::new();
+fn example_01_runs_in_both_forms_and_matches_its_kept_picture() {
+    let want = format!("D(S1(G0))D(B1){HELLO_CONTENTS}D(E)S(M8(H315L50S100))S(M9(H0L27S100))S(M15(H0L100S0))D(C)");
     let mut wrong = Vec::new();
-    let first = container.step(&tick(0, 0)).unwrap();
-    assert_eq!(lines(&first), Vec::<String>::new());
-    receiver.take(&first);
-    assert_eq!(receiver.commits, 1, "one step is one commit");
-    let watch = first.watch.clone().unwrap();
-    // The caption is drawing 2 and the sprite 12: the host's numbers, in
-    // the order the script made its drawings.
-    assert_eq!((watch.painted, watch.tracked, watch.wheel), (Some(vec![2]), Some(vec![12]), None));
-    assert_eq!(receiver.terminal.label(2).as_deref(), Some("Press the button"));
-    assert_eq!(receiver.terminal.take_painted(), Vec::<u16>::new(), "the caption is being painted");
-    keep(GOLDEN, "page-at-first", &mut receiver, &mut wrong);
-    // The receiver paints the caption at its rate and reports it whole;
-    // the step that carries the report raises `painted`.
-    let mut painted_at = None;
-    for at in 1..200_u32 {
-        let _ = receiver.terminal.advance_ticks(1);
-        let painted: Vec<i32> = receiver.terminal.take_painted().into_iter().map(i32::from).collect();
-        let batch = container.step(&Step { painted: painted.clone(), ..tick(at, u64::from(at)) }).unwrap();
-        receiver.take(&batch);
-        if !painted.is_empty() {
-            assert_eq!(painted, vec![2]);
-            assert_eq!(lines(&batch), vec![format!("painted {at}")]);
-            painted_at = Some(at);
-            break;
-        }
-        assert_eq!(batch.regis, None, "a step that staged nothing sends nothing");
+    for text in [false, true] {
+        let mut container = regis_page(&hello_picture(text));
+        let first = container.step(&tick(0, 0)).unwrap();
+        assert_eq!(lines(&first), Vec::<String>::new());
+        assert_eq!(String::from_utf8_lossy(first.regis.as_deref().unwrap_or_default()), want, "text form: {text}");
+        let mut receiver = Receiver::new();
+        receiver.take(&first);
+        assert_eq!(receiver.commits, 1, "one step is one commit");
+        // The kept picture has no sea: the example's `P[,290]` keeps the
+        // x of 959 the sky's vector ended at (VT 4.1.3, an omitted
+        // coordinate is unchanged), so its shaded vector `[959]` is a
+        // point, off the renderer's 800-pixel screen at its pin.
+        keep(GOLDEN, "example-01-hello-picture", &mut receiver, &mut wrong);
     }
-    // 1,220 work units at 2,000 a second: the caption's 860 pixels of
-    // outline and 380 of line take over half a second.
-    let painted_at = painted_at.expect("the caption was reported painted");
-    assert!((30..60).contains(&painted_at), "painted at tick {painted_at}");
-    keep(GOLDEN, "page-painted", &mut receiver, &mut wrong);
-    // A press on the button: the renderer's pick record names drawing
-    // 7, the button, and the position within it; its parent, the panel,
-    // is drawing 3.
-    let picture = receiver.picture();
-    let pick = picture.pick(330, 310);
-    assert_eq!((pick.drawing, pick.x, pick.y), (7, 10, 10));
-    assert_eq!(picture.pick(310, 290).drawing, 0, "the panel has no pixels of its own");
-    let at = painted_at + 1;
-    let press = pointer(PointerAction::DOWN, 330, 310, i32::from(pick.drawing), (pick.x, pick.y), &[3]);
-    let batch = container.step(&with_events(at, u64::from(at), vec![press])).unwrap();
-    assert_eq!(lines(&batch), vec!["button 10,10 true 2; panel true true; nt true"]);
-    assert_eq!(view(&batch).verdicts, vec![2], "heard, and the default not cancelled");
-    // The receiver shows the pressed look itself, with no byte sent.
-    assert!(receiver.terminal.set_viewer_state(ViewerState { pressed: 7, ..ViewerState::default() }));
-    keep(GOLDEN, "page-pressed-by-the-viewer", &mut receiver, &mut wrong);
-    assert!(receiver.terminal.set_viewer_state(ViewerState::default()));
-    let release = pointer(PointerAction::UP, 330, 310, 7, (10, 10), &[3]);
-    let batch = container.step(&with_events(at + 1, u64::from(at + 1), vec![release])).unwrap();
-    assert_eq!(lines(&batch), vec!["released on Start"]);
-    assert_eq!(view(&batch).verdicts, vec![3], "heard, and the default cancelled");
-    // Enter: a frame and a forced look, by the receiver's animation state.
-    let key = |name: &str| common::key(EventKind::KeyDown, name, 0);
-    let batch = container.step(&with_events(at + 2, u64::from(at + 2), vec![key("Enter")])).unwrap();
-    assert_eq!(batch.regis, None, "animation state is not the stream's");
-    assert_eq!(batch.animate.as_ref().map(Vec::len), Some(2));
-    receiver.take(&batch);
-    keep(GOLDEN, "page-frame-2-and-forced-pressed", &mut receiver, &mut wrong);
-    // The right arrow: the sprite moved by properties (one commit), a
-    // cycle started, the look given back to the pointer.
-    let batch = container.step(&with_events(at + 3, u64::from(at + 3), vec![key("ArrowRight")])).unwrap();
-    assert_eq!(batch.regis.as_deref(), Some(b"D(S12(X640,Y280))D(C)".as_slice()));
-    receiver.take(&batch);
-    keep(GOLDEN, "page-sprite-moved", &mut receiver, &mut wrong);
-    // The tracked sprite's rectangle is the renderer's, sent with the step.
-    let bounds = receiver.bounds(&[12]);
-    assert_eq!(bounds, vec![Bounds { handle: 12, x: 640, y: 280, width: 20, height: 20 }], "the sprite's second frame, 20 pixels square");
-    let batch = container.step(&Step { bounds, ..with_events(at + 4, u64::from(at + 4), vec![key("ArrowLeft")]) }).unwrap();
-    assert_eq!(lines(&batch), vec![r#"bounds {"x":640,"y":280,"width":20,"height":20} true false"#]);
-    assert!(receiver.bytes < 1200, "the whole page is {} bytes of ReGIS", receiver.bytes);
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
 }
 
-/// Sections 6.1 and 6.2 as JavaScript: every option is a property that
-/// reads back and can be assigned; the functions `symbol`, `group` and
-/// `clear`; errors of the kinds section 3.8 gives; a scope's drawings end
-/// with it.
+/// Section 6 as JavaScript: the template and its refusals, the output
+/// map, ids and classes, macrographs, measuring, the queries from the
+/// last commit, and the kinds of error section 3.8 gives.
 #[test]
-fn drawings_are_objects_whose_properties_are_regiss_attributes() {
-    let body = r##"
-const g = nt.regis;
-const master = g.symbol((p) => p.rect(0, 0, 4, 4));
-equal("a symbol is hidden", master.visible, false);
-const top = g.group({ x: 5, y: 6 });
-const d = g.drawing({ x: -3, y: 4, depth: 7, visible: false, parent: top, source: master, detectable: true, hover: master, pressed: master, alternative: master,
-  clip: { x: 1, y: 2, width: 3, height: 4 }, layer: 2, frames: [master, master], paintRate: 0, label: "Label", wheel: true, track: true });
-equal("x", d.x, -3); equal("y", d.y, 4); equal("depth", d.depth, 7); equal("visible", d.visible, false);
-check("parent", d.parent === top); check("source", d.source === master); equal("detectable", d.detectable, true);
-check("looks", d.hover === master && d.pressed === master && d.alternative === master);
-equal("clip", JSON.stringify(d.clip), '{"x":1,"y":2,"width":3,"height":4}'); equal("layer", d.layer, 2);
-check("frames", d.frames.length === 2 && d.frames[0] === master && Object.isFrozen(d.frames));
-equal("paintRate", d.paintRate, 0); equal("label", d.label, "Label"); equal("wheel", d.wheel, true); equal("track", d.track, true);
-const plain = g.drawing();
-equal("defaults", JSON.stringify([plain.x, plain.y, plain.depth, plain.visible, plain.parent, plain.source, plain.detectable, plain.hover, plain.pressed,
-  plain.alternative, plain.clip, plain.layer, plain.frames, plain.paintRate, plain.label, plain.wheel, plain.track, plain.frame, plain.look]),
-  "[0,0,0,true,null,null,false,null,null,null,null,1,null,null,null,false,false,0,null]");
-plain.x = 10; plain.y += 5; plain.moveBy(1, 1); plain.moveTo(20, 30); plain.depth = -1; plain.visible = false; plain.parent = top; plain.source = master;
-plain.detectable = true; plain.hover = master; plain.clip = { x: 0, y: 0, width: 9, height: 9 }; plain.layer = 3; plain.frames = [master];
-plain.paintRate = 100; plain.label = "café"; plain.wheel = true; plain.track = true; plain.frame = 3; plain.look = "alternative";
-equal("assigned", JSON.stringify([plain.x, plain.y, plain.depth, plain.visible, plain.parent === top, plain.source === master, plain.detectable,
-  plain.hover === master, plain.clip, plain.layer, plain.frames.length, plain.paintRate, plain.label, plain.wheel, plain.track, plain.frame, plain.look]),
-  '[20,30,-1,false,true,true,true,true,{"x":0,"y":0,"width":9,"height":9},3,1,100,"café",true,true,3,"alternative"]');
-plain.parent = null; plain.source = null; plain.hover = null; plain.clip = null; plain.frames = null; plain.label = null; plain.look = null;
-equal("unset", JSON.stringify([plain.parent, plain.source, plain.hover, plain.clip, plain.frames, plain.label, plain.look]), "[null,null,null,null,null,null,null]");
-// The kinds of error (section 3.8): a bound is a RangeError beginning
-// with its name; a wrong type or a stale handle is a TypeError.
-throws("x out of range", RangeError, "MAX_COORDINATE", () => { plain.x = 40000; });
-equal("a refused assignment changes nothing", plain.x, 20);
-throws("layer", RangeError, "LAYERS", () => { plain.layer = 4; });
-throws("paint rate", RangeError, "MAX_PAINT_RATE", () => { plain.paintRate = 32768; });
-throws("a rate cannot be unset", TypeError, "a paint rate once given", () => { plain.paintRate = null; });
-throws("label", RangeError, "MAX_LABEL_BYTES", () => { plain.label = "x".repeat(65); });
-throws("label's characters", TypeError, "a label holds only", () => { plain.label = "ł"; });
-throws("frames", RangeError, "MAX_OBJECT_FRAMES", () => { plain.frames = new Array(17).fill(master); });
-throws("frame", RangeError, "MAX_OBJECT_FRAMES", () => { plain.frame = 16; });
-throws("cycle", RangeError, "MAX_CYCLE_PERIOD", () => plain.cycle(0, 3, __MAX_CYCLE_PERIOD__ + 1));
-throws("look", TypeError, "look is", () => { plain.look = "odd"; });
-throws("x is whole", TypeError, "x is a whole number", () => { plain.x = 1.5; });
-throws("visible is a boolean", TypeError, "visible is true or false", () => { plain.visible = 1; });
-throws("parent is a Drawing", TypeError, "parent is a Drawing or null", () => { plain.parent = {}; });
-throws("an unknown option", TypeError, "'colour' is not an option", () => g.drawing({ colour: 1 }));
-throws("its own parent", TypeError, "a drawing is not its own parent", () => { top.parent = d; });
-throws("a Drawing is not constructed", TypeError, "a Drawing is made by", () => new Drawing());
-throws("ink", RangeError, "REGIS_COLOURS", () => plain.draw((p) => p.ink(16)));
-throws("a painter outside draw", TypeError, "the painter is used only inside draw", () => { let kept; plain.draw((p) => { kept = p; }); kept.dot(); });
-throws("a fill in a fill", TypeError, "a fill is not traced", () => plain.draw((p) => p.fill((q) => q.fill(() => {}))));
-throws("a colour", TypeError, "a colour is", () => g.colours.define("x", "red"));
-throws("a colour entry", RangeError, "REGIS_COLOURS", () => g.colours.set(16, "#000"));
-equal("a colour's entry", g.colours.define("one", "#123456"), 1);
-// An option the making refuses leaves no drawing behind.
-const before = nt.budget().drawings.used;
-throws("a refused option", RangeError, "MAX_LABEL_BYTES", () => g.drawing({ label: "x".repeat(65) }));
-equal("no drawing is left", nt.budget().drawings.used, before);
-// Removing: the drawing and its children; their handles are stale.
-const child = g.drawing({ parent: top });
-top.remove();
-throws("a removed drawing", TypeError, "the drawing was removed", () => { top.x = 1; });
-throws("a removed child", TypeError, "the drawing was removed", () => child.x);
-throws("a listener on a removed drawing", TypeError, "the drawing was removed", () => child.addEventListener("painted", () => {}));
-// A scope's drawings end with it (section 3.3).
-let scoped;
-const scope = nt.scope(() => { scoped = g.drawing({}); });
-equal("in its scope", scoped.x, 0);
-scope.end();
-throws("ended with its scope", TypeError, "the drawing was removed", () => scoped.x);
-// clear removes every drawing of the context.
-g.clear();
-equal("cleared", nt.budget().drawings.used, 0);
-throws("cleared", TypeError, "the drawing was removed", () => master.x);
-const budget = nt.budget();
-check("the budget's ReGIS entries", ["drawings", "contentBytes", "stagedBytes", "watched", "macrographBytes", "colours", "rebuildWork"].every((name) => typeof budget[name].used === "number" && budget[name].limit > 0));
-// Animated and cycling drawings have no count of their own (REQ-7743).
-check("animation has no count", ["animated", "cycling"].every((name) => typeof budget[name].used === "number" && budget[name].limit === null));
-check("nt.regis is frozen", Object.isFrozen(nt.regis) && Object.isFrozen(nt.regis.colours));
-done();
-"##;
-    let mut container = regis_page(&script(body));
-    let batch = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&batch), 54);
-    // Made, changed, removed and cleared in one step: one commit, which
-    // a receiver takes.
-    let mut receiver = Receiver::new();
-    receiver.take(&batch);
-    assert_eq!(receiver.commits, 1);
-    assert!((1..=20).all(|number| receiver.terminal.committed_drawing(number).is_none()), "cleared: no drawing is left at the receiver");
-    // A page context has its own page's renderer's API and no other.
-    let mut teletext = common::page(&script(r#"equal("a teletext page's context has no ReGIS API", nt.regis, undefined); done();"#));
-    assert_checks(&lines(&teletext.step(&tick(0, 0)).unwrap()), 1);
-}
-
-/// Section 6.2, "Commit": a commit the renderer would refuse is caught at
-/// the host. Nothing of the step is sent; at the next step an `error`
-/// event carries a `RangeError` naming the commit error and the drawing;
-/// the drawings made in the step are gone, those removed in it are back
-/// with their listeners, and every attribute reads as before the step.
-#[test]
-fn a_refused_commit_discards_the_step_and_raises_an_error() {
+fn the_regis_api_as_a_script_sees_it() {
     let body = r#"
 const g = nt.regis;
-const a = g.drawing({ x: 1 });
-const b = g.drawing({ parent: a, x: 2 });
-const kept = g.drawing({ x: 3, detectable: true });
-kept.addEventListener("painted", () => console.log("kept was painted"));
-let made = null;
+equal("width", g.width, 960);
+equal("height", g.height, 540);
+check("the limits are frozen", Object.isFrozen(g.limits) && g.limits.outputMapLocations === 16);
+equal("the template", regis`P[${10},${20}]V${[[30, null], ["+5", "-5"]]}T${"it's"}`.regisText, "P[10,20]V[30][+5,-5]T'it''s'");
+check("a template's result is frozen", Object.isFrozen(regis`P[0,0]`));
+throws("a fraction", RangeError, "WHOLE_NUMBERS: ", () => regis`P[${1.5},0]`);
+throws("a negative absolute coordinate", RangeError, "ABSOLUTE_COORDINATE: ", () => regis`P${[[-1, 0]]}`);
+throws("text that is not ASCII", TypeError, "regis: value 0 is not printable ASCII", () => regis`T${"café"}`);
+throws("a template's own text", TypeError, "regis: the template's text", () => regis`T'é'`);
+equal("the default map", JSON.stringify(g.outputMap.get(1)), '{"h":0,"l":50,"s":60}');
+equal("define gives 8 first", g.outputMap.define("sky", { h: 315, l: 50, s: 100 }), 8);
+equal("get gives what was defined", JSON.stringify(g.outputMap.get(8)), '{"h":315,"l":50,"s":100}');
+throws("a location past 15", RangeError, "REGIS_COLOURS: ", () => g.outputMap.get(16));
+const dot = g.macrograph("dot", [{ curve: { circle: { through: ["+5", null] } } }]);
+equal("a macrograph's call", dot.regisText + " " + dot.letter, "@A A");
+g.drawing("a", { contents: [{ position: [[10, 10]] }, { call: "dot" }] });
+g.drawing("b", { class: "rock" });
+g.drawing("c", { class: "rock", contents: regis`P[12,12]${dot}` });
+throws("an id given twice", TypeError, "", () => g.drawing("a"));
+throws("an id that is a class", TypeError, "", () => g.drawing(".a"));
+throws("a parent that is no drawing", TypeError, "", () => g.drawing("d", { parent: "none" }));
+equal("set gives the count", g.set(".rock", { x: 5 }), 2);
+equal("nothing is committed yet", g.bounds("a"), null);
+equal("measure", JSON.stringify(g.measure("HELLO")), '{"width":45,"height":20}');
+equal("measure at a size", JSON.stringify(g.measure("HELLO", { size: 3 })), '{"width":135,"height":45}');
+nt.addEventListener("tick", (e) => {
+  if (e.tick !== 1) return;
+  const box = g.bounds("a");
+  check("bounds after the commit", box !== null && box.width > 0 && box.height > 0);
+  check("a drawing overlaps itself", g.overlaps("a", "a"));
+  equal("hits, topmost first", JSON.stringify(g.hits("a", ".rock")), '["c"]');
+  equal("remove gives the count", g.remove(".rock"), 2);
+  done();
+});
+"#;
+    let mut container = regis_page(&script(body));
+    let batches = common::run(&mut container, 0, 2);
+    let mut receiver = Receiver::new();
+    receiver.take(batches[0].as_ref().unwrap());
+    assert_eq!(receiver.commits, 1);
+    assert_checks(&all_lines(&batches), 25);
+}
+
+/// Section 6.4, "Commit": a commit the renderer would refuse is caught at
+/// the host. The step's base commands are still sent, its drawing
+/// changes are not; at the next step an `error` event carries a
+/// `RangeError` naming the commit error and the drawing; the drawings
+/// made in the step are gone, those removed in it are back.
+#[test]
+fn a_refused_commit_discards_the_steps_drawings_and_raises_an_error() {
+    let body = r#"
+const g = nt.regis;
+g.drawing("a", { x: 1 });
+g.drawing("b", { parent: "a", x: 2 });
+g.drawing("kept", { x: 3, detectable: true });
 let errors = 0;
 addEventListener("error", (e) => {
   errors++;
   e.preventDefault();
   check("a RangeError naming the commit error", e.error instanceof RangeError && e.error.message.startsWith("REGIS_COMMIT_CYCLE: "));
-  equal("the commit error", JSON.stringify([e.error.commit.code, e.error.commit.name]), '[4,"cycle"]');
-  check("the drawing concerned is one of the cycle", e.error.commit.drawing === a || e.error.commit.drawing === b);
-  throws("a drawing made in the step is gone", TypeError, "the drawing was removed", () => made.x);
-  equal("a drawing removed in the step is back", kept.x, 3);
-  equal("attributes are as before the step", JSON.stringify([a.x, a.source, b.x, b.parent === a]), "[1,null,2,true]");
+  check("and the drawing", /at drawing "(a|b)"/.test(e.error.message));
+  throws("a drawing made in the step is gone", TypeError, "", () => g.set("made", { x: 1 }));
+  equal("a drawing removed in the step is back", g.set("kept", { x: 3 }), 1);
 });
 nt.addEventListener("tick", (e) => {
   if (e.tick === 1) {
-    made = g.drawing({ x: 9 });
-    a.x = 100;
-    b.parent = null;
-    kept.remove();
-    // A drawing drawn in its own place: its child's source is itself.
-    b.parent = a;
-    b.source = a;
+    g.screen([{ screen: [{ erase: true }] }]);
+    g.drawing("made", { x: 9 });
+    g.set("a", { x: 100 });
+    g.remove("kept");
+    // Sources that name each other: the renderer's cycle, code 4.
+    g.set("a", { source: "b" });
+    g.set("b", { source: "a" });
   }
-  if (e.tick === 2) { equal("the error was raised before the tick", errors, 1); a.x = 50; }
+  if (e.tick === 2) { equal("the error was raised before the tick", errors, 1); g.set("a", { x: 50 }); }
   if (e.tick === 3) { equal("raised once", errors, 1); done(); }
 });
 "#;
@@ -317,24 +191,19 @@ nt.addEventListener("tick", (e) => {
     let mut receiver = Receiver::new();
     let batches = common::run(&mut container, 0, 2);
     let refused = batches[1].as_ref().unwrap();
-    assert_eq!(refused.regis, None, "nothing of the refused step is sent");
-    assert_eq!(lines(refused), vec!["the step's ReGIS commit would fail (cycle, code 4, drawing 1): its changes were discarded and nothing was sent"]);
-    assert_eq!(view(refused).states[0].next_due, Some(2));
+    assert_eq!(refused.regis.as_deref(), Some(b"S(E)".as_slice()), "the base is sent, the drawings' changes are not");
+    let said = lines(refused);
+    assert!(said.len() == 1 && said[0].starts_with("REGIS_COMMIT_CYCLE: the step's ReGIS commit would fail (cycle, code 4) at drawing "), "{said:?}");
     receiver.take(batches[0].as_ref().unwrap());
     receiver.take(refused);
-    // The step that tells of it: the listener cancelled the log line; the
-    // failure is counted all the same (section 4.2, `error`).
     let told = container.step(&tick(2, 2)).unwrap();
     assert_eq!(view(&told).states[0].failures, 0, "a tick that succeeds follows");
     assert_eq!(told.regis.as_deref(), Some(b"D(S1(X50))D(C)".as_slice()));
     receiver.take(&told);
     assert_eq!(receiver.terminal.drawing_position(1), Some((50, 0)));
     assert!(receiver.terminal.committed_drawing(3).is_some(), "the drawing whose removal was discarded");
-    // The drawing that is back is still watched, and its listener hears.
-    let painted = container.step(&Step { painted: vec![3], ..tick(3, 3) }).unwrap();
-    let log = lines(&painted);
-    assert!(log.contains(&"kept was painted".to_owned()), "{log:?}");
-    assert_checks(&[all_lines(&batches), lines(&told), log].concat(), 8);
+    let last = container.step(&tick(3, 3)).unwrap();
+    assert_checks(&[all_lines(&batches), lines(&told), lines(&last)].concat(), 6);
 }
 
 /// Section 3.1: the channel context is given the ReGIS API of the page
@@ -342,25 +211,27 @@ nt.addEventListener("tick", (e) => {
 /// the page's, and both leave in one commit.
 #[test]
 fn the_channel_context_draws_over_the_page_in_layer_3() {
-    let channel = r##"
-const mark = nt.regis.drawing({ x: 700, y: 10 });
-equal("the overlay layer is the channel context's default", mark.layer, 3);
-mark.draw((p) => p.ink(2).fill((q) => q.rect(0, 0, 50, 50)));
-throws("no other layer", TypeError, "the channel context draws only in the overlay layer", () => nt.regis.drawing({ layer: 1 }));
-throws("no colours", TypeError, "only the page context names and sets colours", () => nt.regis.colours.set(1, "#fff"));
+    let square = |colour: u8, side: u16| {
+        format!(
+            "[{{ write: {{ foregroundIntensity: {colour} }} }}, {{ position: [[0, 0]] }}, {{ vector: [[{side}, null]], write: {{ shading: {{ toY: {side} }} }} }}]"
+        )
+    };
+    let channel = format!(
+        r#"
+nt.regis.drawing("mark", {{ x: 700, y: 10, contents: {} }});
+throws("no other layer", TypeError, "the channel context draws only in the overlay layer", () => nt.regis.drawing("low", {{ layer: 1 }}));
+throws("no colours", TypeError, "only the page context sets the output map", () => nt.regis.outputMap.set(1, {{ h: 0, l: 100, s: 0 }}));
+throws("the page's drawings are not the channel's", TypeError, "", () => nt.regis.set("under", {{ x: 0 }}));
 done();
-"##;
-    let page = r#"
-const under = nt.regis.drawing({ x: 690, y: 0 });
-under.draw((p) => p.ink(3).fill((q) => q.rect(0, 0, 100, 100)));
-equal("the page's own layer", under.layer, 1);
-done();
-"#;
+"#,
+        square(2, 49)
+    );
+    let page = format!(r#"nt.regis.drawing("under", {{ x: 690, y: 0, contents: {} }}); done();"#, square(3, 99));
     let mut container = container();
-    container.open_with(regis_opening(ContextId::Channel), script(channel).as_bytes()).unwrap();
-    container.open_with(regis_opening(ContextId::Page), script(page).as_bytes()).unwrap();
+    container.open_with(regis_opening(ContextId::Channel), script(&channel).as_bytes()).unwrap();
+    container.open_with(regis_opening(ContextId::Page), script(&page).as_bytes()).unwrap();
     let batch = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&batch), 4);
+    assert_checks(&lines(&batch), 3);
     let mut receiver = Receiver::new();
     receiver.take(&batch);
     assert_eq!(receiver.commits, 1);
@@ -498,10 +369,10 @@ fn a_script_that_fills_every_regis_table_is_held_to_the_hosts_bound() {
     let (defined, refused) = said.split_once(" refused by ").unwrap();
     let (made, defined) = (made.parse::<usize>().unwrap(), defined.parse::<usize>().unwrap());
     // Each drawing's contents are about 54,000 bytes: past the withdrawn
-    // 1 MiB of the page (18 of them) and 2,048 drawings, the host's bytes
-    // are what bound the tables (TODO-7754 step 3).
-    assert!(defined > 18 && made > 2_048 && made <= MOST_DRAWINGS, "{made} made, {defined} defined");
-    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_DRAWING_CONTENT_BYTES,MAX_HOST_STATE_BYTES");
+    // 1 MiB of the page (18 of them), the host's bytes are what bound the
+    // tables (TODO-7754 step 3), before the renderer's drawing records.
+    assert!(defined > 18 && made > defined && made < MOST_DRAWINGS, "{made} made, {defined} defined");
+    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_HOST_STATE_BYTES");
     assert_eq!(cost.refused_commits, 0);
     // The contents alone are held twice by the validator: the tables are full.
     assert!(cost.host_bytes > MAX_HOST_STATE_BYTES / 2 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
@@ -527,8 +398,9 @@ struct Moved {
 /// Runs a page of 2,048 drawings (the page's 1,984, one of them a hidden
 /// master, and the channel context's 64) for a second of ticks, with
 /// `each_tick` as what the page's script does each tick once its
-/// drawings are made: `all` holds the drawings, `xs` their x as the
-/// script last set it, and `plain` as many plain objects with an `x`.
+/// drawings are made: `all` holds the drawings' ids, `xs` and `ys` their
+/// x and y as the script last set them, and `plain` as many plain
+/// objects with an `x`.
 fn moved(each_tick: &str) -> Moved {
     /// The page's drawings measured: 2,048 with the hidden master and the
     /// channel context's 64, the page's former share (TODO-7373's
@@ -539,17 +411,19 @@ fn moved(each_tick: &str) -> Moved {
     let page = format!(
         r#"
 const g = nt.regis;
-const shape = g.symbol((p) => p.ink(3).fill((q) => q.rect(0, 0, 6, 6)));
-const all = [], xs = [], plain = [];
+g.drawing("shape", {{ shown: false, contents: [{{ write: {{ foregroundIntensity: 3 }} }}, {{ position: [[0, 0]] }}, {{ vector: [[6, null]], write: {{ shading: {{ toY: 6 }} }} }}] }});
+const all = [], xs = [], ys = [], plain = [];
 let building = true;
 nt.addEventListener("tick", (e) => {{
   // 128 drawings a tick, until the measured number is made.
   if (building) {{
     try {{
       for (let n = 0; n < 128 && all.length < {MEASURED_DRAWINGS}; n++) {{
-        const x = (all.length * 13) % 790;
-        all.push(g.drawing({{ source: shape, layer: 2, x, y: (all.length * 7) % 470 }}));
+        const x = (all.length * 13) % 790, y = (all.length * 7) % 470, id = "d" + all.length;
+        g.drawing(id, {{ source: "shape", layer: 2, x, y, class: "all" }});
+        all.push(id);
         xs.push(x);
+        ys.push(y);
         plain.push({{ x }});
       }}
     }} catch (error) {{ building = false; console.log("refused at " + all.length + ": " + error.message.split(":")[0]); }}
@@ -560,7 +434,8 @@ nt.addEventListener("tick", (e) => {{
 }});
 "#
     );
-    let channel = "for (let n = 0; n < 64; n++) nt.regis.drawing({ x: n * 12, y: 470 }).draw((p) => p.ink(2).rect(0, 0, 8, 8));";
+    let channel = "for (let n = 0; n < 64; n++) nt.regis.drawing('m' + n, { x: n * 12, y: 470, contents: \
+                   [{ write: { foregroundIntensity: 2 } }, { position: [[0, 0]] }, { vector: [[8, 0], [8, 8], [0, 8], [0, 0]] }] });";
     let mut container = container();
     container.open_with(regis_opening(ContextId::Channel), channel.as_bytes()).unwrap();
     container.open_with(regis_opening(ContextId::Page), page.as_bytes()).unwrap();
@@ -623,35 +498,30 @@ fn moved_within(name: &str, each_tick: &str, limit: Duration) -> Moved {
 
 /// The ways a page of 2,048 drawings moves them each tick, as [`moved`]
 /// runs them: what each does once the drawings are made.
-const WAYS: [(&str, &str); 8] = [
+const WAYS: [(&str, &str); 6] = [
     ("nothing", ""),
     ("the script's loop alone, over plain objects", "for (const o of plain) o.x = (o.x + 1) % 790;"),
-    ("two reads a drawing, nothing written", "let sum = 0; for (const d of all) sum += d.x + d.x;"),
-    ("one write a drawing of the value it has", "for (let i = 0; i < all.length; i++) all[i].x = xs[i];"),
-    ("one write a drawing of a new value", "for (let i = 0; i < all.length; i++) { xs[i] = (xs[i] + 1) % 790; all[i].x = xs[i]; }"),
-    ("a read and a write a drawing: d.x = (d.x + 1) % 790", "for (const d of all) d.x = (d.x + 1) % 790;"),
-    ("x and y of every drawing: d.moveBy(1, 1)", "for (const d of all) d.moveBy(1, 1);"),
+    ("one set a drawing of the x it has", "for (let i = 0; i < all.length; i++) g.set(all[i], { x: xs[i] });"),
+    ("one set a drawing of a new x", "for (let i = 0; i < all.length; i++) { xs[i] = (xs[i] + 1) % 790; g.set(all[i], { x: xs[i] }); }"),
     (
-        "a list's set of x from an Int32Array the script computed",
-        "if (!globalThis.list) { globalThis.list = g.many(all); globalThis.values = Int32Array.from(xs); } \
-         for (let i = 0; i < values.length; i++) values[i] = (values[i] + 1) % 790; list.set('x', values);",
+        "one set a drawing of a new x and y",
+        "for (let i = 0; i < all.length; i++) { xs[i] = (xs[i] + 1) % 790; ys[i] = (ys[i] + 1) % 470; g.set(all[i], { x: xs[i], y: ys[i] }); }",
     ),
+    ("one set of the class of them all", "g.set('.all', { x: e.tick % 790 });"),
 ];
 
 /// TODO-7298's and TODO-7373's measurement: a commit a tick on a scene of
-/// 2,048 drawings, every one of the page's 1,983 shown drawings moved by
-/// its properties each tick, with where a step's time goes: the script's
-/// own loop over as many plain objects, the reads alone, the writes
-/// alone, the whole by assignments one by one, and a list's `set`.
+/// 2,048 drawings, every one of the page's 1,983 shown drawings moved
+/// each tick, with where a step's time goes: the script's own loop over
+/// as many plain objects, `set` by id of what each has, of a new x, of a
+/// new x and y, and one `set` of a class.
 ///
 /// The times are printed and none is held here (rdm TODO-7451): this
 /// test runs beside the rest of the workspace's, and a step's time is
 /// the machine's as much as the step's. Measured with every processor
 /// taken twice over, the time a thread is counted as running was itself
 /// twice a quiet machine's. What is held is what no load changes: each
-/// way sends what it should, and a list's `set` sends byte for byte what
-/// the same assignments one by one send. The budget is held by the timed
-/// test below.
+/// way sends what it should. The budget is held by the timed test below.
 #[test]
 fn a_commit_a_tick_on_2048_drawings_is_measured() {
     let mut bytes = Vec::new();
@@ -663,14 +533,14 @@ fn a_commit_a_tick_on_2048_drawings_is_measured() {
         );
         bytes.push(cost.bytes);
     }
-    let [nothing, plain, reads, same, new, read_and_write, both, list] = bytes[..] else { panic!("eight ways") };
-    assert_eq!([nothing, plain, reads, same], [0; 4], "a tick that changes no drawing commits nothing");
-    assert!(new > 0 && read_and_write == new && list == new, "one x of every drawing, however it is set, is one commit of {new} bytes: {bytes:?}");
+    let [nothing, plain, same, new, both, class] = bytes[..] else { panic!("six ways") };
+    assert_eq!([nothing, plain, same], [0; 3], "a tick that changes no drawing commits nothing");
+    assert!(new > 0 && class > 0, "one x of every drawing is a commit: {bytes:?}");
     assert!(both > new, "x and y of every drawing is a longer commit: {bytes:?}");
 }
 
 /// Section 3.2's budget for a step (`STEP_TIME_BUDGET`, 12 ms) held for
-/// the way to move very many drawings each tick, a list's `set`, on the
+/// the way to move very many drawings each tick, one `set` of a class, on the
 /// page of 2,048 drawings; and every other way held to the decoder's
 /// deadline for a step's answer (TODO-7373 records what the assignments
 /// one by one cost and why).
@@ -694,13 +564,15 @@ fn a_lists_set_of_2048_drawings_keeps_to_the_steps_budget() {
     }
 }
 
-/// Section 6.4's first worked example, as the specification has it: a
-/// painted background with a title, a caption painted gradually, and a
-/// button with receiver-run looks. Its text is drawn by the receiver in
-/// the engine's provided character sets; the caption's `painted` plays a
-/// sound; the button's release navigates.
+/// The specification's first worked page, in version 3: a background
+/// with a title, a caption painted gradually, and a button whose looks
+/// are drawings the receiver shows by itself.
 #[test]
-fn the_specifications_page_example_runs_and_matches_its_kept_pictures() {
+fn the_page_example_runs_and_matches_its_kept_pictures() {
+    // The receiver paints the caption at its rate, 2,000 work units a
+    // second: twenty-six character cells of 9 by 20 are whole within
+    // this many ticks, and the script stages nothing meanwhile.
+    const PAINTED_BY: u32 = 300;
     let mut open = regis_opening(ContextId::Page);
     open.keys = vec!["Enter".to_owned()];
     open.flags.pointer_move = false;
@@ -712,38 +584,18 @@ fn the_specifications_page_example_runs_and_matches_its_kept_pictures() {
     assert_eq!(lines(&first), Vec::<String>::new());
     receiver.take(&first);
     assert_eq!(receiver.commits, 1);
-    // The caption is drawing 2; the button is drawing 6, after its three faces.
-    assert_eq!(first.watch.as_ref().and_then(|watch| watch.painted.clone()), Some(vec![2]));
+    // The caption is drawing 2; the button is drawing 6, after its three
+    // faces. Nothing listens for `painted`, so nothing is watched.
+    assert_eq!(first.watch.as_ref().and_then(|watch| watch.painted.clone()), None);
     assert_eq!(receiver.terminal.label(6).as_deref(), Some("Start"));
     keep(GOLDEN, "example-page-at-first", &mut receiver, &mut wrong);
-    let mut painted_at = None;
-    for at in 1..200_u32 {
+    for at in 1..PAINTED_BY {
         let _ = receiver.terminal.advance_ticks(1);
-        let painted: Vec<i32> = receiver.terminal.take_painted().into_iter().map(i32::from).collect();
-        let batch = container.step(&Step { painted: painted.clone(), ..tick(at, u64::from(at)) }).unwrap();
+        let batch = container.step(&tick(at, u64::from(at))).unwrap();
+        assert_eq!(batch.regis, None, "a step that staged nothing sends nothing");
         receiver.take(&batch);
-        if !painted.is_empty() {
-            assert_eq!(
-                view(&batch).sound,
-                vec![protocol::script::batch::SoundOperation::Play {
-                    context: ContextId::Page,
-                    channel: 0,
-                    sound: 1,
-                    gain: 100,
-                    flags: 0,
-                    fade_ms: neoteletext_audio::MIN_FADE_MS,
-                    duck: 0,
-                    local: 0
-                }],
-                "the caption's painted plays sound 1"
-            );
-            painted_at = Some(at);
-            break;
-        }
     }
-    // Twenty-six character cells of 9 by 20 at 2,000 work units a second.
-    let painted_at = painted_at.expect("the caption was reported painted");
-    assert!((100..180).contains(&painted_at), "painted at tick {painted_at}");
+    let painted_at = PAINTED_BY;
     keep(GOLDEN, "example-page-painted", &mut receiver, &mut wrong);
     // The pointer over the button: the receiver shows its hover look.
     let picture = receiver.picture();
@@ -752,17 +604,15 @@ fn the_specifications_page_example_runs_and_matches_its_kept_pictures() {
     assert!(receiver.terminal.set_viewer_state(ViewerState { hovered: 6, ..ViewerState::default() }));
     keep(GOLDEN, "example-page-hovered", &mut receiver, &mut wrong);
     let at = painted_at + 1;
-    let release = pointer(PointerAction::UP, 400, 320, 6, (pick.x, pick.y), &[]);
-    let batch = container.step(&with_events(at, u64::from(at), vec![release])).unwrap();
-    assert_eq!(batch.navigate.as_deref(), Some("106"), "the button's release starts");
+    let batch = container.step(&with_events(at, u64::from(at), vec![common::key(EventKind::KeyDown, "Enter", 0)])).unwrap();
+    assert_eq!(batch.navigate.as_deref(), Some("106"), "Enter starts");
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
 }
 
-/// Section 6.4's second worked example, as the specification has it: a
-/// game of drawings moved by their properties, one commit a step, its
-/// score drawn as text again whenever it changes.
+/// The specification's game, in version 3: drawings moved by `set`, one
+/// commit a step, its score defined again whenever it changes.
 #[test]
-fn the_specifications_game_example_runs_and_matches_its_kept_picture() {
+fn the_game_example_runs_and_matches_its_kept_picture() {
     let mut open = regis_opening(ContextId::Page);
     open.keys = vec!["ArrowLeft".to_owned(), "ArrowRight".to_owned()];
     open.tick_divisor = 2;
@@ -776,8 +626,7 @@ fn the_specifications_game_example_runs_and_matches_its_kept_picture() {
         // The right arrow is held from the second step: the boat sails
         // right to its stop, under the crates that fall there.
         let events = if at == 1 { vec![common::key(EventKind::KeyDown, "ArrowRight", 0)] } else { Vec::new() };
-        let bounds = receiver.bounds(&[4]);
-        let batch = container.step(&Step { bounds, ..with_events(at, u64::from(at), events) }).unwrap();
+        let batch = container.step(&with_events(at, u64::from(at), events)).unwrap();
         log.extend(lines(&batch));
         notes += view(&batch).sound.iter().filter(|operation| matches!(operation, protocol::script::batch::SoundOperation::Midi { status: 0x90, .. })).count();
         if at > 0 && at % 2 == 0 {
@@ -786,7 +635,7 @@ fn the_specifications_game_example_runs_and_matches_its_kept_picture() {
         receiver.take(&batch);
     }
     assert_eq!(log, Vec::<String>::new());
-    // The boat is drawing 4, tracked, and at its stop.
+    // The boat is drawing 4, at its stop.
     assert_eq!(receiver.terminal.drawing_position(4), Some((720, 380)));
     assert_eq!(receiver.bounds(&[4]), vec![Bounds { handle: 4, x: 720, y: 380, width: 80, height: 21 }]);
     println!("the game: {} commits, {} bytes of ReGIS, {notes} crates caught in 400 steps", receiver.commits, receiver.bytes);
@@ -794,139 +643,52 @@ fn the_specifications_game_example_runs_and_matches_its_kept_picture() {
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
 }
 
-/// Section 6.3 as JavaScript: the painter's calls, each ReGIS's own;
-/// macrographs; measuring; and the kinds of error section 3.8 gives.
+/// Host-run animation through the prelude (script-api.md sections 3.9,
+/// 6.10 and 6.13): `animate` returns an `NtAnimation` running, whose
+/// `finished` resolves with `completed` true when it has run its course;
+/// `cancel` ends one where it stands, `cancelled` at once and `finished`
+/// with `completed` false (event 50); a later animation of the same
+/// property replaces one; and no listener is needed for any of it.
 #[test]
-fn the_painter_macrographs_and_measure_as_a_script_sees_them() {
-    let body = r##"
+fn host_run_animation_through_the_prelude() {
+    let source = script(
+        r#"
 const g = nt.regis;
-const d = g.drawing({ x: 100, y: 100 });
-const star = g.macrograph((p) => p.ink(3).vector("0246", { multiplier: 8 }));
-check("a macrograph", star instanceof Macrograph && Object.isFrozen(star));
-d.draw((p) => {
-  const same = p.moveTo(0, 0).lineBy(5, 5).vector("7").circle(20).circleThrough(30, 0).arc(0, 0, 90).moveTo(0, 0)
-    .curve([[0, 0], [10, 20], [20, 0]]).curve([[0, 0], [10, 20], [20, 0]], { closed: true })
-    .mode("complement").mode("overlay").negative(true).negative(false).pattern(4).pattern("11110000", { multiplier: 3 }).pattern(1)
-    .planes(15).shade(true).shade({ toY: 50 }).shade({ toX: 50 }).shade({ char: "#" }).shade(false)
-    .text("Score 12").text("Grüße", { size: 2, language: "de" }).text("up", { cell: [12, 24], unit: [8, 20], height: 3, tilt: 90, italic: 22, spacing: [0, -14] })
-    .call(star);
-  check("each call returns the painter", same === p);
-});
-star.redefine((p) => p.ink(2).circle(6));
-equal("measure", JSON.stringify(g.measure("HELLO")), '{"width":45,"height":20}');
-equal("measure at a size", JSON.stringify(g.measure("HELLO", { size: 3 })), '{"width":135,"height":45}');
-equal("measure a cell", JSON.stringify(g.measure("ab", { cell: [12, 30], height: 4 })), '{"width":24,"height":40}');
-equal("measure in a language", g.measure("Grüße", { language: "de" }).width, 45);
-const used = nt.budget().macrographBytes;
-check("the macrographs' bytes are counted", used.used > 0 && used.limit === __MAX_MACROGRAPH_BYTES__);
-const paint = (fn) => () => d.draw(fn);
-throws("a vector's digits", TypeError, "a pixel vector is a string", paint((p) => p.vector("089")));
-throws("a mode", TypeError, "a writing mode is", paint((p) => p.mode("xor")));
-throws("a pattern", TypeError, "a pattern is 0 to 9", paint((p) => p.pattern("101")));
-throws("a pattern's multiplier", RangeError, "MAX_PATTERN_MULTIPLIER", paint((p) => p.pattern(1, { multiplier: 17 })));
-throws("planes", RangeError, "MAX_PLANES", paint((p) => p.planes(16)));
-throws("shade", TypeError, "shade takes", paint((p) => p.shade("yes")));
-throws("an arc", TypeError, "an arc is", paint((p) => p.arc(0, 0, 400)));
-throws("text is a string", TypeError, "text takes a string", paint((p) => p.text(5)));
-throws("a text option", TypeError, "'colour' is not an option of text", paint((p) => p.text("x", { colour: 1 })));
-throws("a text size", RangeError, "MAX_TEXT_SIZE", paint((p) => p.text("x", { size: 17 })));
-throws("a text cell", TypeError, "cell is [width, height]", paint((p) => p.text("x", { cell: 12 })));
-throws("a tilt", TypeError, "a text tilt is", paint((p) => p.text("x", { tilt: 30 })));
-throws("a character no set shows", TypeError, "no provided character set", paint((p) => p.text("☃")));
-throws("a language", TypeError, "'xx' is not a language", paint((p) => p.text("x", { language: "xx" })));
-throws("a long string", RangeError, "MAX_TEXT_CHARS", paint((p) => p.text("x".repeat(__MAX_TEXT_CHARS__ + 1))));
-throws("call takes a macrograph", TypeError, "call takes a Macrograph", paint((p) => p.call(d)));
-throws("a Macrograph is not constructed", TypeError, "a Macrograph is made by", () => new Macrograph());
-d.draw((p) => p.moveTo(40, 0).arc(0, 0, 90).lineTo(-5, 0).call(star).lineTo(-9, 0).text("ab").lineTo(-1, -1));
-throws("a macrograph's body has no position", TypeError, "a macrograph is drawn wherever it is called", () => g.macrograph((p) => p.lineTo(-5, 0)));
-throws("a macrograph's text", TypeError, "a macrograph's text does not hold", () => g.macrograph((p) => p.text("a@;b")));
-throws("measure", TypeError, "measure takes a string", () => g.measure(5));
-equal("a refused draw leaves the contents", nt.budget().contentBytes.used > 30, true);
-done();
-"##;
-    let mut container = regis_page(&script(body));
-    let batch = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&batch), 28);
-    let mut receiver = Receiver::new();
-    receiver.take(&batch);
-    assert_eq!(receiver.commits, 1);
-    let sent = String::from_utf8_lossy(batch.regis.as_ref().unwrap()).into_owned();
-    assert!(sent.starts_with("D(S1(X100,Y100))@:AW(I3)V(W(M8))0246@;D(B1)P[0,0]V[+5,+5]V(W(M1))7C[+20]C[30,0]C(C,A+90)[0,0]P[0,0]"), "{sent}");
-    assert!(sent.contains("@AD(E)@:AW(I2)C[+6]@;"), "{sent}");
-    // After an arc, a macrograph's call and text, a line to a place with
-    // a negative coordinate is written from where the renderer says the
-    // position is (TODO-7389).
-    assert!(sent.ends_with("D(B1)P[40,0]C(C,A+90)[0,0]V[-5,+40]@AV[-4,+0]T(A101)\"ab\"T(A0)V[-10,-1]D(E)D(C)"), "{sent}");
-    for written in [
-        "W(C)W(V)W(N1)W(N0)W(P4(M1))W(P11110000(M3))W(P1(M1))W(F15)W(S1)W(S[,50])W(S(X)[50])W(S'#')W(S0)",
-        "T(A101)\"Score 12\"T(A0)",
-        "T(S2)T(A102)\"Gr",
-        "T(S[12,24],U[8,20],H3,D90,I22)[+0,-14]T(A101)\"up\"T(A0)",
-    ] {
-        assert!(sent.contains(written), "{written} is not in {sent}");
+g.drawing("a", { x: 10, y: 20 });
+const moving = g.animate("a", [{ x: 70 }], { duration: 100 });
+equal("running", moving.playState, "running");
+moving.finished.then((result) => { equal("completed", result.completed, true); equal("finished", moving.playState, "finished"); done(); });
+const colour = g.animateColor(2, [{ color: "R" }, { color: "B" }], { duration: 1000, iterations: Infinity, direction: "alternate", easing: "ease-in-out" });
+colour.cancel();
+equal("cancelled", colour.playState, "cancelled");
+colour.finished.then((result) => equal("not completed", result.completed, false));
+const first = g.animate("a", [{ shown: false }], { duration: 1000, delay: 500 });
+const second = g.animate("a", [{ shown: true, offset: 1 }], { duration: 1000 });
+first.finished.then((result) => { equal("replaced", result.completed, false); equal("replaced state", first.playState, "cancelled"); });
+throws("an easing", TypeError, "RG_ANIMATION_START", () => g.animate("a", [{ x: 1 }], { duration: 100, easing: "bounce" }));
+"#,
+    );
+    let mut container = regis_page(&source);
+    let mut log = Vec::new();
+    for at in 0..12 {
+        log.extend(lines(&container.step(&tick(at, u64::from(at))).unwrap()));
     }
+    assert_checks(&log, 8);
 }
 
-/// TODO-7373: a callback's assignments to x, y, depth, visible and
-/// detectable are gathered on the script's side and given to the host
-/// together, before any other ReGIS call and before the step's commit; a
-/// read is answered from what was assigned; and `nt.regis.many` sets one
-/// attribute of a list of drawings from a typed array. What the receiver
-/// then holds is what assignments one by one would have given it.
+/// `rotated` through the prelude (script-api.md section 6.13): commands
+/// in, commands out, and section 6.13's refusal a `RangeError`.
 #[test]
-fn assignments_are_gathered_and_lists_set_many_drawings_at_once() {
-    let body = r#"
+fn rotated_through_the_prelude() {
+    let source = script(
+        r#"
 const g = nt.regis;
-const a = g.drawing({ x: 1, y: 2 });
-const b = g.drawing({ visible: false });
-a.x = 5; a.x = 6; a.y = a.x + 10; a.depth = -3; b.visible = true; b.detectable = true;
-equal("a read is what was assigned", JSON.stringify([a.x, a.y, a.depth, b.visible, b.detectable]), "[6,16,-3,true,true]");
-// An assignment is in its place among the other calls: the label is
-// staged after the x before it and before the x after it.
-a.label = "between";
-a.x = 7;
-throws("a value out of range is refused where it is assigned", RangeError, "MAX_COORDINATE", () => { a.x = 40000; });
-throws("a value of the wrong kind", TypeError, "visible is true or false", () => { b.visible = 1; });
-equal("and changes nothing", a.x, 7);
-// What a promise's job assigns leaves with the same step.
-Promise.resolve().then(() => { b.y = 99; });
-const all = [a, b, g.drawing({})];
-const list = g.many(all);
-check("a list", list instanceof DrawingList && list.length === 3 && Object.isFrozen(list));
-nt.addEventListener("tick", (e) => {
-  if (e.tick === 1) {
-    equal("the job's assignment", b.y, 99);
-    list.set("x", Int32Array.of(100, 200, 300));
-    list.moveTo(Int32Array.of(10, 20, 30), Int32Array.of(11, 21, 31));
-    list.set("visible", Int32Array.of(1, 0, 1));
-    equal("after a list's set a drawing reads what the host holds", JSON.stringify([a.x, a.y, b.x, b.visible, all[2].y]), "[10,11,20,false,31]");
-    a.x = a.x + 1;
-    throws("a list's attributes", TypeError, "a list sets", () => list.set("layer", Int32Array.of(1, 1, 1)));
-    throws("as many values as drawings", TypeError, "values is an Int32Array", () => list.set("x", Int32Array.of(1, 2)));
-    throws("values are an Int32Array", TypeError, "values is an Int32Array", () => list.set("x", [1, 2, 3]));
-    throws("a value out of range names its entry", RangeError, "MAX_COORDINATE", () => list.set("y", Int32Array.of(1, 40000, 3)));
-    equal("a refused set changes nothing", b.y, 21);
-    throws("a list is of drawings", TypeError, "a drawing of the list is a Drawing", () => g.many([a, null]));
-    throws("a DrawingList is not constructed", TypeError, "a DrawingList is made by", () => new DrawingList());
-    all[2].remove();
-    throws("a removed drawing's assignment", TypeError, "the drawing was removed", () => { all[2].x = 1; });
-    throws("a list with a removed drawing", TypeError, "the drawing was removed", () => list.set("x", Int32Array.of(1, 2, 3)));
-    done();
-  }
-});
-"#;
-    let mut container = regis_page(&script(body));
-    let mut receiver = Receiver::new();
-    let first = container.step(&tick(0, 0)).unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(first.regis.as_ref().unwrap()),
-        "D(S1(X1,Y2))D(S2(V0))D(S1(X6,Y16,L-3))D(S2(V1,I1))D(S1(U'between',X7))D(S3(X0))D(S2(Y99))D(C)"
+equal("rotated", JSON.stringify(g.rotated([{ vector: [["+10", "+0"]] }], 90)), '[{"vector":[["+0","-10"]]}]');
+equal("about a pivot", JSON.stringify(g.rotated([{ position: [[200, 100]] }], 22.5, [100, 100])), '[{"position":[[192,62]]}]');
+throws("text by 30", RangeError, "ROTATED", () => g.rotated([{ text: "A" }], 30));
+done();
+"#,
     );
-    receiver.take(&first);
-    let second = container.step(&tick(1, 1)).unwrap();
-    assert_checks(&[lines(&first), lines(&second)].concat(), 16);
-    receiver.take(&second);
-    assert_eq!(receiver.commits, 2, "one commit a step");
-    assert_eq!([receiver.terminal.drawing_position(1), receiver.terminal.drawing_position(2)], [Some((11, 11)), Some((20, 21))]);
-    assert!(receiver.terminal.committed_drawing(3).is_none());
+    let mut container = regis_page(&source);
+    assert_checks(&lines(&container.step(&tick(0, 0)).unwrap()), 3);
 }

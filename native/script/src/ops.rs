@@ -167,36 +167,50 @@ numbered! {
     TT_CLEAR = 104,
     /// Teletext: moves the rows of a band up or down.
     TT_SCROLL = 105,
-    /// Teletext: the default screen and row colours and black background substitution.
+    /// Teletext: the page's packet X/28/0 Format 1, a JSON `TeletextPageSettings`.
     TT_SETTINGS = 106,
-    /// Teletext: characters with non-spacing attributes on the overlay.
-    TT_OVERLAY_PUT = 107,
-    /// Teletext: colours a rectangle of the overlay.
-    TT_OVERLAY_FILL = 108,
-    /// Teletext: removes the overlay, wholly or in a rectangle.
-    TT_OVERLAY_CLEAR = 109,
-    /// Teletext: defines the next free Colour Map entry of 16 to 31.
+    /// Teletext: defines the next free Colour Map entry, never entry 8.
     TT_COLOUR_DEFINE = 110,
     /// Teletext: redefines a Colour Map entry.
     TT_COLOUR_SET = 111,
-    /// Teletext: makes a sprite of frames given as blocks' cells; gives its handle.
-    TT_SPRITE = 112,
-    /// Teletext: labels a sprite or a control.
-    TT_LABEL = 113,
-    /// Teletext: an animation operation on a sprite or a control.
-    TT_ANIMATE = 114,
-    /// Teletext: removes a sprite or a control.
-    TT_REMOVE = 115,
-    /// Teletext: declares a control.
-    TT_CONTROL = 116,
     /// Teletext: the cells a text takes.
     TT_MEASURE = 117,
     /// Teletext: the languages the engine writes, as JSON text.
     TT_LANGUAGES = 118,
     /// Teletext: the receiver's presentation level.
     TT_LEVEL = 119,
-    /// Teletext: a text as the cells of a block, three bytes a cell.
-    TT_BLOCK_TEXT = 120,
+    /// Teletext: a text as the cells of a block, three bytes a cell. 121,
+    /// which section 10.2 leaves free: 120 is `TT_PROGRAM`, the cell
+    /// programs (section 5.9).
+    TT_BLOCK_TEXT = 121,
+    /// Teletext: appends a JSON array of `TeletextTriplet` to the local enhancement data; gives the triplets used.
+    TT_ENHANCEMENT_PROGRAM = 150,
+    /// Teletext: text in non-spacing attributes as X/26 triplets; gives them as JSON.
+    TT_ENHANCEMENT_PUT = 151,
+    /// Teletext: Foreground and Background Colour triplets over a rectangle; gives them as JSON.
+    TT_ENHANCEMENT_FILL = 152,
+    /// Teletext: empties the local enhancement data; the Local Objects stay.
+    TT_ENHANCEMENT_CLEAR = 153,
+    /// Teletext: the triplet-cost report, as JSON.
+    TT_ENHANCEMENT_COST = 154,
+    /// Teletext: defines or replaces a Local Object; gives the triplets it spends.
+    TT_OBJECT_DEFINE = 155,
+    /// Teletext: removes a Local Object.
+    TT_OBJECT_REMOVE = 156,
+    /// Teletext: makes or replaces a sprite: JSON `{ id, sprite }`; gives its handle, for the prelude's events (section 5.7).
+    TT_SPRITE = 160,
+    /// Teletext: changes the sprites of a target: JSON `{ target, changes }`; gives the count (section 5.7).
+    TT_SET = 161,
+    /// Teletext: removes the sprites and controls of a target, given as text; gives the count (section 5.7).
+    TT_REMOVE = 162,
+    /// Teletext: an ANIMATE operation on a sprite or a control: JSON `NtAnimateOperation` or `TeletextMove` (section 5.7).
+    TT_ANIMATE = 163,
+    /// Teletext: declares a control: row, column, columns, joined, and JSON `{ id, label?, class? }`; gives its handle (section 5.7).
+    TT_CONTROL = 164,
+    /// Teletext: asks of sprites and controls: the kind (0 bounds, 1 overlaps, 2 hits), and JSON `{ id }`, `{ id, other }` or `{ id, target }`; gives JSON (section 5.7).
+    TT_QUERY = 165,
+    /// Teletext: starts a host-run animation of a sprite: JSON `{ id, keyframes, timing }`; gives the animation's id (sections 3.9 and 5.7).
+    TT_ANIMATION_START = 166,
     /// The teletext sixel bitmap: the rows it owns.
     BM_ROWS = 130,
     /// The sixel bitmap: fills the back buffer and frees its text cells.
@@ -215,64 +229,86 @@ numbered! {
     BM_TEXT = 137,
     /// The sixel bitmap: shows the back buffer; the cells changed plus 65,536 times the cells that lost detail.
     BM_PRESENT = 138,
-    /// ReGIS: names a colour and sets it; gives its entry.
-    RG_COLOUR_DEFINE = 200,
-    /// ReGIS: sets a colour entry.
-    RG_COLOUR_SET = 201,
-    /// ReGIS: makes a numbered drawing; gives its handle.
+    /// ReGIS: allocates an output-map location, 8 to 14, and sets it: JSON `{ name, color }`; gives the location (section 6.3).
+    RG_OUTPUT_MAP_DEFINE = 200,
+    /// ReGIS: sets an output-map location: the location, and JSON `RegisColor` (section 6.3).
+    RG_OUTPUT_MAP_SET = 201,
+    /// ReGIS: makes a numbered drawing: JSON `{ id, drawing }` (section 6.4).
     RG_DRAWING = 202,
-    /// ReGIS: sets a property of a drawing.
+    /// ReGIS: changes the attributes of a drawing or a class: JSON `{ target, attributes }`; gives the count (section 6.4).
     RG_SET = 203,
-    /// ReGIS: sets or removes a drawing's clip rectangle.
-    RG_CLIP = 204,
-    /// ReGIS: sets or removes a drawing's frame list.
-    RG_FRAMES = 205,
-    /// ReGIS: sets or removes a drawing's label.
-    RG_LABEL = 206,
-    /// ReGIS: defines a drawing's contents from a painter program.
+    /// ReGIS: defines a drawing's contents again: JSON `{ id, contents }`; nothing is sent when the encoding is the last sent (section 6.4).
     RG_DEFINE = 207,
-    /// ReGIS: removes a drawing and its children.
+    /// ReGIS: removes a drawing or a class with their children: JSON `NtTarget`; gives the count (section 6.4).
     RG_REMOVE = 208,
-    /// ReGIS: removes every drawing of the context.
-    RG_CLEAR = 209,
-    /// ReGIS: an animation operation on a drawing.
+    /// ReGIS: removes every drawing of the context, `D(Z)` (section 6.4).
+    RG_REMOVE_ALL = 209,
+    /// ReGIS: an animation operation on a drawing (section 6.10; another work package's).
     RG_ANIMATE = 210,
-    /// ReGIS: defines a macrograph (work package R2).
+    /// ReGIS: defines a macrograph: JSON `{ id, contents }`; gives its letter, 65 to 90 (section 6.8).
     RG_MACROGRAPH = 211,
-    /// ReGIS: measures text (work package R2).
+    /// ReGIS: measures text: JSON `{ text, options }`; gives the width plus 65,536 times the height (section 6.13).
     RG_MEASURE = 212,
-    /// ReGIS: a tracked drawing's rectangle as of the last step.
+    /// ReGIS: a drawing's rectangle on the screen: its id; gives JSON `RegisBox` or null (section 6.13).
     RG_BOUNDS = 213,
-    /// ReGIS: a property or other field of a drawing as the host holds it.
-    RG_GET = 214,
-    /// ReGIS: sets one property of many drawings: the drawings' handles, then as many values.
-    RG_SET_MANY = 215,
-    /// NAPLPS: defines a colour; its 24 bits and its name; gives its entry.
-    NP_COLOUR_DEFINE = 300,
-    /// NAPLPS: redefines a colour entry.
-    NP_COLOUR_SET = 301,
-    /// NAPLPS: an entry blinks to another, or (to -1) is steady.
-    NP_BLINK = 302,
-    /// NAPLPS: appends a painter program to the backdrop.
+    /// ReGIS: appends to the base's stream: JSON `RegisScreenContents` (section 6.2).
+    RG_SCREEN = 214,
+    /// ReGIS: clears a macrograph by its id, or every one of the context's with none (section 6.8).
+    RG_CLEAR_MACROGRAPH = 215,
+    /// ReGIS: the drawings of a target whose rectangles overlap a drawing's: JSON `{ id, target }`; gives a JSON array of ids (section 6.13).
+    RG_HITS = 216,
+    /// ReGIS: whether two drawings' rectangles intersect: JSON `{ a, b }`; gives 0 or 1 (section 6.13).
+    RG_OVERLAPS = 217,
+    /// ReGIS: contents turned about a pivot: JSON `{ contents, degrees, pivot }`, the degrees any finite number; gives JSON `RegisCommand[]` (section 6.13).
+    RG_ROTATED = 218,
+    /// ReGIS: starts a host-run animation of a drawing: JSON `{ id, keyframes, timing }`; gives the animation's id (section 3.9, 6.10).
+    RG_ANIMATION_START = 219,
+    /// ReGIS: starts a host-run animation of an output-map location: the location, and JSON `{ keyframes, timing }`; gives the animation's id (section 6.10).
+    RG_ANIMATE_COLOR = 220,
+    /// ReGIS: an output-map location's colour as a host-run animation last sent it: the location; gives JSON `{ h, l, s }`, or null when the script's own value stands (section 6.3). 221, which section 10.2 leaves free.
+    RG_OUTPUT_MAP_GET = 221,
+    /// NAPLPS: allocates and sets a colour-map entry, JSON `{ name, color }`; gives the entry.
+    NP_COLOR_DEFINE = 300,
+    /// NAPLPS: sets a colour-map entry, JSON `{ entry, color }`.
+    NP_COLOR_SET = 301,
+    /// NAPLPS: appends instructions to the picture stream, JSON `NaplpsInstruction[]`.
     NP_PAINT = 303,
-    /// NAPLPS: starts a new generation with a painter program.
+    /// NAPLPS: a new generation, then instructions, JSON `NaplpsInstruction[]`.
     NP_REPAINT = 304,
-    /// NAPLPS: defines or redefines a symbol from a painter program; gives its handle.
-    NP_SYMBOL = 305,
-    /// NAPLPS: defines a DRCS character from a painter program; gives its handle.
-    NP_DRCS = 306,
-    /// NAPLPS: defines a texture from a painter program; gives its handle.
-    NP_TEXTURE = 307,
-    /// NAPLPS: makes or redefines an actor or a region; gives its handle.
-    NP_ACTOR = 308,
-    /// NAPLPS: labels an actor or a region.
-    NP_LABEL = 309,
-    /// NAPLPS: an animation operation on an actor or a region.
+    /// NAPLPS: defines a macro, JSON `{ id, instructions, options? }`.
+    NP_DEFINE_MACRO = 305,
+    /// NAPLPS: defines a DRCS character, JSON `{ id, instructions }`.
+    NP_DEFINE_CHARACTER = 306,
+    /// NAPLPS: defines a programmable texture mask, JSON `{ pattern, mask, instructions }`.
+    NP_DEFINE_TEXTURE = 307,
+    /// NAPLPS: makes or replaces a macro object (kind 1) or a region (kind 2), JSON `{ id, object }` or `{ id, region }`.
+    NP_OBJECT = 308,
+    /// NAPLPS: an ANIMATE operation, JSON `NtAnimateOperation` or `NaplpsMove`.
     NP_ANIMATE = 310,
-    /// NAPLPS: removes an actor, a region or a symbol.
+    /// NAPLPS: removes objects and regions by id or class; gives how many.
     NP_REMOVE = 311,
-    /// NAPLPS: measures text; gives `width,height` in dots.
+    /// NAPLPS: measures text, JSON `{ text, attributes? }`; gives JSON `{ width, height }` in the unit screen.
     NP_MEASURE = 312,
+    /// NAPLPS: changes objects or regions, JSON `{ target, changes }`; gives how many.
+    NP_SET = 313,
+    /// NAPLPS: starts a host-run animation of an object or region: JSON `{ id, keyframes, timing }`; gives the animation's id (section 3.9, 7.11).
+    NP_ANIMATION_START = 314,
+    /// NAPLPS: starts a host-run animation of a colour-map entry: JSON `{ entry, keyframes, timing }`; gives the animation's id (section 7.11).
+    NP_ANIMATE_COLOR = 315,
+    /// NAPLPS: an object's or region's rectangle in the unit screen, or null.
+    NP_BOUNDS = 317,
+    /// NAPLPS: whether two objects' rectangles overlap, JSON `{ a, b }`.
+    NP_OVERLAPS = 318,
+    /// NAPLPS: the objects matching a target whose rectangles overlap one's, JSON `{ id, target }`.
+    NP_HITS = 319,
+    /// The text tools (section 3.10): each string's width in the
+    /// renderer's own unit, as a `Float64Array`'s bytes.
+    TEXT_MEASURE = 401,
+    /// The text tools (section 3.10): line starts and ends in UTF-16 code
+    /// units, as an `Int32Array`'s bytes.
+    TEXT_WRAP = 402,
+    /// Host-run animation (section 3.9): cancels an animation by its id; its `finished` resolves with `completed` false.
+    ANIMATION_CANCEL = 410,
 }
 
 numbered! {
@@ -356,10 +392,14 @@ numbered! {
     SSE_EVENT = 40,
     /// An event stream was lost and is being reconnected.
     SSE_RETRYING = 41,
+    /// A host-run animation ended (section 3.9): its id, and 1 when it ran
+    /// its course, 0 when it was cancelled or replaced.
+    ANIMATION_END = 50,
     /// ReGIS: the last step's commit failed and its changes were
     /// discarded (section 6.2, "Commit"): the commit error's code and the
     /// drawing concerned; the drawings that are gone and those that are back.
-    RG_COMMIT_FAILED = 50,
+    /// Section 10.3 gives 50 to `ANIMATION_END`, so this is 51.
+    RG_COMMIT_FAILED = 51,
 }
 
 impl EventKind {
@@ -421,7 +461,14 @@ mod tests {
         // The network's events are the host's own too: it makes them from the web client's answers.
         assert_eq!(
             own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
-            vec![EventKind::SOUND_ALLOWED, EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::SOUND_REFUSED, EventKind::RG_COMMIT_FAILED]
+            vec![
+                EventKind::SOUND_ALLOWED,
+                EventKind::SOUND_LOADED,
+                EventKind::STREAM_STATE,
+                EventKind::SOUND_REFUSED,
+                EventKind::ANIMATION_END,
+                EventKind::RG_COMMIT_FAILED
+            ]
         );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
         assert!(Carried::of(u8::try_from(EventKind::SOUND_ALLOWED.number()).unwrap()).is_err());
@@ -515,77 +562,6 @@ numbered! {
     WHEEL = 13,
     /// Whether its bounds are reported.
     TRACK = 14,
-}
-
-numbered! {
-    /// What operation `RG_GET` gives of a drawing beside the properties
-    /// of section 10.4, which it gives by their own numbers (work package
-    /// R1's numbering; the specification has no operation that reads).
-    RegisField:
-    /// Its clip rectangle: text `x,y,width,height`, or undefined.
-    CLIP = 20,
-    /// Its frame list: the frames' handles as text with commas between, or undefined.
-    FRAMES = 21,
-    /// Its label, or undefined.
-    LABEL = 22,
-    /// The frame last set.
-    FRAME = 23,
-    /// The look last forced: 0 none, 1 hover, 2 pressed, 3 alternative.
-    LOOK = 24,
-}
-
-numbered! {
-    /// A call of a ReGIS painter program (sections 6.3 and 10.2): one for
-    /// each call of section 6.3's table, in its order from 1. Work
-    /// package R1 encodes the first eight, `FILL` and `INK`; the rest are
-    /// work package R2's.
-    RegisPaint:
-    /// `moveTo(x, y)`.
-    MOVE_TO = 1,
-    /// `moveBy(dx, dy)`.
-    MOVE_BY = 2,
-    /// `lineTo(x, y)`.
-    LINE_TO = 3,
-    /// `lineBy(dx, dy)`.
-    LINE_BY = 4,
-    /// `dot()`.
-    DOT = 5,
-    /// `polyline(points)`: the count of points, then each point's x and y.
-    POLYLINE = 6,
-    /// `polygon(points)`: as `POLYLINE`.
-    POLYGON = 7,
-    /// `rect(x, y, width, height)`.
-    RECT = 8,
-    /// `vector(digits, { multiplier })`.
-    VECTOR = 9,
-    /// `circle(radius)`.
-    CIRCLE = 10,
-    /// `circleThrough(x, y)`.
-    CIRCLE_THROUGH = 11,
-    /// `arc(cx, cy, degrees)`.
-    ARC = 12,
-    /// `curve(points, { closed })`.
-    CURVE = 13,
-    /// `fill(fn)`: the length of its body in whole numbers, then the body.
-    FILL = 14,
-    /// `ink(entry)`.
-    INK = 15,
-    /// `mode(m)`.
-    MODE = 16,
-    /// `negative(on)`.
-    NEGATIVE = 17,
-    /// `pattern(p, { multiplier })`.
-    PATTERN = 18,
-    /// `planes(mask)`.
-    PLANES = 19,
-    /// `shade(s)`.
-    SHADE = 20,
-    /// `text(string, options)`.
-    TEXT = 21,
-    /// `call(macrograph)`.
-    CALL = 22,
-    /// `raw(text)`: the fragment as a string (REQ-7711).
-    RAW = 23,
 }
 
 numbered! {
@@ -749,7 +725,6 @@ pub fn prelude_of(parts: Parts) -> String {
     // only through the port the core gives it.
     out.push_str(include_str!("sound.js"));
     if parts.naplps {
-        table(&mut out, "NP", &mut crate::host::naplps::program::table());
         table(&mut out, "NP_BOUND", &mut crate::host::naplps::prelude_bounds().into_iter());
         out.push_str(include_str!("host/naplps/prelude.js"));
     } else {
@@ -764,9 +739,7 @@ pub fn prelude_of(parts: Parts) -> String {
         out.push_str("\nconst teletextApi = undefined;\n");
     }
     if parts.regis {
-        table(&mut out, "RG_FIELD", &mut RegisField::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-        table(&mut out, "RG_PAINT", &mut RegisPaint::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-        table(&mut out, "RG_BOUND", &mut crate::host::regis_prelude_bounds().into_iter());
+        table(&mut out, "RG_LIMITS", &mut crate::host::regis_prelude_bounds().into_iter());
         out.push_str(include_str!("regis.js"));
     }
     // The components (work package U1) are the same on every renderer and

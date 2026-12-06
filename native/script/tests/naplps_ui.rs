@@ -76,7 +76,7 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     // and the focus ring. Of its 80 symbols: the colour the page
     // defined takes none; two outlines (the menu's and the table's
     // rows differ in width), the thumb, and the ring's two frames.
-    assert_eq!(lines(&first), ["made 13 components, 16 objects, 5 symbols; focus on story"]);
+    assert_eq!(lines(&first), ["made 13 components, 16 objects, 5 macros; focus on story"]);
     receiver.take_batch(&first);
     let record = first.naplps_objects.as_ref().expect("the components' objects");
     assert_eq!(record.objects.len(), 16);
@@ -186,6 +186,33 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
         ],
         "{said:#?}"
     );
+}
+
+/// Section 8's "the two cannot collide", for the colour map (DEC-7879):
+/// the components set entries 0 to 7 to teletext's colours when they
+/// first draw, so a page that took entry 1 with `colorMap.define` before
+/// its first component is refused by `NAPLPS_COLOURS` rather than have
+/// its colour drawn over, and a colour defined after the first component
+/// is allocated past the components' entries.
+#[test]
+fn the_components_never_draw_over_a_colour_the_page_defined_first() {
+    let page = br#"
+const first = nt.naplps.colorMap.define("first", { green: 0, red: 0.5, blue: 0.5 });
+try { nt.ui.text({ at: { row: 1, column: 0, columns: 10 }, text: "refused" }); } catch (error) { console.log(error.name + " " + String(error.message).split(":")[0] + " " + first); }
+"#;
+    let mut defined_first = container();
+    defined_first.open_with(claiming(), page).expect("the page opens");
+    let batch = defined_first.step(&tick(0, 0)).unwrap();
+    assert_eq!(lines(&batch), ["RangeError NAPLPS_COLOURS 1"]);
+
+    let page = br#"
+nt.ui.text({ at: { row: 1, column: 0, columns: 10 }, text: "first" });
+console.log("defined " + nt.naplps.colorMap.define("after", { green: 0, red: 0.5, blue: 0.5 }));
+"#;
+    let mut made_first = container();
+    made_first.open_with(claiming(), page).expect("the page opens");
+    let batch = made_first.step(&tick(0, 0)).unwrap();
+    assert_eq!(lines(&batch), ["defined 8"]);
 }
 
 /// Section 10.1 rule 7 and section 8's "a page that runs out is told at

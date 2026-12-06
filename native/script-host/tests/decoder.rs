@@ -228,7 +228,7 @@ fn a_teletext_script_page_draws_in_the_decoder_through_a_confined_script_host() 
 fn a_regis_script_page_draws_in_the_decoder() {
     let page = PageSub::new(0x200, 0);
     let script = br#"/*! nt {"api":1,"renderer":"regis"} */
-        nt.regis.drawing({ x: 100, y: 100 }).draw((p) => p.ink(2).rect(0, 0, 50, 50));"#;
+        nt.regis.drawing("square", { x: 100, y: 100, contents: regis`W(I2)P[0,0]V[50,0][50,50][0,50][0,0]` });"#;
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"");
         browser.open(page, "200.js", script);
@@ -563,7 +563,9 @@ const LOG_POINTER_EVENTS: &str = r#"
 fn a_teletext_controls_pointer_events_say_the_cell_within_it_and_the_pages_row_and_column() {
     use protocol::rules::PointerAction as Told;
     let page = PageSub::new(0x100, 0);
-    let script = format!("/*! nt {{\"api\":1,\"pointer\":\"move\"}} */\nconst thing = nt.teletext.control(10, 2, 36);{LOG_POINTER_EVENTS}");
+    let script = format!(
+        "/*! nt {{\"api\":1,\"pointer\":\"move\"}} */\nnt.teletext.control(\"thing\", 10, 2, 36);\nconst thing = {{ addEventListener: (type, handler) => nt.teletext.on(type, \"thing\", handler) }};{LOG_POINTER_EVENTS}"
+    );
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"PN,10000\nSC,0000\nPS,8000\nOL,10,  A ROW THAT IS A CONTROL\n");
         browser.open(page, "100.js", script.as_bytes());
@@ -598,7 +600,7 @@ fn a_regis_drawings_coming_and_going_say_where_the_pointer_is_as_its_presses_do(
     use protocol::rules::PointerAction as Told;
     let page = PageSub::new(0x200, 0);
     let script = format!(
-        "/*! nt {{\"api\":1,\"renderer\":\"regis\",\"pointer\":\"move\"}} */\nconst thing = nt.regis.drawing({{ x: 300, y: 200, detectable: true }});\nthing.draw((p) => p.ink(2).fill((q) => q.rect(0, 0, 200, 80)));{LOG_POINTER_EVENTS}"
+        "/*! nt {{\"api\":1,\"renderer\":\"regis\",\"pointer\":\"move\"}} */\nnt.regis.drawing(\"thing\", {{ x: 300, y: 200, detectable: true, contents: regis`W(I2)P[0,0]F(V[200,0][200,80][0,80][0,0])` }});\nconst thing = {{ addEventListener: (type, handler) => nt.regis.on(type, \"thing\", handler) }};{LOG_POINTER_EVENTS}"
     );
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"");
@@ -657,17 +659,17 @@ fn regis_drawing_at(browser: &mut Browser, page: u16, x: u16, y: u16) -> u16 {
 /// A ReGIS JavaScript page that draws one detectable square at 100, 100
 /// and hides it when the key 1 is pressed.
 const REGIS_SQUARE_PAGE: &[u8] = br#"/*! nt {"api":1,"renderer":"regis","keys":["1"]} */
-    const square = nt.regis.drawing({ x: 100, y: 100, detectable: true });
-    square.draw((p) => p.ink(2).fill((q) => q.rect(0, 0, 50, 50)));
-    nt.addEventListener("keydown", () => { square.visible = false; console.log("hidden"); });
+    nt.regis.drawing("square", { x: 100, y: 100, detectable: true, contents: regis`W(I2)P[0,0]F(V[50,0][50,50][0,50][0,0])` });
+    nt.addEventListener("keydown", () => { nt.regis.set("square", { shown: false }); console.log("hidden"); });
     console.log("square drawn");"#;
 
 /// A channel-level script that draws a detectable mark in the corner of
 /// every ReGIS page shown, as a channel's clock is drawn.
 const REGIS_CHANNEL_MARK: &[u8] = br#"/*! nt {"api":1} */
+    let marks = 0;
     nt.addEventListener("pageshow", (e) => {
       if (e.page.renderer !== "regis") return;
-      nt.regis.drawing({ x: 700, y: 0, detectable: true }).draw((p) => p.ink(3).fill((q) => q.rect(0, 0, 40, 20)));
+      nt.regis.drawing("mark" + ++marks, { x: 700, y: 0, detectable: true, contents: regis`W(I3)P[0,0]F(V[40,0][40,20][0,20][0,0])` });
       console.log("mark on " + e.page.number);
     });"#;
 
@@ -764,9 +766,9 @@ fn a_press_on_a_naplps_component_reaches_it_through_the_decoders_pick() {
 }
 
 /// Section 7.2 and TODO-7383's decoder part: a NAPLPS script page's
-/// backdrop is reported painted, by its handle
-/// (`protocol::script::naplps::BACKDROP_HANDLE`), once everything its
-/// script appended is drawn and its WAIT has passed; and a NAPLPS script
+/// picture stream is reported painted (`nt.naplps.onPainted`), by its
+/// handle (`protocol::script::naplps::BACKDROP_HANDLE`), once everything
+/// its script appended is drawn and its WAIT has passed; and a NAPLPS script
 /// page reached by a change of page, and the one gone back to, each
 /// begin a generation of their own and draw (TODO-7424 saw ReGIS script
 /// pages come up blank when reached so).
@@ -774,12 +776,21 @@ fn a_press_on_a_naplps_component_reaches_it_through_the_decoders_pick() {
 fn a_naplps_script_page_reached_by_a_page_change_draws_and_hears_its_backdrop_painted() {
     let (first, second) = (PageSub::new(0x300, 0), PageSub::new(0x301, 0));
     let one = br#"/*! nt {"api":1,"renderer":"naplps"} */
-        nt.naplps.backdrop.addEventListener("painted", () => console.log("one painted"));
-        nt.naplps.backdrop.paint((p) => p.ink("red").fillRect(0, 0, 240, 460).wait(2).ink("green").fillRect(240, 0, 240, 460));
+        nt.naplps.onPainted(() => console.log("one painted"));
+        const red = nt.naplps.colorMap.define("red", { green: 0, red: 1, blue: 0 });
+        const green = nt.naplps.colorMap.define("green", { green: 1, red: 0, blue: 0 });
+        nt.naplps.paint([
+          { op: "selectColor", entry: red },
+          { op: "setRectangle", filled: true, pairs: [[[0, 0], [0.5, 0.5625]]] },
+          { op: "wait", tenths: 2 },
+          { op: "selectColor", entry: green },
+          { op: "setRectangle", filled: true, pairs: [[[0.5, 0], [0.499, 0.5625]]] },
+        ]);
         console.log("one runs");"#;
     let two = br#"/*! nt {"api":1,"renderer":"naplps"} */
-        nt.naplps.backdrop.addEventListener("painted", () => console.log("two painted"));
-        nt.naplps.backdrop.paint((p) => p.ink("blue").fillRect(0, 0, 480, 460));
+        nt.naplps.onPainted(() => console.log("two painted"));
+        const blue = nt.naplps.colorMap.define("blue", { green: 0, red: 0, blue: 1 });
+        nt.naplps.paint([{ op: "selectColor", entry: blue }, { op: "setRectangle", filled: true, pairs: [[[0, 0], [0.999, 0.5625]]] }]);
         console.log("two runs");"#;
     let count = |browser: &Browser, line: &str| browser.logged().iter().filter(|logged| *logged == line).count();
     // The decoder's loop brings the picture to the clock at every wake:

@@ -2,25 +2,32 @@
 { "api": 1, "renderer": "regis", "tick": 2, "keys": ["ArrowLeft", "ArrowRight"] }
 */
 const g = nt.regis;
-const sea = g.colours.define("sea", "#036"), wood = g.colours.define("wood", "#a62"), ink = g.colours.define("ink", "#fff");
-g.drawing({ layer: 0 }).draw((p) => p.ink(sea).fill((q) => q.rect(0, 400, 800, 80)));
-const boatShape = g.symbol((p) => p.ink(wood).fill((q) => q.polygon([[0, 0], [80, 0], [64, 20], [16, 20]])));
-const crateShape = g.symbol((p) => p.ink(wood).pattern(4).fill((q) => q.rect(0, 0, 16, 16)));
-const boat = g.drawing({ source: boatShape, layer: 2, x: 360, y: 380, track: true });
-const score = g.drawing({ x: 640, y: 16, layer: 3 });
-let crates = [], caught = 0;
-const show = () => score.draw((p) => p.ink(ink).text("CAUGHT " + caught, { size: 2 }));
+const sea = g.outputMap.define("sea", { h: 0, l: 20, s: 100 });
+const wood = g.outputMap.define("wood", { h: 150, l: 40, s: 60 });
+const ink = g.outputMap.define("ink", { h: 0, l: 100, s: 0 });
+g.drawing("sea", { layer: 0, contents: [{ write: { foregroundIntensity: sea } }, { position: [[0, 400]] }, { vector: [[799, null]], write: { shading: { toY: 479 } } }] });
+g.drawing("boat-shape", { shown: false, contents: [{ write: { foregroundIntensity: wood } }, { position: [[0, 0]] }, { fill: [{ vector: [[80, 0], [64, 20], [16, 20], [0, 0]] }] }] });
+g.drawing("crate-shape", { shown: false, contents: [{ write: { foregroundIntensity: wood, pattern: 4 } }, { position: [[0, 0]] }, { fill: [{ vector: [[16, 0], [16, 16], [0, 16], [0, 0]] }] }] });
+g.drawing("boat", { source: "boat-shape", layer: 2, x: 360, y: 380 });
+g.drawing("score", { x: 640, y: 16, layer: 3 });
+let boatX = 360, crates = [], caught = 0, made = 0;
+const show = () => g.define("score", [{ write: { foregroundIntensity: ink } }, { position: [[0, 0]] }, { text: "CAUGHT " + caught, options: { size: 2 } }]);
 show();
 nt.addEventListener("tick", (e) => {
-  if (nt.keys.down("ArrowLeft")) boat.x = Math.max(0, boat.x - 8);
-  if (nt.keys.down("ArrowRight")) boat.x = Math.min(720, boat.x + 8);
-  if (e.tick % 40 === 0 && crates.length < 16)
-    crates.push(g.drawing({ source: crateShape, layer: 2, x: Math.floor(Math.random() * 780), y: 0 }));
+  if (nt.keys.down("ArrowLeft")) boatX = Math.max(0, boatX - 8);
+  if (nt.keys.down("ArrowRight")) boatX = Math.min(720, boatX + 8);
+  g.set("boat", { x: boatX });
+  if (e.tick % 40 === 0 && crates.length < 16) {
+    const crate = { id: "crate" + made++, x: Math.floor(Math.random() * 780), y: 0 };
+    g.drawing(crate.id, { source: "crate-shape", layer: 2, x: crate.x, y: 0 });
+    crates.push(crate);
+  }
   crates = crates.filter((c) => {
     c.y += 4;
-    const hit = c.y >= 364 && c.y <= 396 && c.x + 16 > boat.x && c.x < boat.x + 80;
+    g.set(c.id, { y: c.y });
+    const hit = c.y >= 364 && c.y <= 396 && c.x + 16 > boatX && c.x < boatX + 80;
     if (hit) { caught++; show(); synth.note(72); }
-    if (hit || c.y > 480) { c.remove(); return false; }
+    if (hit || c.y > 480) { g.remove(c.id); return false; }
     return true;
   });
 });

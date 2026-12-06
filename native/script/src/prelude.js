@@ -851,8 +851,36 @@ function teletextNow() {
   return !isPage() || ownRenderer() === "teletext" ? teletextApi : undefined;
 }
 function regisNow() {
-  return !isPage() || ownRenderer() === "regis" ? core.regis : undefined;
+  if (isPage() && ownRenderer() !== "regis") return undefined;
+  if (core.regisListen) core.regisListen();
+  return core.regis;
 }
+// The components are the page context's; on a ReGIS page they are the
+// host's drawings, whose commit may be refused as a script's may.
+function uiNow() {
+  if (!isPage()) return undefined;
+  if (ownRenderer() === "regis" && core.regisListen) core.regisListen();
+  return uiApi;
+}
+
+// The text tools (section 3.10; operations 401 and 402): widths in the
+// renderer's own unit and line breaks in UTF-16 offsets, measured by the
+// host with the renderer's own encoder.
+const text = Object.freeze({
+  measure(strings, options) {
+    const list = Array.from(strings, String);
+    const bytes = host(OP.TEXT_MEASURE, JSON.stringify(options === undefined ? { strings: list } : { strings: list, options }));
+    // A copy starts at offset 0, aligned for the wider array; WebAssembly
+    // is little-endian, as the host writes the numbers.
+    return new Float64Array(bytes.slice().buffer);
+  },
+  wrap(string, width, options) {
+    const document = { text: String(string), width: Number(width) };
+    if (options !== undefined) document.options = options;
+    const bytes = host(OP.TEXT_WRAP, JSON.stringify(document));
+    return new Int32Array(bytes.slice().buffer);
+  },
+});
 
 class Nt extends EventTarget {
   get version() { return version(); }
@@ -867,9 +895,10 @@ class Nt extends EventTarget {
   }
   get shared() { return shared; }
   get sound() { return sound; }
+  get text() { return text; }
   get naplps() { return naplpsNow(); }
   get teletext() { return teletextNow(); }
-  get ui() { return isPage() ? uiApi : undefined; }
+  get ui() { return uiNow(); }
   get regis() { return regisNow(); }
   now() { return host(OP.NOW); }
   navigate(target) {
@@ -1108,3 +1137,34 @@ const core = {
   // text or the pointer is offered to.
   ui: { key() { return null; }, pointer() { return null; } },
 };
+
+// Host-run animation (script-api.md section 3.9), shared by every
+// renderer: each `NtAnimation` by the id the host gave it, until the
+// host tells of its end (event 50, ANIMATION_END, section 10.3), which
+// resolves `finished` with `completed`. `finished` never rejects.
+const runningAnimations = new Map(); // id -> { resolve, state }
+core.animation = function (id) {
+  let resolve;
+  const finished = new Promise((done) => { resolve = done; });
+  const held = { resolve, state: "running" };
+  runningAnimations.set(id, held);
+  return Object.freeze({
+    get playState() { return held.state; },
+    finished,
+    // Ends it where it stands (section 3.9); its end is told as any other.
+    cancel() {
+      if (held.state !== "running") return;
+      held.state = "cancelled";
+      host(OP.ANIMATION_CANCEL, id);
+    },
+  });
+};
+core.dispatchMore.set(EV.ANIMATION_END, function (id, completed) {
+  const held = runningAnimations.get(id);
+  if (held === undefined) return 0;
+  runningAnimations.delete(id);
+  // Cancelled or replaced, it did not complete.
+  if (held.state === "running") held.state = completed === 1 ? "finished" : "cancelled";
+  held.resolve(Object.freeze({ completed: completed === 1 }));
+  return DISPATCH.HANDLED;
+});

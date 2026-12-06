@@ -1,3 +1,2 @@
-000035 runner note verdicts h
+000035 runner note verdicts C-
 000035 runner note navigate 106
-000127 page error uncaught: TypeError: the channel announced no such sound, and this context holds no loaded sound of that handle     at __host (native)     at play (nt:prelude)     at play (nt:prelude)     at <anonymous> (https://channel.test/example-page.js:14:64)     at call (native)     at fire (nt:prelude)     at dispatch (nt:prelude)     at <anonymous> (nt:prelude) 

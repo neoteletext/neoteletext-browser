@@ -1,136 +1,163 @@
-//! The ReGIS API's host half (script-api.md sections 6.1, 6.2 and 10.2,
-//! operations 200 to 214; work package R1): ReGIS v2's numbered drawings
-//! themselves (`neoteletext-renderer-regis/docs/regis-v2.md`), with their
-//! fourteen attributes, their looks, frame lists and paint rates, the
-//! colour map, the receiver's animation state, the painted report, tracked
-//! bounds and picking.
+//! The ReGIS API's host half (script-api.md section 6; the ReGIS rows of
+//! section 10.2, operations 200 to 217; TODO-7734 step 2): ReGIS v2's
+//! numbered drawings (`neoteletext-renderer-regis/docs/regis-v2.md`) by
+//! the ids a script gives them (section 3.9), their contents written by
+//! the contents encoder from strict JSON (`contents`), the base's stream
+//! (section 6.2), the output map (section 6.3), macrographs by id (section
+//! 6.8), and the queries of section 6.13 answered from the host's own
+//! receiver.
 //!
-//! The host allocates every drawing number. A property change stages the
-//! format's own attribute as `D(S n(…))` text, a definition as
-//! `D(B n) … D(E)`, a removal as `D(K n)`. At the end of a step that
-//! staged anything the host appends one `D(C)` and feeds the step's bytes
-//! to the renderer's own [`Validator`]: if the commit would fail at the
-//! receiver it fails here, nothing is sent, the tables are put back as
-//! they stood before the step, and the contexts are told
-//! ([`EventKind::RG_COMMIT_FAILED`]). One stream lasts for the life of a
-//! page; the host keeps no copy of what it sent, only the validator's
-//! scene, each drawing's attributes and the length of its contents.
+//! The host allocates every drawing number and macrograph letter, and a
+//! script never sees one (DEC-7732 version 5 item 6). An attribute change
+//! stages `D(S n(…))`, a definition `D(B n) … D(E)`, a removal `D(K n)`.
+//! At the end of a step that staged anything the host appends one `D(C)`
+//! and feeds the step's bytes to its own copy of the renderer's
+//! [`Terminal`] (the code the receiver runs): if the commit would fail at
+//! the receiver it fails here, the step's drawing operations are not sent,
+//! the tables are put back as they stood before the step, and the
+//! contexts are told. The same terminal answers `bounds`, `hits` and
+//! `overlaps` from what the stream committed (section 6.13).
+//!
+//! The base's commands and macrograph definitions take effect at the
+//! receiver at once, commit or no commit (`regis-v2.md`, "Rules for
+//! contents", rules 2 and 4): they are kept apart as the step is written
+//! and still sent when its commit is refused, so that the receiver and the
+//! host's terminal hold the same base and the same macrographs.
 //!
 //! Every byte held is counted (section 10.1 rule 7; TODO-7272): a call
 //! that would pass [`MAX_HOST_STATE_BYTES`](crate::limits::MAX_HOST_STATE_BYTES)
 //! or [`MAX_BATCH_BYTES`](crate::limits::MAX_BATCH_BYTES) throws and
 //! changes nothing.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 
 use neoteletext_rules::animate::{Operation, OperationKind, code};
 use neoteletext_rules::table::{Target, TargetKind};
 use protocol::script::batch::Watch;
-use protocol::script::{Batch, Bounds, ContextId, EventKind as Carried, Renderer, Step};
-use regis::{CommitError, Event as RegisEvent, Validator};
+use protocol::script::{Batch, ContextId, EventKind as Carried, Renderer, Step};
+use regis::{CommitError, Event as RegisEvent, Screen, Terminal};
 
+use super::animation::{Property as Animated, Subject};
 use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payload, range, renderer_name, text_of, type_error};
+use crate::json::{self, Fields, Path, Value};
 use crate::limits::regis::{
-    DEFAULT_LAYER, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS, MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES,
-    MAX_COLOUR_SETS_PER_SECOND, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_FRAME, MAX_HUE, MAX_LOOK,
-    MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_PAINTER_WORDS, MAX_PERCENT, MAX_RGB24, MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS,
-    MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OPTION_NOT_GIVEN, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
+    API_SCREEN_HEIGHT, API_SCREEN_WIDTH, DEFAULT_LAYER, DEFINABLE_LOCATIONS, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS,
+    MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH,
+    MAX_FILL_VERTICES, MAX_FRAME, MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS,
+    MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
 };
-use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, TICKS_PER_SECOND};
+use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::link::Context as _;
-use crate::ops::{EventKind, Op, Property, RegisField};
+use crate::ops::{EventKind, Op, Property};
 
-mod colour;
-pub(super) mod painter;
-mod raw;
+mod animated;
+mod check;
+mod contents;
+mod rotated;
+mod text;
 mod ui;
 
+use text::TextOptions;
+pub(crate) use text::measure_width;
 pub(super) use ui::Components;
 
-use painter::{Pen, Setting, TextOptions};
-#[cfg(test)]
-mod painter_tests;
+use contents::{Piece, Place, Setting};
+
 #[cfg(test)]
 mod tests;
 
-/// The drawing numbers one generation of handles tells apart: a handle is
-/// a generation above this many numbers, so that the number is its low
-/// sixteen bits and the handle a positive whole number.
-const HANDLE_NUMBERS: i32 = 65_536;
-/// The generations of handles: fifteen bits, so that a handle is never
-/// negative. A page's drawings have the generation of their page; a
-/// handle of a page that was left is stale whatever number it names.
-const GENERATIONS: u16 = 0x8000;
 /// The text that commits a step's operations (`regis-v2.md`, "D operations").
 const COMMIT: &[u8] = b"D(C)";
-/// The whole numbers of one change given to operation `RG_SET_MANY` with
-/// no property: a handle, a property and a value.
-const SET_MANY_ENTRY: usize = 3;
-/// The most bytes one such change stages: its wrapper and the longest
-/// attribute, `X-32768`.
-const SET_MANY_CHANGE_BYTES: usize = SET_WRAPPER_BYTES + 7;
-/// ReGIS's resynchronisation character (the manual's chapter 1), and a
-/// commit.
+/// ReGIS's resynchronisation character (VT section 1.3.1), and a commit.
 const RESYNCHRONISE_AND_COMMIT: &[u8] = b";D(C)";
 /// The most bytes that wrap one attribute change: `D(S65535(` and `))`.
 const SET_WRAPPER_BYTES: usize = 11;
 /// The most bytes that wrap a definition: `D(B65535)` and `D(E)`.
 const DEFINE_WRAPPER_BYTES: usize = 13;
-/// The most bytes one colour's setting takes: `S(M15(H360L100S100))`.
-const COLOUR_SET_BYTES: usize = 20;
+/// The bytes that wrap one output-map setting: `S(M15` and `)` (VT
+/// section 2.4).
+const COLOUR_WRAPPER_BYTES: usize = 6;
 /// What the host counts as held for each byte staged, beside the byte
-/// itself in the step's output: the validator's copy of the staged
+/// itself in the step's output: the terminal's copy of the staged
 /// operations, the staged scene's copy of a definition, and the
 /// definition while it is being received. Counted until the commit, after
-/// which the validator's own figure says what it holds.
+/// which the terminal's own figure says what it holds.
 const HELD_FOR_STAGED_BYTE: usize = 3;
 /// What the host counts as held for a drawing made in this step, until
-/// the commit: its record in the validator's committed scene and in its
+/// the commit: its record in the terminal's committed scene and in its
 /// staged scene, each with a label and a frame list at their longest.
 const HELD_FOR_NEW_DRAWING: usize =
     2 * (regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES + MAX_LABEL_BYTES + MAX_OBJECT_FRAMES * size_of::<u16>());
-/// What the host's own table holds for a drawing: its record now and its
-/// record as the step began (to put back if the commit fails), each with
-/// a label at its longest (two bytes of UTF-8 for each of ISO 8859-1's
-/// characters) and a frame list at its longest.
+/// What the host's own table holds for a drawing, beside its id, classes
+/// and contents (counted as they are): its record now and as the step
+/// began, each with a label at its longest (two bytes of UTF-8 for each
+/// of ISO 8859-1's characters) and a frame list at its longest.
 const TABLE_BYTES_A_DRAWING: usize = 2 * (size_of::<Drawing>() + 2 * MAX_LABEL_BYTES + MAX_OBJECT_FRAMES * size_of::<u16>());
-/// The handle of the first macrograph of the first page: macrographs are
-/// handles below it, twenty-six to a generation of the page, so that no
-/// macrograph's handle is a drawing's, `nt`'s or `nt.sound`'s.
-const MACROGRAPH_HANDLE_BASE: i32 = -1000;
+/// What the map from a script's id to its drawing's number holds for a
+/// drawing, beside the id's own bytes: its entry and the table's control
+/// byte, twice over, since the table keeps at most seven of each eight
+/// places full and grows by doubling (the standard library's `HashMap`).
+const INDEX_BYTES_A_DRAWING: usize = 2 * (size_of::<(Box<str>, u16)>() + 1);
 /// The most bytes that wrap a macrograph's definition: `@:A` and `@;`
-/// (the manual's chapter 9).
+/// (VT section 9.1).
 const MACROGRAPH_WRAPPER_BYTES: usize = 5;
-/// The letter of the first macrograph.
+/// The letter of the first macrograph (VT section 9.1: A to Z).
 const FIRST_MACROGRAPH_LETTER: u8 = b'A';
-/// The flags of operation `RG_DRAWING`: shown, detectable, takes the
-/// wheel, tracked (this work package's packing; section 10.2 says only
-/// "flags").
-const FLAG_VISIBLE: i32 = 1;
-const FLAG_DETECTABLE: i32 = 2;
-const FLAG_WHEEL: i32 = 4;
-const FLAG_TRACK: i32 = 8;
-const FLAGS: i32 = FLAG_VISIBLE | FLAG_DETECTABLE | FLAG_WHEEL | FLAG_TRACK;
+/// The first output-map location `define` allocates; it allocates
+/// [`DEFINABLE_LOCATIONS`] from here, 8 to 14 (section 6.3; DEC-7732
+/// version 5 item 3).
+const FIRST_DEFINABLE_LOCATION: usize = 8;
+/// The bytes the screen of the host's terminal holds: two pages of the
+/// renderer's screen, a byte a pixel.
+const SCREEN_BYTES: usize = 2 * (regis::SCREEN_WIDTH as usize) * (regis::SCREEN_HEIGHT as usize);
+/// The full stop that begins a class target (`NtTarget`, section 3.9).
+const CLASS_MARK: char = '.';
+/// The class names a drawing may hold: as many bytes as a string (this
+/// work package's bound; the schema gives none).
+const MAX_CLASS_BYTES: usize = regis::limits::MAX_STRING_BYTES;
 
-/// The bounds the ReGIS part of the prelude needs, by name.
+const _: () = assert!(FIRST_DEFINABLE_LOCATION + DEFINABLE_LOCATIONS < REGIS_COLOURS, "location 15 stays the default's");
+const _: () = assert!(MAX_POINTS <= MAX_FILL_VERTICES);
+
+/// The bounds the ReGIS part of the prelude gives a script as
+/// `nt.regis.limits` (`RegisLimits`, neoteletext-common
+/// `api/limits/nt-regis.limits.json`), by name, each the constant the
+/// host and the renderer enforce.
 pub(crate) fn prelude_bounds() -> Vec<(&'static str, i64)> {
+    let whole = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
     vec![
-        ("MAX_PAINTER_WORDS", i64::try_from(MAX_PAINTER_WORDS).unwrap_or(i64::MAX)),
-        ("DEFAULT_LAYER", i64::from(DEFAULT_LAYER)),
-        ("OVERLAY_LAYER", i64::from(OVERLAY_LAYER)),
-        ("PAINT_RATE_UNSET", i64::from(PAINT_RATE_UNSET)),
-        ("HANDLE_NUMBERS", i64::from(HANDLE_NUMBERS)),
-        ("FLAG_VISIBLE", i64::from(FLAG_VISIBLE)),
-        ("FLAG_DETECTABLE", i64::from(FLAG_DETECTABLE)),
-        ("FLAG_WHEEL", i64::from(FLAG_WHEEL)),
-        ("FLAG_TRACK", i64::from(FLAG_TRACK)),
-        ("ANIMATE_LOOK", i64::from(code::LOOK)),
-        ("ANIMATE_FRAME", i64::from(code::FRAME)),
-        ("ANIMATE_CYCLE", i64::from(code::CYCLE)),
-        ("ANIMATE_STOP_CYCLE", i64::from(code::STOP_CYCLE)),
-        ("OPTION_NOT_GIVEN", i64::from(OPTION_NOT_GIVEN)),
-        ("MIN_COORDINATE", i64::from(MIN_COORDINATE)),
-        ("MAX_COORDINATE", i64::from(MAX_COORDINATE)),
+        ("width", i64::from(API_SCREEN_WIDTH)),
+        ("height", i64::from(API_SCREEN_HEIGHT)),
+        ("outputMapLocations", whole(REGIS_COLOURS)),
+        ("definableLocations", whole(DEFINABLE_LOCATIONS)),
+        ("maxCoordinate", i64::from(MAX_COORDINATE)),
+        ("maxDrawingNumber", i64::from(regis::limits::MAX_DRAWING_NUMBER)),
+        ("maxContentsBytes", whole(regis::limits::MAX_DRAWING_CONTENT_BYTES)),
+        // The host holds no counts of its own (TODO-7754): what it holds a
+        // page's two contexts to together is the renderer's bounds.
+        ("hostMaxDrawings", whole(MOST_DRAWINGS)),
+        ("hostMaxContentsBytes", whole(MAX_DRAWING_CONTENT_BYTES)),
+        ("hostMaxTotalContentsBytes", whole(MAX_DRAWING_CONTENT_BYTES)),
+        ("maxStagedBytes", whole(regis::limits::MAX_STAGED_BYTES)),
+        ("maxDepth", whole(MAX_DRAWING_DEPTH)),
+        ("layers", i64::from(LAYERS)),
+        ("maxFrames", whole(MAX_OBJECT_FRAMES)),
+        ("maxPaintRate", i64::from(MAX_PAINT_RATE)),
+        ("maxWatchedPaintings", whole(MAX_WATCHED_PAINTINGS)),
+        ("macrographs", whole(MACROGRAPHS)),
+        ("maxMacrographBytes", whole(MAX_MACROGRAPH_BYTES)),
+        ("maxMacrographNesting", whole(regis::limits::MAX_MACROGRAPH_DEPTH)),
+        ("maxPositionStack", whole(regis::limits::MAX_POSITION_STACK)),
+        ("maxTextStack", whole(regis::limits::MAX_TEXT_STACK)),
+        ("maxFillVertices", whole(MAX_FILL_VERTICES)),
+        ("maxStringBytes", whole(regis::limits::MAX_STRING_BYTES)),
+        ("maxPatternMultiplier", i64::from(regis::limits::MAX_PATTERN_MULTIPLIER)),
+        ("maxCellSide", i64::from(regis::limits::MAX_CELL_SIDE)),
+        ("firstProvidedAlphabet", i64::from(regis::limits::FIRST_PROVIDED_ALPHABET)),
+        ("providedSets", i64::from(regis::limits::PROVIDED_SETS)),
+        ("maxPoints", whole(MAX_POINTS)),
+        ("maxIdBytes", whole(MAX_ID_BYTES)),
     ]
 }
 
@@ -149,14 +176,19 @@ pub(crate) const fn commit_error_name(error: u8) -> (&'static str, &'static str)
     }
 }
 
-/// One numbered drawing as the host holds it: its owner, its fourteen
-/// attributes as staged, the length of its contents, and what the
-/// receiver's animation state was last asked for.
+/// One numbered drawing as the host holds it: its owner and id, its
+/// attributes as staged, its classes, the contents last sent, and what
+/// the receiver's animation state was last asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "each is one attribute or one fact of section 6.2's table, read where it is named")]
+#[expect(clippy::struct_excessive_bools, reason = "each is one attribute or one fact of section 6.4's table, read where it is named")]
 struct Drawing {
     number: u16,
     owner: ContextId,
+    /// The id the script gave it (section 3.9); a component's drawing has
+    /// one beginning with a full stop, which no script can name.
+    id: Box<str>,
+    /// Its class names, space-separated as given.
+    class: Box<str>,
     parent: u16,
     source: u16,
     hover: u16,
@@ -164,6 +196,7 @@ struct Drawing {
     alternative: u16,
     x: i16,
     y: i16,
+    /// `order` (v2's L, ReGIS v2's `depth`).
     depth: i16,
     layer: u8,
     /// None while the stream has given it no `T` (DEC-7031 item 2).
@@ -171,17 +204,20 @@ struct Drawing {
     visible: bool,
     detectable: bool,
     wheel: bool,
-    track: bool,
     /// Whether the receiver holds animation state for it.
     animated: bool,
     cycling: bool,
     frame: u8,
     look: u8,
+    /// Where the last ANIMATE move (operation 15) put it, its `X` and `Y`
+    /// as the receiver now takes them, until a reset or a change of `X`
+    /// or `Y` forgets it (ANIM-6): what `bounds`, `hits` and `overlaps`
+    /// follow (section 6.13, "at this tick").
+    moved: Option<(i16, i16)>,
     clip: Option<[i16; 4]>,
-    /// The bytes of its contents.
-    contents: usize,
-    /// The macrographs its contents call: bit 0 for A.
-    calls: u32,
+    /// The contents last sent, to send nothing when the next encoding is
+    /// the same (section 6.4; TODO-7734 step 5).
+    sent: Box<[u8]>,
     label: Option<Box<str>>,
     frames: Option<Box<[u16]>>,
     /// Whether it is a part of a component (section 8), which a script
@@ -189,26 +225,52 @@ struct Drawing {
     component: bool,
 }
 
-/// One entry of the colour map as the host holds it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Colour {
-    /// The name `colours.define` gave it.
-    name: Option<String>,
-    /// The value set and not yet written, which the rate holds back.
-    pending: Option<(i32, i32, i32)>,
-    /// The ticks at which it was written in the last second.
-    written: Vec<u64>,
+impl Drawing {
+    /// Whether it has the class `name`.
+    fn has_class(&self, name: &str) -> bool {
+        self.class.split(' ').any(|class| class == name)
+    }
 }
 
-/// One macrograph as the host holds it: its owner and its body as
-/// written, kept so that a refused commit can give the validator back
-/// the definition the receiver still has.
+/// What makes a drawing: its references and attributes as `D(S n(…))`
+/// first gives them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NewDrawing {
+    pub(super) parent: u16,
+    pub(super) source: u16,
+    pub(super) layer: u8,
+    pub(super) x: i16,
+    pub(super) y: i16,
+    pub(super) depth: i16,
+    pub(super) rate: Option<u16>,
+    pub(super) visible: bool,
+    pub(super) detectable: bool,
+    pub(super) wheel: bool,
+}
+
+/// One output-map location as the host holds it (section 6.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Colour {
+    /// The name `outputMap.define` gave it.
+    name: Option<String>,
+    /// The colour set and not yet written, as `S(M n…)` writes it.
+    pending: Option<String>,
+    /// The hue, lightness and saturation a host-run animation last sent,
+    /// which `outputMap.get` answers until the script sets the location
+    /// itself (section 6.3; section 3.9, one writer a property).
+    animated: Option<[i64; 3]>,
+}
+
+/// One macrograph as the host holds it (section 6.8): its owner, its id
+/// and its body, in the pieces that tell the host's writing from the
+/// script's, for reading it back where it is called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Macrograph {
     owner: ContextId,
-    body: Vec<u8>,
-    /// The macrographs its body calls: bit 0 for A.
-    calls: u32,
+    id: Box<str>,
+    pieces: Vec<Piece>,
+    /// The body's bytes.
+    body: usize,
 }
 
 /// The tables as a step began, to put back if its commit fails.
@@ -224,28 +286,51 @@ struct Snapshot {
     components: Vec<ui::Node>,
 }
 
-/// A failed commit, for one context to be told of.
+/// A failed commit, for one context to be told of: the `RangeError`'s
+/// text.
 struct Failure {
-    code: u8,
-    drawing: u16,
-    /// The context's drawings made in the step, which no longer exist.
-    gone: Vec<u16>,
-    /// Its drawings removed in the step, which exist again.
-    back: Vec<u16>,
+    message: String,
+}
+
+/// The host's own receiver: the renderer's terminal and a screen, fed
+/// every step's checked bytes.
+struct Receiver {
+    terminal: Terminal,
+    screen: Screen,
+}
+
+impl Receiver {
+    fn new() -> Self {
+        Self { terminal: Terminal::new(), screen: Screen::new() }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<RegisEvent> {
+        self.terminal.feed_regis(&mut self.screen, bytes)
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.terminal.held_bytes().saturating_add(SCREEN_BYTES)
+    }
 }
 
 /// The ReGIS state the host keeps for one page.
 pub(super) struct Regis {
-    /// The generation of the page's handles.
-    generation: u16,
     /// The drawings, in order of number.
     drawings: Vec<Drawing>,
+    /// The number of each script's drawing by its id, for each context:
+    /// what names a drawing in every call (section 3.9), found without
+    /// looking through the drawings. A component's drawings have none.
+    ids: [HashMap<Box<str>, u16>; CONTEXTS],
     /// Where each context's next number is looked for.
     next: [u16; CONTEXTS],
     /// The bytes of contents each context's drawings hold.
     contents: [usize; CONTEXTS],
-    /// The step's `D` operations so far.
+    /// The step's operations so far, in order: D operations, the base's
+    /// commands and macrograph definitions.
     out: Vec<u8>,
+    /// The base's commands and macrograph definitions alone, in order:
+    /// what the receiver takes even when the commit is refused.
+    base: Vec<u8>,
     /// The drawing whose `D(S n(…))` ends `out`, to which a further
     /// attribute is added.
     open_set: Option<u16>,
@@ -256,26 +341,21 @@ pub(super) struct Regis {
     colours: [Colour; REGIS_COLOURS],
     /// The macrographs, by letter from A.
     macrographs: [Option<Macrograph>; MACROGRAPHS],
-    /// The renderer's own interpreter, asked where a drawing's position
-    /// is while its contents are written; made when first needed.
-    pen: Option<Box<Pen>>,
-    /// The tracked drawings' rectangles as of the last step.
-    bounds: Vec<Bounds>,
     snapshot: Option<Box<Snapshot>>,
-    validator: Box<Validator>,
-    /// What the validator held after the last commit.
-    validator_held: usize,
-    /// How many steps' commits were made or refused: what tells the
-    /// removals of one step from another's.
+    /// Made at the first step that sends ReGIS, so that a page of
+    /// another renderer holds no screen for it.
+    receiver: Option<Box<Receiver>>,
+    /// What the receiver held after the last commit.
+    receiver_held: usize,
+    /// How many steps' commits were made or refused.
     epoch: u32,
     /// The step's bytes, checked, for the batch.
     ready: Option<Vec<u8>>,
     /// Whether the step's commit was already made.
     committed: bool,
     failures: [Option<Failure>; CONTEXTS],
-    /// Whether the tracked or wheel lists may differ from those told.
+    /// Whether the wheel list may differ from the one told.
     lists_changed: bool,
-    tracked_told: Vec<i32>,
     wheel_told: Vec<i32>,
     /// What the components of the page are drawn as (section 8).
     ui: ui::Held,
@@ -297,30 +377,26 @@ fn slot(context: ContextId) -> usize {
 
 impl Regis {
     pub(super) fn new() -> Self {
-        let validator = Box::new(Validator::new());
-        let validator_held = validator.held_bytes();
         Self {
-            generation: 0,
             drawings: Vec::new(),
+            ids: Default::default(),
             next: Self::first_numbers(),
             contents: [0; CONTEXTS],
             out: Vec::new(),
+            base: Vec::new(),
             open_set: None,
             pending: 0,
             animate: Vec::new(),
             colours: Default::default(),
             macrographs: Default::default(),
-            pen: None,
-            bounds: Vec::new(),
             snapshot: None,
-            validator,
-            validator_held,
+            receiver: None,
+            receiver_held: 0,
             epoch: 0,
             ready: None,
             committed: false,
             failures: [None, None],
             lists_changed: false,
-            tracked_told: Vec::new(),
             wheel_told: Vec::new(),
             ui: ui::Held::default(),
             began_with_its_page: false,
@@ -361,52 +437,51 @@ impl Regis {
         self.drawings.binary_search_by_key(&number, |drawing| drawing.number).ok().and_then(|index| self.drawings.get_mut(index))
     }
 
-    /// The handle a script holds for drawing `number`.
-    fn handle(&self, number: u16) -> i32 {
-        i32::from(self.generation).saturating_mul(HANDLE_NUMBERS).saturating_add(i32::from(number))
+    /// The drawing of `context` named `id`, if any.
+    fn find(&self, context: ContextId, id: &str) -> Option<u16> {
+        self.ids.get(slot(context))?.get(id).copied()
     }
 
-    /// The drawing of `context` that `handle` names: a checked index of
-    /// the context's own table (section 10.1 rule 4).
-    fn resolve(&self, context: ContextId, handle: i32) -> Result<u16, Reply> {
-        let number = handle.checked_rem(HANDLE_NUMBERS).and_then(|number| u16::try_from(number).ok());
-        let generation = handle.checked_div(HANDLE_NUMBERS).and_then(|generation| u16::try_from(generation).ok());
-        let (Some(number), Some(generation)) = (number, generation) else { return Err(type_error("not a drawing")) };
-        if handle <= 0 || number == 0 {
-            return Err(type_error("not a drawing"));
-        }
-        match self.get(number) {
-            // A component's drawings are the host's to change: a script
-            // that came by one's number changes it through `nt.ui`.
-            Some(drawing) if generation == self.generation && drawing.component != self.ui.painting => {
-                Err(type_error("the drawing is a part of a component: it is changed through nt.ui"))
+    /// Makes the map from ids to numbers again from the drawings, after
+    /// the drawings were put back as they stood.
+    fn index_again(&mut self) {
+        self.ids = Default::default();
+        for drawing in self.drawings.iter().filter(|drawing| !drawing.component) {
+            if let Some(ids) = self.ids.get_mut(slot(drawing.owner)) {
+                ids.insert(drawing.id.clone(), drawing.number);
             }
-            Some(drawing) if generation == self.generation && drawing.owner == context => Ok(number),
-            Some(_) if generation == self.generation => Err(type_error("the drawing belongs to the other context")),
-            _ => Err(type_error("the drawing was removed: its handle is stale")),
         }
     }
 
-    /// The handle a script holds for the macrograph at `index`.
-    fn macrograph_handle(&self, index: usize) -> i32 {
-        let below = i32::from(self.generation).saturating_mul(i32::try_from(MACROGRAPHS).unwrap_or(i32::MAX)).saturating_add(i32::try_from(index).unwrap_or(0));
-        MACROGRAPH_HANDLE_BASE.saturating_sub(below)
+    /// The drawing of `context` that `id` names, or the `TypeError`
+    /// (section 10.1 rule 4: a checked lookup in the context's own table).
+    fn resolve(&self, context: ContextId, id: &str, path: &Path) -> Result<u16, Reply> {
+        self.find(context, id).ok_or_else(|| path.type_error(&format!("{} names no drawing of this context (section 3.9)", json::quote(id))))
     }
 
-    /// The macrograph of `context` that `handle` names, by its place.
-    fn macrograph_index(&self, context: ContextId, handle: i32) -> Result<usize, Reply> {
-        let below = MACROGRAPH_HANDLE_BASE.checked_sub(handle).and_then(|below| usize::try_from(below).ok()).ok_or_else(|| type_error("not a macrograph"))?;
-        let (generation, index) = (below.checked_div(MACROGRAPHS).unwrap_or(0), below.checked_rem(MACROGRAPHS).unwrap_or(0));
-        match self.macrographs.get(index).and_then(Option::as_ref) {
-            Some(held) if generation == usize::from(self.generation) && held.owner == context => Ok(index),
-            Some(_) if generation == usize::from(self.generation) => Err(type_error("the macrograph belongs to the other context")),
-            _ => Err(type_error("not a macrograph of this page")),
+    /// The drawings of `context` that `target` names: one by its id, or
+    /// every one of a class (`NtTarget`, section 3.9), in order of number.
+    fn targets(&self, context: ContextId, target: &str, path: &Path) -> Result<Vec<u16>, Reply> {
+        match target.strip_prefix(CLASS_MARK) {
+            Some(class) => {
+                if class.is_empty() || class.contains(' ') {
+                    return Err(path.type_error("a class target is a full stop and one class name (section 3.9)"));
+                }
+                Ok(self
+                    .drawings
+                    .iter()
+                    .filter(|drawing| drawing.owner == context && !drawing.component && drawing.has_class(class))
+                    .map(|drawing| drawing.number)
+                    .collect())
+            }
+            None => self.resolve(context, target, path).map(|number| vec![number]),
         }
     }
 
-    /// The letter of the macrograph at `index`.
-    fn macrograph_letter(index: usize) -> u8 {
-        FIRST_MACROGRAPH_LETTER.saturating_add(u8::try_from(index).unwrap_or(0))
+    /// The letter of the macrograph of `context` named `id`.
+    fn macrograph_letter(&self, context: ContextId, id: &str) -> Option<u8> {
+        let index = self.macrographs.iter().position(|held| held.as_ref().is_some_and(|held| held.owner == context && &*held.id == id))?;
+        Some(letter_of(index))
     }
 
     /// How many macrographs `context` holds, and the bytes of their bodies.
@@ -415,17 +490,12 @@ impl Regis {
             .iter()
             .flatten()
             .filter(|held| held.owner == context)
-            .fold((0, 0), |(count, bytes), held| (count.saturating_add(1), bytes.saturating_add(held.body.len())))
+            .fold((0, 0), |(count, bytes), held| (count.saturating_add(1), bytes.saturating_add(held.body)))
     }
 
     /// The bytes of every macrograph's body, both contexts' together.
     fn all_macrograph_bytes(&self) -> usize {
-        self.macrographs.iter().flatten().fold(0, |bytes, held| bytes.saturating_add(held.body.len()))
-    }
-
-    /// As [`Self::resolve`], with 0 for no drawing.
-    fn resolve_or_none(&self, context: ContextId, handle: i32) -> Result<u16, Reply> {
-        if handle == 0 { Ok(0) } else { self.resolve(context, handle) }
+        self.macrographs.iter().flatten().fold(0, |bytes, held| bytes.saturating_add(held.body))
     }
 
     /// How many drawings `context` holds.
@@ -468,6 +538,18 @@ impl Regis {
             at = self.get(at).map_or(0, |drawing| drawing.parent);
         }
         false
+    }
+
+    /// The top-level drawing above `number`, or itself.
+    fn top(&self, number: u16) -> u16 {
+        let mut at = number;
+        for _ in 0..=self.drawings.len() {
+            match self.get(at).map(|drawing| drawing.parent) {
+                Some(parent) if parent != 0 => at = parent,
+                _ => break,
+            }
+        }
+        at
     }
 
     /// A number for a new drawing of `context`: the next from where the
@@ -517,21 +599,42 @@ impl Regis {
         self.open_set = None;
     }
 
+    /// Adds base commands or a macrograph definition: taken by the
+    /// receiver at once, commit or no commit.
+    fn stage_base(&mut self, bytes: &[u8]) {
+        self.stage(bytes);
+        self.base.extend_from_slice(bytes);
+    }
+
     /// The bytes of the step's output so far, with what its end will
     /// add: the commit, once anything is staged, and each colour that
     /// waits to be written.
     pub(super) fn batch_bytes(&self) -> usize {
         let commit = if self.out.is_empty() { 0 } else { COMMIT.len() };
-        let colours = self.colours.iter().filter(|colour| colour.pending.is_some()).count().saturating_mul(COLOUR_SET_BYTES);
-        self.out.len().saturating_add(commit).saturating_add(colours).saturating_add(self.animate.len().saturating_mul(size_of::<Operation>()))
+        let colours = self
+            .colours
+            .iter()
+            .filter_map(|colour| colour.pending.as_ref())
+            .fold(0_usize, |sum, colour| sum.saturating_add(colour.len()).saturating_add(COLOUR_WRAPPER_BYTES));
+        self.out
+            .len()
+            .saturating_add(commit)
+            .saturating_add(colours)
+            .saturating_add(self.base.len())
+            .saturating_add(self.animate.len().saturating_mul(size_of::<Operation>()))
     }
 
     /// The bytes held beside the step's output: the table, twice; the
-    /// validator; what the step's operations will add to it; the colour
-    /// names; the bounds reported; a failure not yet told; and the bytes
-    /// checked and waiting for the batch.
+    /// receiver; what the step's operations will add to it; the colour
+    /// names; a failure not yet told; and the bytes checked and waiting for
+    /// the batch.
     pub(super) fn held_bytes(&self) -> usize {
-        let mut bytes = self.drawings.len().saturating_mul(TABLE_BYTES_A_DRAWING);
+        // A script's drawing is also in the map from ids, which holds a
+        // copy of its id: counted in the same pass.
+        let mut bytes = self.drawings.iter().fold(self.drawings.len().saturating_mul(TABLE_BYTES_A_DRAWING), |sum, drawing| {
+            let indexed = if drawing.component { 0 } else { INDEX_BYTES_A_DRAWING.saturating_add(drawing.id.len()) };
+            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(drawing.sent.len()).saturating_add(indexed)
+        });
         bytes = bytes.saturating_add(self.snapshot.as_ref().map_or(0, |snapshot| {
             // Drawings removed in the step are still held as they began it.
             snapshot.drawings.len().saturating_sub(self.drawings.len()).saturating_mul(TABLE_BYTES_A_DRAWING).saturating_add(
@@ -543,33 +646,21 @@ impl Regis {
                     .saturating_add(snapshot.components.len().saturating_mul(size_of::<ui::Node>())),
             )
         }));
-        bytes = bytes.saturating_add(self.validator_held).saturating_add(self.pending);
-        bytes = self.colours.iter().fold(bytes, |sum, colour| {
-            sum.saturating_add(colour.name.as_deref().map_or(0, cost)).saturating_add(colour.written.len().saturating_mul(size_of::<u64>()))
-        });
+        bytes = bytes.saturating_add(self.receiver_held).saturating_add(self.pending);
+        bytes = self
+            .colours
+            .iter()
+            .fold(bytes, |sum, colour| sum.saturating_add(colour.name.as_deref().map_or(0, cost)).saturating_add(colour.pending.as_deref().map_or(0, cost)));
         // The macrographs' bodies, as they are and as the step began.
         bytes = self
             .macrographs
             .iter()
             .flatten()
-            .fold(bytes, |sum, held| sum.saturating_add(held.body.len().saturating_mul(2)).saturating_add(size_of::<Macrograph>()));
-        bytes = bytes.saturating_add(self.pen.as_ref().map_or(0, |pen| pen.held_bytes()));
+            .fold(bytes, |sum, held| sum.saturating_add(held.body.saturating_mul(2)).saturating_add(held.id.len()).saturating_add(size_of::<Macrograph>()));
         bytes = bytes.saturating_add(self.ui.held_bytes());
-        bytes = bytes.saturating_add(self.bounds.len().saturating_mul(size_of::<Bounds>()));
-        bytes = self
-            .failures
-            .iter()
-            .flatten()
-            .fold(bytes, |sum, failure| sum.saturating_add(failure.gone.len().saturating_add(failure.back.len()).saturating_mul(size_of::<u16>())));
-        bytes = bytes.saturating_add(self.tracked_told.len().saturating_add(self.wheel_told.len()).saturating_mul(size_of::<i32>()));
+        bytes = self.failures.iter().flatten().fold(bytes, |sum, failure| sum.saturating_add(failure.message.len()));
+        bytes = bytes.saturating_add(self.wheel_told.len().saturating_mul(size_of::<i32>()));
         bytes.saturating_add(self.ready.as_ref().map_or(0, Vec::len))
-    }
-
-    /// What the validator holds now, as it counts it: for the tests of
-    /// the accounting.
-    #[cfg(test)]
-    fn validator_holds(&self) -> usize {
-        self.validator.held_bytes()
     }
 
     /// The numbers of `number` and every drawing below it, in order.
@@ -591,27 +682,68 @@ impl Regis {
         }
     }
 
-    /// Forgets the drawings `numbers` (in order): their records, their
-    /// contents' bytes and their reported bounds.
+    /// Forgets the drawings `numbers` (in order): their records and their
+    /// contents' bytes.
     fn forget(&mut self, numbers: &[u16]) {
         for drawing in self.drawings.iter().filter(|drawing| numbers.binary_search(&drawing.number).is_ok()) {
             if let Some(held) = self.contents.get_mut(slot(drawing.owner)) {
-                *held = held.saturating_sub(drawing.contents);
+                *held = held.saturating_sub(drawing.sent.len());
             }
         }
         self.drawings.retain(|drawing| numbers.binary_search(&drawing.number).is_err());
-        self.bounds.retain(|bounds| u16::try_from(bounds.handle).map_or(true, |number| numbers.binary_search(&number).is_err()));
+        for ids in &mut self.ids {
+            ids.retain(|_, number| numbers.binary_search(number).is_err());
+        }
         // An animation operation of this step on a drawing that is gone
         // has nothing to act on.
         self.animate.retain(|operation| numbers.binary_search(&operation.target.number).is_err());
         self.lists_changed = true;
     }
 
-    /// The tracked drawings and those that take the wheel, as the decoder
-    /// is told them: by number.
-    fn lists(&self) -> (Vec<i32>, Vec<i32>) {
-        let numbers = |wanted: fn(&Drawing) -> bool| self.drawings.iter().filter(|drawing| wanted(drawing)).map(|drawing| i32::from(drawing.number)).collect();
-        (numbers(|drawing| drawing.track), numbers(|drawing| drawing.wheel))
+    /// The drawings that take the wheel, as the decoder is told them: by
+    /// number.
+    fn wheel_list(&self) -> Vec<i32> {
+        self.drawings.iter().filter(|drawing| drawing.wheel).map(|drawing| i32::from(drawing.number)).collect()
+    }
+
+    /// Drawing `number`'s rectangle on the renderer's screen as the stream
+    /// last committed it (section 6.13), from the host's own terminal.
+    /// The host's terminal draws the committed stream, which carries no
+    /// ANIMATE operation, so the rectangle is moved here by what each
+    /// ANIMATE move of the drawing and of its ancestors changed of its
+    /// position, and cut to the screen as the receiver cuts it.
+    fn bounds(&self, number: u16) -> Option<regis::Rectangle> {
+        let drawn = self.receiver.as_ref()?.terminal.bounds(number)?;
+        let (mut right_by, mut down_by) = (0_i64, 0_i64);
+        let mut at = number;
+        for _ in 0..=self.drawings.len() {
+            let Some(drawing) = self.get(at) else { break };
+            if let Some((x, y)) = drawing.moved {
+                right_by = right_by.saturating_add(i64::from(x).saturating_sub(i64::from(drawing.x)));
+                down_by = down_by.saturating_add(i64::from(y).saturating_sub(i64::from(drawing.y)));
+            }
+            if drawing.parent == 0 {
+                break;
+            }
+            at = drawing.parent;
+        }
+        let cut = |start: u32, length: u32, by: i64, screen: u32| -> Option<(u32, u32)> {
+            let from = i64::from(start).saturating_add(by);
+            let to = from.saturating_add(i64::from(length)).min(i64::from(screen));
+            let from = from.max(0);
+            (to > from).then(|| (u32::try_from(from).unwrap_or(0), u32::try_from(to.saturating_sub(from)).unwrap_or(0)))
+        };
+        let (x, width) = cut(drawn.x, drawn.width, right_by, regis::SCREEN_WIDTH)?;
+        let (y, height) = cut(drawn.y, drawn.height, down_by, regis::SCREEN_HEIGHT)?;
+        Some(regis::Rectangle { x, y, width, height })
+    }
+
+    /// Where drawing `number` stands among those on the screen, topmost
+    /// last: its top-level drawing's layer, order and number, then its
+    /// own (section 6.4, "Order among top-level drawings").
+    fn stacking(&self, number: u16) -> (u8, i16, u16, u16) {
+        let top = self.top(number);
+        self.get(top).map_or((0, 0, 0, number), |drawing| (drawing.layer, drawing.depth, top, number))
     }
 }
 
@@ -620,58 +752,261 @@ fn attribute(value: i32, what: &str) -> Result<i16, Reply> {
     i16::try_from(value).map_err(|_| Reply::Range(format!("MAX_COORDINATE: {what} is {MIN_COORDINATE} to {MAX_COORDINATE}, not {value}")))
 }
 
-/// `value` as a flag, 0 or 1.
-fn flag(value: i32, what: &str) -> Result<bool, Reply> {
-    match value {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(Reply::Type(format!("{what} is 0 or 1"))),
+/// The letter of the macrograph at `index`.
+fn letter_of(index: usize) -> u8 {
+    FIRST_MACROGRAPH_LETTER.saturating_add(u8::try_from(index).unwrap_or(0))
+}
+
+/// The macrographs a reading expands, the context's own as they stand.
+struct Bodies<'a> {
+    macrographs: &'a [Option<Macrograph>],
+    context: ContextId,
+}
+
+impl check::Macrographs for Bodies<'_> {
+    fn body(&self, letter: u8) -> Option<&[Piece]> {
+        let index = usize::from(letter.checked_sub(FIRST_MACROGRAPH_LETTER)?);
+        let held = self.macrographs.get(index)?.as_ref()?;
+        (held.owner == self.context).then_some(held.pieces.as_slice())
     }
 }
 
-/// `value` as a layer.
-fn layer(value: i32) -> Result<u8, Reply> {
-    u8::try_from(value).ok().filter(|layer| i32::from(*layer) < LAYERS).ok_or_else(|| range("LAYERS", "a layer is 0 to 3"))
+/// Whether two rectangles share a pixel.
+fn intersect(a: &regis::Rectangle, b: &regis::Rectangle) -> bool {
+    let (a_right, a_bottom) = (a.x.saturating_add(a.width), a.y.saturating_add(a.height));
+    let (b_right, b_bottom) = (b.x.saturating_add(b.width), b.y.saturating_add(b.height));
+    a.x < b_right && b.x < a_right && a.y < b_bottom && b.y < a_bottom
 }
 
-/// `value` as a paint rate: none for unset.
-fn paint_rate(value: i32) -> Result<Option<u16>, Reply> {
-    if value == PAINT_RATE_UNSET {
-        return Ok(None);
+/// An id (`NtId`, section 3.9): 1 to `MAX_ID_BYTES` bytes, not starting
+/// with a full stop.
+fn id_of<'v>(value: &'v Value, path: &Path) -> Result<&'v str, Reply> {
+    let id = json::text(value, path)?;
+    if id.is_empty() || id.starts_with(CLASS_MARK) {
+        return Err(path.type_error("an id is 1 or more bytes not starting with a full stop; \".name\" is a class (section 3.9)"));
     }
-    u16::try_from(value)
-        .ok()
-        .filter(|rate| i32::from(*rate) <= MAX_PAINT_RATE)
-        .map(Some)
-        .ok_or_else(|| range("MAX_PAINT_RATE", "a paint rate is 0 to 32,767, or unset"))
+    if id.len() > MAX_ID_BYTES {
+        return Err(path.range("MAX_ID_BYTES", &format!("an id is at most {MAX_ID_BYTES} bytes (section 3.9)")));
+    }
+    Ok(id)
 }
 
-/// A hue, lightness and saturation from an operation's whole numbers:
-/// the three themselves, or one colour of 24 bits, red first, which the
-/// host converts to the nearest whole values (section 6.1).
-fn colour_of(values: &[i32]) -> Result<(i32, i32, i32), Reply> {
-    match *values {
-        [rgb] => {
-            u32::try_from(rgb).ok().filter(|_| rgb <= MAX_RGB24).map(colour::hls_of_rgb).ok_or_else(|| type_error("a colour as red, green and blue is 24 bits"))
+/// A target (`NtTarget`): an id, or a full stop and a class name.
+fn target_of<'v>(value: &'v Value, path: &Path) -> Result<&'v str, Reply> {
+    let target = json::text(value, path)?;
+    if target.is_empty() {
+        return Err(path.type_error("a target is an id or \".class\" (section 3.9)"));
+    }
+    if target.len() > MAX_ID_BYTES.saturating_add(CLASS_MARK.len_utf8()) {
+        return Err(path.range("MAX_ID_BYTES", &format!("an id or a class name is at most {MAX_ID_BYTES} bytes (section 3.9)")));
+    }
+    Ok(target)
+}
+
+/// A whole number of a JSON document within `low` to `high`.
+fn whole_number<T: TryFrom<i64>>(value: &Value, path: &Path, low: i64, high: i64, bound: &str) -> Result<T, Reply> {
+    let number = json::integer(value, path, low, high, bound)?;
+    T::try_from(number).map_err(|_| path.range(bound, "out of range"))
+}
+
+/// The attributes of section 6.4 a call gives (`RegisAttributes`), each
+/// given or not, read and checked whole before any is taken.
+#[derive(Default)]
+#[expect(clippy::option_option, reason = "an attribute not given differs from one given as null")]
+struct Attributes {
+    x: Option<i16>,
+    y: Option<i16>,
+    order: Option<i16>,
+    shown: Option<bool>,
+    parent: Option<u16>,
+    source: Option<u16>,
+    hover: Option<u16>,
+    pressed: Option<u16>,
+    alternative: Option<u16>,
+    detectable: Option<bool>,
+    clip: Option<Option<[i16; 4]>>,
+    layer: Option<u8>,
+    frames: Option<Vec<u16>>,
+    paint_rate: Option<Option<u16>>,
+    label: Option<String>,
+    class: Option<String>,
+    wheel: Option<bool>,
+}
+
+/// The members of `RegisAttributes` (the schema's), and with them
+/// `contents` for `RegisDrawing`.
+const ATTRIBUTES: &[&str] = &[
+    "x",
+    "y",
+    "order",
+    "shown",
+    "parent",
+    "source",
+    "hover",
+    "pressed",
+    "alternative",
+    "detectable",
+    "clip",
+    "layer",
+    "frames",
+    "paintRate",
+    "label",
+    "class",
+    "wheel",
+];
+const DRAWING_MEMBERS: &[&str] = &[
+    "x",
+    "y",
+    "order",
+    "shown",
+    "parent",
+    "source",
+    "hover",
+    "pressed",
+    "alternative",
+    "detectable",
+    "clip",
+    "layer",
+    "frames",
+    "paintRate",
+    "label",
+    "class",
+    "wheel",
+    "contents",
+];
+/// `NtOrder`'s range (section 3.9: -128 to 127).
+const MIN_ORDER: i64 = i8::MIN as i64;
+const MAX_ORDER: i64 = i8::MAX as i64;
+
+impl Attributes {
+    /// Reads the attributes of `fields`, resolving each reference among
+    /// `context`'s drawings.
+    fn read(fields: &mut Fields<'_>, regis: &Regis, context: ContextId) -> Result<Self, Reply> {
+        let signed = |value: &Value, at: &Path| whole_number::<i16>(value, at, i64::from(MIN_COORDINATE), i64::from(MAX_COORDINATE), "MAX_COORDINATE");
+        let flag = |value: &Value, at: &Path| json::boolean(value, at);
+        let reference =
+            |value: &Value, at: &Path| -> Result<u16, Reply> { if *value == Value::Null { Ok(0) } else { regis.resolve(context, id_of(value, at)?, at) } };
+        let mut read = Self::default();
+        if let Some((value, at)) = fields.optional("x") {
+            read.x = Some(signed(value, &at)?);
         }
-        [hue, lightness, saturation] => {
-            if !(0..=MAX_HUE).contains(&hue) || !(0..=MAX_PERCENT).contains(&lightness) || !(0..=MAX_PERCENT).contains(&saturation) {
-                return Err(type_error("a colour's hue is 0 to 360 and its lightness and saturation 0 to 100"));
+        if let Some((value, at)) = fields.optional("y") {
+            read.y = Some(signed(value, &at)?);
+        }
+        if let Some((value, at)) = fields.optional("order") {
+            read.order = Some(whole_number(value, &at, MIN_ORDER, MAX_ORDER, "NT_ORDER")?);
+        }
+        if let Some((value, at)) = fields.optional("shown") {
+            read.shown = Some(flag(value, &at)?);
+        }
+        for (name, slot) in [
+            ("parent", &mut read.parent),
+            ("source", &mut read.source),
+            ("hover", &mut read.hover),
+            ("pressed", &mut read.pressed),
+            ("alternative", &mut read.alternative),
+        ] {
+            if let Some((value, at)) = fields.optional(name) {
+                *slot = Some(reference(value, &at)?);
             }
-            Ok((hue, lightness, saturation))
         }
-        _ => Err(type_error("a colour is a hue, a lightness and a saturation, or one number of red, green and blue")),
+        if let Some((value, at)) = fields.optional("detectable") {
+            read.detectable = Some(flag(value, &at)?);
+        }
+        if let Some((value, at)) = fields.optional("clip") {
+            read.clip = Some(if *value == Value::Null {
+                None
+            } else {
+                let mut clip = Fields::of(value, &at)?;
+                let mut part = |name: &str, low: i64| -> Result<i16, Reply> {
+                    let (member, member_at) = clip.required(name)?;
+                    whole_number(member, &member_at, low, i64::from(MAX_COORDINATE), "MAX_COORDINATE")
+                };
+                let rectangle = [part("x", i64::from(MIN_COORDINATE))?, part("y", i64::from(MIN_COORDINATE))?, part("width", 0)?, part("height", 0)?];
+                clip.finish(&["x", "y", "width", "height"])?;
+                Some(rectangle)
+            });
+        }
+        if let Some((value, at)) = fields.optional("layer") {
+            read.layer = Some(whole_number(value, &at, 0, i64::from(LAYERS).saturating_sub(1), "LAYERS")?);
+        }
+        if let Some((value, at)) = fields.optional("frames") {
+            read.frames = Some(if *value == Value::Null {
+                Vec::new()
+            } else {
+                let items = json::list(value, &at)?;
+                if items.is_empty() {
+                    return Err(at.expected("1 or more ids, or null", value));
+                }
+                if items.len() > MAX_OBJECT_FRAMES {
+                    return Err(at.range("MAX_OBJECT_FRAMES", &format!("a frame list has at most {MAX_OBJECT_FRAMES} entries")));
+                }
+                items.iter().enumerate().map(|(index, item)| reference(item, &at.item(index))).collect::<Result<Vec<u16>, Reply>>()?
+            });
+        }
+        if let Some((value, at)) = fields.optional("paintRate") {
+            read.paint_rate = Some(if *value == Value::Null { None } else { Some(whole_number(value, &at, 0, i64::from(MAX_PAINT_RATE), "MAX_PAINT_RATE")?) });
+        }
+        if let Some((value, at)) = fields.optional("label") {
+            read.label = Some(if *value == Value::Null { String::new() } else { json::text(value, &at)?.to_owned() });
+        }
+        if let Some((value, at)) = fields.optional("class") {
+            let class = json::text(value, &at)?;
+            if class.len() > MAX_CLASS_BYTES {
+                return Err(at.range("MAX_STRING_BYTES", &format!("a drawing's class names are at most {MAX_CLASS_BYTES} bytes")));
+            }
+            if class.split(' ').any(|name| name.starts_with(CLASS_MARK)) || has_control(class) {
+                return Err(at.type_error("class names are separated by spaces, hold no control character and do not start with a full stop"));
+            }
+            read.class = Some(class.to_owned());
+        }
+        if let Some((value, at)) = fields.optional("wheel") {
+            read.wheel = Some(flag(value, &at)?);
+        }
+        Ok(read)
     }
 }
 
-/// An `Int32Array` payload's numbers (four bytes each, little-endian, as
-/// the shim copies them), or none for no payload.
-fn ints_of(op: Op, payload: Payload<'_>) -> Result<Vec<i32>, Reply> {
-    match payload {
-        Payload::None => Ok(Vec::new()),
-        Payload::Ints(bytes) => Ok(bytes.as_chunks::<{ size_of::<i32>() }>().0.iter().copied().map(i32::from_le_bytes).collect()),
-        _ => Err(Reply::Type(format!("operation {op:?} takes an Int32Array"))),
+/// The attributes of a new drawing's set command: only what differs from
+/// a new drawing's defaults is written (`regis-v2.md`, "Attributes"); `X0`
+/// alone makes the drawing.
+fn drawing_attributes(new: &NewDrawing) -> Vec<u8> {
+    let NewDrawing { parent, source, layer: in_layer, x, y, depth, rate, visible, detectable, .. } = *new;
+    let mut text = Vec::new();
+    let add = |text: &mut Vec<u8>, attribute: core::fmt::Arguments<'_>| {
+        if !text.is_empty() {
+            text.push(b',');
+        }
+        put(text, attribute);
+    };
+    if parent != 0 {
+        add(&mut text, format_args!("P{parent}"));
     }
+    if source != 0 {
+        add(&mut text, format_args!("R{source}"));
+    }
+    if i32::from(in_layer) != DEFAULT_LAYER {
+        add(&mut text, format_args!("G{in_layer}"));
+    }
+    if x != 0 || (text.is_empty() && y == 0 && depth == 0 && rate.is_none() && visible && !detectable) {
+        add(&mut text, format_args!("X{x}"));
+    }
+    if y != 0 {
+        add(&mut text, format_args!("Y{y}"));
+    }
+    if depth != 0 {
+        add(&mut text, format_args!("L{depth}"));
+    }
+    if let Some(rate) = rate {
+        add(&mut text, format_args!("T{rate}"));
+    }
+    if !visible {
+        add(&mut text, format_args!("V0"));
+    }
+    if detectable {
+        add(&mut text, format_args!("I1"));
+    }
+    text
 }
 
 impl Host {
@@ -749,8 +1084,7 @@ impl Host {
     }
 
     /// Forgets the page's ReGIS state: the page context ended or the page
-    /// shown was left, and with it the page's one stream. Handles of the
-    /// page left are stale from here on.
+    /// shown was left, and with it the page's one stream.
     pub(super) fn regis_reset(&mut self) {
         self.regis.began_with_its_page = false;
         if self.regis.is_empty() && self.regis.failures.iter().all(Option::is_none) {
@@ -758,9 +1092,7 @@ impl Host {
         }
         let numbers: Vec<u16> = self.regis.drawings.iter().map(|drawing| drawing.number).collect();
         self.regis_unlisten(&numbers);
-        let generation = self.regis.generation.checked_add(1).and_then(|next| next.checked_rem(GENERATIONS)).unwrap_or(0);
         self.regis = Regis::new();
-        self.regis.generation = generation;
     }
 
     /// A context opens. The page context's opening begins the page's one
@@ -780,14 +1112,12 @@ impl Host {
 
     /// Takes in what a step reports of the page's drawings before its
     /// events are given: the page shown was left (the stream ends with
-    /// it); a `once` cycle ended; and the tracked drawings' rectangles.
+    /// it), and a `once` cycle ended.
     pub fn regis_reports(&mut self, step: &Step) {
         // The channel context hears that a page was left after the page
         // context of the page now shown has opened (section 4.2), and
         // that opening began this state: the news is of the page before
-        // and ends nothing here. With no page context since, the page
-        // left is the one the channel context drew on, and its stream
-        // ends with it.
+        // and ends nothing here.
         let left = step.events.iter().any(|event| event.kind == Carried::PageHide);
         if left && !core::mem::take(&mut self.regis.began_with_its_page) {
             self.regis_reset();
@@ -798,21 +1128,11 @@ impl Host {
                 drawing.cycling = false;
             }
         }
-        // A tracked drawing the report leaves out is hidden or reaches
-        // no pixel of the screen (`Terminal::bounds`): it has no rectangle.
-        let regis = &mut self.regis;
-        regis.bounds.clear();
-        for bounds in step.bounds.iter().take(MAX_TRACKED_DRAWINGS) {
-            let tracked = u16::try_from(bounds.handle).ok().and_then(|number| regis.get(number)).is_some_and(|drawing| drawing.track);
-            if tracked && !regis.bounds.iter().any(|held| held.handle == bounds.handle) {
-                regis.bounds.push(*bounds);
-            }
-        }
     }
 
     /// Whether `context` may listen, or stop listening, for events of
     /// `kind` on the thing `handle`, a drawing's number (operation
-    /// `LISTEN`; section 6.2: adding a `painted` listener watches the
+    /// `LISTEN`; section 6.11: adding a `painted` listener watches the
     /// drawing, at most [`MAX_WATCHED_PAINTINGS`]).
     pub(super) fn regis_listen(&self, context: ContextId, handle: i32, kind: EventKind, on: bool) -> Result<(), Reply> {
         let owned = u16::try_from(handle).ok().and_then(|number| self.regis.get(number)).is_some_and(|drawing| drawing.owner == context);
@@ -838,11 +1158,9 @@ impl Host {
     }
 
     /// The step at which a context must be woken for ReGIS's sake: the
-    /// next, while a failed commit waits to be told or a colour waits for
-    /// its rate.
+    /// next, while a failed commit waits to be told.
     pub(super) fn regis_wake(&self, context: ContextId) -> Option<u64> {
-        let waiting = self.regis.failures.get(slot(context)).is_some_and(Option::is_some)
-            || (context == ContextId::Page && self.regis.colours.iter().any(|colour| colour.pending.is_some()));
+        let waiting = self.regis.failures.get(slot(context)).is_some_and(Option::is_some);
         waiting.then(|| self.tick.saturating_add(1))
     }
 
@@ -876,8 +1194,8 @@ impl Host {
                 regis.macrographs_of(context).1,
                 Some(MAX_MACROGRAPH_BYTES.saturating_sub(regis.all_macrograph_bytes().saturating_sub(regis.macrographs_of(context).1))),
             ),
-            ("colours", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(REGIS_COLOURS.saturating_sub(1))),
-            // The validator does not say what a commit's rebuild costs
+            ("outputMap", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(DEFINABLE_LOCATIONS)),
+            // The terminal does not say what a commit's rebuild costs
             // (the renderer's to-do); the limit is the renderer's.
             ("rebuildWork", 0, Some(usize::try_from(regis::limits::MAX_REBUILD_WORK).unwrap_or(usize::MAX))),
         ];
@@ -889,171 +1207,330 @@ impl Host {
         }
     }
 
-    /// One ReGIS operation of `context` (section 10.2, 200 to 214).
+    /// The language a context writes in.
+    fn regis_language(&self, context: ContextId) -> String {
+        self.context(context).map_or_else(String::new, |held| held.open.language.clone())
+    }
+
+    /// One ReGIS operation of `context` (section 10.2, 200 to 217).
     #[expect(clippy::too_many_lines, reason = "one arm for each operation of section 10.2's ReGIS rows, in the table's order")]
     pub(super) fn regis_operate(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
         self.regis_available(context)?;
+        let call = Op::ALL.iter().find(|(_, one)| *one == op).map_or("regis", |(name, _)| *name);
+        let document = |payload: Payload<'_>| match payload {
+            Payload::Text(bytes) => json::parse(call, bytes),
+            _ => Err(Reply::Type(format!("{call}: takes a JSON document"))),
+        };
+        let root = Path::root(call);
         match op {
-            Op::RG_COLOUR_DEFINE => {
-                let name = text_of(op, payload)?;
-                let colour = colour_of(ints.ints)?;
-                self.regis_colour_define(context, name, colour)
+            Op::RG_OUTPUT_MAP_DEFINE => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_output_map_define(context, &value, &root)
             }
-            Op::RG_COLOUR_SET => {
-                no_payload(op, payload)?;
-                let (entry, values) = ints.ints.split_first().ok_or_else(|| type_error("a colour entry and a colour"))?;
-                let colour = colour_of(values)?;
-                let entry =
-                    usize::try_from(*entry).ok().filter(|entry| *entry < REGIS_COLOURS).ok_or_else(|| range("REGIS_COLOURS", "a colour entry is 0 to 15"))?;
-                self.regis_colour_set(context, entry, colour)?;
+            Op::RG_OUTPUT_MAP_SET => {
+                let [location] = ints.exactly()?;
+                let value = document(payload)?;
+                let location = usize::try_from(location)
+                    .ok()
+                    .filter(|location| *location < REGIS_COLOURS)
+                    .ok_or_else(|| range("REGIS_COLOURS", "an output-map location is 0 to 15 (VT section 2.4, table 2-3)"))?;
+                let colour = contents::output_map_colour(&value, &root)?;
+                self.regis_colour_set(context, location, colour)?;
+                self.regis_colour_written(location);
                 Ok(Reply::Undefined)
+            }
+            Op::RG_OUTPUT_MAP_GET => {
+                let [location] = ints.exactly()?;
+                let held = usize::try_from(location)
+                    .ok()
+                    .and_then(|location| self.regis.colours.get(location))
+                    .ok_or_else(|| range("REGIS_COLOURS", "an output-map location is 0 to 15 (VT section 2.4, table 2-3)"))?;
+                Ok(Reply::Text(held.animated.map_or_else(|| "null".to_owned(), |[h, l, s]| format!("{{\"h\":{h},\"l\":{l},\"s\":{s}}}"))))
             }
             Op::RG_DRAWING => {
-                no_payload(op, payload)?;
-                self.regis_drawing(context, ints.exactly()?)
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_drawing_call(context, &value, &root)
             }
             Op::RG_SET => {
-                let [handle, property, value] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                let property = Property::from_number(property).ok_or_else(|| type_error("no such property"))?;
-                self.regis_set(context, number, property, value)?;
-                Ok(Reply::Undefined)
-            }
-            Op::RG_CLIP => {
-                let [handle, on, x, y, width, height] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                let clip = if flag(on, "whether a drawing is clipped")? {
-                    let clip = [
-                        attribute(x, "a clip rectangle's x")?,
-                        attribute(y, "a clip rectangle's y")?,
-                        attribute(width, "a clip rectangle's width")?,
-                        attribute(height, "a clip rectangle's height")?,
-                    ];
-                    if width < 0 || height < 0 {
-                        return Err(type_error("a clip rectangle's width and height are not negative"));
-                    }
-                    Some(clip)
-                } else {
-                    None
-                };
-                self.regis_clip(number, clip)?;
-                Ok(Reply::Undefined)
-            }
-            Op::RG_FRAMES => {
-                let [handle] = ints.exactly()?;
-                let number = self.regis.resolve(context, handle)?;
-                let handles = ints_of(op, payload)?;
-                if handles.len() > MAX_OBJECT_FRAMES {
-                    return Err(range("MAX_OBJECT_FRAMES", &format!("a frame list has at most {MAX_OBJECT_FRAMES} frames")));
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                let mut fields = Fields::of(&value, &root)?;
+                let (target, target_at) = fields.required("target")?;
+                let numbers = self.regis.targets(context, target_of(target, &target_at)?, &target_at)?;
+                let (attributes, attributes_at) = fields.required("attributes")?;
+                fields.finish(&["target", "attributes"])?;
+                let mut members = Fields::of(attributes, &attributes_at)?;
+                let read = Attributes::read(&mut members, &self.regis, context)?;
+                members.finish(ATTRIBUTES)?;
+                for number in &numbers {
+                    self.regis_apply(context, *number, &read, &attributes_at)?;
                 }
-                let frames = handles.iter().map(|frame| self.regis.resolve(context, *frame)).collect::<Result<Vec<u16>, Reply>>()?;
-                self.regis_frames(number, frames)?;
-                Ok(Reply::Undefined)
-            }
-            Op::RG_LABEL => {
-                let [handle] = ints.exactly()?;
-                let number = self.regis.resolve(context, handle)?;
-                let label = if payload == Payload::None { "" } else { text_of(op, payload)? };
-                self.regis_label(number, label)?;
-                Ok(Reply::Undefined)
+                Ok(Reply::Int(i32::try_from(numbers.len()).unwrap_or(i32::MAX)))
             }
             Op::RG_DEFINE => {
-                let [handle] = ints.exactly()?;
-                let number = self.regis.resolve(context, handle)?;
-                let program = ints_of(op, payload)?;
-                self.regis_define(context, number, &program)?;
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                let mut fields = Fields::of(&value, &root)?;
+                let (id, id_at) = fields.required("id")?;
+                let number = self.regis.resolve(context, id_of(id, &id_at)?, &id_at)?;
+                let (contents, contents_at) = fields.required("contents")?;
+                fields.finish(&["id", "contents"])?;
+                let bytes = self.regis_encode(context, contents, &contents_at, Place::Drawing)?;
+                self.regis_define_contents(context, number, bytes)?;
                 Ok(Reply::Undefined)
             }
             Op::RG_REMOVE => {
-                let [handle] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                self.regis_remove(number)
-            }
-            Op::RG_CLEAR => {
                 let [] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let regis = &self.regis;
-                let own: Vec<u16> =
-                    regis.drawings.iter().filter(|drawing| drawing.owner == context && !drawing.component).map(|drawing| drawing.number).collect();
-                // `D(Z)` deletes every numbered drawing: it is written
-                // when the other context and the page's components have
-                // none, and otherwise each of this context's top-level
-                // drawings is deleted, with its children.
-                let mut text = Vec::new();
-                if own.len() == regis.drawings.len() {
-                    text.extend_from_slice(b"D(Z)");
-                } else {
-                    for drawing in regis.drawings.iter().filter(|drawing| drawing.owner == context && drawing.parent == 0 && !drawing.component) {
-                        put(&mut text, format_args!("D(K{})", drawing.number));
+                let value = document(payload)?;
+                let numbers = self.regis.targets(context, target_of(&value, &root)?, &root)?;
+                let mut removed = 0_usize;
+                for number in numbers {
+                    // One already gone with its parent is not removed twice.
+                    if self.regis.get(number).is_some() {
+                        removed = removed.saturating_add(self.regis_remove(number)?);
                     }
                 }
-                if own.is_empty() {
-                    return Ok(self.regis_removed(&own));
-                }
-                self.regis_room(text.len(), 0)?;
-                self.regis.stage(&text);
-                Ok(self.regis_removed(&own))
+                Ok(Reply::Int(i32::try_from(removed).unwrap_or(i32::MAX)))
+            }
+            Op::RG_REMOVE_ALL => {
+                let [] = ints.exactly()?;
+                no_payload(op, payload)?;
+                self.regis_remove_all(context)?;
+                Ok(Reply::Undefined)
             }
             Op::RG_ANIMATE => {
-                let [handle, operation, first, second, third, fourth] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                self.regis_animate(number, operation, [first, second, third, fourth])?;
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_animate_call(context, &value, &root)?;
                 Ok(Reply::Undefined)
+            }
+            Op::RG_ANIMATION_START => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_animation_start(context, &value, &root)
+            }
+            Op::RG_ANIMATE_COLOR => {
+                let [location] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_animate_colour_start(context, location, &value, &root)
+            }
+            Op::RG_ROTATED => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_rotated(context, &value, &root)
             }
             Op::RG_MACROGRAPH => {
-                let [existing] = ints.exactly()?;
-                let program = ints_of(op, payload)?;
-                self.regis_macrograph(context, existing, &program)
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_macrograph(context, &value, &root)
             }
             Op::RG_MEASURE => {
-                let [size, cell_width, cell_height, height, tilt] = ints.exactly()?;
-                let whole = text_of(op, payload)?;
-                // The language's tag, a NUL, then the text.
-                let (tag, text) = whole.split_once('\0').ok_or_else(|| type_error("a language, a NUL and the text to measure"))?;
-                let none = OPTION_NOT_GIVEN;
-                let options = TextOptions::read([size, cell_width, cell_height, none, none, height, tilt, none, none, none])?;
-                let own = self.context(context).map_or("", |held| held.open.language.as_str());
-                let (_, cells) = painter::written_text(text, tag, own)?;
-                // The pixels the text takes: its cells along the string's
-                // direction and one cell across it; on a diagonal, the
-                // square that holds both.
-                let (cell_width, cell_height) = options.cell();
-                let along = cell_width.saturating_mul(cells);
-                let (width, height) = match options.direction().unwrap_or(0) {
-                    0 | 4 => (along, cell_height),
-                    2 | 6 => (cell_height, along),
-                    _ => (along.saturating_add(cell_height), along.saturating_add(cell_height)),
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                let mut fields = Fields::of(&value, &root)?;
+                let (string, string_at) = fields.required("text")?;
+                let string = json::text(string, &string_at)?;
+                let options = match fields.optional("options") {
+                    Some((options, at)) => TextOptions::read(options, &at)?,
+                    None => TextOptions::default(),
                 };
-                if width > MAX_COORDINATE || height > MAX_COORDINATE {
+                fields.finish(&["text", "options"])?;
+                let (width, height) = text::measure(string, &options, &self.regis_language(context))?;
+                let maximum = i64::from(MAX_COORDINATE);
+                if width > maximum || height > maximum {
                     return Err(range("MAX_COORDINATE", "the text is longer than a drawing's coordinates reach"));
                 }
-                Ok(Reply::Int(width.saturating_add(height.saturating_mul(HANDLE_NUMBERS))))
+                let packed = height.saturating_mul(1 << u16::BITS).saturating_add(width);
+                Ok(Reply::Int(i32::try_from(packed).unwrap_or(i32::MAX)))
             }
             Op::RG_BOUNDS => {
-                let [handle] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                let bounds = self.regis.bounds.iter().find(|bounds| bounds.handle == i32::from(number));
-                Ok(bounds.map_or(Reply::Undefined, |bounds| Reply::Text(format!("{},{},{},{}", bounds.x, bounds.y, bounds.width, bounds.height))))
+                let [] = ints.exactly()?;
+                let id = text_of(op, payload)?;
+                let number = self.regis.resolve(context, id, &root)?;
+                Ok(Reply::Text(self.regis.bounds(number).map_or_else(
+                    || "null".to_owned(),
+                    |rectangle| format!("{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", rectangle.x, rectangle.y, rectangle.width, rectangle.height),
+                )))
             }
-            Op::RG_SET_MANY => {
-                let [property] = ints.exactly()?;
-                let numbers = ints_of(op, payload)?;
-                self.regis_set_many(context, property, &numbers)?;
+            Op::RG_SCREEN => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_screen(context, &value, &root)?;
                 Ok(Reply::Undefined)
             }
-            Op::RG_GET => {
-                let [handle, field] = ints.exactly()?;
-                no_payload(op, payload)?;
-                let number = self.regis.resolve(context, handle)?;
-                self.regis_get(number, field)
+            Op::RG_CLEAR_MACROGRAPH => {
+                let [] = ints.exactly()?;
+                let id = if payload == Payload::None { None } else { Some(text_of(op, payload)?) };
+                self.regis_clear_macrograph(context, id)?;
+                Ok(Reply::Undefined)
+            }
+            Op::RG_HITS => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                let mut fields = Fields::of(&value, &root)?;
+                let (id, id_at) = fields.required("id")?;
+                let number = self.regis.resolve(context, id_of(id, &id_at)?, &id_at)?;
+                let (target, target_at) = fields.required("target")?;
+                let candidates = self.regis.targets(context, target_of(target, &target_at)?, &target_at)?;
+                fields.finish(&["id", "target"])?;
+                let regis = &self.regis;
+                let mut hits: Vec<u16> = match regis.bounds(number) {
+                    Some(own) => candidates
+                        .into_iter()
+                        .filter(|candidate| *candidate != number && regis.bounds(*candidate).is_some_and(|other| intersect(&own, &other)))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                // Topmost first: the last drawn (section 6.4's order).
+                hits.sort_by_key(|hit| core::cmp::Reverse(regis.stacking(*hit)));
+                hits.truncate(MAX_POINTER_OBJECTS);
+                let ids: Vec<String> = hits.iter().filter_map(|hit| regis.get(*hit)).map(|drawing| json::quote(&drawing.id)).collect();
+                Ok(Reply::Text(format!("[{}]", ids.join(","))))
+            }
+            Op::RG_OVERLAPS => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                let mut fields = Fields::of(&value, &root)?;
+                let (a, a_at) = fields.required("a")?;
+                let a = self.regis.resolve(context, id_of(a, &a_at)?, &a_at)?;
+                let (b, b_at) = fields.required("b")?;
+                let b = self.regis.resolve(context, id_of(b, &b_at)?, &b_at)?;
+                fields.finish(&["a", "b"])?;
+                let overlaps = match (self.regis.bounds(a), self.regis.bounds(b)) {
+                    (Some(a), Some(b)) => intersect(&a, &b),
+                    _ => false,
+                };
+                Ok(Reply::Int(i32::from(overlaps)))
             }
             _ => Err(type_error("not a ReGIS operation")),
         }
+    }
+
+    /// Encodes `value` (`RegisContents`, or on the base
+    /// `RegisScreenContents`) and reads it back whole (section 6.12).
+    fn regis_encode(&self, context: ContextId, value: &Value, path: &Path, place: Place) -> Result<Vec<u8>, Reply> {
+        let pieces = self.regis_pieces(context, value, path, place)?;
+        check::contents(&pieces, place, &Bodies { macrographs: &self.regis.macrographs, context })?;
+        Ok(contents::joined(&pieces))
+    }
+
+    /// Encodes `value` into its pieces.
+    fn regis_pieces(&self, context: ContextId, value: &Value, path: &Path, place: Place) -> Result<Vec<Piece>, Reply> {
+        let language = self.regis_language(context);
+        let regis = &self.regis;
+        let letter = |id: &str| regis.macrograph_letter(context, id);
+        contents::encode(value, path, &Setting { place, letter: &letter, language: &language })
+    }
+
+    /// `drawing(id, drawing)` (operation 202): makes the drawing with its
+    /// attributes and contents.
+    fn regis_drawing_call(&mut self, context: ContextId, value: &Value, root: &Path) -> Result<Reply, Reply> {
+        let mut fields = Fields::of(value, root)?;
+        let (id, id_at) = fields.required("id")?;
+        let id = id_of(id, &id_at)?;
+        if self.regis.find(context, id).is_some() {
+            return Err(id_at.type_error(&format!(
+                "{} names a drawing already: a second drawing takes another id, and define changes its contents (section 6.4)",
+                json::quote(id)
+            )));
+        }
+        let mut read = Attributes::default();
+        let mut contents_bytes = None;
+        if let Some((drawing, drawing_at)) = fields.optional("drawing") {
+            let mut members = Fields::of(drawing, &drawing_at)?;
+            read = Attributes::read(&mut members, &self.regis, context)?;
+            if let Some((contents, contents_at)) = members.optional("contents") {
+                contents_bytes = Some((self.regis_encode(context, contents, &contents_at, Place::Drawing)?, contents_at));
+            }
+            members.finish(DRAWING_MEMBERS)?;
+        }
+        fields.finish(&["id", "drawing"])?;
+        // The channel context's drawings are in the overlay layer, and a
+        // page's in layer 1, unless the drawing says (section 3.1; section
+        // 6.4, `layer`).
+        let default = if context == ContextId::Channel { OVERLAY_LAYER } else { DEFAULT_LAYER };
+        let layer = read.layer.unwrap_or_else(|| u8::try_from(default).unwrap_or(0));
+        let new = NewDrawing {
+            parent: read.parent.unwrap_or(0),
+            source: read.source.unwrap_or(0),
+            layer,
+            x: read.x.unwrap_or(0),
+            y: read.y.unwrap_or(0),
+            depth: read.order.unwrap_or(0),
+            rate: read.paint_rate.flatten(),
+            visible: read.shown.unwrap_or(true),
+            detectable: read.detectable.unwrap_or(false),
+            wheel: read.wheel.unwrap_or(false),
+        };
+        let number = self.regis_drawing(context, new, id)?;
+        // What making it did not give: the looks, the clip, frames, label
+        // and class.
+        let rest = Attributes {
+            hover: read.hover,
+            pressed: read.pressed,
+            alternative: read.alternative,
+            clip: read.clip,
+            frames: read.frames,
+            label: read.label,
+            class: read.class,
+            ..Attributes::default()
+        };
+        self.regis_apply(context, number, &rest, root)?;
+        if let Some((bytes, _)) = contents_bytes {
+            self.regis_define_contents(context, number, bytes)?;
+        }
+        // The prelude's own: the number is the handle its events name
+        // (section 10.3); the script never sees it (section 3.9).
+        Ok(Reply::Int(i32::from(number)))
+    }
+
+    /// Takes the attributes `read` for drawing `number`.
+    fn regis_apply(&mut self, context: ContextId, number: u16, read: &Attributes, path: &Path) -> Result<(), Reply> {
+        let numbers = [
+            (Property::X, read.x.map(i32::from)),
+            (Property::Y, read.y.map(i32::from)),
+            (Property::DEPTH, read.order.map(i32::from)),
+            (Property::VISIBLE, read.shown.map(i32::from)),
+            (Property::DETECTABLE, read.detectable.map(i32::from)),
+            (Property::LAYER, read.layer.map(i32::from)),
+            (Property::PARENT, read.parent.map(i32::from)),
+            (Property::SOURCE, read.source.map(i32::from)),
+            (Property::HOVER, read.hover.map(i32::from)),
+            (Property::PRESSED, read.pressed.map(i32::from)),
+            (Property::ALTERNATIVE, read.alternative.map(i32::from)),
+            (Property::PAINT_RATE, read.paint_rate.map(|rate| rate.map_or(PAINT_RATE_UNSET, i32::from))),
+            (Property::WHEEL, read.wheel.map(i32::from)),
+        ];
+        for (property, value) in numbers {
+            if let Some(value) = value {
+                self.regis_set(context, number, property, value).map_err(|reply| at_path(path, reply))?;
+            }
+        }
+        if let Some(clip) = read.clip
+            && self.regis.get(number).is_some_and(|drawing| drawing.clip != clip)
+        {
+            self.regis_clip(number, clip)?;
+        }
+        if let Some(frames) = &read.frames
+            && self.regis.get(number).is_some_and(|drawing| drawing.frames.as_deref().unwrap_or(&[]) != frames.as_slice())
+        {
+            self.regis_frames(number, frames.clone())?;
+        }
+        if let Some(label) = &read.label
+            && self.regis.get(number).is_some_and(|drawing| drawing.label.as_deref().unwrap_or("") != label)
+        {
+            self.regis_label(number, label)?;
+        }
+        if let Some(class) = &read.class {
+            self.regis_room(0, 0)?;
+            self.room(cost(class), 0)?;
+            if let Some(drawing) = self.regis.get_mut(number) {
+                drawing.class = class.as_str().into();
+            }
+        }
+        Ok(())
     }
 
     /// Sets or lifts the clip rectangle of drawing `number` (`clip`).
@@ -1100,12 +1577,12 @@ impl Host {
         let mut length = 0_usize;
         for character in label.chars() {
             let byte = u8::try_from(u32::from(character)).ok().filter(|byte| matches!(byte, 0x20..=0x7E | 0xA0..=0xFF));
-            let byte = byte.ok_or_else(|| type_error("a label holds only ISO 8859-1's printable characters"))?;
+            let byte = byte.ok_or_else(|| type_error("a label holds only ISO 8859-1's printable characters (regis-v2.md, \"Attributes\")"))?;
             length = length.saturating_add(1);
             if length > MAX_LABEL_BYTES {
                 return Err(range("MAX_LABEL_BYTES", &format!("a label is at most {MAX_LABEL_BYTES} bytes")));
             }
-            // A quote is doubled inside a quoted string (chapter 7).
+            // A quote is doubled inside a quoted string (VT section 1.3.2.3).
             if byte == b'\'' {
                 text.push(byte);
             }
@@ -1120,198 +1597,282 @@ impl Host {
         Ok(())
     }
 
-    /// Gives drawing `number` of `context` the contents the painter
-    /// program `program` writes (`define`).
-    fn regis_define(&mut self, context: ContextId, number: u16, program: &[i32]) -> Result<(), Reply> {
-        if program.len() > MAX_PAINTER_WORDS {
-            return Err(range("MAX_PAINTER_WORDS", "a painter program is at most 65,536 whole numbers"));
+    /// Gives drawing `number` of `context` the contents `contents`, the
+    /// encoder's checked text (`define`); stages nothing when they are
+    /// the contents last sent (section 6.4; TODO-7734 step 5).
+    pub(super) fn regis_define_contents(&mut self, context: ContextId, number: u16, contents: Vec<u8>) -> Result<(), Reply> {
+        let Some(before) = self.regis.get(number).map(|drawing| drawing.sent.len()) else { return Err(type_error("not a drawing")) };
+        if self.regis.get(number).is_some_and(|drawing| *drawing.sent == *contents) {
+            return Ok(());
         }
-        let (contents, calls) = self.regis_encode(context, program, false)?;
-        let before = self.regis.get(number).map_or(0, |drawing| drawing.contents);
         let held = self.regis.contents.get(slot(context)).copied().unwrap_or(0);
         let after = held.saturating_sub(before).saturating_add(contents.len());
         if self.regis.all_contents().saturating_sub(before).saturating_add(contents.len()) > MAX_DRAWING_CONTENT_BYTES {
             return Err(range("MAX_DRAWING_CONTENT_BYTES", "the page's drawings hold as many bytes of contents as the renderer holds"));
         }
         self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), 0)?;
-        if let Some(drawing) = self.regis.get_mut(number) {
-            drawing.contents = contents.len();
-            drawing.calls = calls;
-        }
-        if let Some(held) = self.regis.contents.get_mut(slot(context)) {
-            *held = after;
-        }
+        self.room(contents.len(), 0)?;
         let mut begin = Vec::new();
         put(&mut begin, format_args!("D(B{number})"));
         self.regis.stage(&begin);
         self.regis.stage(&contents);
         self.regis.stage(b"D(E)");
+        if let Some(drawing) = self.regis.get_mut(number) {
+            drawing.sent = contents.into_boxed_slice();
+        }
+        if let Some(held) = self.regis.contents.get_mut(slot(context)) {
+            *held = after;
+        }
         Ok(())
     }
 
-    /// Deletes drawing `number` and every drawing below it (`remove`).
-    fn regis_remove(&mut self, number: u16) -> Result<Reply, Reply> {
+    /// Deletes drawing `number` and every drawing below it (`remove`), and
+    /// says how many went.
+    fn regis_remove(&mut self, number: u16) -> Result<usize, Reply> {
         let mut text = Vec::new();
         put(&mut text, format_args!("D(K{number})"));
         self.regis_room(text.len(), 0)?;
         let removed = self.regis.with_descendants(number);
         self.regis.stage(&text);
-        Ok(self.regis_removed(&removed))
+        self.regis_removed(&removed);
+        Ok(removed.len())
     }
 
-    /// A painter program as a drawing's contents, or a macrograph's body,
-    /// with the macrographs it calls: written by the encoder, which asks
-    /// the page's pen where the position is.
-    fn regis_encode(&mut self, context: ContextId, program: &[i32], macrograph: bool) -> Result<(Vec<u8>, u32), Reply> {
-        // The pen is the page's, taken while the tables are read.
-        let mut pen = self.regis.pen.take().unwrap_or_else(|| Box::new(Pen::new()));
-        let language = self.context(context).map_or("", |held| held.open.language.as_str());
+    /// `removeAll()` (operation 209): every drawing of `context` that is
+    /// not a component's.
+    fn regis_remove_all(&mut self, context: ContextId) -> Result<(), Reply> {
         let regis = &self.regis;
-        let owns = |letter: u8| {
-            let index = usize::from(letter.wrapping_sub(FIRST_MACROGRAPH_LETTER));
-            regis.macrographs.get(index).and_then(Option::as_ref).is_some_and(|held| held.owner == context)
-        };
-        let setting = Setting { language, letter: &|handle| regis.macrograph_index(context, handle).map(Regis::macrograph_letter), macrograph, owns: &owns };
-        let written = painter::encode(program, &setting, &mut pen);
-        self.regis.pen = Some(pen);
-        written
+        let own: Vec<u16> = regis.drawings.iter().filter(|drawing| drawing.owner == context && !drawing.component).map(|drawing| drawing.number).collect();
+        if own.is_empty() {
+            return Ok(());
+        }
+        // `D(Z)` deletes every numbered drawing: it is written when the
+        // other context and the page's components have none, and otherwise
+        // each of this context's top-level drawings is deleted, with its
+        // children.
+        let mut text = Vec::new();
+        if own.len() == regis.drawings.len() {
+            text.extend_from_slice(b"D(Z)");
+        } else {
+            for drawing in regis.drawings.iter().filter(|drawing| drawing.owner == context && drawing.parent == 0 && !drawing.component) {
+                put(&mut text, format_args!("D(K{})", drawing.number));
+            }
+        }
+        self.regis_room(text.len(), 0)?;
+        self.regis.stage(&text);
+        self.regis_removed(&own);
+        Ok(())
     }
 
-    /// Defines a macrograph, or defines one again (section 6.2,
-    /// `macrograph` and `redefine`): `@:x … @;`, written among the step's
-    /// operations and outside every drawing's definition, where the
-    /// renderer takes it at once; drawings use it as it stood at the
-    /// step's commit (`regis-v2.md`, "Rules for contents", rule 4).
-    fn regis_macrograph(&mut self, context: ContextId, existing: i32, program: &[i32]) -> Result<Reply, Reply> {
-        if program.len() > MAX_PAINTER_WORDS {
-            return Err(range("MAX_PAINTER_WORDS", "a painter program is at most 65,536 whole numbers"));
-        }
+    /// Forgets the drawings `removed` (in order) and what the contexts
+    /// listen for on them.
+    fn regis_removed(&mut self, removed: &[u16]) {
+        self.regis.forget(removed);
+        self.regis_unlisten(removed);
+    }
+
+    /// `macrograph(id, contents)` (operation 211; section 6.8): `@:x … @;`,
+    /// written among the step's operations and outside every drawing's
+    /// definition, where the renderer takes it at once; drawings use it as
+    /// it stood at the step's commit (`regis-v2.md`, "Rules for contents",
+    /// rule 4). Gives the letter.
+    fn regis_macrograph(&mut self, context: ContextId, value: &Value, root: &Path) -> Result<Reply, Reply> {
+        let mut fields = Fields::of(value, root)?;
+        let (id, id_at) = fields.required("id")?;
+        let id = id_of(id, &id_at)?;
+        let (contents, contents_at) = fields.required("contents")?;
+        fields.finish(&["id", "contents"])?;
+        let pieces = self.regis_pieces(context, contents, &contents_at, Place::Macrograph)?;
+        check::body(&pieces).map_err(|reply| at_path(&contents_at, reply))?;
+        let body = contents::joined(&pieces);
         let regis = &self.regis;
         // Both contexts share the renderer's 26 macrographs and their bytes
         // (TODO-7754 step 6).
         let held_bytes = regis.all_macrograph_bytes();
-        let index = if existing == 0 {
-            regis.macrographs.iter().position(Option::is_none).ok_or_else(|| range("MACROGRAPHS", "every macrograph is defined"))?
+        let existing = regis.macrographs.iter().position(|held| held.as_ref().is_some_and(|held| held.owner == context && &*held.id == id));
+        let index = if let Some(index) = existing {
+            index
         } else {
-            regis.macrograph_index(context, existing)?
+            regis
+                .macrographs
+                .iter()
+                .position(Option::is_none)
+                .ok_or_else(|| range("MACROGRAPHS", "every macrograph letter is defined (VT section 9.1: A to Z)"))?
         };
-        let (body, calls) = self.regis_encode(context, program, true)?;
-        let regis = &self.regis;
-        let before = regis.macrographs.get(index).and_then(Option::as_ref).map_or(0, |held| held.body.len());
+        let before = existing.and_then(|index| regis.macrographs.get(index)).and_then(Option::as_ref).map_or(0, |held| held.body);
         if held_bytes.saturating_sub(before).saturating_add(body.len()) > MAX_MACROGRAPH_BYTES {
-            return Err(range("MAX_MACROGRAPH_BYTES", "the macrographs hold as many bytes as they may"));
+            return Err(range("MAX_MACROGRAPH_BYTES", "the macrographs hold as many bytes as they may (VT section 9.1)"));
         }
-        // A drawing's contents are written from where the macrographs it
-        // calls leave the position, and the host keeps no drawing's
-        // program to write it again. So a macrograph that anything calls
-        // may be defined again only if it leaves the position, and the
-        // text's advance, as it did: the renderer is asked both ways
-        // (TODO-7389 item 3).
-        let letter = Regis::macrograph_letter(index);
-        let bit = 1_u32.checked_shl(u32::try_from(index).unwrap_or(0)).unwrap_or(0);
-        let caller = regis
-            .drawings
-            .iter()
-            .find(|drawing| drawing.calls & bit != 0)
-            .map(|drawing| format!("drawing {}", drawing.number))
-            .or_else(|| regis.macrographs.iter().flatten().any(|held| held.calls & bit != 0).then(|| "another macrograph".to_owned()));
-        let old_body = regis.macrographs.get(index).and_then(Option::as_ref).map(|held| held.body.clone()).unwrap_or_default();
-        let pen = self.regis.pen.get_or_insert_with(|| Box::new(Pen::new()));
-        let left = caller.as_ref().map(|_| pen.leave(letter));
-        pen.define(letter, &body);
-        if let (Some(caller), Some(left)) = (caller, left)
-            && pen.leave(letter) != left
-        {
-            pen.define(letter, &old_body);
-            return Err(Reply::Type(format!(
-                "{caller} calls this macrograph and was written from where it left the position: it may be defined again only to leave the position and the text's advance as it did"
-            )));
-        }
-        if let Err(refused) = self.regis_room(body.len().saturating_add(MACROGRAPH_WRAPPER_BYTES), 0) {
-            // Refused for room: the pen keeps the definition that stands.
-            if let Some(pen) = self.regis.pen.as_mut() {
-                pen.define(letter, &old_body);
+        let letter = letter_of(index);
+        // A drawing written to call this macrograph is read again with the
+        // new body where it calls it: the receiver replays it so.
+        let new = Macrograph { owner: context, id: id.into(), pieces, body: body.len() };
+        if existing.is_some() {
+            let mut trial: [Option<Macrograph>; MACROGRAPHS] = regis.macrographs.clone();
+            if let Some(slot) = trial.get_mut(index) {
+                *slot = Some(new.clone());
             }
-            return Err(refused);
+            let calls = [b'@', letter];
+            let lower = [b'@', letter.to_ascii_lowercase()];
+            for drawing in regis.drawings.iter().filter(|drawing| drawing.owner == context) {
+                let calls_it = drawing.sent.windows(calls.len()).any(|window| window == calls || window == lower);
+                if calls_it {
+                    let piece = Piece { kind: contents::Kind::Typed, bytes: drawing.sent.to_vec() };
+                    if let Err(reply) = check::contents(&[piece], Place::Drawing, &Bodies { macrographs: &trial, context }) {
+                        let detail = match reply {
+                            Reply::Type(text) | Reply::Range(text) => text,
+                            _ => String::new(),
+                        };
+                        return Err(contents_at.type_error(&format!(
+                            "drawing {} calls this macrograph, and with this body its contents would not stand: {detail}",
+                            json::quote(&drawing.id)
+                        )));
+                    }
+                }
+            }
         }
-        let regis = &mut self.regis;
+        self.regis_room(body.len().saturating_add(MACROGRAPH_WRAPPER_BYTES), 0)?;
+        self.room(body.len().saturating_add(id.len()), 0)?;
         let mut text = vec![b'@', b':', letter];
         text.extend_from_slice(&body);
         text.extend_from_slice(b"@;");
-        regis.stage(&text);
-        if let Some(slot) = regis.macrographs.get_mut(index) {
-            *slot = Some(Macrograph { owner: context, body, calls });
+        self.regis.stage_base(&text);
+        if let Some(slot) = self.regis.macrographs.get_mut(index) {
+            *slot = Some(new);
         }
-        Ok(Reply::Int(regis.macrograph_handle(index)))
+        Ok(Reply::Int(i32::from(letter)))
     }
 
-    /// Forgets the drawings `removed` (in order) and what the contexts
-    /// listen for on them, and answers with the step's epoch and their
-    /// numbers: text `epoch:n,n,…`.
-    fn regis_removed(&mut self, removed: &[u16]) -> Reply {
-        self.regis.forget(removed);
-        self.regis_unlisten(removed);
-        let mut text = format!("{}:", self.regis.epoch);
-        for (index, number) in removed.iter().enumerate() {
-            use std::fmt::Write as _;
-            let _ = write!(text, "{}{number}", if index > 0 { "," } else { "" });
+    /// `clearMacrograph(id?)` (operation 215): one macrograph is defined
+    /// empty, `@:x@;`; every one of the context's is cleared with `@.`
+    /// when the context holds them all, else each so (VT section 9.4).
+    fn regis_clear_macrograph(&mut self, context: ContextId, id: Option<&str>) -> Result<(), Reply> {
+        let regis = &self.regis;
+        let indices: Vec<usize> = match id {
+            Some(id) => {
+                let letter = regis
+                    .macrograph_letter(context, id)
+                    .ok_or_else(|| Reply::Type(format!("{} names no macrograph of this context (section 6.8)", json::quote(id))))?;
+                vec![usize::from(letter.saturating_sub(FIRST_MACROGRAPH_LETTER))]
+            }
+            None => regis
+                .macrographs
+                .iter()
+                .enumerate()
+                .filter(|(_, held)| held.as_ref().is_some_and(|held| held.owner == context))
+                .map(|(index, _)| index)
+                .collect(),
+        };
+        if indices.is_empty() {
+            return Ok(());
         }
-        Reply::Text(text)
+        let mut text = Vec::new();
+        if id.is_none() && indices.len() == regis.macrographs.iter().flatten().count() {
+            text.extend_from_slice(b"@.");
+        } else {
+            for index in &indices {
+                text.extend_from_slice(&[b'@', b':', letter_of(*index), b'@', b';']);
+            }
+        }
+        self.regis_room(text.len(), 0)?;
+        self.regis.stage_base(&text);
+        for index in indices {
+            if let Some(slot) = self.regis.macrographs.get_mut(index) {
+                *slot = None;
+            }
+        }
+        Ok(())
     }
 
-    fn regis_colour_define(&mut self, context: ContextId, name: &str, colour: (i32, i32, i32)) -> Result<Reply, Reply> {
+    /// `screen(commands)` (operation 214): the base's stream (section 6.2).
+    fn regis_screen(&mut self, context: ContextId, value: &Value, root: &Path) -> Result<(), Reply> {
+        // The base is the page's one bitmap; the channel context draws in
+        // the overlay layer and leaves the page's base alone.
+        if context != ContextId::Page {
+            return Err(type_error("only the page context draws on the base (section 6.2)"));
+        }
+        let bytes = self.regis_encode(context, value, root, Place::Base)?;
+        self.regis_room(bytes.len(), 0)?;
+        self.regis.stage_base(&bytes);
+        Ok(())
+    }
+
+    /// `outputMap.define(name, colour)` (operation 200; section 6.3):
+    /// allocates a location from 8 to 14 and sets it.
+    fn regis_output_map_define(&mut self, context: ContextId, value: &Value, root: &Path) -> Result<Reply, Reply> {
+        let mut fields = Fields::of(value, root)?;
+        let (name, name_at) = fields.required("name")?;
+        let name = json::text(name, &name_at)?;
+        let (colour, colour_at) = fields.required("color")?;
+        let colour = contents::output_map_colour(colour, &colour_at)?;
+        fields.finish(&["name", "color"])?;
         if name.len() > MAX_COLOUR_NAME_BYTES {
-            return Err(range("MAX_COLOUR_NAME_BYTES", "a colour's name is at most 32 bytes"));
+            return Err(name_at.range("MAX_COLOUR_NAME_BYTES", &format!("a colour's name is at most {MAX_COLOUR_NAME_BYTES} bytes")));
         }
         if has_control(name) {
-            return Err(type_error("a colour's name holds no control character"));
+            return Err(name_at.type_error("a colour's name holds no control character"));
         }
-        // A name defined before names the same entry again; a new name
-        // takes the next free entry from 1 (entry 0 is the background).
+        let definable = FIRST_DEFINABLE_LOCATION..FIRST_DEFINABLE_LOCATION.saturating_add(DEFINABLE_LOCATIONS);
+        // A name defined before names the same location again.
         let named = self.regis.colours.iter().position(|entry| entry.name.as_deref() == Some(name));
-        let entry = named
-            .or_else(|| self.regis.colours.iter().enumerate().skip(1).find(|(_, entry)| entry.name.is_none()).map(|(index, _)| index))
-            .ok_or_else(|| range("REGIS_COLOURS", "every colour entry from 1 to 15 is named"))?;
+        let location = named
+            .or_else(|| {
+                self.regis.colours.iter().enumerate().filter(|(index, entry)| definable.contains(index) && entry.name.is_none()).map(|(index, _)| index).next()
+            })
+            .ok_or_else(|| range("DEFINABLE_LOCATIONS", "every location from 8 to 14 is defined; set changes any location (section 6.3)"))?;
         if named.is_none() {
             self.room(cost(name), 0)?;
         }
-        self.regis_colour_set(context, entry, colour)?;
-        if let Some(held) = self.regis.colours.get_mut(entry) {
+        self.regis_colour_set(context, location, colour)?;
+        self.regis_colour_written(location);
+        if let Some(held) = self.regis.colours.get_mut(location) {
             held.name = Some(name.to_owned());
         }
-        Ok(Reply::Int(i32::try_from(entry).unwrap_or(0)))
+        Ok(Reply::Int(i32::try_from(location).unwrap_or(0)))
     }
 
-    /// Sets a colour entry: the value is written with the step's commit,
-    /// or at the next tick the entry's rate allows (section 10.5).
-    fn regis_colour_set(&mut self, context: ContextId, entry: usize, colour: (i32, i32, i32)) -> Result<(), Reply> {
-        // The colour map is the page's: one for the whole screen
+    /// The script set output-map location `location`: an animation of it
+    /// ends (section 3.9, one writer a property).
+    fn regis_colour_written(&mut self, location: usize) {
+        if let Some(held) = self.regis.colours.get_mut(location) {
+            held.animated = None;
+        }
+        if let Ok(location) = u8::try_from(location) {
+            self.animation_written(&Subject::RegisLocation(location), &[Animated::Colour]);
+        }
+    }
+
+    /// Sets an output-map location: written with the step's commit
+    /// (section 6.3; not rate-limited, DEC-7724).
+    fn regis_colour_set(&mut self, context: ContextId, location: usize, colour: String) -> Result<(), Reply> {
+        // The output map is the page's: one for the whole screen
         // (`regis-v2.md`, "Rules for contents", rule 4). The channel
         // context draws only in the overlay layer and changes no colour
         // under the page's drawings.
         if context != ContextId::Page {
-            return Err(type_error("only the page context names and sets colours"));
+            return Err(type_error("only the page context sets the output map (section 6.3)"));
         }
-        let waits = self.regis.colours.get(entry).is_some_and(|held| held.pending.is_some());
-        self.regis_room(if waits { 0 } else { COLOUR_SET_BYTES }, 0)?;
-        if let Some(held) = self.regis.colours.get_mut(entry) {
+        self.regis_room(colour.len().saturating_add(COLOUR_WRAPPER_BYTES), 0)?;
+        self.room(colour.len(), 0)?;
+        if let Some(held) = self.regis.colours.get_mut(location) {
             held.pending = Some(colour);
         }
         Ok(())
     }
 
-    fn regis_drawing(&mut self, context: ContextId, ints: [i32; 8]) -> Result<Reply, Reply> {
-        let [parent, source, in_layer, x, y, depth, rate, flags] = ints;
-        let parent = self.regis.resolve_or_none(context, parent)?;
-        let source = self.regis.resolve_or_none(context, source)?;
-        let in_layer = layer(in_layer)?;
-        let (x, y, depth) = (attribute(x, "a drawing's x")?, attribute(y, "a drawing's y")?, attribute(depth, "a drawing's depth")?);
-        let rate = paint_rate(rate)?;
-        if flags & !FLAGS != 0 {
-            return Err(type_error("a drawing's flags are shown, detectable, wheel and track"));
-        }
-        let (visible, detectable, wheel, track) = (flags & FLAG_VISIBLE != 0, flags & FLAG_DETECTABLE != 0, flags & FLAG_WHEEL != 0, flags & FLAG_TRACK != 0);
+    /// Makes a drawing of `context` named `id` (a component's are named
+    /// by the host), and gives its number.
+    pub(super) fn regis_drawing(&mut self, context: ContextId, new: NewDrawing, id: &str) -> Result<u16, Reply> {
+        let NewDrawing { parent, source, layer: in_layer, x, y, depth, rate, visible, detectable, wheel } = new;
         let regis = &self.regis;
+        for reference in [parent, source] {
+            if reference != 0 && regis.get(reference).is_none_or(|drawing| drawing.owner != context) {
+                return Err(type_error("a drawing named is not one of this context's"));
+            }
+        }
+        if i32::from(in_layer) >= LAYERS {
+            return Err(range("LAYERS", "a layer is 0 to 3"));
+        }
         if context == ContextId::Channel && parent == 0 && i32::from(in_layer) != OVERLAY_LAYER {
             return Err(type_error("the channel context draws only in the overlay layer, 3"));
         }
@@ -1324,50 +1885,18 @@ impl Host {
         if wheel && regis.drawings.iter().filter(|drawing| drawing.wheel).count() >= MAX_WHEEL_THINGS {
             return Err(range("MAX_WHEEL_THINGS", "as many drawings take the wheel as may"));
         }
-        if track && regis.drawings.iter().filter(|drawing| drawing.track).count() >= MAX_TRACKED_DRAWINGS {
-            return Err(range("MAX_TRACKED_DRAWINGS", "as many drawings are tracked as may be"));
-        }
-        // Only what differs from a new drawing's defaults is written
-        // (`regis-v2.md`, "Attributes"); `X0` alone makes the drawing.
-        let mut text = Vec::new();
-        let add = |text: &mut Vec<u8>, attribute: core::fmt::Arguments<'_>| {
-            if !text.is_empty() {
-                text.push(b',');
-            }
-            put(text, attribute);
-        };
-        if parent != 0 {
-            add(&mut text, format_args!("P{parent}"));
-        }
-        if source != 0 {
-            add(&mut text, format_args!("R{source}"));
-        }
-        if i32::from(in_layer) != DEFAULT_LAYER {
-            add(&mut text, format_args!("G{in_layer}"));
-        }
-        if x != 0 || (text.is_empty() && y == 0 && depth == 0 && rate.is_none() && visible && !detectable) {
-            add(&mut text, format_args!("X{x}"));
-        }
-        if y != 0 {
-            add(&mut text, format_args!("Y{y}"));
-        }
-        if depth != 0 {
-            add(&mut text, format_args!("L{depth}"));
-        }
-        if let Some(rate) = rate {
-            add(&mut text, format_args!("T{rate}"));
-        }
-        if !visible {
-            add(&mut text, format_args!("V0"));
-        }
-        if detectable {
-            add(&mut text, format_args!("I1"));
-        }
+        let text = drawing_attributes(&new);
         self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 1)?;
+        self.room(id.len(), 0)?;
         let Some(number) = self.regis.allocate(context) else { return Err(Reply::Error("no drawing number is free".to_owned())) };
+        let component = self.regis.ui.painting;
         let drawing = Drawing {
             number,
             owner: context,
+            // A component's drawing is named by its number after a full
+            // stop, which no script's id can be.
+            id: if component { format!("{CLASS_MARK}{number}").into() } else { id.into() },
+            class: "".into(),
             parent,
             source,
             hover: 0,
@@ -1381,42 +1910,60 @@ impl Host {
             visible,
             detectable,
             wheel,
-            track,
             animated: false,
             cycling: false,
             frame: 0,
             look: 0,
+            moved: None,
             clip: None,
-            contents: 0,
-            calls: 0,
+            sent: Box::default(),
             label: None,
             frames: None,
-            component: self.regis.ui.painting,
+            component,
         };
         let regis = &mut self.regis;
+        if !component && let Some(ids) = regis.ids.get_mut(slot(context)) {
+            ids.insert(Box::from(id), number);
+        }
         let at = regis.drawings.binary_search_by_key(&number, |drawing| drawing.number).unwrap_or_else(|at| at);
         regis.drawings.insert(at, drawing);
         regis.stage_set(number, &text);
-        regis.lists_changed |= wheel || track;
-        Ok(Reply::Int(regis.handle(number)))
+        regis.lists_changed |= wheel;
+        Ok(number)
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm for each property of section 10.4, in its order")]
-    fn regis_set(&mut self, context: ContextId, number: u16, property: Property, value: i32) -> Result<(), Reply> {
+    /// Changes one attribute of drawing `number`; a reference is a drawing
+    /// number of the same context, or 0 for none.
+    #[expect(clippy::too_many_lines, reason = "one arm for each attribute of section 6.4's table, in its order")]
+    pub(super) fn regis_set(&mut self, context: ContextId, number: u16, property: Property, value: i32) -> Result<(), Reply> {
         let Some(now) = self.regis.get(number).cloned() else { return Err(type_error("not a drawing")) };
         // The attribute's text, and the change to the record. A value the
         // drawing already has stages nothing.
         let mut text = Vec::new();
         let mut change: Box<dyn FnOnce(&mut Drawing)> = Box::new(|_| {});
         let regis = &self.regis;
+        let reference = |value: i32| -> Result<u16, Reply> {
+            let named = u16::try_from(value).map_err(|_| type_error("not a drawing"))?;
+            if named != 0 && regis.get(named).is_none_or(|drawing| drawing.owner != context) {
+                return Err(type_error("the drawing named is not one of this context's"));
+            }
+            Ok(named)
+        };
+        let attribute =
+            |value: i32| i16::try_from(value).map_err(|_| Reply::Range(format!("MAX_COORDINATE: {MIN_COORDINATE} to {MAX_COORDINATE}, not {value}")));
+        let flag = |value: i32| match value {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(type_error("a flag is 0 or 1")),
+        };
         match property {
             Property::X | Property::Y | Property::DEPTH => {
-                let (letter, held, what) = match property {
-                    Property::X => ('X', now.x, "a drawing's x"),
-                    Property::Y => ('Y', now.y, "a drawing's y"),
-                    _ => ('L', now.depth, "a drawing's depth"),
+                let (letter, held) = match property {
+                    Property::X => ('X', now.x),
+                    Property::Y => ('Y', now.y),
+                    _ => ('L', now.depth),
                 };
-                let value = attribute(value, what)?;
+                let value = attribute(value)?;
                 if value != held {
                     put(&mut text, format_args!("{letter}{value}"));
                     change = Box::new(move |drawing| match property {
@@ -1427,7 +1974,7 @@ impl Host {
                 }
             }
             Property::VISIBLE | Property::DETECTABLE => {
-                let on = flag(value, "a flag")?;
+                let on = flag(value)?;
                 let (letter, held) = if property == Property::VISIBLE { ('V', now.visible) } else { ('I', now.detectable) };
                 if on != held {
                     put(&mut text, format_args!("{letter}{}", u8::from(on)));
@@ -1435,7 +1982,7 @@ impl Host {
                 }
             }
             Property::LAYER => {
-                let in_layer = layer(value)?;
+                let in_layer = u8::try_from(value).ok().filter(|layer| i32::from(*layer) < LAYERS).ok_or_else(|| range("LAYERS", "a layer is 0 to 3"))?;
                 if context == ContextId::Channel && now.parent == 0 && i32::from(in_layer) != OVERLAY_LAYER {
                     return Err(type_error("the channel context draws only in the overlay layer, 3"));
                 }
@@ -1445,7 +1992,7 @@ impl Host {
                 }
             }
             Property::PARENT => {
-                let parent = regis.resolve_or_none(context, value)?;
+                let parent = reference(value)?;
                 if parent != 0 {
                     // A drawing is never its own ancestor (`regis-v2.md`,
                     // "References"). A chain made too long by what hangs
@@ -1465,7 +2012,7 @@ impl Host {
                 }
             }
             Property::SOURCE | Property::HOVER | Property::PRESSED | Property::ALTERNATIVE => {
-                let named = regis.resolve_or_none(context, value)?;
+                let named = reference(value)?;
                 let (letter, held) = match property {
                     Property::SOURCE => ('R', now.source),
                     Property::HOVER => ('H', now.hover),
@@ -1483,11 +2030,20 @@ impl Host {
                 }
             }
             Property::PAINT_RATE => {
-                let rate = paint_rate(value)?;
+                let rate = if value == PAINT_RATE_UNSET {
+                    None
+                } else {
+                    Some(
+                        u16::try_from(value)
+                            .ok()
+                            .filter(|rate| i32::from(*rate) <= MAX_PAINT_RATE)
+                            .ok_or_else(|| range("MAX_PAINT_RATE", "a paint rate is 0 to 32,767, or null"))?,
+                    )
+                };
                 // No operation of the stream unsets a rate once given
                 // (`regis-v2.md`, "Paint rate"; DEC-7031 item 2).
                 if rate.is_none() && now.paint_rate.is_some() {
-                    return Err(type_error("a paint rate once given cannot be unset: ReGIS has no operation for it; 0 paints at once"));
+                    return Err(type_error("a paint rate once given cannot be unset: ReGIS v2 has no operation for it; 0 paints at once"));
                 }
                 if let Some(given) = rate
                     && rate != now.paint_rate
@@ -1496,163 +2052,187 @@ impl Host {
                     change = Box::new(move |drawing| drawing.paint_rate = rate);
                 }
             }
-            Property::WHEEL | Property::TRACK => {
-                let on = flag(value, "a flag")?;
-                let wheel = property == Property::WHEEL;
-                let (held, most, bound) =
-                    if wheel { (now.wheel, MAX_WHEEL_THINGS, "MAX_WHEEL_THINGS") } else { (now.track, MAX_TRACKED_DRAWINGS, "MAX_TRACKED_DRAWINGS") };
-                if on && !held && regis.drawings.iter().filter(|drawing| if wheel { drawing.wheel } else { drawing.track }).count() >= most {
-                    return Err(range(bound, "as many drawings as may be"));
+            Property::WHEEL => {
+                let on = flag(value)?;
+                if on && !now.wheel && regis.drawings.iter().filter(|drawing| drawing.wheel).count() >= MAX_WHEEL_THINGS {
+                    return Err(range("MAX_WHEEL_THINGS", "as many drawings take the wheel as may"));
                 }
                 // The host's own, never written to the stream; kept with
                 // the step all the same, to be put back if its commit fails.
                 self.regis_room(0, 0)?;
                 let regis = &mut self.regis;
                 if let Some(drawing) = regis.get_mut(number) {
-                    if wheel {
-                        drawing.wheel = on;
-                    } else {
-                        drawing.track = on;
-                    }
-                }
-                if !on && !wheel {
-                    regis.bounds.retain(|bounds| bounds.handle != i32::from(number));
+                    drawing.wheel = on;
                 }
                 regis.lists_changed = true;
                 return Ok(());
             }
+            Property::TRACK => return Err(type_error("a ReGIS drawing's bounds are the host's own (section 6.13): nothing is tracked")),
         }
+        // A script's change of a property a host-run animation writes ends
+        // that animation (section 3.9, one writer a property).
+        let written: &[Animated] = match property {
+            Property::X => &[Animated::X],
+            Property::Y => &[Animated::Y],
+            Property::VISIBLE => &[Animated::Shown],
+            _ => &[],
+        };
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, written);
         if text.is_empty() {
             return Ok(());
         }
+        // The receiver forgets the animation state's part the change
+        // touches when the `D(S)` is committed (ANIM-6: X or Y the whole
+        // position, V the visibility), so what the running animations of
+        // the drawing last sent of it is forgotten too, and the next tick
+        // sends it again: an animation of Y alone moves the drawing back
+        // after a script's change of X.
+        let forgotten: &[Animated] = match property {
+            Property::X | Property::Y => &[Animated::X, Animated::Y],
+            Property::VISIBLE => &[Animated::Shown],
+            _ => &[],
+        };
         self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
+        self.animations_forgotten(&Subject::RegisDrawing { id: Box::default(), number }, forgotten);
         if let Some(drawing) = self.regis.get_mut(number) {
             change(drawing);
+            if matches!(property, Property::X | Property::Y) {
+                drawing.moved = None;
+            }
         }
         self.regis.stage_set(number, &text);
         Ok(())
     }
 
-    /// Sets properties of many drawings in one call (operation
-    /// `RG_SET_MANY`; TODO-7373). With a property, `numbers` holds the
-    /// drawings' handles and then as many values of it: a `DrawingList`'s
-    /// `set`. With no property (0), `numbers` holds a handle, a property
-    /// and a value for each change: what the prelude gives a callback's
-    /// assignments to `x`, `y`, `depth`, `visible` and `detectable` as.
-    /// Each entry is held to exactly what operation `RG_SET` holds it to,
-    /// every entry is checked before any is taken, and a refusal names
-    /// the entry.
-    fn regis_set_many(&mut self, context: ContextId, property: i32, numbers: &[i32]) -> Result<(), Reply> {
-        let one_of_the_five = |number: i32| match Property::from_number(number) {
-            Some(property @ (Property::X | Property::Y | Property::DEPTH | Property::VISIBLE | Property::DETECTABLE)) => Ok(property),
-            _ => Err(type_error("many drawings at once take x, y, depth, visible or detectable")),
-        };
-        // The entries: a handle, a property and a value each.
-        let entries: Vec<(i32, i32, i32)> = if property == 0 {
-            if numbers.len().checked_rem(SET_MANY_ENTRY) != Some(0) {
-                return Err(type_error("a handle, a property and a value for each change"));
-            }
-            numbers.as_chunks::<SET_MANY_ENTRY>().0.iter().map(|[handle, property, value]| (*handle, *property, *value)).collect()
-        } else {
-            one_of_the_five(property)?;
-            if numbers.len().checked_rem(2) != Some(0) {
-                return Err(type_error("as many values as drawings"));
-            }
-            let (handles, values) = numbers.split_at(numbers.len().checked_div(2).unwrap_or(0));
-            handles.iter().zip(values).map(|(handle, value)| (*handle, property, *value)).collect()
-        };
-        let count = entries.len();
-        let named = |entry: usize, reply: Reply| match reply {
-            Reply::Range(text) => Reply::Range(format!("{text} (entry {entry} of {count} changes)")),
-            Reply::Type(text) => Reply::Type(format!("{text} (entry {entry} of {count} changes)")),
-            other => other,
-        };
-        // Checked, each as its own assignment would be. A value the
-        // drawing already has, by the entries before it too, changes
-        // nothing.
-        let regis = &self.regis;
-        let mut changes: Vec<(u16, Property, i16)> = Vec::with_capacity(count);
-        for (entry, (handle, property, value)) in entries.into_iter().enumerate() {
-            let property = one_of_the_five(property).map_err(|reply| named(entry, reply))?;
-            let number = regis.resolve(context, handle).map_err(|reply| named(entry, reply))?;
-            let value = match property {
-                Property::VISIBLE | Property::DETECTABLE => i16::from(flag(value, "a flag").map_err(|reply| named(entry, reply))?),
-                _ => attribute(value, "a drawing's x, y or depth").map_err(|reply| named(entry, reply))?,
-            };
-            let held = regis.get(number).map_or(0, |drawing| match property {
-                Property::X => drawing.x,
-                Property::Y => drawing.y,
-                Property::DEPTH => drawing.depth,
-                Property::VISIBLE => i16::from(drawing.visible),
-                _ => i16::from(drawing.detectable),
-            });
-            if value != held || changes.iter().rev().any(|(earlier, of, _)| *earlier == number && *of == property) {
-                changes.push((number, property, value));
-            }
+    /// One operation of the ANIMATE record (operation 210; section 6.10;
+    /// AN ANIM-6): `NtAnimateOperation` or `RegisMove`.
+    fn regis_animate_call(&mut self, context: ContextId, value: &Value, root: &Path) -> Result<(), Reply> {
+        let mut fields = Fields::of(value, root)?;
+        let (operation, operation_at) = fields.required("operation")?;
+        let operation = json::one_of(operation, &operation_at, &["show", "hide", "order", "frame", "cycle", "stopCycle", "look", "reset", "move"])?;
+        let (id, id_at) = fields.required("id")?;
+        let number = self.regis.resolve(context, id_of(id, &id_at)?, &id_at)?;
+        if operation == "reset" {
+            fields.finish(&["operation", "id"])?;
+            return self.regis_animation_reset(number);
         }
-        if changes.is_empty() {
-            return Ok(());
-        }
-        // Room for every change at its longest, before any is taken.
-        self.regis_room(changes.len().saturating_mul(SET_MANY_CHANGE_BYTES), 0)?;
-        let regis = &mut self.regis;
-        let mut text = Vec::new();
-        for (number, property, value) in changes {
-            let letter = match property {
-                Property::X => 'X',
-                Property::Y => 'Y',
-                Property::DEPTH => 'L',
-                Property::VISIBLE => 'V',
-                _ => 'I',
-            };
-            if let Some(drawing) = regis.get_mut(number) {
-                match property {
-                    Property::X => drawing.x = value,
-                    Property::Y => drawing.y = value,
-                    Property::DEPTH => drawing.depth = value,
-                    Property::VISIBLE => drawing.visible = value != 0,
-                    _ => drawing.detectable = value != 0,
+        let mut whole = |name: &str, low: i64, high: i64, bound: &str| -> Result<i64, Reply> {
+            let (member, at) = fields.required(name)?;
+            json::integer(member, &at, low, high, bound)
+        };
+        let frame_of = |value: i64| u8::try_from(value).map_err(|_| range("MAX_FRAME", "a frame is 0 to 255"));
+        let kind = match operation {
+            "show" => OperationKind::Show,
+            "hide" => OperationKind::Hide,
+            "stopCycle" => OperationKind::StopCycle,
+            "order" => {
+                let layer = whole("layer", 0, i64::from(LAYERS).saturating_sub(1), "LAYERS")?;
+                let order = whole("order", MIN_ORDER, MAX_ORDER, "NT_ORDER")?;
+                OperationKind::Order { layer: u8::try_from(layer).unwrap_or(0), order: i8::try_from(order).unwrap_or(0) }
+            }
+            "frame" => OperationKind::Frame(frame_of(whole("frame", 0, i64::from(MAX_FRAME), "MAX_FRAME")?)?),
+            "cycle" => {
+                let first = frame_of(whole("first", 0, i64::from(MAX_FRAME), "MAX_FRAME")?)?;
+                let last = frame_of(whole("last", 0, i64::from(MAX_FRAME), "MAX_FRAME")?)?;
+                let period = u16::try_from(whole("periodTicks", 1, i64::from(MAX_CYCLE_PERIOD), "MAX_CYCLE_PERIOD")?).unwrap_or(1);
+                let once = match fields.optional("once") {
+                    Some((once, at)) => json::boolean(once, &at)?,
+                    None => false,
+                };
+                if first > last {
+                    return Err(root.type_error("a cycle's first frame is not after its last (AN ANIM-6 operation 18)"));
                 }
+                OperationKind::Cycle { first, last, period, once }
             }
-            text.clear();
-            put(&mut text, format_args!("{letter}{value}"));
-            regis.stage_set(number, &text);
-        }
+            "look" => {
+                let (look, at) = fields.required("look")?;
+                let look = if *look == Value::Null {
+                    0
+                } else {
+                    // ReGIS v2's looks: H hover, A pressed, N alternative
+                    // (DEC-7748), numbered as the ANIMATE record's.
+                    match json::one_of(look, &at, &["hover", "pressed", "alternative"])? {
+                        "hover" => 1,
+                        "pressed" => 2,
+                        _ => 3,
+                    }
+                };
+                OperationKind::Look(look)
+            }
+            _ => {
+                let x = whole("x", i64::from(MIN_COORDINATE), i64::from(MAX_COORDINATE), "MAX_COORDINATE")?;
+                let y = whole("y", i64::from(MIN_COORDINATE), i64::from(MAX_COORDINATE), "MAX_COORDINATE")?;
+                OperationKind::Move { relative: false, x: i16::try_from(x).unwrap_or(0), y: i16::try_from(y).unwrap_or(0) }
+            }
+        };
+        fields.finish(&["operation", "id", "layer", "order", "frame", "first", "last", "periodTicks", "once", "look", "x", "y"])?;
+        self.regis_animate_kind(number, kind)?;
+        // The script's own operation is a later writer of what it stands
+        // in for: a host-run animation of it ends (section 3.9).
+        let written: &[Animated] = match kind {
+            OperationKind::Move { .. } => &[Animated::X, Animated::Y],
+            OperationKind::Show | OperationKind::Hide => &[Animated::Shown],
+            OperationKind::Frame(_) | OperationKind::Cycle { .. } | OperationKind::StopCycle => &[Animated::Frame],
+            _ => &[],
+        };
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, written);
         Ok(())
     }
 
-    /// An animation operation on the receiver's animation state (section
-    /// 6.2; `ANIMATE` codes 7, 17, 18 and 19).
-    fn regis_animate(&mut self, number: u16, operation: i32, operands: [i32; 4]) -> Result<(), Reply> {
+    /// `reset` (ANIM-6): drawing `number` back to its own frame, look,
+    /// place and visibility. The link carries no RESET from a script (it
+    /// is the decoder's own when a thing is replaced), so the host sends
+    /// the operations a reset amounts to; the drawing's order is its
+    /// attributes' already, since no ANIMATE order of a drawing is held.
+    fn regis_animation_reset(&mut self, number: u16) -> Result<(), Reply> {
+        let Some(drawing) = self.regis.get(number) else { return Err(type_error("not a drawing")) };
+        let mut kinds = vec![OperationKind::StopCycle, OperationKind::Frame(0), OperationKind::Look(0)];
+        kinds.push(if drawing.visible { OperationKind::Show } else { OperationKind::Hide });
+        if drawing.moved.is_some() {
+            kinds.push(OperationKind::Move { relative: false, x: drawing.x, y: drawing.y });
+        }
+        if self.regis.animate.len().saturating_add(kinds.len()) > MAX_ANIMATE_OPERATIONS {
+            return Err(range("MAX_ANIMATE_OPERATIONS", "the step asked for as many animation operations as it may"));
+        }
+        for kind in kinds {
+            self.regis_animate_kind(number, kind)?;
+        }
+        if let Some(drawing) = self.regis.get_mut(number) {
+            drawing.moved = None;
+        }
+        // The script's own reset is a later writer of everything a
+        // host-run animation of the drawing runs (section 3.9).
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame]);
+        Ok(())
+    }
+
+    /// An animation operation on drawing `number` by the ANIMATE record's
+    /// codes, as the components ask for one.
+    pub(super) fn regis_animate(&mut self, number: u16, operation: i32, operands: [i32; 4]) -> Result<(), Reply> {
         let [first, second, third, fourth] = operands;
         let frame_of = |value: i32| {
-            u8::try_from(value)
-                .ok()
-                .filter(|frame| i32::from(*frame) <= MAX_FRAME)
-                .ok_or_else(|| range("MAX_OBJECT_FRAMES", &format!("a frame is 0 to {MAX_FRAME}")))
+            u8::try_from(value).ok().filter(|frame| i32::from(*frame) <= MAX_FRAME).ok_or_else(|| range("MAX_FRAME", &format!("a frame is 0 to {MAX_FRAME}")))
         };
         let kind = match u8::try_from(operation).unwrap_or(0) {
-            code::LOOK => OperationKind::Look(
-                u8::try_from(first)
-                    .ok()
-                    .filter(|look| i32::from(*look) <= MAX_LOOK)
-                    .ok_or_else(|| type_error("a look is 0 (none), 1 (hover), 2 (pressed) or 3 (alternative)"))?,
-            ),
+            code::LOOK => OperationKind::Look(u8::try_from(first).ok().filter(|look| i32::from(*look) <= MAX_LOOK).ok_or_else(|| type_error("no such look"))?),
             code::FRAME => OperationKind::Frame(frame_of(first)?),
-            code::CYCLE => {
-                let (from, to) = (frame_of(first)?, frame_of(second)?);
-                if from > to {
-                    return Err(type_error("a cycle's first frame is not after its last"));
-                }
-                let period = u16::try_from(third)
+            code::CYCLE => OperationKind::Cycle {
+                first: frame_of(first)?,
+                last: frame_of(second)?,
+                period: u16::try_from(third)
                     .ok()
                     .filter(|period| (1..=MAX_CYCLE_PERIOD).contains(&i32::from(*period)))
-                    .ok_or_else(|| range("MAX_CYCLE_PERIOD", &format!("a cycle's period is 1 to {MAX_CYCLE_PERIOD} ticks")))?;
-                OperationKind::Cycle { first: from, last: to, period, once: flag(fourth, "whether a cycle runs once")? }
-            }
+                    .ok_or_else(|| range("MAX_CYCLE_PERIOD", &format!("a cycle's period is 1 to {MAX_CYCLE_PERIOD} ticks")))?,
+                once: fourth != 0,
+            },
             code::STOP_CYCLE => OperationKind::StopCycle,
             _ => return Err(type_error("a drawing's animation operations are look, frame, cycle and stop_cycle")),
         };
+        self.regis_animate_kind(number, kind)
+    }
+
+    /// Asks the receiver's animation state for `kind` on drawing `number`.
+    fn regis_animate_kind(&mut self, number: u16, kind: OperationKind) -> Result<(), Reply> {
         let regis = &self.regis;
         if regis.get(number).is_none() {
             return Err(type_error("not a drawing"));
@@ -1662,7 +2242,7 @@ impl Host {
         }
         let operation = Operation { target: Target { kind: TargetKind::Object, number }, kind };
         if operation.check().is_err() {
-            return Err(type_error("not an animation operation a drawing takes"));
+            return Err(type_error("not an animation operation a drawing takes (AN ANIM-6)"));
         }
         self.room(size_of::<Operation>(), size_of::<Operation>())?;
         self.regis_begin_change();
@@ -1670,6 +2250,11 @@ impl Host {
         if let Some(drawing) = regis.get_mut(number) {
             drawing.animated = true;
             match kind {
+                OperationKind::Move { relative: false, x, y } => drawing.moved = Some((x, y)),
+                OperationKind::Move { relative: true, x, y } => {
+                    let (from_x, from_y) = drawing.moved.unwrap_or((drawing.x, drawing.y));
+                    drawing.moved = Some((from_x.saturating_add(x), from_y.saturating_add(y)));
+                }
                 OperationKind::Look(look) => drawing.look = look,
                 OperationKind::Frame(frame) => {
                     drawing.frame = frame;
@@ -1679,85 +2264,48 @@ impl Host {
                     drawing.frame = first;
                     drawing.cycling = true;
                 }
-                _ => drawing.cycling = false,
+                OperationKind::StopCycle => drawing.cycling = false,
+                _ => {}
             }
         }
         regis.animate.push(operation);
         Ok(())
     }
 
-    /// A property or field of a drawing as the host holds it.
-    fn regis_get(&self, number: u16, field: i32) -> Result<Reply, Reply> {
-        let regis = &self.regis;
-        let Some(drawing) = regis.get(number) else { return Err(type_error("not a drawing")) };
-        let named = |number: u16| Reply::Int(if number == 0 { 0 } else { regis.handle(number) });
-        if let Some(property) = Property::from_number(field) {
-            return Ok(match property {
-                Property::X => Reply::Int(i32::from(drawing.x)),
-                Property::Y => Reply::Int(i32::from(drawing.y)),
-                Property::VISIBLE => Reply::Int(i32::from(drawing.visible)),
-                Property::DEPTH => Reply::Int(i32::from(drawing.depth)),
-                Property::LAYER => Reply::Int(i32::from(drawing.layer)),
-                Property::PARENT => named(drawing.parent),
-                Property::SOURCE => named(drawing.source),
-                Property::DETECTABLE => Reply::Int(i32::from(drawing.detectable)),
-                Property::PAINT_RATE => Reply::Int(drawing.paint_rate.map_or(PAINT_RATE_UNSET, i32::from)),
-                Property::HOVER => named(drawing.hover),
-                Property::PRESSED => named(drawing.pressed),
-                Property::ALTERNATIVE => named(drawing.alternative),
-                Property::WHEEL => Reply::Int(i32::from(drawing.wheel)),
-                Property::TRACK => Reply::Int(i32::from(drawing.track)),
-            });
-        }
-        let list = |numbers: &mut dyn Iterator<Item = i32>| numbers.map(|number| number.to_string()).collect::<Vec<String>>().join(",");
-        Ok(match RegisField::from_number(field).ok_or_else(|| type_error("no such field"))? {
-            RegisField::CLIP => drawing.clip.map_or(Reply::Undefined, |clip| Reply::Text(list(&mut clip.iter().map(|part| i32::from(*part))))),
-            RegisField::FRAMES => {
-                drawing.frames.as_ref().map_or(Reply::Undefined, |frames| Reply::Text(list(&mut frames.iter().map(|frame| regis.handle(*frame)))))
-            }
-            RegisField::LABEL => drawing.label.as_ref().map_or(Reply::Undefined, |label| Reply::Text(label.to_string())),
-            RegisField::FRAME => Reply::Int(i32::from(drawing.frame)),
-            RegisField::LOOK => Reply::Int(i32::from(drawing.look)),
-        })
-    }
-
-    /// Ends the step for ReGIS: writes the colours whose rate allows it,
-    /// appends the one commit, and feeds the step's bytes to the
-    /// validator. A commit that would fail is not sent: the tables are
-    /// put back and each context that held drawings is told at the next
-    /// step. Done once a step; [`Self::regis_take`] does it if the
-    /// container has not.
+    /// Ends the step's ReGIS: writes each output-map location set, appends
+    /// the commit, and feeds the whole to the host's terminal. A commit
+    /// that would fail is not sent: the tables are put back, the base's
+    /// commands and macrograph definitions alone are sent, and each
+    /// context that held drawings is told at the next step. Done once a
+    /// step; [`Self::regis_take`] does it if the container has not.
     pub fn regis_commit(&mut self) {
         if core::mem::replace(&mut self.regis.committed, true) {
             return;
         }
         // A container stopped during the step commits nothing of it: the
-        // last committed picture stays (section 3.1), and the validator's
-        // time is not spent on what a stopped script staged.
+        // last committed picture stays (section 3.1).
         if self.contexts.iter().flatten().all(|held| held.stopped.is_some()) && self.regis.snapshot.is_some() {
             self.regis.out.clear();
+            self.regis.base.clear();
             self.regis.open_set = None;
             self.regis.pending = 0;
             if let Some(snapshot) = self.regis.snapshot.take() {
-                self.regis_put_back(*snapshot, 0, 0);
+                self.regis_put_back(*snapshot, None, true);
             }
             self.regis.failures = [None, None];
             return;
         }
-        let tick = self.tick;
         let regis = &mut self.regis;
         let mut bytes = core::mem::take(&mut regis.out);
+        let base = core::mem::take(&mut regis.base);
         regis.open_set = None;
+        let batch = bytes.len() > base.len();
         // Inside the step's batch a colour is held with the commit and
         // discarded with it; with no batch open it takes effect at once
         // (`regis-v2.md`, "Rules for contents", rule 4).
-        let batch = !bytes.is_empty();
-        for (entry, colour) in regis.colours.iter_mut().enumerate() {
-            colour.written.retain(|written| written.saturating_add(TICKS_PER_SECOND) > tick);
-            let allowed = colour.written.len() < MAX_COLOUR_SETS_PER_SECOND;
-            if allowed && let Some((hue, lightness, saturation)) = colour.pending.take() {
-                put(&mut bytes, format_args!("S(M{entry}(H{hue}L{lightness}S{saturation}))"));
-                colour.written.push(tick);
+        for (location, colour) in regis.colours.iter_mut().enumerate() {
+            if let Some(written) = colour.pending.take() {
+                put(&mut bytes, format_args!("S(M{location}{written})"));
             }
         }
         if batch {
@@ -1765,19 +2313,20 @@ impl Host {
         }
         let mut failure = None;
         if !bytes.is_empty() {
-            let events = regis.validator.feed_regis(&bytes);
+            let receiver = regis.receiver.get_or_insert_with(|| Box::new(Receiver::new()));
+            let events = receiver.feed(&bytes);
             failure = events.iter().find_map(|event| match event {
                 RegisEvent::CommitFailed { error, drawing } => Some((error.code(), *drawing)),
                 _ => None,
             });
             // A batch that neither committed nor failed is one the
-            // validator did not read to its commit: after a malformed
+            // terminal did not read to its commit: after a malformed
             // operation the renderer reads nothing until the next
-            // semicolon (`regis-v2.md`, "D operations"). The receiver is
-            // sent none of it; the validator is given the semicolon and
-            // the commit, which fails and drops the batch.
+            // semicolon (`regis-v2.md`, "D operations"). The terminal is
+            // given the semicolon and the commit, which fails and drops
+            // the batch.
             if batch && failure.is_none() && !events.iter().any(|event| matches!(event, RegisEvent::Committed(_))) {
-                let events = regis.validator.feed_regis(RESYNCHRONISE_AND_COMMIT);
+                let events = receiver.feed(RESYNCHRONISE_AND_COMMIT);
                 failure = events
                     .iter()
                     .find_map(|event| match event {
@@ -1787,7 +2336,7 @@ impl Host {
                     .or(Some((CommitError::Malformed.code(), 0)));
             }
         }
-        regis.validator_held = regis.validator.held_bytes();
+        regis.receiver_held = regis.receiver.as_ref().map_or(0, |receiver| receiver.held_bytes());
         regis.pending = 0;
         regis.epoch = regis.epoch.wrapping_add(1);
         let snapshot = regis.snapshot.take();
@@ -1797,70 +2346,58 @@ impl Host {
                 regis.ready = (!bytes.is_empty()).then_some(bytes);
             }
             Some((error, drawing)) => {
-                if let Some(snapshot) = snapshot {
-                    // A macrograph is the renderer's at once, commit or
-                    // no commit: the validator is given back each
-                    // definition as the receiver, which was sent nothing
-                    // of this step, still has it.
-                    for (index, (now, before)) in regis.macrographs.iter().zip(&snapshot.macrographs).enumerate() {
-                        if now != before {
-                            let mut text = vec![b'@', b':', Regis::macrograph_letter(index)];
-                            text.extend_from_slice(before.as_ref().map_or(&[][..], |held| &held.body));
-                            text.extend_from_slice(b"@;");
-                            let _ = regis.validator.feed_regis(&text);
-                            if let Some(pen) = regis.pen.as_mut() {
-                                pen.define(Regis::macrograph_letter(index), before.as_ref().map_or(&[][..], |held| &held.body));
-                            }
-                        }
-                    }
-                    self.regis_put_back(*snapshot, error, drawing);
-                }
-                let (name, _) = commit_error_name(error);
-                self.log_line(
-                    LEVEL_WARN,
-                    None,
-                    &format!("the step's ReGIS commit would fail ({name}, code {error}, drawing {drawing}): its changes were discarded and nothing was sent"),
+                // The base's commands and the macrograph definitions were
+                // taken by the terminal at once, as the receiver takes
+                // them: they alone are sent.
+                regis.ready = (!base.is_empty()).then_some(base);
+                let (name, bound) = commit_error_name(error);
+                let id = regis.get(drawing).map_or_else(String::new, |held| held.id.to_string());
+                let message = format!(
+                    "{bound}: the step's ReGIS commit would fail ({name}, code {error}) at drawing {}: its drawing changes were discarded (section 6.4, \"Commit\")",
+                    json::quote(&id)
                 );
+                if let Some(snapshot) = snapshot {
+                    self.regis_put_back(*snapshot, Some(&message), false);
+                }
+                self.log_line(LEVEL_WARN, None, &message);
             }
         }
     }
 
-    /// Puts the tables back as `snapshot` kept them and notes, for each
-    /// context, which of its drawings are gone and which are back.
-    fn regis_put_back(&mut self, snapshot: Snapshot, error: u8, drawing: u16) {
+    /// Puts the tables back as `snapshot` kept them (the macrographs too
+    /// when `macrographs`) and notes, for each context that held or made
+    /// drawings, the failure's `message`.
+    fn regis_put_back(&mut self, snapshot: Snapshot, message: Option<&str>, macrographs: bool) {
         let regis = &mut self.regis;
         let had = |drawings: &[Drawing], number: u16| drawings.binary_search_by_key(&number, |drawing| drawing.number).is_ok();
-        let mut gone_from_all = Vec::new();
-        for context in [ContextId::Channel, ContextId::Page] {
-            let gone: Vec<u16> = regis
-                .drawings
-                .iter()
-                .filter(|drawing| drawing.owner == context && !had(&snapshot.drawings, drawing.number))
-                .map(|drawing| drawing.number)
-                .collect();
-            let back: Vec<u16> = snapshot
-                .drawings
-                .iter()
-                .filter(|drawing| drawing.owner == context && !had(&regis.drawings, drawing.number))
-                .map(|drawing| drawing.number)
-                .collect();
-            gone_from_all.extend_from_slice(&gone);
-            if let Some(failure) = regis.failures.get_mut(slot(context)) {
-                *failure = Some(Failure { code: error, drawing, gone, back });
+        let mut gone_from_all: Vec<u16> =
+            regis.drawings.iter().filter(|drawing| !had(&snapshot.drawings, drawing.number)).map(|drawing| drawing.number).collect();
+        gone_from_all.sort_unstable();
+        if let Some(message) = message {
+            for context in [ContextId::Channel, ContextId::Page] {
+                let touched = regis.drawings.iter().chain(&snapshot.drawings).any(|drawing| drawing.owner == context);
+                if let Some(failure) = regis.failures.get_mut(slot(context)) {
+                    *failure = touched.then(|| Failure { message: message.to_owned() });
+                }
             }
         }
-        gone_from_all.sort_unstable();
         regis.drawings = snapshot.drawings;
+        regis.index_again();
         // The numbers go on from where they were: one given out in the
         // step is not given out again at once.
+        let _ = snapshot.next;
         regis.contents = snapshot.contents;
         regis.colours = snapshot.colours;
-        regis.macrographs = snapshot.macrographs;
+        if macrographs {
+            regis.macrographs = snapshot.macrographs;
+        }
         regis.animate.clear();
         regis.ui.put_back(snapshot.components);
-        regis.bounds.retain(|bounds| u16::try_from(bounds.handle).is_ok_and(|number| had(&regis.drawings, number)));
+        // The receiver has none of the step's animation operations or
+        // colours: the host-run animations send theirs again.
+        self.animations_unsent_regis();
+        let regis = &mut self.regis;
         regis.lists_changed = true;
-        let _ = snapshot.next;
         // What was listened for on a drawing that is back is listened for
         // again; on one that is gone, no longer.
         self.regis_unlisten(&gone_from_all);
@@ -1876,20 +2413,15 @@ impl Host {
         }
     }
 
-    /// A failed commit `context` has not been told of: the event's whole
-    /// numbers (the commit error's code and the drawing's number) and its
-    /// payload (how many drawings are gone, their numbers, then the
-    /// numbers of those that are back).
-    pub fn regis_take_failure(&mut self, context: ContextId) -> Option<([i32; 4], Vec<i32>)> {
-        let failure = self.regis.failures.get_mut(slot(context))?.take()?;
-        let mut payload = vec![i32::try_from(failure.gone.len()).unwrap_or(0)];
-        payload.extend(failure.gone.iter().chain(&failure.back).map(|number| i32::from(*number)));
-        Some(([i32::from(failure.code), i32::from(failure.drawing), 0, 0], payload))
+    /// A failed commit `context` has not been told of: the `RangeError`'s
+    /// text, which the prelude gives the context's `error` event (section
+    /// 6.4, "Commit").
+    pub fn regis_take_failure(&mut self, context: ContextId) -> Option<String> {
+        self.regis.failures.get_mut(slot(context))?.take().map(|failure| failure.message)
     }
 
     /// Gives the step's ReGIS to its batch: the checked bytes, the
-    /// animation operations, and the tracked and wheel lists when they
-    /// changed.
+    /// animation operations, and the wheel list when it changed.
     pub(super) fn regis_take(&mut self, batch: &mut Batch) {
         self.regis_commit();
         let regis = &mut self.regis;
@@ -1899,11 +2431,7 @@ impl Host {
             batch.animate = Some(core::mem::take(&mut regis.animate));
         }
         if core::mem::take(&mut regis.lists_changed) {
-            let (tracked, wheel) = regis.lists();
-            if tracked != regis.tracked_told {
-                regis.tracked_told.clone_from(&tracked);
-                batch.watch.get_or_insert_with(Watch::default).tracked = Some(tracked);
-            }
+            let wheel = regis.wheel_list();
             if wheel != regis.wheel_told {
                 regis.wheel_told.clone_from(&wheel);
                 batch.watch.get_or_insert_with(Watch::default).wheel = Some(wheel);
@@ -1912,16 +2440,30 @@ impl Host {
     }
 }
 
-/// What a painter program writes as a drawing's contents, or as a
-/// macrograph's body, in `language`, with every macrograph's handle
-/// taken as naming macrograph A: the encoder alone, for the fuzz target
-/// that gives it arbitrary programs (script-api.md section 11.4, target
-/// 22).
+/// A reply about a value, given its path.
+fn at_path(path: &Path, reply: Reply) -> Reply {
+    match reply {
+        Reply::Range(text) => match text.split_once(": ") {
+            Some((bound, detail)) => path.range(bound, detail),
+            None => path.range(&text, ""),
+        },
+        Reply::Type(text) => path.type_error(&text),
+        other => other,
+    }
+}
+
+/// What strict JSON `RegisContents` writes as ReGIS text, on its own:
+/// with no macrograph defined and in Latin English, read back by the
+/// renderer's reader as a call would. For the fuzz target of
+/// script-api.md section 11.4 that gives the encoder arbitrary documents.
 ///
 /// # Errors
-/// The `RangeError` or `TypeError` that refuses the program whole.
-pub fn painter_contents(program: &[i32], language: &str, macrograph: bool) -> Result<Vec<u8>, Reply> {
-    let mut pen = Pen::new();
-    let owns = |letter: u8| letter == FIRST_MACROGRAPH_LETTER;
-    painter::encode(program, &Setting { language, letter: &|_| Ok(FIRST_MACROGRAPH_LETTER), macrograph, owns: &owns }, &mut pen).map(|(written, _)| written)
+/// The `TypeError` or `RangeError` that refuses the document whole.
+pub fn contents_text(document: &[u8], base: bool) -> Result<Vec<u8>, Reply> {
+    let value = json::parse("regis", document)?;
+    let path = Path::root("regis");
+    let place = if base { Place::Base } else { Place::Drawing };
+    let pieces = contents::encode(&value, &path, &Setting { place, letter: &|_| None, language: "en" })?;
+    check::contents(&pieces, place, &Bodies { macrographs: &[], context: ContextId::Page })?;
+    Ok(contents::joined(&pieces))
 }

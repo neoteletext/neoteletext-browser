@@ -335,22 +335,3 @@ fn the_bitmap_animation_matches_its_kept_run() {
     let all = kept_run(&script, "bitmap", &["--ticks", "31", "--png-at", "0,30"]);
     assert!(all.contains("000030 page log 30 "), "{all}");
 }
-
-/// The NAPLPS page of section 7.6 (work packages N1 and N2's
-/// `native/script/tests/naplps_page/harbour.js`): the backdrop painted
-/// with its two waits and its texture, the lamp lit by the colour map
-/// alone on a key, and set blinking on another.
-#[test]
-fn the_naplps_page_matches_its_kept_run() {
-    kept_run(&library_script("naplps_page/harbour.js"), "naplps-harbour", &["--page", "300", "--ticks", "240", "--png-at", "0,29,59,119,159,163"]);
-}
-
-/// The NAPLPS game of section 7.6 (work package N2's
-/// `native/script/tests/naplps_page/gull.js`): an actor of two frames
-/// cycling, steered by a held key, among actors that cross the picture,
-/// composed over the backdrop by the decoder.
-#[test]
-fn the_naplps_game_matches_its_kept_run() {
-    let all = kept_run(&library_script("naplps_page/gull.js"), "naplps-gull", &["--page", "301", "--ticks", "300", "--png-at", "0,150,299"]);
-    assert!(all.contains("runner note title Gull: "), "{all}");
-}

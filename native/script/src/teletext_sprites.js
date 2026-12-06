@@ -1,19 +1,21 @@
 
-// Teletext sprites, `nt.teletext.block` and `nt.teletext.sprite`
-// (script-api.md section 5.3; work package T2). It follows the teletext
-// part in the same function, and gives it the two calls its frozen API
-// names. A block is a script's own drawing of one frame, kept here; a
-// sprite is the host's: its frames become Passive objects on the Object
-// page, and the receiver moves, shows, orders and cycles it. Like the
-// rest of the prelude this only turns objects into flat host calls:
-// every check that matters is the host's.
+// Teletext blocks, sprites and controls, `nt.teletext.block`, `sprite`,
+// `control` and the calls by id (script-api.md sections 5.4 and 5.7). It
+// follows the teletext part in the same function, and gives it the calls
+// its frozen API names. A block is a script's own drawing, kept here:
+// `definition()` writes it as an object definition's triplets (section
+// 5.4), for `defineObject`, whose Local Object a sprite's frame names. A
+// sprite and a control are the host's, named by the script's id, and the
+// receiver moves, shows, orders and cycles a sprite. Like the rest of the
+// prelude this only turns calls into flat host calls: every check that
+// matters is the host's.
 {
   const { optionsOf, entryOf, textOf, languageOf } = teletextHelpers;
 
   // A cell's colours: Colour Map entries, or what a Passive object
   // starts with, white on black (EN 300 706 clause 13.5).
-  const inkOf = (o) => { const ink = entryOf(o.ink, "ink"); return ink === TT.NONE ? TT.DEFAULT_INK : ink; };
-  const paperOf = (o) => { const paper = entryOf(o.paper, "paper"); return paper === TT.NONE ? TT.DEFAULT_PAPER : paper; };
+  const inkOf = (o) => { const ink = entryOf(o.foreground, "foreground"); return ink === TT.NONE ? TT.DEFAULT_INK : ink; };
+  const paperOf = (o) => { const paper = entryOf(o.background, "background"); return paper === TT.NONE ? TT.DEFAULT_PAPER : paper; };
   const colourByte = (entry, name) => {
     if (entry > 255) throw new RangeError("COLOUR_MAP_ENTRIES: " + name + " is a Colour Map entry, 0 to 31, not " + entry);
     return entry;
@@ -128,6 +130,54 @@
       blockOf(this).cells.fill(0);
       return this;
     }
+    // The block as a Passive (default) or Adaptive object definition
+    // (section 5.4; clauses 13.4 and 13.5): each row's set cells as Set
+    // Active Position, then Foreground and Background Colour and Display
+    // Attributes where they change, then a Block Mosaic Character from
+    // the G1 Set or a G0 character (Table 29). The object's origin is its
+    // row 0, column 0 (clause 13.7), where the Active Position starts, so
+    // row 0 needs no Set Active Position. A Passive Object starts white
+    // on black (clause 13.5); an Adaptive one from the page's attributes
+    // (clause 13.4), so its first cell of a row states both colours. A
+    // cell never set is not written, so what is beneath shows.
+    definition(type = "passive") {
+      const state = blockOf(this);
+      if (type !== "passive" && type !== "adaptive") throw new TypeError("a block is a \"passive\" or \"adaptive\" object");
+      const triplets = [];
+      for (let row = 0; row < state.rows; row++) {
+        let opened = false;
+        let ink = type === "passive" ? TT.DEFAULT_INK : -1;
+        let paper = type === "passive" ? TT.DEFAULT_PAPER : -1;
+        let separated = false;
+        for (let column = 0; column < state.columns; column++) {
+          const at = (row * state.columns + column) * TT.CELL_BYTES;
+          const kind = state.cells[at];
+          if (kind === TT.CELL_NONE) continue;
+          if (!opened && row > 0) triplets.push({ function: "setActivePosition", row, column });
+          opened = true;
+          if (state.cells[at + 2] !== ink) { ink = state.cells[at + 2]; triplets.push({ function: "foregroundColour", column, colour: ink }); }
+          if (state.cells[at + 3] !== paper) { paper = state.cells[at + 3]; triplets.push({ function: "backgroundColour", column, colour: paper }); }
+          const code = state.cells[at + 1];
+          if (kind === TT.CELL_CONTIGUOUS || kind === TT.CELL_SEPARATED) {
+            // Display Attributes D5 makes the mosaics separated (Table 29).
+            if ((kind === TT.CELL_SEPARATED) !== separated) {
+              separated = kind === TT.CELL_SEPARATED;
+              triplets.push({ function: "displayAttributes", column, attributes: separated ? { underlineSeparatedMosaics: true } : {} });
+            }
+            // Clause 15.6.1: sixels 0 to 4 are bits 1 to 5 of the G1 code,
+            // sixel 5 its bit 7, over 2/0.
+            const g1 = TT.SPACE | (code & TT.G1_LOW_SIXELS) | ((code & TT.G1_LAST_SIXEL) << 1);
+            triplets.push({ function: "blockMosaicCharacterFromG1Set", column, code: g1 });
+          } else {
+            const mode = state.cells[at + 4];
+            if (mode === TT.MODE_G2) triplets.push({ function: "g2Character", column, code });
+            else if (mode > TT.MODE_G0_NO_DIACRITIC) triplets.push({ function: "g0CharacterWithDiacriticalMark", column, code, diacriticalMark: mode - TT.MODE_G0_NO_DIACRITIC });
+            else triplets.push({ function: "g0Character", column, code });
+          }
+        }
+      }
+      return { type, triplets };
+    }
   }
   Object.freeze(Block.prototype);
   const block = (columns, rows) => {
@@ -140,193 +190,159 @@
     return made;
   };
 
-  // Sprites: things, whose pointer and wheel events go on to nt.
-  const spriteStates = new WeakMap();
-  const live = new Set();
-  const stateOf = (sprite) => {
-    const state = spriteStates.get(sprite);
-    if (!state) throw new TypeError("not a sprite");
-    return state;
+  // Sprites and controls by id (section 5.7): each an event target the
+  // host knows by its handle, which the script never sees (section 3.9).
+  // What is kept here only routes events and makes section 4.3's
+  // TypeError; the host holds the sprites and controls and checks every
+  // call and every listener again (LISTEN).
+  const byId = new Map(); // id -> { target, handle, className, detectable }
+  class TeletextThing extends EventTarget {}
+  Object.freeze(TeletextThing.prototype);
+  const json = (value) => JSON.stringify(value);
+  const forgetOne = (id) => {
+    const held = byId.get(id);
+    if (held === undefined) return;
+    // Its listeners first, while the host still knows its handle, so
+    // that the host is told each is gone.
+    const byType = listenersOf.get(held.target);
+    if (byType) for (const [type, list] of Array.from(byType)) for (const record of list.slice()) removeRecord(held.target, type, record);
+    things.delete(held.handle);
+    handleOf.delete(held.target);
+    byId.delete(id);
   };
-  const liveOf = (sprite) => {
-    const state = stateOf(sprite);
-    if (state.removed) throw new TypeError("the sprite was removed");
-    return state;
+  // A thing made or made again: a handle the host gives again keeps its
+  // target, and so its listeners; another is a new thing.
+  const remember = (id, handle, className, detectable) => {
+    const held = byId.get(id);
+    if (held !== undefined && held.handle === handle) {
+      held.className = className;
+      held.detectable = detectable;
+      return;
+    }
+    if (held !== undefined) forgetOne(id);
+    const target = new TeletextThing();
+    handleOf.set(target, handle);
+    things.set(handle, target);
+    parentOf.set(target, nt);
+    byId.set(id, { target, handle, className, detectable });
+    core.scopeEnds(() => { if (byId.get(id) && byId.get(id).target === target) forgetOne(id); });
   };
-  const animate = (state, operation, a = 0, b = 0, c = 0, d = 0) => host(OP.TT_ANIMATE, state.handle, operation, a, b, c, d);
-  const unregister = (sprite, state) => {
-    state.removed = true;
-    live.delete(sprite);
-    things.delete(state.handle);
-    handleOf.delete(sprite);
-    parentOf.delete(sprite);
+  const classOf = (options) => (options && typeof options.class === "string" ? options.class : "");
+  const hasClass = (classes, name) => classes.split(" ").filter((one) => one !== "").includes(name);
+  const matching = (target) => {
+    if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class (section 3.9)");
+    if (!target.startsWith(".")) {
+      const held = byId.get(target);
+      return held === undefined ? [] : [[target, held]];
+    }
+    const found = [];
+    for (const [id, held] of byId) if (hasClass(held.className, target.slice(1))) found.push([id, held]);
+    return found;
   };
-  // Forgets a sprite here: its listeners first, while the host still
-  // knows its handle, so that the host is told each is gone.
-  const forget = (sprite) => {
-    const state = spriteStates.get(sprite);
-    if (!state || state.removed) return false;
-    const byType = listenersOf.get(sprite);
-    if (byType) for (const [type, list] of Array.from(byType)) for (const record of list.slice()) removeRecord(sprite, type, record);
-    unregister(sprite, state);
-    return true;
+
+  const sprite = (id, options) => {
+    const handle = host(OP.TT_SPRITE, json({ id, sprite: options }));
+    remember(id, handle, classOf(options), !!(options && options.detectable === true));
   };
-  // The frame a cycle shows at the tick `now`, by the receiver's own rule
-  // (ANIM-14): it began at the tick after its call.
-  const cycleFrame = (cycle, now) => {
-    const steps = Math.max(0, Math.floor((now - cycle.start) / cycle.period));
-    const span = cycle.last - cycle.first;
-    return cycle.first + (cycle.once ? Math.min(steps, span) : steps % (span + 1));
-  };
-  class Sprite extends EventTarget {
-    get row() { return stateOf(this).row; }
-    set row(row) { this.moveTo(row, stateOf(this).column); }
-    get column() { return stateOf(this).column; }
-    set column(column) { this.moveTo(stateOf(this).row, column); }
-    get columns() { return stateOf(this).columns; }
-    get rows() { return stateOf(this).rows; }
-    get frames() { return stateOf(this).frames; }
-    get detectable() { return stateOf(this).detectable; }
-    get wheel() { return stateOf(this).wheel; }
-    moveTo(row, column) {
-      const state = liveOf(this);
-      animate(state, TT.MOVE, TT.MOVE_TO, whole(column, undefined, "column"), whole(row, undefined, "row"));
-      state.row = row;
-      state.column = column;
-    }
-    moveBy(rows, columns) {
-      const state = liveOf(this);
-      animate(state, TT.MOVE, TT.MOVE_BY, whole(columns, undefined, "columns"), whole(rows, undefined, "rows"));
-      state.row += rows;
-      state.column += columns;
-    }
-    get shown() { return stateOf(this).shown; }
-    set shown(shown) {
-      const state = liveOf(this);
-      if (typeof shown !== "boolean") throw new TypeError("shown is true or false");
-      animate(state, shown ? TT.SHOW : TT.HIDE);
-      state.shown = shown;
-    }
-    get layer() { return stateOf(this).layer; }
-    set layer(layer) {
-      const state = liveOf(this);
-      animate(state, TT.ORDER, whole(layer, undefined, "layer"), state.order);
-      state.layer = layer;
-    }
-    get order() { return stateOf(this).order; }
-    set order(order) {
-      const state = liveOf(this);
-      animate(state, TT.ORDER, TT.KEEP_LAYER, whole(order, undefined, "order"));
-      state.order = order;
-    }
-    // The frame shown. While a cycle runs the receiver changes it, and
-    // this follows by the cycle's own rule.
-    get frame() {
-      const state = stateOf(this);
-      return state.cycle ? cycleFrame(state.cycle, host(OP.NOW)) : state.frame;
-    }
-    set frame(frame) {
-      const state = liveOf(this);
-      animate(state, TT.FRAME, whole(frame, undefined, "frame"));
-      state.frame = frame;
-      state.cycle = null;
-    }
-    get cycling() {
-      const state = stateOf(this);
-      if (state.cycle && state.cycle.once && cycleFrame(state.cycle, host(OP.NOW)) === state.cycle.last) {
-        state.frame = state.cycle.last;
-        state.cycle = null;
+  const set = (target, changes) => {
+    const count = host(OP.TT_SET, json({ target, changes }));
+    if (changes !== null && typeof changes === "object") {
+      for (const [, held] of matching(target)) {
+        if (typeof changes.class === "string") held.className = changes.class;
+        if (typeof changes.detectable === "boolean") held.detectable = changes.detectable;
       }
-      return !!state.cycle;
     }
-    cycle(first, last, period, options) {
-      const state = liveOf(this);
-      const once = flagOf(optionsOf(options).once, "once", false);
-      animate(state, TT.CYCLE, whole(first, undefined, "first"), whole(last, undefined, "last"), whole(period, undefined, "period"), once ? 1 : 0);
-      state.frame = first;
-      state.cycle = { first, last, period, once, start: host(OP.NOW) + 1 };
-    }
-    stopCycle() {
-      const state = liveOf(this);
-      animate(state, TT.STOP_CYCLE);
-      if (state.cycle) state.frame = cycleFrame(state.cycle, host(OP.NOW));
-      state.cycle = null;
-    }
-    get label() { return stateOf(this).label; }
-    set label(text) {
-      const state = liveOf(this);
-      if (typeof text !== "string") throw new TypeError("a label is a string");
-      host(OP.TT_LABEL, state.handle, text);
-      state.label = text;
-    }
-    remove() {
-      const state = stateOf(this);
-      if (state.removed) return;
-      const handle = state.handle;
-      forget(this);
-      host(OP.TT_REMOVE, handle);
-    }
-    // In cells (section 3.9), cut to the page as the receiver cuts it
-    // (ANIM-13): null while hidden, removed, or wholly off the page.
-    bounds() {
-      const state = stateOf(this);
-      if (state.removed || !state.shown) return null;
-      const left = Math.max(0, state.column);
-      const top = Math.max(0, state.row);
-      const right = Math.min(TT.PAGE_COLUMNS, state.column + state.columns);
-      const bottom = Math.min(TT.PAGE_ROWS, state.row + state.rows);
-      return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
-    }
-    overlaps(other) {
-      const a = this.bounds();
-      const b = other && typeof other.bounds === "function" ? other.bounds() : null;
-      return !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-    }
-  }
-  Object.freeze(Sprite.prototype);
-  const sprite = (options) => {
-    if (options === undefined || options === null || typeof options !== "object") throw new TypeError("a sprite is made from an object of options");
-    const o = options;
-    if (!Array.isArray(o.frames) || o.frames.length < 1) throw new TypeError("frames is an array of blocks");
-    if (o.frames.length > TT.MAX_OBJECT_FRAMES) throw new RangeError("MAX_OBJECT_FRAMES: a sprite has at most " + TT.MAX_OBJECT_FRAMES + " frames, not " + o.frames.length);
-    const frames = o.frames.map(blockOf);
-    const { columns, rows } = frames[0];
-    if (frames.some((frame) => frame.columns !== columns || frame.rows !== rows)) throw new TypeError("the frames of a sprite are blocks of one size");
-    if (o.label !== undefined && typeof o.label !== "string") throw new TypeError("a label is a string");
-    const row = whole(o.row, undefined, "row");
-    const column = whole(o.column, undefined, "column");
-    if (row === undefined || column === undefined) throw new TypeError("a sprite has a row and a column");
-    // The channel context draws in the overlay's layer alone (section 3.1).
-    const layer = whole(o.layer, isPage() ? TT.SPRITE_LAYER : TT.CHANNEL_LAYER, "layer");
-    const order = whole(o.order, 0, "order");
-    const shown = flagOf(o.shown, "shown", true);
-    const detectable = flagOf(o.detectable, "detectable", false);
-    const wheel = flagOf(o.wheel, "wheel", false);
-    const cells = new Uint8Array(frames.length * frames[0].cells.length);
-    frames.forEach((frame, index) => cells.set(frame.cells, index * frame.cells.length));
-    const flags = (shown ? TT.SPRITE_SHOWN : 0) | (detectable ? TT.SPRITE_DETECTABLE : 0) | (wheel ? TT.SPRITE_WHEEL : 0);
-    const handle = host(OP.TT_SPRITE, columns, rows, frames.length, layer, order, row, column, flags, cells);
-    const made = new Sprite();
-    spriteStates.set(made, { handle, row, column, columns, rows, frames: frames.length, layer, order, shown, detectable, wheel, frame: 0, cycle: null, label: "", removed: false });
-    things.set(handle, made);
-    handleOf.set(made, handle);
-    parentOf.set(made, nt);
-    live.add(made);
-    core.scopeEnds(() => { forget(made); });
-    if (o.label !== undefined) made.label = o.label;
-    return made;
+    return count;
   };
+  const remove = (target) => {
+    const count = host(OP.TT_REMOVE, String(target));
+    for (const [id] of matching(target)) forgetOne(id);
+    return count;
+  };
+  const control = (id, row, column, columns, options) => {
+    const o = optionsOf(options);
+    if (o.joined !== undefined && typeof o.joined !== "boolean") throw new TypeError("joined is true or false");
+    const document = { id };
+    if (o.label !== undefined) document.label = o.label;
+    if (o.class !== undefined) document.class = o.class;
+    const handle = host(OP.TT_CONTROL, row, column, columns, o.joined ? 1 : 0, json(document));
+    // A joined row is one more row of the control of the id; its classes
+    // stay unless given.
+    const held = byId.get(id);
+    remember(id, handle, o.class !== undefined ? classOf(o) : o.joined && held ? held.className : "", true);
+  };
+
+  const operate = (document) => { host(OP.TT_ANIMATE, json(document)); };
+  const animation = Object.freeze({
+    show(id) { operate({ operation: "show", id }); },
+    hide(id) { operate({ operation: "hide", id }); },
+    order(id, layer, order) { operate({ operation: "order", id, layer, order }); },
+    frame(id, frame) { operate({ operation: "frame", id, frame }); },
+    cycle(id, first, last, periodTicks, options) {
+      const document = { operation: "cycle", id, first, last, periodTicks };
+      if (options !== undefined && options !== null && options.once !== undefined) document.once = options.once;
+      operate(document);
+    },
+    stopCycle(id) { operate({ operation: "stopCycle", id }); },
+    look(id, look) { operate({ operation: "look", id, look }); },
+    reset(id) { operate({ operation: "reset", id }); },
+    move(id, row, column) { operate({ operation: "move", id, row, column }); },
+  });
+  // Host-run animation (sections 3.9 and 5.7): the host sends each tick's
+  // operations with no script running.
+  const animate = (id, keyframes, timing) => core.animation(host(OP.TT_ANIMATION_START, json({ id, keyframes, timing })));
+
+  // Events (sections 4.2 and 4.3): `click` is heard as the release over
+  // the thing that was pressed, which is the press's own target.
+  const POINTER_TYPES = ["click", "pointerdown", "pointerup", "pointerenter", "pointerleave", "pointermove"];
+  const teletextEvent = (type, id, event) => Object.freeze({
+    type, id, row: event.row, column: event.column, x: event.x, y: event.y, localX: event.localX, localY: event.localY,
+    button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
+    deltaX: event.deltaX, deltaY: event.deltaY,
+    preventDefault() { event.preventDefault(); },
+    stopPropagation() { event.stopPropagation(); },
+  });
+  const on = (type, target, handler) => {
+    if (typeof handler !== "function") throw new TypeError("a handler is a function");
+    const pointer = POINTER_TYPES.includes(type);
+    if (!pointer && type !== "wheel" && type !== "cycleend") {
+      throw new TypeError("nt.teletext.on: " + JSON.stringify(type) + " is not an event of a sprite or a control (section 4.2)");
+    }
+    const found = matching(target);
+    if (found.length === 0) throw new TypeError("nt.teletext.on: no sprite or control matches " + JSON.stringify(target));
+    // Section 4.3: picking never reports a sprite that is not detectable.
+    if (pointer && found.some(([, held]) => !held.detectable)) {
+      throw new TypeError("nt.teletext.on: a pointer listener is on a detectable sprite or a control only: " + JSON.stringify(target) + " (section 4.3)");
+    }
+    const heard = type === "click" ? "pointerup" : type;
+    const added = [];
+    for (const [id, held] of found) {
+      // A once cycle's end carries the thing's id alone (section 4.2).
+      const listener = type === "cycleend" ? () => handler(Object.freeze({ type, id })) : (event) => handler(teletextEvent(type, id, event));
+      held.target.addEventListener(heard, listener);
+      added.push([held.target, listener]);
+    }
+    return Object.freeze({ remove() { for (const [thing, listener] of added) thing.removeEventListener(heard, listener); } });
+  };
+
+  // Queries (section 5.7), in cells at this tick, as the host-run
+  // animations have placed the sprites.
+  const bounds = (id) => JSON.parse(host(OP.TT_QUERY, TT.QUERY_BOUNDS, json({ id })));
+  const overlaps = (a, b) => JSON.parse(host(OP.TT_QUERY, TT.QUERY_OVERLAPS, json({ id: a, other: b })));
+  const hits = (id, target) => JSON.parse(host(OP.TT_QUERY, TT.QUERY_HITS, json({ id, target })));
+
   // Everything the channel context drew is dropped with the page (section
   // 3.1): the host has dropped its sprites already, listeners and all, so
   // they are only forgotten here.
   core.pageHides.push(() => {
     if (isPage()) return;
-    for (const one of Array.from(live)) {
-      const state = spriteStates.get(one);
-      listenersOf.delete(one);
-      for (const key of Array.from(listenCounts.keys())) if (key.startsWith(state.handle + ":")) listenCounts.delete(key);
-      unregister(one, state);
+    for (const [id, held] of Array.from(byId)) {
+      listenersOf.delete(held.target);
+      for (const key of Array.from(listenCounts.keys())) if (key.startsWith(held.handle + ":")) listenCounts.delete(key);
+      things.delete(held.handle);
+      handleOf.delete(held.target);
+      byId.delete(id);
     }
   });
-  teletextSprites = Object.freeze({ block, sprite });
+  teletextSprites = Object.freeze({ block, sprite, set, remove, control, animation, animate, on, bounds, overlaps, hits });
 }

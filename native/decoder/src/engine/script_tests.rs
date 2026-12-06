@@ -101,7 +101,8 @@ fn the_enhancement_data_is_applied_whole_and_the_page_data_carries_the_settings(
     // Set Active Position row 2, then a character at column 3 (EN 300 706
     // Table 27: row address 40 + 2, mode 00100; column mode 01111, G2).
     let two = vec![Triplet { address: 42, mode: 0b0_0100, data: 0 }, Triplet { address: 3, mode: 0b0_1111, data: 0x2A }];
-    let settings = TeletextSettings { screen_colour: 4, row_colour: 1, substitution: true, colours: vec![(16, 0xFA0), (31, 0x123)] };
+    let settings =
+        TeletextSettings { screen_colour: 4, row_colour: 1, substitution: true, colours: vec![(16, 0xFA0), (31, 0x123)], ..TeletextSettings::default() };
     let batch = Batch { teletext_enhancement: Some(two), teletext_settings: Some(settings), ..Batch::new(0) };
     engine.apply_script(at, &batch, true).unwrap();
     let stored = *engine.decoder.store().get(PageAddress::from_mpp(0x100).unwrap(), SubCode::new(0)).unwrap();
@@ -164,26 +165,41 @@ fn a_pointer_is_a_cell_on_a_teletext_page() {
     assert!(engine().script_pick(page(Renderer::Teletext), 10, 10).is_empty(), "a page with no control");
 }
 
-/// Section 5.3 and TODO-7382 step 2 (DEC-7380): a batch's objects are
-/// written on the script's Object page, which the open page's packet
-/// X/27/4 names before the Object page's own packets reach the engine; a
-/// sprite's frame is an object of that page, drawn at the sprite's place;
+/// Section 5.7 and ANIM-7 (TODO-7734): a sprite's frame is a Local
+/// Object of the page's own packets X/26, invoked at the sprite's place;
 /// the sprites are applied before the same batch's operations on them;
 /// declaring them again forgets every sprite's animation state; and a
 /// pointer on a detectable sprite is told the sprite's number, topmost
 /// first.
 #[test]
-fn a_batchs_objects_and_sprites_are_drawn_from_the_scripts_object_page() {
+fn a_batchs_sprites_draw_the_pages_local_objects() {
+    use neoteletext_core::consts::{TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW, TERMINATION_LOCAL_OBJECT_LAST};
+    use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, TripletFunction};
     use neoteletext_rules::animate::{Operation, OperationKind};
     use neoteletext_rules::table::Target;
-    use protocol::script::batch::{Sprite, TeletextObject};
+    use protocol::script::batch::{FrameRef, Sprite};
     let mut engine = engine();
     let at = page(Renderer::Teletext);
-    // The frame: the character X at the object's origin (EN 300 706
-    // clause 12.3.4: a column triplet's address is its column within the
-    // object).
-    let character = neoteletext_core::packet::TripletFunction::G0Character { column: 0, code: b'X' }.to_triplet();
-    let body = vec![Triplet { address: character.address, mode: character.mode, data: character.data }];
+    // The local enhancement data: no data of its own, then one Passive
+    // Local Object, at triplet 1 of designation code 0, which is its
+    // number (Table 28), for both levels: the character X at its origin
+    // (EN 300 706 clause 12.3.4: a column triplet's address is its column
+    // within the object).
+    let number = ObjectNumber(1);
+    let both_levels = ObjectUsage(0b11);
+    let body: Vec<Triplet> = [
+        TripletFunction::Termination { kind: TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW },
+        TripletFunction::ObjectDefinition { usage: both_levels, kind: ObjectKind::Passive, number },
+        TripletFunction::G0Character { column: 0, code: b'X' },
+        TripletFunction::Termination { kind: TERMINATION_LOCAL_OBJECT_LAST },
+    ]
+    .into_iter()
+    .map(|function| {
+        let triplet = function.to_triplet();
+        Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }
+    })
+    .collect();
+    let frame = FrameRef { source: ObjectSource::Local, kind: ObjectKind::Passive, number };
     let sprite = |number: u16, column: i8, order: i8| Sprite {
         number,
         shown: true,
@@ -194,18 +210,12 @@ fn a_batchs_objects_and_sprites_are_drawn_from_the_scripts_object_page() {
         row: 7,
         width: 1,
         height: 1,
-        objects: vec![0],
+        frames: vec![frame],
     };
     let moved = Operation { target: Target::object(1), kind: OperationKind::Move { relative: false, x: 20, y: 9 } };
-    let batch = Batch {
-        teletext_objects: Some(vec![TeletextObject { number: 0, triplets: body }]),
-        sprites: Some(vec![sprite(1, 10, 0), sprite(2, 10, 1)]),
-        animate: Some(vec![moved]),
-        ..Batch::new(0)
-    };
+    let batch =
+        Batch { teletext_enhancement: Some(body), sprites: Some(vec![sprite(1, 10, 0), sprite(2, 10, 1)]), animate: Some(vec![moved]), ..Batch::new(0) };
     engine.apply_script(at, &batch, true).unwrap();
-    let held = *engine.decoder.store().get(PageAddress::from_mpp(0x100).unwrap(), SubCode::new(0)).unwrap();
-    assert!(held.compositional_links[0].is_some(), "the open page's packet X/27/4");
     // Sprite 2 stayed at column 10, row 7; sprite 1 was moved by the same
     // batch's operation, after it was declared.
     let pixel = |column: u16, row: u16| (column * 12 + 1, row * 20 + 1);
@@ -229,7 +239,7 @@ fn a_batchs_objects_and_sprites_are_drawn_from_the_scripts_object_page() {
     assert_eq!(cells(&engine, 0x101)[5], cells(&self::engine(), 0x101)[5], "another page is untouched");
 
     // A sprite with no frame is no sprite: the batch is refused whole.
-    let none = Sprite { objects: Vec::new(), ..sprite(3, 1, 0) };
+    let none = Sprite { frames: Vec::new(), ..sprite(3, 1, 0) };
     assert!(engine.apply_script(at, &Batch { sprites: Some(vec![none]), teletext_rows: Some(vec![row(1, "NOT DRAWN")]), ..Batch::new(2) }, false).is_err());
     assert_eq!(shown(&engine, 0x100, 1), "FILE ROW ONE");
 }

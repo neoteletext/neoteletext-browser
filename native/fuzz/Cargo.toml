@@ -34,6 +34,9 @@ naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps",
 # the script library's ReGIS painter writes around a raw fragment
 # (script_raw_escape).
 regis = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-regis", rev = "b67335ee67edcd3a324c91634753a61135c32ca8" }
+# The engine's ANIMATE record, whose targets the animation target holds
+# to the sprites declared (script_animation).
+neoteletext-rules = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "4aa02f17cc4e6f62861095eee66a0652d05524e2" }
 # The script-host program's serving, on the same build of the library.
 script-host = { path = "../script-host", package = "neoteletext-script-host" }
 # The standalone runner's readers: its input script, its network file,
@@ -615,15 +618,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "sprite_cells"
-path = "fuzz_targets/sprite_cells.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "regis_painter"
-path = "fuzz_targets/regis_painter.rs"
+name = "regis_contents"
+path = "fuzz_targets/regis_contents.rs"
 test = false
 doc = false
 bench = false
@@ -771,6 +767,20 @@ bench = false
 [[bin]]
 name = "batch_sound_section"
 path = "fuzz_targets/batch_sound_section.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_animation"
+path = "fuzz_targets/script_animation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_regis_rotated"
+path = "fuzz_targets/script_regis_rotated.rs"
 test = false
 doc = false
 bench = false

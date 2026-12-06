@@ -44,7 +44,10 @@ fn source(level: ContextId, page: u16, name: &str, bytes: &[u8]) -> ScriptOrder 
 
 struct Fixture {
     scripts: Scripts,
-    engine: Engine,
+    /// Boxed: an engine is about 100 KB, and a test that holds several
+    /// fixtures at once would otherwise pass a test thread's 2 MiB stack
+    /// in a debug build, where every move of one is a copy on the stack.
+    engine: Box<Engine>,
     out: Vec<u8>,
 }
 
@@ -55,7 +58,7 @@ impl Fixture {
         engine.feed(TTI);
         engine.finish();
         engine.set_now_us(0);
-        Self { scripts: Scripts::new(), engine, out: Vec::new() }
+        Self { scripts: Scripts::new(), engine: Box::new(engine), out: Vec::new() }
     }
 
     fn order(&mut self, order: ScriptOrder) {
@@ -417,6 +420,31 @@ fn the_decoder_wakes_for_the_earliest_timer_and_a_stopped_context_claims_nothing
     assert!(fixture.scripts.due_us(&fixture.engine).is_none(), "no timer, no tick, nothing waits: the loop sleeps");
 }
 
+/// Section 3.9 and TODO-7736: a page whose script asks no tick is stepped
+/// while a host-run animation runs, at the ticks its batches ask for, and
+/// once the animation has ended and its batch asks nothing more it is
+/// idle: the decoder wakes for nothing and sends no step, however many
+/// ticks pass.
+#[test]
+fn an_idle_page_gets_no_step() {
+    const IDLE: &[u8] = b"/*! nt {\"api\":1} */";
+    let mut fixture = Fixture::new();
+    fixture.order(source(ContextId::Page, 0x100, "100.js", IDLE));
+    fixture.show(Some(0x100));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    written(&mut fixture.out);
+    let state = |next_due| vec![ContextState { context: ContextId::Page, stopped: None, failures: 0, next_due }];
+    fixture.answer(Batch { state: Some(state(Some(3))), ..Batch::new(0) });
+    fixture.at_tick(3);
+    assert_eq!(fixture.steps().iter().map(|step| step.tick).collect::<Vec<_>>(), vec![3], "the animation's tick");
+    fixture.answer(Batch { state: Some(state(None)), ..Batch::new(1) });
+    assert!(fixture.scripts.due_us(&fixture.engine).is_none(), "nothing runs: the loop sleeps");
+    for tick in 4..240 {
+        fixture.at_tick(tick);
+    }
+    assert!(fixture.steps().is_empty(), "an idle page is sent no step");
+}
+
 /// Section 12.5 and TODO-7331: a script arrives in pieces, in order; the
 /// same bytes arriving again leave the running script running; other
 /// bytes end its context and start the new script's; and a script longer
@@ -665,13 +693,15 @@ fn a_fetched_page_files_js_line_is_read_and_a_pushed_ones_is_not() {
 }
 
 /// A batch that makes sprite 1: three cells by two at column 10, row 7,
-/// of two frames, detectable.
+/// of two frames, objects of the page's Public Object Page, detectable.
+/// Picking is by the sprite's rectangle (ANIM-13), whatever its frames
+/// draw.
 fn sprite_batch(sequence: u32) -> Batch {
-    use protocol::script::batch::{Sprite, TeletextObject, Triplet};
-    let character = neoteletext_core::packet::TripletFunction::G0Character { column: 0, code: b'X' }.to_triplet();
-    let body = vec![Triplet { address: character.address, mode: character.mode, data: character.data }];
-    let sprite = Sprite { number: 1, shown: true, detectable: true, layer: 2, order: 0, column: 10, row: 7, width: 3, height: 2, objects: vec![0, 0] };
-    Batch { teletext_objects: Some(vec![TeletextObject { number: 0, triplets: body }]), sprites: Some(vec![sprite]), ..Batch::new(sequence) }
+    use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
+    use protocol::script::batch::{FrameRef, Sprite};
+    let frame = FrameRef { source: ObjectSource::Public, kind: ObjectKind::Passive, number: ObjectNumber(0) };
+    let sprite = Sprite { number: 1, shown: true, detectable: true, layer: 2, order: 0, column: 10, row: 7, width: 3, height: 2, frames: vec![frame, frame] };
+    Batch { sprites: Some(vec![sprite]), ..Batch::new(sequence) }
 }
 
 fn pointer_at(sequence: u32, action: PointerAction, column: u16, row: u16) -> ScriptOrder {

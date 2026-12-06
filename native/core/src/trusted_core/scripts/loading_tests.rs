@@ -70,7 +70,7 @@ const FILES: [(&str, &str, &str); 12] = [
     (
         "js300.js",
         "text/javascript",
-        "/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"r\"]} */ nt.regis.drawing({ x: 100, y: 100 }).draw((p) => p.ink(2).rect(0, 0, 50, 50));",
+        "/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"r\"]} */ nt.regis.drawing('square', { x: 100, y: 100, contents: regis`W(I2)P[0,0]V[50,0][50,50][0,50][0,0]` });",
     ),
     ("js400.js", "text/javascript", include_str!("../../../../script/tests/naplps_page/harbour-hatched.js")),
     ("record.js", "text/javascript", "/*! nt {\"api\":1,\"keys\":[\"t\"]} */ nt.teletext.page.put(5, 0, 'DRAWN BY RECORD');"),

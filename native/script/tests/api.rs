@@ -543,7 +543,7 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,watchedValues,localSounds,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,spriteFrames,objectPageTriplets,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,watchedValues,localSounds,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -812,4 +812,36 @@ fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
             "page loaded tune 1500 opus false"
         ]
     );
+}
+
+/// The text tools (script-api.md section 3.10; operations 401 and 402):
+/// `nt.text.measure` gives teletext widths in cells from the engine's
+/// encoder, and `nt.text.wrap` breaks after spaces and hyphens, at line
+/// feeds, and inside a word wider than the line, in UTF-16 offsets
+/// (TODO-7734).
+#[test]
+fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
+    let mut container = page(&script(
+        r#"
+        const widths = nt.text.measure(["", "HELLO", "café"], { renderer: "teletext" });
+        check("a Float64Array", widths instanceof Float64Array);
+        equal("widths", Array.from(widths).join(), "0,5,4");
+        equal("lines", Array.from(nt.text.wrap("the quick brown fox", 10, { renderer: "teletext" })).join(), "0,9,10,19");
+        equal("a long word cut", Array.from(nt.text.wrap("abcdefghij", 4)).join(), "0,4,4,8,8,10");
+        equal("UTF-16 offsets", Array.from(nt.text.wrap("café au", 4)).join(), "0,4,5,7");
+        throws("an unknown option named", TypeError, "nt.text.measure: $.options: no member \"langauge\" here; did you mean \"language\"?", () => nt.text.measure(["x"], { langauge: "en" }));
+        throws("a width of 0", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 0));
+        throws("a width past the page", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 41));
+        // NAPLPS measures in the unit screen: the default character field
+        // is 1/40 wide (ANSI X3.110 clause 5.3.2.3).
+        equal("NAPLPS widths", Array.from(nt.text.measure(["ab"], { renderer: "naplps" })).join(), "0.05");
+        equal("NAPLPS lines", Array.from(nt.text.wrap("ab cd", 0.1, { renderer: "naplps" })).join(), "0,2,3,5");
+        // ReGIS measures in pixels: size 1 is 9 pixels a character (VT
+        // table 7-3).
+        equal("ReGIS widths", Array.from(nt.text.measure(["Harbour"], { renderer: "regis" })).join(), "63");
+        done();
+        "#,
+    ));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 11);
 }

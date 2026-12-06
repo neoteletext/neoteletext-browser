@@ -136,9 +136,10 @@ const MODIFY_REVERSE_X: u8 = 0b01;
 const MODIFY_REVERSE_Y: u8 = 0b10;
 /// The moves one operand byte holds.
 const MOVES_PER_BYTE: usize = 3;
-/// Teletext's eight colours, the colour map's entries 0 to 7 at each
-/// generation's start (section 7.1; EN 300 706 clause 12.4, Table 30,
-/// CLUT 0 entries 0 to 7 at full intensity).
+/// Teletext's eight colours as colour-map entries 0 to 7 (EN 300 706
+/// clause 12.4, Table 30, CLUT 0 entries 0 to 7 at full intensity): what
+/// the components set when they first draw, and what
+/// [`Painter::start_generation`] opens a painter's own stream with.
 pub const TELETEXT_COLOURS: [[u8; 3]; 8] = [[0, 0, 0], [255, 0, 0], [0, 255, 0], [255, 255, 0], [0, 0, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
 /// The entry a generation starts drawing in: teletext's white.
 const WHITE: u8 = 7;
@@ -547,6 +548,21 @@ impl Painter {
             out.extend_from_slice(&[opcode::SELECT_COLOR, entry_operand(number), opcode::SET_COLOR]);
             colour_operand(rgb, out);
         }
+    }
+
+    /// A painter of the components over a version 3 picture stream, whose
+    /// state this painter does not know: the PDI set, its six-byte DOMAIN
+    /// with a logical pel of one dot, and everything else forgotten, so
+    /// that each call writes the state it needs in full.
+    pub fn for_components(out: &mut Vec<u8>) -> Self {
+        out.push(SO);
+        domain(Space::Canvas, (1, 1), out);
+        let mut painter = Self::backdrop();
+        painter.forget();
+        painter.sent.pel = Some((1, 1));
+        painter.sent.drawing = true;
+        painter.sent.open = true;
+        painter
     }
 
     fn pdi(&mut self, opcode: u8, out: &mut Vec<u8>) {
@@ -1025,7 +1041,10 @@ impl Painter {
                 // piece of state this painter tracks is forgotten, so that
                 // its next call writes the state in full.
                 let fragment = words.list(NAPLPS_MAX_BYTES_PER_CALLBACK, "NAPLPS_MAX_BYTES_PER_CALLBACK", "a raw fragment")?;
-                let (bytes, read) = super::raw::check(fragment, self.target == Target::Backdrop, definitions)?;
+                let bytes: Vec<u8> = fragment.iter().map(|word| u8::try_from(*word).unwrap_or(u8::MAX)).collect();
+                let calls = |code: u8| definitions.calls(code).then_some(true);
+                let lengths = super::stream::Lengths { multi: OPERAND_BYTES, single: 1 };
+                let read = super::raw::check(&bytes, self.target == Target::Backdrop, lengths, &calls)?;
                 self.end(out);
                 out.extend_from_slice(&super::raw::ENTRY);
                 out.extend_from_slice(&bytes);

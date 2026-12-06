@@ -51,11 +51,11 @@ throws("the focus rests on what takes keys", TypeError, "the focus rests only on
 button.focus();
 
 // The script's own drawings and the components' share the page's table, and neither is the other's.
-const own = nt.regis.drawing({ x: 5 });
+nt.regis.drawing("own", { x: 5 });
 const all = drawings();
-nt.regis.clear();
-equal("clear deletes the script's drawings and leaves the components'", drawings(), all - 1);
-throws("the script's drawing is gone", TypeError, "the drawing was removed", () => own.x);
+nt.regis.removeAll();
+equal("removeAll deletes the script's drawings and leaves the components'", drawings(), all - 1);
+throws("the script's drawing is gone", TypeError, "RG_SET: $.target: \"own\" names no drawing", () => nt.regis.set("own", { x: 1 }));
 menu.set({ selected: 0, items: [{ text: "still here" }, { text: "and here" }] });
 equal("and the components go on", drawings(), all - 1 + 2);
 

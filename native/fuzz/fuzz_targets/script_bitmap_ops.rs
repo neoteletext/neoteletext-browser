@@ -4,7 +4,7 @@
 //! input): every bitmap operation with arbitrary whole numbers, sixels and
 //! text, from either context and at every level, interleaved with the
 //! rest of the teletext API that shares the page with it (the page plane,
-//! the overlay, the controls, the Colour Map and the settings), with
+//! the local enhancement data, the controls, the Colour Map and the settings), with
 //! steps and with batches taken. The engine's own target `bitmap_present`
 //! gives the converter an arbitrary bitmap and frame; this one gives the
 //! host that keeps the two buffers an arbitrary script.
@@ -12,7 +12,7 @@
 //! Nothing panics; `get` gives a colour a sixel may have or nothing;
 //! `present` gives no more cells than the bitmap has; the page's local
 //! enhancement data never passes `LOCAL_TRIPLETS`, whatever the bitmap and
-//! the overlay ask for together; every row sent is one of rows 1 to 23
+//! the enhancement data ask for together; every row sent is one of rows 1 to 23
 //! with seven-bit codes; what the host holds stays within
 //! `MAX_HOST_STATE_BYTES`; and every batch is a message the link takes.
 #![no_main]
@@ -35,7 +35,7 @@ const MAX_PAYLOAD: usize = 6000;
 /// rows, its colours, the coordinate bound, the "not given" −1, a byte's
 /// end and the ends of the whole numbers.
 const EDGES: [i32; 24] = [0, 1, -1, 2, 7, 8, 15, 16, 23, 24, 31, 32, 39, 40, 68, 69, 79, 80, 255, 256, 1024, 1025, i32::MAX, i32::MIN];
-/// Text for `bitmap.text` and the overlay: the page's own G0 characters,
+/// Text for `bitmap.text` and the encoders: the page's own G0 characters,
 /// a mark, a G2 character, another script and what no set shows.
 const TEXTS: [&str; 6] = ["SCORE 000", "caf\u{e9}", "\u{a3}5 #", "\u{3b1}\u{3b2}", "\u{2603}", ""];
 /// The languages a context's opening names.
@@ -112,7 +112,10 @@ fn opening(context: ContextId, input: &mut Bytes<'_>) -> ContextOpen {
 /// page with it.
 fn operations() -> (Vec<Op>, Vec<Op>) {
     let all = || Op::ALL.iter().map(|(_, op)| *op);
-    (all().filter(|op| (130..140).contains(&op.number())).collect(), all().filter(|op| (100..120).contains(&op.number()) || *op == Op::BUDGET).collect())
+    (
+        all().filter(|op| (130..140).contains(&op.number())).collect(),
+        all().filter(|op| (100..120).contains(&op.number()) || (150..157).contains(&op.number()) || *op == Op::BUDGET).collect(),
+    )
 }
 
 fuzz_target!(|data: &[u8]| {

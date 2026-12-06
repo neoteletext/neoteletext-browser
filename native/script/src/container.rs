@@ -518,10 +518,13 @@ impl Container {
         let host = self.machine.host_ref();
         // A timer always has its callback, and so have the network's,
         // a load's and a stream's events: the prelude's own object for the
-        // request, load or stream they answer. A context's components hear
-        // keys, text and the pointer whether or not the script listens for
-        // them (section 8).
-        let answers_own = matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE | EventKind::SOUND_REFUSED) || kind.is_network();
+        // request, load or stream they answer; and so has an animation's
+        // end: the prelude's own `finished` it resolves (section 3.9). A
+        // context's components hear keys, text and the pointer whether or
+        // not the script listens for them (section 8).
+        let answers_own =
+            matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE | EventKind::SOUND_REFUSED | EventKind::ANIMATION_END)
+                || kind.is_network();
         if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
@@ -889,8 +892,16 @@ impl Container {
         // A ReGIS commit the last step's end refused is told first, so
         // that a script hears of it before it draws again (section 6.2).
         for context in DISPATCH_ORDER {
-            if let Some((numbers, payload)) = self.machine.host().regis_take_failure(context) {
-                self.deliver(context, EventKind::RG_COMMIT_FAILED, numbers, Given::Ints(&payload), self.time.callback)?;
+            if let Some(message) = self.machine.host().regis_take_failure(context) {
+                self.deliver(context, EventKind::RG_COMMIT_FAILED, [0; 4], Given::Text(&message), self.time.callback)?;
+            }
+        }
+        // The host-run animations that ended at the last step's end, each
+        // told to the context that started it, in the order they ended,
+        // before it runs again (section 3.9: `finished` resolves).
+        for context in DISPATCH_ORDER {
+            for (id, completed) in self.machine.host().take_animation_ends(context) {
+                self.deliver(context, EventKind::ANIMATION_END, [id, i32::from(completed), 0, 0], Given::None, self.time.callback)?;
             }
         }
         self.run_input(step, events, verdicts)?;
@@ -937,6 +948,10 @@ impl Container {
         // validator here, inside the step's time: host time is the
         // script's time (section 3.2).
         let began = crate::clock::now();
+        // The host-run animations are evaluated at the step's tick before
+        // its commit, so what they send is committed with the script's
+        // own changes, inside the step's time (section 3.9).
+        self.machine.host().animations_run();
         self.machine.host().regis_commit();
         self.step_used = self.step_used.saturating_add(crate::clock::since(began));
         self.costs.last_step = self.step_used;
