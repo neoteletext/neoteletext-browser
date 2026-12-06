@@ -665,7 +665,7 @@ neoteletext-browser/
                             macos.rs, the sandbox-exec profiles, each path a parameter; start_beside_helpers,
                             a program started as the broker starts a helper
       src/broker/           the broker's wire format, its serving side and the trusted core's side, and
-                            the sound helper's link to its instrument process (linked.rs, DEC-7605)
+                            the sound helper's links to its instrument processes (linked.rs, DEC-7605, DEC-7773)
       src/linux/            the namespaces, Landlock, seccomp, the paths each role may read, the own root
                             of the interface and the sound helper (runtime.rs, DEC-7610), the Wayland
                             display (display.rs, DEC-7604), and the tests' probes
@@ -711,7 +711,7 @@ neoteletext-browser/
     web-opener/             hands a checked web address to the system's web browser (hyperlinks.md section
                             12); unsafe code in src/windows.rs alone
     sound/                  the sound helper (neoteletext-sound): its loop, the mixers (audio.rs), the
-                            output device (audio/device.rs), and the link to its instrument process
+                            output device (audio/device.rs), and each view's link to its channel identity's instrument process
                             (audio/link.rs), from which a local sound's blocks come; it parses no instrument
     instruments/            the instrument process (neoteletext-instruments, DEC-7605): confined as a
                             decoder is, it parses a page's instrument banks, setup blocks and MIDI and
