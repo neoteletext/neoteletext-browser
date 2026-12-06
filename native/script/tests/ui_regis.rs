@@ -291,8 +291,8 @@ const ui = nt.ui;
 const menu = ui.menu({{ at: {{ row: 2, column: 0, columns: 12, rows: 3 }}, items: [{{ text: "one" }}, {{ text: "two" }}, {{ text: "three" }}] }});
 const gone = ui.button({{ at: {{ row: 6, column: 0, columns: 8 }}, text: "Gone" }});
 const bar = ui.progress({{ at: {{ row: 8, column: 0, columns: 12 }}, value: 10 }});
-const a = nt.regis.drawing({{ x: 300 }});
-const b = nt.regis.drawing({{ parent: a }});
+nt.regis.drawing("a", {{ x: 300 }});
+nt.regis.drawing("b", {{ parent: "a" }});
 let failures = 0;
 addEventListener("error", (e) => {{ failures++; e.preventDefault(); }});
 nt.addEventListener("tick", (e) => {{
@@ -301,9 +301,9 @@ nt.addEventListener("tick", (e) => {{
     gone.remove();
     bar.set({{ value: 90 }});
     ui.toggle({{ at: {{ row: 10, column: 0, columns: 12 }}, text: "New", on: true }});
-    if ({faulty}) b.source = a;
+    if ({faulty}) nt.regis.set("b", {{ source: "a" }});
   }}
-  if (e.tick === 2 && {faulty}) b.source = null;
+  if (e.tick === 2 && {faulty}) nt.regis.set("b", {{ source: null }});
   if (e.tick === 4) console.log("failures " + failures + " components " + nt.budget().components.used + " drawings " + nt.budget().drawings.used);
 }});
 "#
@@ -325,9 +325,9 @@ nt.addEventListener("tick", (e) => {{
     let (said, picture, commits) = page(false);
     let (said_faulty, picture_faulty, commits_faulty) = page(true);
     assert_eq!(said, vec!["failures 0 components 3 drawings 24"]);
-    assert!(said_faulty[0].starts_with("the step's ReGIS commit would fail (cycle, code 4, "), "{said_faulty:?}");
+    assert!(said_faulty[0].starts_with("REGIS_COMMIT_CYCLE: the step's ReGIS commit would fail (cycle, code 4) at drawing "), "{said_faulty:?}");
     assert_eq!(said_faulty[1..], ["failures 1 components 3 drawings 24"]);
     assert_eq!(picture_faulty, picture, "the components are not drawn as the page without the refused commit draws them");
-    // The refused step sent nothing; the step after it drew the changes.
+    // The refused step sent no drawing; the step after it drew the changes.
     assert_eq!((commits, commits_faulty), (2, 2));
 }

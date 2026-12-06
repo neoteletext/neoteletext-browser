@@ -1209,22 +1209,21 @@ impl Host {
                 }
                 Ok(reply)
             }
-            Op::RG_COLOUR_DEFINE
-            | Op::RG_COLOUR_SET
+            Op::RG_OUTPUT_MAP_DEFINE
+            | Op::RG_OUTPUT_MAP_SET
             | Op::RG_DRAWING
             | Op::RG_SET
-            | Op::RG_CLIP
-            | Op::RG_FRAMES
-            | Op::RG_LABEL
             | Op::RG_DEFINE
             | Op::RG_REMOVE
-            | Op::RG_CLEAR
+            | Op::RG_REMOVE_ALL
             | Op::RG_ANIMATE
             | Op::RG_MACROGRAPH
             | Op::RG_MEASURE
             | Op::RG_BOUNDS
-            | Op::RG_GET
-            | Op::RG_SET_MANY => self.regis_operate(context, op, ints, payload),
+            | Op::RG_SCREEN
+            | Op::RG_CLEAR_MACROGRAPH
+            | Op::RG_HITS
+            | Op::RG_OVERLAPS => self.regis_operate(context, op, ints, payload),
         }
     }
 
@@ -1671,7 +1670,7 @@ fn is_page_target(target: &str) -> bool {
 }
 
 mod regis;
-pub use regis::painter_contents as regis_painter_contents;
+pub use regis::contents_text as regis_contents_text;
 pub(crate) use regis::prelude_bounds as regis_prelude_bounds;
 mod ui;
 pub(crate) use ui::ui_prelude_numbers;

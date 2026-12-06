@@ -654,9 +654,12 @@ fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
         // is 1/40 wide (ANSI X3.110 clause 5.3.2.3).
         equal("NAPLPS widths", Array.from(nt.text.measure(["ab"], { renderer: "naplps" })).join(), "0.05");
         equal("NAPLPS lines", Array.from(nt.text.wrap("ab cd", 0.1, { renderer: "naplps" })).join(), "0,2,3,5");
+        // ReGIS measures in pixels: size 1 is 9 pixels a character (VT
+        // table 7-3).
+        equal("ReGIS widths", Array.from(nt.text.measure(["Harbour"], { renderer: "regis" })).join(), "63");
         done();
         "#,
     ));
     let batch = container.step(&tick(1, 0)).unwrap();
-    assert_checks(&lines(&batch), 10);
+    assert_checks(&lines(&batch), 11);
 }

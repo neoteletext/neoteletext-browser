@@ -837,8 +837,8 @@ impl Container {
         // A ReGIS commit the last step's end refused is told first, so
         // that a script hears of it before it draws again (section 6.2).
         for context in DISPATCH_ORDER {
-            if let Some((numbers, payload)) = self.machine.host().regis_take_failure(context) {
-                self.deliver(context, EventKind::RG_COMMIT_FAILED, numbers, Given::Ints(&payload), self.time.callback)?;
+            if let Some(message) = self.machine.host().regis_take_failure(context) {
+                self.deliver(context, EventKind::RG_COMMIT_FAILED, [0; 4], Given::Text(&message), self.time.callback)?;
             }
         }
         self.run_input(step, events, verdicts)?;

@@ -11,7 +11,7 @@
 //! with, so that what `measure` says is what the page shows: teletext's
 //! is the engine's encoder (`write_runs`, DEC-2199).
 
-use super::{Host, Ints, Payload, Reply, renderer_name, text_of};
+use super::{Host, Ints, Payload, Reply, text_of};
 use crate::json::{self, Fields, Path, Value};
 use crate::ops::Op;
 use crate::teletext::text::Languages;
@@ -66,7 +66,14 @@ impl Measure<'_> {
                 let attributes = self.options.as_ref().map(|(value, path)| (*value, path.clone()));
                 Ok(super::naplps::measure_text(text, at, attributes, language)?.0)
             }
-            Renderer::Regis => Err(Reply::Type(format!("nt.text: measuring for {} is not built yet (TODO-7734)", renderer_name(self.renderer)))),
+            Renderer::Regis => {
+                let language = if self.language.is_empty() { &self.page_language } else { &self.language };
+                let options = self.options.as_ref().map(|(value, path)| (*value, path.clone()));
+                // A width of at most the screen's pixels is exact in
+                // binary64.
+                #[allow(clippy::cast_precision_loss, reason = "a pixel count far below 2^53")]
+                Ok(super::regis::measure_width(text, options, language)? as f64)
+            }
         }
     }
 

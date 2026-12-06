@@ -617,8 +617,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "regis_painter"
-path = "fuzz_targets/regis_painter.rs"
+name = "regis_contents"
+path = "fuzz_targets/regis_contents.rs"
 test = false
 doc = false
 bench = false

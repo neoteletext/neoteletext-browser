@@ -202,38 +202,36 @@ numbered! {
     BM_TEXT = 137,
     /// The sixel bitmap: shows the back buffer; the cells changed plus 65,536 times the cells that lost detail.
     BM_PRESENT = 138,
-    /// ReGIS: names a colour and sets it; gives its entry.
-    RG_COLOUR_DEFINE = 200,
-    /// ReGIS: sets a colour entry.
-    RG_COLOUR_SET = 201,
-    /// ReGIS: makes a numbered drawing; gives its handle.
+    /// ReGIS: allocates an output-map location, 8 to 14, and sets it: JSON `{ name, color }`; gives the location (section 6.3).
+    RG_OUTPUT_MAP_DEFINE = 200,
+    /// ReGIS: sets an output-map location: the location, and JSON `RegisColor` (section 6.3).
+    RG_OUTPUT_MAP_SET = 201,
+    /// ReGIS: makes a numbered drawing: JSON `{ id, drawing }` (section 6.4).
     RG_DRAWING = 202,
-    /// ReGIS: sets a property of a drawing.
+    /// ReGIS: changes the attributes of a drawing or a class: JSON `{ target, attributes }`; gives the count (section 6.4).
     RG_SET = 203,
-    /// ReGIS: sets or removes a drawing's clip rectangle.
-    RG_CLIP = 204,
-    /// ReGIS: sets or removes a drawing's frame list.
-    RG_FRAMES = 205,
-    /// ReGIS: sets or removes a drawing's label.
-    RG_LABEL = 206,
-    /// ReGIS: defines a drawing's contents from a painter program.
+    /// ReGIS: defines a drawing's contents again: JSON `{ id, contents }`; nothing is sent when the encoding is the last sent (section 6.4).
     RG_DEFINE = 207,
-    /// ReGIS: removes a drawing and its children.
+    /// ReGIS: removes a drawing or a class with their children: JSON `NtTarget`; gives the count (section 6.4).
     RG_REMOVE = 208,
-    /// ReGIS: removes every drawing of the context.
-    RG_CLEAR = 209,
-    /// ReGIS: an animation operation on a drawing.
+    /// ReGIS: removes every drawing of the context, `D(Z)` (section 6.4).
+    RG_REMOVE_ALL = 209,
+    /// ReGIS: an animation operation on a drawing (section 6.10; another work package's).
     RG_ANIMATE = 210,
-    /// ReGIS: defines a macrograph (work package R2).
+    /// ReGIS: defines a macrograph: JSON `{ id, contents }`; gives its letter, 65 to 90 (section 6.8).
     RG_MACROGRAPH = 211,
-    /// ReGIS: measures text (work package R2).
+    /// ReGIS: measures text: JSON `{ text, options }`; gives the width plus 65,536 times the height (section 6.13).
     RG_MEASURE = 212,
-    /// ReGIS: a tracked drawing's rectangle as of the last step.
+    /// ReGIS: a drawing's rectangle on the screen: its id; gives JSON `RegisBox` or null (section 6.13).
     RG_BOUNDS = 213,
-    /// ReGIS: a property or other field of a drawing as the host holds it.
-    RG_GET = 214,
-    /// ReGIS: sets one property of many drawings: the drawings' handles, then as many values.
-    RG_SET_MANY = 215,
+    /// ReGIS: appends to the base's stream: JSON `RegisScreenContents` (section 6.2).
+    RG_SCREEN = 214,
+    /// ReGIS: clears a macrograph by its id, or every one of the context's with none (section 6.8).
+    RG_CLEAR_MACROGRAPH = 215,
+    /// ReGIS: the drawings of a target whose rectangles overlap a drawing's: JSON `{ id, target }`; gives a JSON array of ids (section 6.13).
+    RG_HITS = 216,
+    /// ReGIS: whether two drawings' rectangles intersect: JSON `{ a, b }`; gives 0 or 1 (section 6.13).
+    RG_OVERLAPS = 217,
     /// NAPLPS: allocates and sets a colour-map entry, JSON `{ name, color }`; gives the entry.
     NP_COLOR_DEFINE = 300,
     /// NAPLPS: sets a colour-map entry, JSON `{ entry, color }`.
@@ -348,7 +346,8 @@ numbered! {
     /// ReGIS: the last step's commit failed and its changes were
     /// discarded (section 6.2, "Commit"): the commit error's code and the
     /// drawing concerned; the drawings that are gone and those that are back.
-    RG_COMMIT_FAILED = 50,
+    /// Section 10.3 gives 50 to `ANIMATION_END`, so this is 51.
+    RG_COMMIT_FAILED = 51,
 }
 
 impl EventKind {
@@ -496,77 +495,6 @@ numbered! {
     WHEEL = 13,
     /// Whether its bounds are reported.
     TRACK = 14,
-}
-
-numbered! {
-    /// What operation `RG_GET` gives of a drawing beside the properties
-    /// of section 10.4, which it gives by their own numbers (work package
-    /// R1's numbering; the specification has no operation that reads).
-    RegisField:
-    /// Its clip rectangle: text `x,y,width,height`, or undefined.
-    CLIP = 20,
-    /// Its frame list: the frames' handles as text with commas between, or undefined.
-    FRAMES = 21,
-    /// Its label, or undefined.
-    LABEL = 22,
-    /// The frame last set.
-    FRAME = 23,
-    /// The look last forced: 0 none, 1 hover, 2 pressed, 3 alternative.
-    LOOK = 24,
-}
-
-numbered! {
-    /// A call of a ReGIS painter program (sections 6.3 and 10.2): one for
-    /// each call of section 6.3's table, in its order from 1. Work
-    /// package R1 encodes the first eight, `FILL` and `INK`; the rest are
-    /// work package R2's.
-    RegisPaint:
-    /// `moveTo(x, y)`.
-    MOVE_TO = 1,
-    /// `moveBy(dx, dy)`.
-    MOVE_BY = 2,
-    /// `lineTo(x, y)`.
-    LINE_TO = 3,
-    /// `lineBy(dx, dy)`.
-    LINE_BY = 4,
-    /// `dot()`.
-    DOT = 5,
-    /// `polyline(points)`: the count of points, then each point's x and y.
-    POLYLINE = 6,
-    /// `polygon(points)`: as `POLYLINE`.
-    POLYGON = 7,
-    /// `rect(x, y, width, height)`.
-    RECT = 8,
-    /// `vector(digits, { multiplier })`.
-    VECTOR = 9,
-    /// `circle(radius)`.
-    CIRCLE = 10,
-    /// `circleThrough(x, y)`.
-    CIRCLE_THROUGH = 11,
-    /// `arc(cx, cy, degrees)`.
-    ARC = 12,
-    /// `curve(points, { closed })`.
-    CURVE = 13,
-    /// `fill(fn)`: the length of its body in whole numbers, then the body.
-    FILL = 14,
-    /// `ink(entry)`.
-    INK = 15,
-    /// `mode(m)`.
-    MODE = 16,
-    /// `negative(on)`.
-    NEGATIVE = 17,
-    /// `pattern(p, { multiplier })`.
-    PATTERN = 18,
-    /// `planes(mask)`.
-    PLANES = 19,
-    /// `shade(s)`.
-    SHADE = 20,
-    /// `text(string, options)`.
-    TEXT = 21,
-    /// `call(macrograph)`.
-    CALL = 22,
-    /// `raw(text)`: the fragment as a string (REQ-7711).
-    RAW = 23,
 }
 
 numbered! {
@@ -735,9 +663,7 @@ pub fn prelude_of(parts: Parts) -> String {
         out.push_str("\nconst teletextApi = undefined;\n");
     }
     if parts.regis {
-        table(&mut out, "RG_FIELD", &mut RegisField::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-        table(&mut out, "RG_PAINT", &mut RegisPaint::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-        table(&mut out, "RG_BOUND", &mut crate::host::regis_prelude_bounds().into_iter());
+        table(&mut out, "RG_LIMITS", &mut crate::host::regis_prelude_bounds().into_iter());
         out.push_str(include_str!("regis.js"));
     }
     // The components (work package U1) are the same on every renderer and

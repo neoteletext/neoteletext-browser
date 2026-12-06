@@ -41,13 +41,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
 use neoteletext_rules::animate::code;
-use protocol::script::{Bounds, ContextId};
+use protocol::script::ContextId;
 
-use super::painter::written_text;
-use super::{Drawing, FLAG_DETECTABLE, FLAG_VISIBLE, HANDLE_NUMBERS};
+use super::text::provided;
+use super::{Drawing, NewDrawing};
 use crate::host::{Host, Reply, range};
-use crate::limits::regis::{DEFAULT_LAYER, MAX_TEXT_CHARS, OPTION_NOT_GIVEN, PAINT_RATE_UNSET, REGIS_COLOURS};
-use crate::ops::{Property, RegisPaint};
+use crate::limits::regis::{DEFAULT_LAYER, MAX_TEXT_CHARS, REGIS_COLOURS};
+use crate::ops::Property;
 use crate::ui::limits::COMPONENT_HANDLE_BASE;
 use crate::ui::options::{Align, Area, Colour, Fit};
 use crate::ui::{Component, Kind, Painter, Shown};
@@ -121,8 +121,8 @@ const CARET_HALF_PERIOD_TICKS: i32 = 32;
 /// What a masked field shows for each character.
 const MASK: char = '*';
 /// The writing mode of text: overlay, which writes the letters' pixels
-/// and leaves the background behind them (the painter's `mode`).
-const MODE_OVERLAY: i32 = 0;
+/// and leaves the background behind them (VT section 3.5.1).
+const OVERLAY: &[u8] = b"W(V)";
 /// The frames of a cycle between two.
 const FIRST_FRAME: i32 = 0;
 const SECOND_FRAME: i32 = 1;
@@ -181,7 +181,7 @@ struct Want {
     /// Whether it cycles between the caret's two frames.
     blinks: bool,
     label: String,
-    program: Vec<i32>,
+    program: Vec<u8>,
     /// The part of the component the pointer takes here.
     part: Option<usize>,
 }
@@ -223,7 +223,7 @@ impl Want {
     }
 
     /// With the contents `program` writes.
-    fn drawn(mut self, program: Vec<i32>) -> Self {
+    fn drawn(mut self, program: Vec<u8>) -> Self {
         self.program = program;
         self
     }
@@ -277,9 +277,9 @@ impl Held {
     }
 }
 
-/// A painter program being written.
+/// A drawing's contents being written, as ReGIS.
 #[derive(Default)]
-struct Program(Vec<i32>);
+struct Program(Vec<u8>);
 
 /// One line of text to write: where, in how many cells, and how.
 struct Line<'a> {
@@ -303,14 +303,28 @@ struct Languages<'a> {
 }
 
 impl Program {
-    /// A filled rectangle; nothing when it has no pixel.
+    /// Writes ReGIS text, which cannot fail.
+    fn put(&mut self, text: core::fmt::Arguments<'_>) {
+        use std::io::Write as _;
+        let _ = self.0.write_fmt(text);
+    }
+
+    /// The outline of a rectangle from `[x, y]`: a rectangle of `width`
+    /// pixels reaches from its left column to the one `width - 1` further
+    /// on (VT section 5.2, relative vectors).
+    fn trace(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        let (across, down) = (width.saturating_sub(1), height.saturating_sub(1));
+        self.put(format_args!("P[{x},{y}]V[+{across}][,+{down}][-{across}][,-{down}]"));
+    }
+
+    /// A filled rectangle (VT chapter 11); nothing when it has no pixel.
     fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, ink: i32) {
         if width < 1 || height < 1 {
             return;
         }
-        let body = [RegisPaint::RECT.number(), x, y, width, height];
-        self.0.extend_from_slice(&[RegisPaint::INK.number(), ink, RegisPaint::FILL.number(), i32::try_from(body.len()).unwrap_or(0)]);
-        self.0.extend_from_slice(&body);
+        self.put(format_args!("W(I{ink})F("));
+        self.trace(x, y, width, height);
+        self.0.push(b')');
     }
 
     /// A rectangle's outline.
@@ -318,20 +332,14 @@ impl Program {
         if width < 1 || height < 1 {
             return;
         }
-        self.0.extend_from_slice(&[RegisPaint::INK.number(), ink, RegisPaint::RECT.number(), x, y, width, height]);
-    }
-
-    /// A string as the painter's `text` call takes one: its length, then
-    /// its code points.
-    fn string(&mut self, text: &str) {
-        self.0.push(i32::try_from(text.chars().count()).unwrap_or(i32::MAX));
-        self.0.extend(text.chars().map(|character| i32::try_from(u32::from(character)).unwrap_or(0)));
+        self.put(format_args!("W(I{ink})"));
+        self.trace(x, y, width, height);
     }
 
     /// One line of text in the provided sets, in overlay writing: cut or
     /// narrowed to its room as `fit` says, and laid as `align` says.
     fn line(&mut self, languages: Languages<'_>, line: &Line<'_>) -> Result<(), Reply> {
-        let cells_of = |text: &str| written_text(text, languages.named, languages.own).map(|(_, cells)| cells);
+        let cells_of = |text: &str| provided(text, languages.named, languages.own).map(|(_, cells)| i32::try_from(cells).unwrap_or(i32::MAX));
         // A text that is not refused is cut to what a string may hold
         // before the renderer's own bound would refuse it.
         let mut shown: String = if line.fit == Fit::Refuse { line.text.to_owned() } else { line.text.chars().take(MAX_TEXT_CHARS).collect() };
@@ -385,15 +393,14 @@ impl Program {
         };
         let height = if line.tall { CELL.saturating_mul(2) } else { CELL };
         let unit = if advance >= UNIT_WIDE { UNIT_WIDE } else { UNIT_NARROW };
-        let none = OPTION_NOT_GIVEN;
-        self.0.extend_from_slice(&[RegisPaint::INK.number(), line.ink, RegisPaint::MODE.number(), MODE_OVERLAY]);
-        self.0.extend_from_slice(&[RegisPaint::MOVE_TO.number(), line.x.saturating_add(before), line.y]);
+        let (written, _) = provided(&shown, languages.named, languages.own)?;
+        self.put(format_args!("W(I{})", line.ink));
+        self.0.extend_from_slice(OVERLAY);
+        self.put(format_args!("P[{},{}]", line.x.saturating_add(before), line.y));
         // The display cell is the advance, and the unit cell the letter
-        // drawn in it (the painter's `text`: size, cell, unit, height,
-        // tilt, italic, spacing).
-        self.0.extend_from_slice(&[RegisPaint::TEXT.number(), none, advance, height, unit, height, none, none, none, none, none]);
-        self.string(languages.named);
-        self.string(&shown);
+        // drawn in it (VT sections 7.5.2 and 7.5.3).
+        self.put(format_args!("T(S[{advance},{height}],U[{unit},{height}])"));
+        self.0.extend_from_slice(&written);
         Ok(())
     }
 }
@@ -847,7 +854,7 @@ impl<'a> Maker<'a> {
 
 /// What tells one program from another: a hash no script can steer two
 /// programs to share, since it never sees one.
-fn told(program: &[i32]) -> u64 {
+fn told(program: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     program.hash(&mut hasher);
     hasher.finish()
@@ -862,7 +869,6 @@ struct Mark {
     out: usize,
     pending: usize,
     animate: Vec<neoteletext_rules::animate::Operation>,
-    bounds: Vec<Bounds>,
     lists_changed: bool,
     nodes: Vec<Node>,
 }
@@ -915,7 +921,6 @@ impl<'a> Components<'a> {
             out: regis.out.len(),
             pending: regis.pending,
             animate: regis.animate.clone(),
-            bounds: regis.bounds.clone(),
             lists_changed: regis.lists_changed,
             nodes: regis.ui.nodes.clone(),
         }
@@ -930,7 +935,6 @@ impl<'a> Components<'a> {
         regis.open_set = None;
         regis.pending = mark.pending;
         regis.animate = mark.animate;
-        regis.bounds = mark.bounds;
         regis.lists_changed = mark.lists_changed;
         regis.ui.nodes = mark.nodes;
     }
@@ -946,12 +950,6 @@ impl<'a> Components<'a> {
             self.rewind(mark);
         }
         changed
-    }
-
-    /// The handle the host's own operations name drawing `number` by; 0
-    /// for none.
-    fn handle(&self, number: u16) -> i32 {
-        if number == 0 { 0 } else { self.host.regis.handle(number) }
     }
 
     /// Writes what differs between the drawings `component` has and
@@ -971,8 +969,8 @@ impl<'a> Components<'a> {
             let (parent, source, hover, pressed) = (named(want.parent), named(want.source), named(want.hover), named(want.pressed));
             let existing = had.get(&want.role).copied().filter(|(number, _)| self.host.regis.get(*number).is_some());
             let (number, program_before) = if let Some((number, program)) = existing {
-                self.host.regis_set(context, number, Property::PARENT, self.handle(parent))?;
-                self.host.regis_set(context, number, Property::SOURCE, self.handle(source))?;
+                self.host.regis_set(context, number, Property::PARENT, i32::from(parent))?;
+                self.host.regis_set(context, number, Property::SOURCE, i32::from(source))?;
                 self.host.regis_set(context, number, Property::X, want.x)?;
                 self.host.regis_set(context, number, Property::Y, want.y)?;
                 self.host.regis_set(context, number, Property::DEPTH, want.depth)?;
@@ -980,18 +978,25 @@ impl<'a> Components<'a> {
                 self.host.regis_set(context, number, Property::DETECTABLE, i32::from(want.detectable))?;
                 (number, program)
             } else {
-                let flags = if want.visible { FLAG_VISIBLE } else { 0 } | if want.detectable { FLAG_DETECTABLE } else { 0 };
-                let made = self
-                    .host
-                    .regis_drawing(context, [self.handle(parent), self.handle(source), DEFAULT_LAYER, want.x, want.y, want.depth, PAINT_RATE_UNSET, flags])?;
-                let Reply::Int(handle) = made else { return Err(Reply::Error("a component's drawing was not made".to_owned())) };
-                let number = handle.checked_rem(HANDLE_NUMBERS).and_then(|number| u16::try_from(number).ok()).unwrap_or(0);
+                let new = NewDrawing {
+                    parent,
+                    source,
+                    layer: u8::try_from(DEFAULT_LAYER).unwrap_or(0),
+                    x: super::attribute(want.x, "a component's x")?,
+                    y: super::attribute(want.y, "a component's y")?,
+                    depth: super::attribute(want.depth, "a component's order")?,
+                    rate: None,
+                    visible: want.visible,
+                    detectable: want.detectable,
+                    wheel: false,
+                };
+                let number = self.host.regis_drawing(context, new, "")?;
                 (number, nothing)
             };
             for (property, role, named) in [(Property::HOVER, want.hover, hover), (Property::PRESSED, want.pressed, pressed)] {
                 match role {
                     Some(role) if named == 0 => later.push((number, property, role)),
-                    _ => self.host.regis_set(context, number, property, self.handle(named))?,
+                    _ => self.host.regis_set(context, number, property, i32::from(named))?,
                 }
             }
             let clip = match want.clip {
@@ -1023,14 +1028,14 @@ impl<'a> Components<'a> {
             }
             let program = told(&want.program);
             if program != program_before {
-                self.host.regis_define(context, number, &want.program)?;
+                self.host.regis_define_contents(context, number, want.program.clone())?;
             }
             numbers.insert(want.role, number);
             nodes.push(Node { component, role: want.role, number, program, part: want.part.map(place) });
         }
         for (number, property, role) in later {
             let named = numbers.get(&role).copied().unwrap_or(0);
-            self.host.regis_set(context, number, property, self.handle(named))?;
+            self.host.regis_set(context, number, property, i32::from(named))?;
         }
         // What is wanted no longer goes, each with the drawings below
         // it: one already gone with its parent is not deleted twice.
@@ -1084,7 +1089,7 @@ impl Painter for Components<'_> {
     }
 
     fn part(&self, handle: i32) -> Option<(i32, usize)> {
-        let number = handle.checked_rem(HANDLE_NUMBERS).and_then(|number| u16::try_from(number).ok()).filter(|number| *number != 0)?;
+        let number = u16::try_from(handle).ok().filter(|number| *number != 0)?;
         self.host.regis.ui.nodes.iter().find(|node| node.number == number).and_then(|node| Some((node.component, usize::from(node.part?))))
     }
 }

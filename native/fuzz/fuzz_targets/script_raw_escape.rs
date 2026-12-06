@@ -1,6 +1,6 @@
 //! The raw escape (script-api.md section 11.4, target 28; section 6.3,
 //! "Raw ReGIS", and 7.3, "Raw NAPLPS"; REQ-7711): arbitrary fragments
-//! through a painter's `raw`, a selector byte choosing ReGIS, or NAPLPS's
+//! through a ReGIS contents document's `raw` command, a selector byte choosing ReGIS, or NAPLPS's
 //! backdrop or a symbol, with typed calls before and after. Nothing
 //! panics. A refused fragment changes nothing: the step stages nothing. An
 //! accepted one leaves the drawing well-framed as the renderer's own
@@ -14,8 +14,8 @@
 use libfuzzer_sys::fuzz_target;
 use naplps::{Act, Refusal};
 use neoteletext_script::host::naplps::program::Paint as NaplpsPaint;
-use neoteletext_script::host::{Host, Payload, Reply, regis_painter_contents};
-use neoteletext_script::ops::{Op, RegisPaint};
+use neoteletext_script::host::{Host, Payload, Reply, regis_contents_text};
+use neoteletext_script::ops::Op;
 use protocol::script::{ContextFlags, ContextId, ContextOpen, Level, Renderer};
 use regis::{CommitError, Event as RegisEvent, Part, Reader};
 
@@ -24,7 +24,7 @@ const PAGE: i32 = 2;
 /// The longest fragment one input gives.
 const MAX_FRAGMENT: usize = 4_096;
 /// A ReGIS drawing at (100, 100) in the scene layer, as the tests make one.
-const DRAWING: [i32; 8] = [0, 0, 1, 100, 100, 0, -1, 1];
+const DRAWING: &[u8] = br#"{ "id": "d", "drawing": { "x": 100, "y": 100 } }"#;
 /// What a ReGIS step defining drawing 1 alone is: its contents between these.
 const CONTENTS_BEGIN: &[u8] = b"D(B1)";
 const CONTENTS_END: &[u8] = b"D(E)D(C)";
@@ -61,30 +61,47 @@ fn words(program: &[i32]) -> Vec<u8> {
     program.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
-/// The ReGIS half: typed calls, the fragment as text, typed calls.
+/// `text` as a JSON string, each byte the character of its number:
+/// bytes past 7/14 are the characters the escape refuses.
+fn json_string(text: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for byte in text {
+        match byte {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(char::from(*byte));
+            }
+            0x20..=0x7E => out.push(char::from(*byte)),
+            _ => out.push_str(&format!("\\u{byte:04x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The ReGIS half: typed commands, the fragment as a `raw` command,
+/// typed commands, as one `RegisContents` document.
 fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
-    let Reply::Int(drawing) = host.call(PAGE, Op::RG_DRAWING.number(), &DRAWING, Payload::None) else { return };
+    if host.call(PAGE, Op::RG_DRAWING.number(), &[], Payload::Text(DRAWING)) != Reply::Undefined {
+        return;
+    }
     let mut stream = host.take_batch(0, &[]).regis.unwrap_or_default();
     host.begin_step(1, true);
-    let mut program = Vec::new();
+    let mut commands = Vec::new();
     if before & 1 != 0 {
-        program.extend_from_slice(&[RegisPaint::INK.number(), i32::from(before % 16), RegisPaint::LINE_TO.number(), -7, 9]);
+        commands.push(format!(r#"{{ "write": {{ "foregroundIntensity": {} }} }}, {{ "vector": [["-7", "+9"]] }}"#, before % 16));
     }
     if before & 2 != 0 {
         // Text in another set leaves alphabet 0 selected.
-        program.extend_from_slice(&[RegisPaint::TEXT.number()]);
-        program.extend_from_slice(&[i32::MIN; 10]);
-        program.extend_from_slice(&[2, i32::from(b'e'), i32::from(b'l'), 1, 0x3A9]);
+        commands.push(r#"{ "text": "\u00e9l\u03a9", "options": { "language": "el" } }"#.to_owned());
     }
-    program.push(RegisPaint::RAW.number());
-    program.push(i32::try_from(fragment.len()).unwrap_or(0));
-    // Each byte as the character of its number: bytes past 7/14 are the
-    // characters the escape refuses.
-    program.extend(fragment.iter().map(|byte| i32::from(*byte)));
+    commands.push(format!(r#"{{ "raw": {} }}"#, json_string(fragment)));
     if before & 4 != 0 {
-        program.extend_from_slice(&[RegisPaint::LINE_TO.number(), -3, 4]);
+        commands.push(r#"{ "vector": [["-3", "+4"]] }"#.to_owned());
     }
-    let reply = host.call(PAGE, Op::RG_DEFINE.number(), &[drawing], Payload::Ints(&words(&program)));
+    let contents = format!("[{}]", commands.join(", "));
+    let document = format!(r#"{{ "id": "d", "contents": {contents} }}"#);
+    let reply = host.call(PAGE, Op::RG_DEFINE.number(), &[], Payload::Text(document.as_bytes()));
     let sent = host.take_batch(1, &[]).regis;
     if reply != Reply::Undefined {
         assert!(sent.is_none(), "a refused fragment staged {:?}", sent.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
@@ -95,7 +112,7 @@ fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
         // holds back a step whose commit would fail (section 6.2,
         // "Commit"): for a fragment that passed every rule, only its
         // work may fail it. The contents are the encoder's alone.
-        let contents = regis_painter_contents(&program, "en", false).expect("an accepted program encodes");
+        let contents = regis_contents_text(contents.as_bytes(), false).expect("an accepted document encodes");
         let mut step = stream.clone();
         step.extend_from_slice(CONTENTS_BEGIN);
         step.extend_from_slice(&contents);

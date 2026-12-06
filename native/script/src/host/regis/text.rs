@@ -1,0 +1,408 @@
+//! Text in ReGIS (the VT330/VT340 Programmer Reference Manual, Volume 2,
+//! chapter 7; script-api.md sections 6.5 and 6.7): the T command's
+//! options under the manual's names, a string written in alphabet 0 or
+//! in NeoTeletext's provided sets, and the pixels a string takes, which
+//! `nt.regis.measure` (operation 212) and the text tools (operations 400
+//! to 402, section 3.10) give.
+//!
+//! **Which alphabet.** A string of printable ASCII with no language named
+//! is written as a quoted ReGIS string in alphabet 0, which typed text
+//! leaves selected (section 6.12 rule 5). A string with a language, or
+//! with a character outside printable ASCII, is written by the engine's
+//! own picture text encoder (`neoteletext_formats::picture_text`,
+//! renderer parity PAR-3 and PAR-4): in the provided sets, alphabets 100
+//! to 154 (`regis-v2.md`, "Provided character sets"; DEC-6669), which
+//! selects each set with `T(A n)` and returns to alphabet 0 after it.
+//! The fonts are the receiver's: nothing here holds a glyph.
+
+use neoteletext_formats::picture_text::{self, PictureTextError};
+
+use super::super::{Reply, range, type_error};
+use crate::json::{self, Fields, Path, Value};
+use crate::limits::regis::{MAX_CELL_SIDE, MAX_COORDINATE, MAX_TEXT_CHARS, MAX_TEXT_HEIGHT, MAX_TEXT_SIZE, MAX_TILT, MIN_COORDINATE, TILT_STEP};
+
+/// The longest quoted string, in bytes as written (the renderer's bound,
+/// VT section 7.2).
+pub(super) const MAX_STRING_BYTES: usize = regis::limits::MAX_STRING_BYTES;
+/// The width of a character's display cell at the standard sizes, for
+/// each unit of the size (VT table 7-3: size 0 and size 1 are 9 pixels
+/// wide, size n is 9n).
+const STANDARD_CELL_WIDTH: i32 = 9;
+/// The height of a display cell at standard size 0, at size 1, and for
+/// each unit of a larger size (VT table 7-3: 10, 20, and 15n).
+const SIZE_0_HEIGHT: i32 = 10;
+const SIZE_1_HEIGHT: i32 = 20;
+const STANDARD_CELL_HEIGHT: i32 = 15;
+/// The size a fresh drawing context starts at (VT table 1-2: standard
+/// size 1).
+const DEFAULT_SIZE: i64 = 1;
+/// The height a height multiplier counts in: the stored cell's ten
+/// pixels (VT section 7.6: "New height = option value × 10").
+const HEIGHT_UNIT: i32 = 10;
+/// The greatest size multiplier either way (VT section 7.7: "a width
+/// value from 1 to 16").
+const MAX_SIZE_MULTIPLIER: i64 = 16;
+/// The directions a tilt turns to: eight, one each 45 degrees.
+const TILT_DIRECTIONS: i64 = MAX_TILT / TILT_STEP;
+/// The italic slants the manual maps every argument to (VT section 7.9).
+const ITALICS: [i64; 5] = [0, 22, -22, 45, -45];
+/// The quote that opens and closes a ReGIS string; one inside it is
+/// doubled (VT section 1.3.2.3).
+pub(super) const QUOTE: u8 = b'\'';
+/// The printable ASCII a quoted string in alphabet 0 holds (2/0 to 7/14).
+const PRINTABLE: core::ops::RangeInclusive<char> = ' '..='~';
+/// The designators NeoTeletext's sets answer to (VT section 7.3, tables
+/// 7-1 and 7-2; DEC-6669 item 1, DEC-7800): ASCII, and DEC Supplemental
+/// Graphic, the right half of DEC Multinational.
+const ASCII: &str = "(B";
+const DEC_SUPPLEMENTAL: &str = ")%5";
+/// The longest language tag (the link's bound).
+const MAX_LANGUAGE_BYTES: usize = crate::limits::MAX_LANGUAGE_BYTES;
+
+/// The members of `RegisTextOptions` (the schema's), for the nearest name.
+const TEXT_OPTIONS: &[&str] = &[
+    "size",
+    "displayCell",
+    "unitCell",
+    "height",
+    "sizeMultiplier",
+    "characterPositioning",
+    "stringTilt",
+    "characterTilt",
+    "italic",
+    "pvSpacing",
+    "characterSet",
+    "language",
+];
+
+/// `RegisTextOptions` as read (VT chapter 7, table 7-4), each given or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::host) struct TextOptions {
+    size: Option<i64>,
+    display_cell: Option<(i64, i64)>,
+    unit_cell: Option<(i64, i64)>,
+    height: Option<i64>,
+    size_multiplier: Option<(i64, i64)>,
+    character_positioning: Option<(i64, i64)>,
+    string_tilt: Option<i64>,
+    character_tilt: Option<i64>,
+    italic: Option<i64>,
+    pv_spacing: Option<String>,
+    gl: Option<&'static str>,
+    gr: Option<&'static str>,
+    /// The language a string is written in, a tag of the engine's list.
+    pub(in crate::host) language: Option<String>,
+}
+
+/// A pair of whole numbers `[a, b]`, each from `low` to `high`.
+fn pair(value: &Value, path: &Path, low: i64, high: i64, bound: &str) -> Result<(i64, i64), Reply> {
+    match json::list(value, path)? {
+        [first, second] => Ok((json::integer(first, &path.item(0), low, high, bound)?, json::integer(second, &path.item(1), low, high, bound)?)),
+        _ => Err(path.expected("a pair [x, y]", value)),
+    }
+}
+
+impl TextOptions {
+    /// Reads `RegisTextOptions` at `path`.
+    ///
+    /// # Errors
+    /// The `TypeError` or `RangeError` of the first member the schema
+    /// refuses.
+    pub(in crate::host) fn read(value: &Value, path: &Path) -> Result<Self, Reply> {
+        let mut fields = Fields::of(value, path)?;
+        let cell = i64::from(MAX_CELL_SIDE);
+        let mut options = Self::default();
+        if let Some((value, at)) = fields.optional("size") {
+            options.size = Some(json::integer(value, &at, 0, i64::from(MAX_TEXT_SIZE), "MAX_TEXT_SIZE")?);
+        }
+        if let Some((value, at)) = fields.optional("displayCell") {
+            options.display_cell = Some(pair(value, &at, 0, cell, "MAX_CELL_SIDE")?);
+        }
+        if let Some((value, at)) = fields.optional("unitCell") {
+            options.unit_cell = Some(pair(value, &at, 0, cell, "MAX_CELL_SIDE")?);
+        }
+        if let Some((value, at)) = fields.optional("height") {
+            options.height = Some(json::integer(value, &at, 1, i64::from(MAX_TEXT_HEIGHT), "MAX_TEXT_HEIGHT")?);
+        }
+        if let Some((value, at)) = fields.optional("sizeMultiplier") {
+            options.size_multiplier = Some(pair(value, &at, 1, MAX_SIZE_MULTIPLIER, "MAX_SIZE_MULTIPLIER")?);
+        }
+        if let Some((value, at)) = fields.optional("characterPositioning") {
+            options.character_positioning = Some(pair(value, &at, i64::from(MIN_COORDINATE), i64::from(MAX_COORDINATE), "MAX_COORDINATE")?);
+        }
+        for (name, slot) in [("stringTilt", &mut options.string_tilt), ("characterTilt", &mut options.character_tilt)] {
+            if let Some((value, at)) = fields.optional(name) {
+                *slot = Some(json::integer(value, &at, MAX_TILT.saturating_neg(), MAX_TILT, "MAX_TILT")?);
+            }
+        }
+        if let Some((value, at)) = fields.optional("italic") {
+            let italic = json::integer(value, &at, TILT_STEP.saturating_neg(), TILT_STEP, "ITALIC")?;
+            if !ITALICS.contains(&italic) {
+                return Err(at.rule("ITALIC", &format!("{italic} is none of 0, ±22 and ±45, the slants VT section 7.9 maps every argument to")));
+            }
+            options.italic = Some(italic);
+        }
+        if let Some((value, at)) = fields.optional("pvSpacing") {
+            let digits = json::text(value, &at)?;
+            if digits.is_empty() || !digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit)) || digits.len() > MAX_STRING_BYTES {
+                return Err(at.expected("pixel-vector digits 0 to 7 (VT section 7.11)", value));
+            }
+            options.pv_spacing = Some(digits.to_owned());
+        }
+        if let Some((value, at)) = fields.optional("characterSet") {
+            let mut sets = Fields::of(value, &at)?;
+            if let Some((value, at)) = sets.optional("gl") {
+                options.gl = Some(json::one_of(value, &at, &[ASCII])?);
+            }
+            if let Some((value, at)) = sets.optional("gr") {
+                options.gr = Some(json::one_of(value, &at, &[ASCII, DEC_SUPPLEMENTAL])?);
+            }
+            sets.finish(&["gl", "gr"])?;
+        }
+        if let Some((value, at)) = fields.optional("language") {
+            let tag = json::text(value, &at)?;
+            if tag.len() > MAX_LANGUAGE_BYTES {
+                return Err(at.range("MAX_LANGUAGE_BYTES", "a language tag is at most 16 bytes"));
+            }
+            options.language = Some(tag.to_owned());
+        }
+        fields.finish(TEXT_OPTIONS)?;
+        // The string/character tilt option is one form, `D a,S n,D b`
+        // (VT section 7.8.4): a character tilt comes with a string tilt
+        // and a standard size.
+        if options.character_tilt.is_some() && (options.string_tilt.is_none() || options.size.is_none()) {
+            return Err(path.rule("CHARACTER_TILT", "characterTilt is written as T(D a,S n,D b), so stringTilt and size are given with it (VT section 7.8.4)"));
+        }
+        if options.language.is_some() && (options.gl.is_some() || options.gr.is_some()) {
+            return Err(path.rule(
+                "CHARACTER_SET",
+                "characterSet selects alphabet 0's sets and language a provided set; give one (VT section 7.3; script-api.md section 6.7)",
+            ));
+        }
+        Ok(options)
+    }
+
+    /// The options inside `T(…)`, in the order that lets each stand: a
+    /// standard size sets both cells and the positioning, so it comes
+    /// first (VT table 7-3), and the string/character tilt form carries
+    /// its own size (VT section 7.8.4). Empty when none is given.
+    fn inside(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        match (self.string_tilt, self.size, self.character_tilt) {
+            (Some(string), Some(size), Some(character)) => parts.push(format!("D{string},S{size},D{character}")),
+            (_, size, _) => {
+                if let Some(size) = size {
+                    parts.push(format!("S{size}"));
+                }
+            }
+        }
+        if let Some((width, height)) = self.display_cell {
+            parts.push(format!("S[{width},{height}]"));
+        }
+        if let Some((width, height)) = self.unit_cell {
+            parts.push(format!("U[{width},{height}]"));
+        }
+        if let Some(height) = self.height {
+            parts.push(format!("H{height}"));
+        }
+        if let Some((width, height)) = self.size_multiplier {
+            parts.push(format!("M[{width},{height}]"));
+        }
+        if let (Some(string), None) = (self.string_tilt, self.character_tilt) {
+            parts.push(format!("D{string}"));
+        }
+        if let Some(italic) = self.italic {
+            parts.push(format!("I{italic}"));
+        }
+        // VT section 7.3.1 and 7.3.2: T(A0(L"(B")) and T(A0(R")%5")).
+        if let Some(gl) = self.gl {
+            parts.push(format!("A0(L\"{gl}\")"));
+        }
+        if let Some(gr) = self.gr {
+            parts.push(format!("A0(R\"{gr}\")"));
+        }
+        parts
+    }
+
+    /// Writes `T(…)` with these options and `write`, the temporary write
+    /// controls' text (VT section 7.12), then the character positioning
+    /// (VT section 7.4) and the PV spacing (VT section 7.11), which stand
+    /// after the parenthesis. Nothing when nothing is given.
+    pub(in crate::host) fn command(&self, write: Option<&[u8]>, out: &mut Vec<u8>) {
+        let mut parts = self.inside();
+        if let Some(write) = write {
+            parts.insert(0, format!("W({})", String::from_utf8_lossy(write)));
+        }
+        if parts.is_empty() && self.character_positioning.is_none() && self.pv_spacing.is_none() {
+            return;
+        }
+        out.push(b'T');
+        if !parts.is_empty() {
+            out.extend_from_slice(format!("({})", parts.join(",")).as_bytes());
+        }
+        if let Some((x, y)) = self.character_positioning {
+            out.extend_from_slice(format!("[{x:+},{y:+}]").as_bytes());
+        }
+        if let Some(digits) = &self.pv_spacing {
+            out.extend_from_slice(digits.as_bytes());
+        }
+    }
+
+    /// The display cell, in pixels: the standard size's (VT table 7-3),
+    /// then the display cell given (VT section 7.5.2), then the height
+    /// multiplier's height (VT section 7.6).
+    fn cell(&self) -> (i64, i64) {
+        let size = self.size.unwrap_or(DEFAULT_SIZE);
+        let mut width = i64::from(STANDARD_CELL_WIDTH).saturating_mul(size.max(1));
+        let mut height = match size {
+            0 => i64::from(SIZE_0_HEIGHT),
+            1 => i64::from(SIZE_1_HEIGHT),
+            _ => i64::from(STANDARD_CELL_HEIGHT).saturating_mul(size),
+        };
+        if let Some(cell) = self.display_cell {
+            (width, height) = cell;
+        }
+        if let Some(multiplier) = self.height {
+            height = i64::from(HEIGHT_UNIT).saturating_mul(multiplier);
+        }
+        (width, height)
+    }
+
+    /// The pixels `cells` characters take along the string and across
+    /// it, as `{ width, height }` on the screen: each character moves the
+    /// position by the character positioning given, or else by the
+    /// display cell's width (VT section 7.4, table 7-3); turned by the
+    /// string tilt to the nearest 45 degrees (VT section 7.8.3), a
+    /// diagonal taking the square that holds both.
+    pub(in crate::host) fn extent(&self, cells: i64) -> (i64, i64) {
+        let (cell_width, cell_height) = self.cell();
+        let (step_x, step_y) = self.character_positioning.unwrap_or((cell_width, 0));
+        let along_x = step_x.saturating_mul(cells).saturating_abs();
+        let along_y = step_y.saturating_mul(cells).saturating_abs();
+        let width = along_x.max(if cells > 0 { cell_width } else { 0 });
+        let height = cell_height.saturating_add(along_y);
+        let eighths = self.string_tilt.unwrap_or(0).checked_div(TILT_STEP).unwrap_or(0).rem_euclid(TILT_DIRECTIONS);
+        match eighths {
+            0 | 4 => (width, height),
+            2 | 6 => (height, width),
+            _ => {
+                let side = width.saturating_add(height);
+                (side, side)
+            }
+        }
+    }
+}
+
+/// The error for a string the provided sets cannot write.
+fn text_fault(fault: &PictureTextError, text: &str) -> Reply {
+    match fault {
+        PictureTextError::TooLong { .. } => range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"),
+        PictureTextError::Unshown { index } | PictureTextError::Forbidden { index } => {
+            let character = text.chars().nth(*index).unwrap_or(char::REPLACEMENT_CHARACTER);
+            Reply::Type(format!(
+                "no provided character set of the language shows the character U+{:04X} of the string, at {index} (script-api.md section 6.7)",
+                u32::from(character)
+            ))
+        }
+        PictureTextError::UnknownLanguage(tag) => {
+            Reply::Type(format!("'{tag}' is not a language the provided character sets write (script-api.md section 6.7)"))
+        }
+        _ => type_error("the string cannot be written as ReGIS text"),
+    }
+}
+
+/// Whether `text` is written in alphabet 0 as it stands: printable ASCII
+/// and no language named.
+fn plain(text: &str, language: Option<&str>) -> bool {
+    language.is_none() && text.chars().all(|character| PRINTABLE.contains(&character))
+}
+
+/// `text` as ReGIS strings, and the character cells it advances.
+///
+/// `language` is the tag a call names; with none, printable ASCII is
+/// written in alphabet 0 and anything else in the provided sets of
+/// `own`, the context's language, or of Latin English when the engine
+/// has no set for that, as a page's is.
+///
+/// # Errors
+/// A `RangeError` for a string past `MAX_TEXT_CHARS` or
+/// `MAX_STRING_BYTES`; a `TypeError` for a language the engine does not
+/// write, or a character none of its sets shows.
+pub(in crate::host) fn written(text: &str, language: Option<&str>, own: &str) -> Result<(Vec<u8>, i64), Reply> {
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"));
+    }
+    if plain(text, language) {
+        // VT section 1.3.2.3: a quote inside the string is doubled, so
+        // that no text can end the string it is in.
+        let mut bytes = Vec::with_capacity(text.len().saturating_add(2));
+        bytes.push(QUOTE);
+        for byte in text.bytes() {
+            if byte == QUOTE {
+                bytes.push(QUOTE);
+            }
+            bytes.push(byte);
+        }
+        bytes.push(QUOTE);
+        if bytes.len().saturating_sub(2) > MAX_STRING_BYTES {
+            return Err(range("MAX_STRING_BYTES", "a quoted string is at most 1,024 bytes after encoding (VT section 7.2)"));
+        }
+        let cells = i64::try_from(text.len()).unwrap_or(i64::MAX);
+        return Ok((bytes, cells));
+    }
+    provided(text, language.unwrap_or(""), own)
+}
+
+/// `text` in NeoTeletext's provided sets (alphabets 100 to 154), and the
+/// character cells it advances: in the language `named`, or with none
+/// (empty) in `own`'s, or in Latin English's when the engine has no set
+/// for that. The components of section 8 write all their text so, which
+/// keeps them drawn alike whatever their text holds.
+///
+/// # Errors
+/// As [`written`]'s.
+pub(in crate::host) fn provided(text: &str, named: &str, own: &str) -> Result<(Vec<u8>, i64), Reply> {
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"));
+    }
+    let known = |tag: &str| neoteletext_core::charset::language::language(tag).is_some();
+    let language = if named.is_empty() {
+        known(own).then_some(own)
+    } else if known(named) {
+        Some(named)
+    } else {
+        return Err(Reply::Type(format!("'{named}' is not a language the provided character sets write (script-api.md section 6.7)")));
+    };
+    let stretches = picture_text::stretches(text, language, false).map_err(|fault| text_fault(&fault, text))?;
+    let mut bytes = Vec::new();
+    picture_text::regis(&stretches, &mut bytes).map_err(|fault| text_fault(&fault, text))?;
+    let cells = i64::from(picture_text::measure(&stretches).cells);
+    Ok((bytes, cells))
+}
+
+/// The pixels of the 960 by 540 screen `text` takes along the string,
+/// with `options`, a `RegisTextOptions` document (none for the
+/// defaults), and in `language` when the options name none: what
+/// operation 212 (`RG_MEASURE`) gives as its width, for the text tools of
+/// script-api.md section 3.10 (operation 401, `TEXT_MEASURE`, and 402,
+/// `TEXT_WRAP`). The options' path names them in an error.
+///
+/// # Errors
+/// The options' `TypeError` or `RangeError`, or [`written`]'s.
+pub(crate) fn measure_width(text: &str, options: Option<(&Value, Path)>, language: &str) -> Result<i64, Reply> {
+    let options = match options {
+        Some((options, path)) => TextOptions::read(options, &path)?,
+        None => TextOptions::default(),
+    };
+    measure(text, &options, language).map(|(width, _)| width)
+}
+
+/// The pixels `text` takes, `(width, height)`, as [`measure_width`]
+/// says.
+///
+/// # Errors
+/// As [`written`]'s.
+pub(in crate::host) fn measure(text: &str, options: &TextOptions, language: &str) -> Result<(i64, i64), Reply> {
+    let (_, cells) = written(text, options.language.as_deref(), language)?;
+    Ok(options.extent(cells))
+}

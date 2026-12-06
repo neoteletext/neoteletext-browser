@@ -34,25 +34,21 @@ fn said(output: &Output) -> String {
 }
 
 /// The page: a background with its title, a caption painted at its
-/// paint rate, and a button whose release navigates. The pictures are the
-/// page as the decoder paints it tick by tick: at tick 39 the caption is
-/// part painted, and at tick 179 whole. When it is whole the decoder
-/// reports it painted and the example answers by playing sound 1, which a
-/// JavaScript page with no page file has no way yet to bring (the
-/// specification's section 18): the call is refused, as it is in the
-/// browser, and the kept log holds that error.
+/// paint rate, and a button whose looks the decoder shows by itself;
+/// Enter navigates. The pictures are the page as the decoder paints it
+/// tick by tick: at tick 39 the caption is part painted, and at tick 179
+/// whole.
 #[test]
 fn the_regis_page_example_matches_its_kept_run() {
     let output = example("example-page.js", "regis-page", "180", "0,39,179");
     let all = said(&output);
     assert_eq!(output.status.code(), Some(0), "{all}");
     assert!(all.contains("matched the 6 kept files"), "{all}");
-    assert!(all.contains("runner note navigate 106"), "the button's release navigates: {all}");
-    assert!(all.contains("000127 page error uncaught: TypeError: the channel announced no such sound"), "the decoder's painted report is heard: {all}");
+    assert!(all.contains("runner note navigate 106"), "Enter navigates: {all}");
 }
 
-/// The game: drawings moved by their properties, one commit a step. At
-/// tick 99 the boat has sailed to the right edge and crates are falling.
+/// The game: drawings moved by `set`, one commit a step. At tick 99 the
+/// boat has sailed to the right edge and crates are falling.
 #[test]
 fn the_regis_game_example_matches_its_kept_run() {
     let output = example("example-game.js", "regis-game", "100", "0,99");
