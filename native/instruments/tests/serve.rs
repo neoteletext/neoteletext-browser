@@ -7,10 +7,27 @@
 use std::io::{BufReader, Write as _};
 
 use instruments::{Instruments, MAX_INSTRUMENTS, in_thread, serve};
-use protocol::instruments::{FromInstruments, MAX_BLOCK_SAMPLES, Render, Start, ToInstruments, read_from_instruments, write_to_instruments};
+use neoteletext_audio_instruments::effects::MOST_EFFECT_BYTES;
+use neoteletext_audio_instruments::effects::bandvocoder::MODULATOR;
+use neoteletext_audio_instruments::effects::common::{INPUT_LEVEL_FIRST, MIX, TAKE_MASK};
+use neoteletext_audio_instruments::effects::tapeecho::{TAPE_LENGTH, TAPE_LENGTH_MOST};
+use protocol::instruments::{
+    ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, Render, Start, TapBlock, ToInstruments, read_from_instruments, write_to_instruments,
+};
 
 /// synth7's codec code, whose start needs no bank: its default patch.
 const SYNTH7: u8 = 13;
+/// The effects' codec codes (effects.md section 4): the tape echo, the
+/// hall reverb and the channel vocoder.
+const EFFECTS: [u8; 3] = [22, 23, 24];
+/// The tape echo's.
+const TAPE_ECHO: u8 = 22;
+/// The channel vocoder's.
+const VOCODER: u8 = 24;
+/// A control change on MIDI channel 1.
+const CONTROL_CHANGE: u8 = 0xB0;
+/// A controller's top value.
+const TOP: u8 = 127;
 /// A note on of MIDI channel 1, middle C, at full velocity.
 const NOTE_ON: [u8; 3] = [0x90, 60, 127];
 
@@ -19,7 +36,76 @@ fn start(local: u32) -> Start {
 }
 
 fn render(local: u32, sequence: u32, midi: Vec<[u8; 3]>) -> Render {
-    Render { local, sequence, release: false, samples: MAX_BLOCK_SAMPLES, midi }
+    Render { local, sequence, release: false, samples: MAX_BLOCK_SAMPLES, midi, taps: Box::new(TapBlock::NONE) }
+}
+
+/// An effect's start: no banks, and `setup` as its setup block.
+fn effect(local: u32, family: u8, setup: Vec<u8>) -> Start {
+    Start { local, family, variant: 0, option: 0, split: 0, banks: Vec::new(), setup }
+}
+
+/// TODO-7796 step 4: each effect the engine builds is made as a local
+/// sound, hears the channel its input level opens (the vocoder as its
+/// modulator), from the taps its request brings, and answers which
+/// channels it reads and takes. With
+/// the mix at its middle the source passes through dry at once, so the
+/// first block carries it; a channel whose taps the request does not
+/// bring is silence to it.
+#[test]
+fn an_effect_hears_the_taps_it_is_given_and_answers_its_masks() {
+    // Channel 1 heard at full level, taken, and the mix at its middle,
+    // where the dry share is whole (effects.md section 3).
+    const MIDDLE: u8 = 64;
+    const CHANNEL: usize = 1;
+    let setup = [[CONTROL_CHANGE, INPUT_LEVEL_FIRST + 1, TOP], [CONTROL_CHANGE, TAKE_MASK, 1 << CHANNEL], [CONTROL_CHANGE, MIX, MIDDLE]];
+    let setup: Vec<u8> = setup.iter().flat_map(|message| [0].into_iter().chain(*message)).collect();
+    for family in EFFECTS {
+        let mut setup = setup.clone();
+        if family == VOCODER {
+            setup.extend([0, CONTROL_CHANGE, MODULATOR, u8::try_from(CHANNEL).unwrap()]);
+        }
+        let mut instruments = Instruments::default();
+        assert!(instruments.start(effect(1, family, setup)), "effect {family} is made");
+        let mut taps = TapBlock { mask: 1 << CHANNEL, ..TapBlock::NONE };
+        for (index, sample) in taps.samples[CHANNEL].iter_mut().enumerate() {
+            *sample = if index % 2 == 0 { 8_000 } else { -8_000 };
+        }
+        let block = instruments.render(&Render { taps: Box::new(taps), ..render(1, 1, Vec::new()) });
+        assert_eq!(block.masks, ChannelMasks { reads: 1 << CHANNEL, take: 1 << CHANNEL }, "effect {family}'s masks");
+        assert!(block.samples().iter().any(|&sample| sample.unsigned_abs() > 1_000), "effect {family} passes its source on dry");
+        // The same channel's taps, not brought: nothing to hear.
+        let unheard = instruments.render(&render(1, 2, Vec::new()));
+        assert!(
+            unheard.samples().iter().map(|sample| sample.unsigned_abs()).max() < block.samples().iter().map(|sample| sample.unsigned_abs()).max(),
+            "effect {family} hears nothing it is not given"
+        );
+        instruments.end(1);
+        assert_eq!(instruments.effect_bytes(), 0, "effect {family}'s memory is freed at its end");
+    }
+}
+
+/// TODO-7796 step 4, effects.md section 10: the effects held together take
+/// at most `MOST_EFFECT_BYTES`; a start past it is refused, so its sources
+/// play dry, and the memory of an effect that ends counts no more.
+#[test]
+fn effect_memory_is_held_to_its_bound() {
+    let longest = vec![0, CONTROL_CHANGE, TAPE_LENGTH, TAPE_LENGTH_MOST];
+    let mut instruments = Instruments::default();
+    let mut made = 0_u32;
+    while instruments.start(effect(made, TAPE_ECHO, longest.clone())) {
+        made += 1;
+        assert!(instruments.effect_bytes() <= MOST_EFFECT_BYTES, "{} bytes past the bound", instruments.effect_bytes());
+        assert!(usize::try_from(made).unwrap() < MAX_INSTRUMENTS, "refused by the memory bound, not the count");
+    }
+    assert!(made > 0, "no tape echo was made");
+    let each = instruments.effect_bytes() / usize::try_from(made).unwrap();
+    println!("{made} tape echoes of the longest tape, {each} bytes each, hold {} of {MOST_EFFECT_BYTES} bytes", instruments.effect_bytes());
+    assert!(instruments.effect_bytes() + each > MOST_EFFECT_BYTES, "refused only when one more would pass the bound");
+    assert_eq!(instruments.len(), usize::try_from(made).unwrap(), "the refused start holds nothing");
+    instruments.end(0);
+    assert!(instruments.start(effect(made, TAPE_ECHO, longest)), "an effect's end makes room");
+    // An instrument holds no effect memory, and is made at the bound.
+    assert!(instruments.start(start(u32::MAX)));
 }
 
 /// RULE-62 (REQ-6535) over the pipes: the instrument is made, and a note

@@ -6,12 +6,12 @@
 
 use std::io::{PipeReader, PipeWriter, Write as _};
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
 use neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES;
 use protocol::audio::{Audio, LocalStart, Sound, WatchSlot};
-use protocol::instruments::{FromInstruments, ToInstruments, read_to_instruments, write_from_instruments};
+use protocol::instruments::{Block, ChannelMasks, FromInstruments, TAP_CHANNELS, ToInstruments, read_to_instruments, write_from_instruments};
 
 use super::local::{LOCAL_MIDI_QUEUE, LOCAL_OVERRUN_BUFFERS, Locals};
 use super::{Deadlines, Link, Mixers, TOLD_QUEUE, Told, apply, render};
@@ -25,6 +25,8 @@ const VIEW: u32 = 7;
 /// The audio channel the local sound plays on.
 const VOICE: u8 = 0;
 const SOUND: Sound = Sound { handle: 1, generation: 1 };
+/// The tape echo's codec code, an effect (effects.md section 4).
+const TAPE_ECHO: u8 = 22;
 
 /// The families that have a local sound, by codec code and variant.
 const FAMILIES: [(&str, u8, u8); 11] = [
@@ -455,4 +457,105 @@ fn a_lost_instrument_process_stops_the_views_local_sounds_once() {
     assert_eq!(overruns, [Told::Overrun { channel: VIEW }], "the view is told once");
     let mixers = mixers.lock().unwrap();
     assert_eq!(mixers.locals_open(), 0, "its local sound ended");
+}
+
+/// What a scripted instrument process saw of one render request: its tap
+/// mask, and the newest tap sample of each channel it carried.
+type Seen = (u8, [Option<i16>; TAP_CHANNELS]);
+
+/// An instrument process that makes every start and answers every block
+/// with silence and the masks `masks`, telling `seen` what each render
+/// request carried: the sound helper's ends of its two pipes.
+fn scripted_effect(masks: ChannelMasks, seen: SyncSender<Seen>) -> (PipeWriter, PipeReader) {
+    let (requests_read, requests) = std::io::pipe().unwrap();
+    let (replies, mut replies_written) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut requests_read = std::io::BufReader::new(requests_read);
+        while let Ok(Some(request)) = read_to_instruments(&mut requests_read) {
+            let answer = match request {
+                ToInstruments::Start(start) => FromInstruments::Started { local: start.local, made: true },
+                ToInstruments::Render(render) => {
+                    let newest = core::array::from_fn(|channel| render.taps.channel(channel, render.samples).last().copied());
+                    let _ = seen.try_send((render.taps.mask, newest));
+                    let mut block = Block::silent(render.sequence, render.samples);
+                    block.masks = masks;
+                    FromInstruments::Block(block)
+                }
+                ToInstruments::End { .. } => continue,
+            };
+            if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
+                return;
+            }
+        }
+    });
+    (requests, replies)
+}
+
+/// Plays a steady level on audio channel 0 and, on channel 2, an effect
+/// whose every block asks for the taps of channels 0, 1 and 3 and takes
+/// `take`, with mixers at `rate_hz`: what each request carried, and the
+/// last buffer heard.
+fn play_under_an_effect(rate_hz: u32, take: u8) -> (Vec<Seen>, Vec<i16>) {
+    /// The steady level of channel 0, and how long its sound lasts.
+    const LEVEL: i16 = 8_000;
+    const SOURCE_SAMPLES: u32 = 48_000;
+    /// The effect's audio channel, and the channels it asks for: one
+    /// below it, and the highest, above it.
+    const EFFECT_VOICE: u8 = 2;
+    const READS: u8 = 0b1011;
+    let (seen_sender, seen) = sync_channel(1_024);
+    let (tell, _told) = sync_channel(TOLD_QUEUE);
+    let mut mixers = Mixers::new(rate_hz);
+    mixers.tell(tell);
+    let (requests, replies) = scripted_effect(ChannelMasks { reads: READS, take }, seen_sender);
+    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    let mixers = Mutex::new(mixers);
+    let source = Sound { handle: 2, generation: 1 };
+    apply(&mixers, VIEW, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
+    apply(&mixers, VIEW, Audio::Samples { sound: source, first: 0, pcm: vec![LEVEL; usize::try_from(SOURCE_SAMPLES).unwrap()] });
+    apply(&mixers, VIEW, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
+    let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
+    apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, start });
+    let mut last = Vec::new();
+    for _ in 0..8 {
+        last = buffer(&mixers, BUFFER);
+    }
+    (seen.try_iter().collect(), last)
+}
+
+/// TODO-7796 step 3 (effects.md section 2, the engine's DEC-7022 item 1):
+/// an effect's first request carries no taps; every later one carries
+/// exactly the channels its last block asked for that lie below its own
+/// (channel 0 with its level, channel 1 silent), never its own or a higher
+/// one; and the channels it takes are left out of the mix, so that with
+/// its own block silent the steady source on channel 0 is no longer
+/// heard, and heard again when it takes nothing. Fails on the code before
+/// it, which carried no taps and took nothing.
+#[test]
+fn an_effect_is_given_the_taps_below_it_that_it_asked_for_and_takes_what_it_says() {
+    let (seen, kept) = play_under_an_effect(RATE, 0);
+    assert_eq!(seen.first(), Some(&(0, [None; TAP_CHANNELS])), "the first block carries no taps");
+    assert!(seen.len() > 1, "{seen:?}");
+    for &(mask, newest) in &seen[1..] {
+        assert_eq!(mask, 0b0011, "channels 0 and 1, below the effect's 2; never 3");
+        assert!(newest[0].is_some_and(|sample| sample > 0), "channel 0's level: {newest:?}");
+        assert_eq!(newest[1], Some(0), "channel 1 is silent");
+        assert_eq!(newest[2], None, "the effect's own channel is not carried");
+    }
+    assert!(kept.iter().any(|&sample| sample > 0), "taking nothing, the source is heard");
+    let (_, taken) = play_under_an_effect(RATE, 0b0001);
+    assert!(taken.iter().all(|&sample| sample == 0), "channel 0 taken by a silent effect is not heard");
+}
+
+/// The engine's DEC-7022 item 5: an effect is fed only where the mixer runs
+/// at the pulled rate, where a tap sample lasts as long as a pulled one.
+/// At a device's other rate no taps are carried and nothing is taken, so
+/// the effect's sources are heard dry, as where no effect is built.
+#[test]
+fn at_another_rate_an_effect_hears_nothing_and_takes_nothing() {
+    /// A device rate other than the pulled rate.
+    const OTHER_RATE: u32 = 44_100;
+    let (seen, heard) = play_under_an_effect(OTHER_RATE, 0b0001);
+    assert!(seen.iter().all(|&(mask, _)| mask == 0), "{seen:?}");
+    assert!(heard.iter().any(|&sample| sample > 0), "the source is heard dry");
 }

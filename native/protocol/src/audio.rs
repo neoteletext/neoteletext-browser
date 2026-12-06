@@ -99,7 +99,8 @@ pub struct WatchSlot {
 pub struct LocalStart {
     /// The sound.
     pub sound: Sound,
-    /// The family: its codec's code, 13 to 18, 20 or 21.
+    /// The family: its codec's code, 13 to 18, 20 or 21, or an effect's,
+    /// 22 to 24 (effects.md section 4).
     pub family: u8,
     /// The variant of the family, 0 to 2.
     pub variant: u8,
@@ -517,7 +518,7 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
 /// trusted core's check of a decoder's start, and the instrument process's
 /// of the sound helper's (DEC-7605), are this one.
 pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -> Result<(), ProtocolError> {
-    if !Codec::is_family_code(family) {
+    if !Codec::is_family_code(family) && !is_effect_code(family) {
         return Err(ProtocolError::BadValue("local family"));
     }
     if variant > MAX_VARIANT {
@@ -530,6 +531,15 @@ pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -
         return Err(ProtocolError::BadValue("local split"));
     }
     Ok(())
+}
+
+/// The effects' codecs (neoteletext-common `docs/audio/effects.md` section
+/// 4, the engine's DEC-7769): each is a local sound only, with no banks.
+const EFFECT_CODECS: [Codec; 3] = [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder];
+
+/// Whether `code` is an effect's codec, built into this receiver or not.
+fn is_effect_code(code: u8) -> bool {
+    EFFECT_CODECS.iter().any(|codec| codec.is_effect() && codec.code() == code)
 }
 
 /// A rule's MIDI message (RULE-21): note off, note on, control change,

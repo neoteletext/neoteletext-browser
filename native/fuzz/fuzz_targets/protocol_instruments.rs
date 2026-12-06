@@ -4,13 +4,16 @@
 //! instrument process's own work, given them as requests, never fails
 //! but by refusing a message, and answers only with blocks of the length
 //! asked for, holding their bounds. That work reads a page's bank images,
-//! setup blocks and MIDI messages, which is why it is confined.
+//! setup blocks and MIDI messages, which is why it is confined. A render
+//! request carries an effect's taps of the channels below its own, and a
+//! block the effect's channel masks (TODO-7796 step 8): a mask read is
+//! within its channels, and an effect the bytes start renders from them.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use protocol::instruments::{
-    FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, MAX_QUEUED_MIDI, ToInstruments, read_from_instruments, read_to_instruments, write_from_instruments,
-    write_to_instruments,
+    CHANNEL_MASK_ALL, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, MAX_QUEUED_MIDI, TAP_MASK_ALL, ToInstruments, read_from_instruments,
+    read_to_instruments, write_from_instruments, write_to_instruments,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -18,6 +21,7 @@ fuzz_target!(|data: &[u8]| {
     while let Ok(Some(message)) = read_to_instruments(&mut input) {
         if let ToInstruments::Render(render) = &message {
             assert!((1..=MAX_BLOCK_SAMPLES).contains(&render.samples) && render.midi.len() <= MAX_QUEUED_MIDI);
+            assert_eq!(render.taps.mask & !TAP_MASK_ALL, 0, "taps only of the channels an effect can hear");
         }
         let mut written = Vec::new();
         assert!(write_to_instruments(&mut written, &message).is_ok(), "what was read is written");
@@ -28,6 +32,7 @@ fuzz_target!(|data: &[u8]| {
         if let FromInstruments::Block(block) = &message {
             assert!((1..=MAX_BLOCK_SAMPLES).contains(&block.count));
             assert!(block.meters.iter().all(|meter| meter.stage <= MAX_ENVELOPE_STAGE));
+            assert_eq!((block.masks.reads | block.masks.take) & !CHANNEL_MASK_ALL, 0, "masks only of the channels");
         }
         let mut written = Vec::new();
         assert!(write_from_instruments(&mut written, &message).is_ok(), "what was read is written");
@@ -46,6 +51,7 @@ fuzz_target!(|data: &[u8]| {
                 Ok(Some(ToInstruments::Render(render))) => {
                     let FromInstruments::Block(block) = &answer else { panic!("a start's answer to a render") };
                     assert_eq!((block.sequence, block.count), (render.sequence, render.samples));
+                    assert_eq!((block.masks.reads | block.masks.take) & !CHANNEL_MASK_ALL, 0, "the instrument process answers masks of the channels");
                 }
                 Ok(Some(ToInstruments::Start(start))) => {
                     assert!(matches!(answer, FromInstruments::Started { local, .. } if local == start.local), "a start answered as itself");

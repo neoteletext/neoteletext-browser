@@ -175,7 +175,7 @@ struct Channel {
 
 impl Channel {
     fn new(rate_hz: u32) -> Self {
-        Self { mixer: Mixer::new(rate_hz), names: Names::default(), locals: Locals::default(), heard: false, silent_frames: 0, spent_us: 0, noted: false }
+        Self { mixer: Mixer::new(rate_hz), names: Names::default(), locals: Locals::new(rate_hz), heard: false, silent_frames: 0, spent_us: 0, noted: false }
     }
 
     /// Whether the view's tab shows it sounds: something plays or is about

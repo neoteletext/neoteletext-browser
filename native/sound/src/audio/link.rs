@@ -30,15 +30,21 @@ use std::time::{Duration, Instant};
 
 use protocol::audio::LocalStart;
 use protocol::instruments::{
-    Block, FromInstruments, MAX_BLOCK_SAMPLES, MAX_RENDER_BYTES, METER_PARTS, PartMeter, Start, ToInstruments, encode_render, read_from_instruments,
-    write_to_instruments,
+    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_RENDER_BYTES, METER_PARTS, PartMeter, Start, TAP_CHANNELS, TapBlock, ToInstruments,
+    encode_render, read_from_instruments, write_to_instruments,
 };
 
 use super::buffer::{REFERENCE_RATE_HZ, USUAL_DEVICE_FRAMES};
 use super::local::LOCAL_OVERRUN_BUFFERS;
 
-// The link's block is the mixer's pulled block (RULE-62).
+// The link's block is the mixer's pulled block (RULE-62), and a whole
+// block of taps, which the mixer keeps (the engine's DEC-7022 item 1);
+// the link's channels are the mixer's voices, of which the highest is
+// never heard by an effect. The instrument process asserts the link's
+// against the effects' own (TODO-7796 step 2).
 const _: () = assert!(MAX_BLOCK_SAMPLES == neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES);
+const _: () = assert!(MAX_BLOCK_SAMPLES == neoteletext_audio_mix::TAP_SAMPLES);
+const _: () = assert!(TAP_CHANNELS + 1 == neoteletext_audio_mix::VOICES);
 
 /// Microseconds in a second.
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
@@ -216,17 +222,31 @@ impl Link {
 
     /// Renders the next block of local sound `local` into `out`, which is
     /// at most [`MAX_BLOCK_SAMPLES`] long, after `midi` and, if `release`,
-    /// every note released (RULE-62), and keeps each part's meter after
-    /// it in `meters`. On the audio thread: no allocation, and a wait of
+    /// every note released (RULE-62), an effect from `taps`; and keeps
+    /// each part's meter after it in `meters` and the sound's channel
+    /// masks in `masks`. On the audio thread: no allocation, and a wait of
     /// at most [`Deadlines::block`].
-    pub(super) fn render(&self, local: u32, release: bool, midi: &[[u8; 3]], out: &mut [i16], meters: &mut [PartMeter; METER_PARTS]) -> Rendered {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is one field of the request or one place its answer goes, on the audio thread, which builds no struct to hold them"
+    )]
+    pub(super) fn render(
+        &self,
+        local: u32,
+        release: bool,
+        midi: &[[u8; 3]],
+        taps: &TapBlock,
+        out: &mut [i16],
+        meters: &mut [PartMeter; METER_PARTS],
+        masks: &mut ChannelMasks,
+    ) -> Rendered {
         out.fill(0);
         if self.failed() {
             return Rendered::Lost;
         }
         let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
         let mut request = [0_u8; MAX_RENDER_BYTES];
-        let Ok(length) = encode_render(&mut request, local, sequence, release, out.len(), midi) else {
+        let Ok(length) = encode_render(&mut request, local, sequence, release, out.len(), midi, taps) else {
             // Only a block out of the mixer's bounds: the trusted core
             // checked every message, and the queue holds no more than a
             // request carries.
@@ -255,6 +275,7 @@ impl Link {
                     }
                     out.copy_from_slice(block.samples());
                     *meters = block.meters;
+                    *masks = block.masks;
                     self.misses.store(0, Ordering::Relaxed);
                     return Rendered::Sent;
                 }
