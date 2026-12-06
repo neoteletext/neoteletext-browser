@@ -85,7 +85,7 @@ pub struct Start {
     /// The sound helper's number for this local sound, which names it in
     /// every later message.
     pub local: u32,
-    /// The family's codec code, 13 to 18 or 20.
+    /// The family's codec code, 13 to 18, 20 or 21.
     pub family: u8,
     /// The family's variant.
     pub variant: u8,

@@ -27,7 +27,7 @@ const VOICE: u8 = 0;
 const SOUND: Sound = Sound { handle: 1, generation: 1 };
 
 /// The families that have a local sound, by codec code and variant.
-const FAMILIES: [(&str, u8, u8); 10] = [
+const FAMILIES: [(&str, u8, u8); 11] = [
     ("synth7", 13, 0),
     ("synth106", 14, 0),
     ("synth60", 14, 1),
@@ -38,7 +38,19 @@ const FAMILIES: [(&str, u8, u8); 10] = [
     ("synth8", 17, 0),
     ("synth80", 18, 0),
     ("synth303", 20, 0),
+    ("synth808", 21, 0),
 ];
+
+/// The key a test strikes on `family`: middle C, or on synth808, whose
+/// keys are drums by the General MIDI percussion map and whose middle C
+/// is none, the acoustic snare (the engine's `synth808::patch::drum_of_key`).
+fn test_key(family: u8) -> u8 {
+    /// synth808's family code, and its acoustic snare.
+    const SYNTH808: u8 = 21;
+    const SNARE: u8 = 38;
+    const MIDDLE_C: u8 = 60;
+    if family == SYNTH808 { SNARE } else { MIDDLE_C }
+}
 
 /// Mixers with no instrument process.
 fn unlinked() -> (Mixers, Receiver<Told>) {
@@ -102,7 +114,7 @@ fn a_note_queued_before_a_buffer_sounds_within_its_first_blocks() {
         for _ in 0..4 {
             assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0), "{name}: silent with no note");
         }
-        midi(&mixers, 0x90, 60, 127);
+        midi(&mixers, 0x90, test_key(family), 127);
         let sounded = buffer(&mixers, BUFFER);
         let first = sounded.iter().position(|&sample| sample != 0).map(|first| first.saturating_sub(delay));
         assert!(sounded[..delay].iter().all(|&sample| sample == 0), "{name}: nothing of the note is out before the limiter's delay");

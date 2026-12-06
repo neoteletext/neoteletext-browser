@@ -99,7 +99,7 @@ pub struct WatchSlot {
 pub struct LocalStart {
     /// The sound.
     pub sound: Sound,
-    /// The family: its codec's code, 13 to 18 or 20.
+    /// The family: its codec's code, 13 to 18, 20 or 21.
     pub family: u8,
     /// The variant of the family, 0 to 2.
     pub variant: u8,
