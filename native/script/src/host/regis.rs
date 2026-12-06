@@ -2116,6 +2116,10 @@ impl Host {
         let operation = json::one_of(operation, &operation_at, &["show", "hide", "order", "frame", "cycle", "stopCycle", "look", "reset", "move"])?;
         let (id, id_at) = fields.required("id")?;
         let number = self.regis.resolve(context, id_of(id, &id_at)?, &id_at)?;
+        if operation == "reset" {
+            fields.finish(&["operation", "id"])?;
+            return self.regis_animation_reset(number);
+        }
         let mut whole = |name: &str, low: i64, high: i64, bound: &str| -> Result<i64, Reply> {
             let (member, at) = fields.required(name)?;
             json::integer(member, &at, low, high, bound)
@@ -2124,7 +2128,6 @@ impl Host {
         let kind = match operation {
             "show" => OperationKind::Show,
             "hide" => OperationKind::Hide,
-            "reset" => OperationKind::Reset,
             "stopCycle" => OperationKind::StopCycle,
             "order" => {
                 let layer = whole("layer", 0, i64::from(LAYERS).saturating_sub(1), "LAYERS")?;
@@ -2174,10 +2177,36 @@ impl Host {
             OperationKind::Move { .. } => &[Animated::X, Animated::Y],
             OperationKind::Show | OperationKind::Hide => &[Animated::Shown],
             OperationKind::Frame(_) | OperationKind::Cycle { .. } | OperationKind::StopCycle => &[Animated::Frame],
-            OperationKind::Reset => &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame],
             _ => &[],
         };
         self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, written);
+        Ok(())
+    }
+
+    /// `reset` (ANIM-6): drawing `number` back to its own frame, look,
+    /// place and visibility. The link carries no RESET from a script (it
+    /// is the decoder's own when a thing is replaced), so the host sends
+    /// the operations a reset amounts to; the drawing's order is its
+    /// attributes' already, since no ANIMATE order of a drawing is held.
+    fn regis_animation_reset(&mut self, number: u16) -> Result<(), Reply> {
+        let Some(drawing) = self.regis.get(number) else { return Err(type_error("not a drawing")) };
+        let mut kinds = vec![OperationKind::StopCycle, OperationKind::Frame(0), OperationKind::Look(0)];
+        kinds.push(if drawing.visible { OperationKind::Show } else { OperationKind::Hide });
+        if drawing.moved.is_some() {
+            kinds.push(OperationKind::Move { relative: false, x: drawing.x, y: drawing.y });
+        }
+        if self.regis.animate.len().saturating_add(kinds.len()) > MAX_ANIMATE_OPERATIONS {
+            return Err(range("MAX_ANIMATE_OPERATIONS", "the step asked for as many animation operations as it may"));
+        }
+        for kind in kinds {
+            self.regis_animate_kind(number, kind)?;
+        }
+        if let Some(drawing) = self.regis.get_mut(number) {
+            drawing.moved = None;
+        }
+        // The script's own reset is a later writer of everything a
+        // host-run animation of the drawing runs (section 3.9).
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame]);
         Ok(())
     }
 
@@ -2244,7 +2273,6 @@ impl Host {
                     drawing.cycling = true;
                 }
                 OperationKind::StopCycle => drawing.cycling = false,
-                OperationKind::Reset => (drawing.cycling, drawing.moved) = (false, None),
                 _ => {}
             }
         }

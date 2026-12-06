@@ -319,3 +319,32 @@ fn the_output_map_follows_a_colour_animation() {
     assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text("null".into()), "the script's own value again");
     assert!(matches!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[16], ""), Reply::Range(_)));
 }
+
+/// ANIM-6 and the fuzz target `script_animation`'s first find: a script's
+/// `reset` of a drawing leaves as the operations it amounts to, never as
+/// the RESET the link keeps for the decoder (a batch holding one is
+/// refused whole); it ends a host-run animation of the drawing and puts
+/// the queries back at the drawing's own place.
+#[test]
+fn a_reset_leaves_as_the_operations_it_amounts_to() {
+    let mut host = page();
+    host.begin_step(1, true);
+    assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "move", "id": "a", "x": 70, "y": 20 }"#), Reply::Undefined);
+    assert_eq!(
+        call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "cycle", "id": "a", "first": 0, "last": 2, "periodTicks": 4, "once": false }"#),
+        Reply::Undefined
+    );
+    assert!(matches!(
+        call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 90 }], "timing": { "duration": 1000 } }"#),
+        Reply::Int(_)
+    ));
+    let _ = host.take_batch(1, &[]);
+    host.begin_step(2, true);
+    assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "reset", "id": "a" }"#), Reply::Undefined);
+    let batch = host.take_batch(1, &[]);
+    let operations: Vec<OperationKind> = batch.animate.unwrap_or_default().into_iter().map(|Operation { kind, .. }| kind).collect();
+    assert_eq!(operations, vec![OperationKind::StopCycle, OperationKind::Frame(0), OperationKind::Look(0), OperationKind::Show, moved(10, 20)]);
+    assert_eq!(host.take_animation_ends(ContextId::Page).len(), 1, "the host-run animation of x ends, not completed");
+    // Nothing moves it after: the animation is over.
+    assert_eq!(tick(&mut host, 3).0, Vec::new());
+}
