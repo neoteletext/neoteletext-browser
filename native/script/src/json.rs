@@ -396,6 +396,62 @@ pub fn one_of<'n>(value: &Value, path: &Path, names: &[&'n str]) -> Result<&'n s
     })
 }
 
+/// `value` as JSON text (RFC 8259), for replies the prelude parses: a
+/// whole number written without a fraction, as `JSON.stringify` writes
+/// one.
+#[must_use]
+pub fn write(value: &Value) -> String {
+    let mut out = String::new();
+    write_into(value, &mut out);
+    out
+}
+
+/// The largest magnitude below which every whole binary64 is exact:
+/// 2^53 (IEEE 754 binary64's 53-bit significand).
+const EXACT_WHOLE: f64 = 9_007_199_254_740_992.0;
+
+fn write_into(value: &Value, out: &mut String) {
+    use core::fmt::Write as _;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Number(number) if number.fract() == 0.0 && number.abs() < EXACT_WHOLE => {
+            #[expect(clippy::cast_possible_truncation, reason = "a whole number below 2^53, exact in i64")]
+            let whole = *number as i64;
+            let _ = write!(out, "{whole}");
+        }
+        // Rust writes the shortest text that reads back as the same
+        // binary64, which is JSON's number grammar for a finite value;
+        // the reader admits no other.
+        Value::Number(number) => {
+            let _ = write!(out, "{number}");
+        }
+        Value::Text(text) => out.push_str(&quote(text)),
+        Value::List(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_into(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            out.push('{');
+            for (index, (name, item)) in members.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&quote(name));
+                out.push(':');
+                write_into(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 /// `text` as a JSON string, quoted, for replies the prelude parses.
 #[must_use]
 pub fn quote(text: &str) -> String {
@@ -446,5 +502,17 @@ mod tests {
         assert_eq!(integer(&Value::Number(7.0), &path(), 0, 15, "B"), Ok(7));
         assert!(matches!(integer(&Value::Number(7.5), &path(), 0, 15, "B"), Err(Reply::Type(_))));
         assert!(matches!(integer(&Value::Number(16.0), &path(), 0, 15, "B"), Err(Reply::Range(message)) if message.starts_with("B: ")));
+    }
+
+    /// `write` gives what `JSON.stringify` gives for what the reader
+    /// read: whole numbers without a fraction, the members in order, text
+    /// quoted; and it reads back as the same value.
+    #[test]
+    fn writes_what_it_reads() {
+        let text = r#"{"a":[1,-2.5,"x\"y",null,true,false],"b":{},"c":[],"d":-0,"e":1e300,"f":0.1}"#;
+        let read = parse("test", text.as_bytes()).unwrap();
+        let written = write(&read);
+        assert_eq!(written, r#"{"a":[1,-2.5,"x\"y",null,true,false],"b":{},"c":[],"d":0,"e":1e300,"f":0.1}"#.replace("1e300", &format!("{}", 1e300_f64)));
+        assert_eq!(parse("test", written.as_bytes()).unwrap(), read);
     }
 }

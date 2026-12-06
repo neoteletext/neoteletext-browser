@@ -1239,6 +1239,7 @@ impl Host {
             | Op::RG_CLEAR_MACROGRAPH
             | Op::RG_HITS
             | Op::RG_OVERLAPS
+            | Op::RG_ROTATED
             | Op::RG_ANIMATION_START
             | Op::RG_ANIMATE_COLOR => self.regis_operate(context, op, ints, payload),
         }

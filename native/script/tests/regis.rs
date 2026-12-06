@@ -667,3 +667,20 @@ throws("an easing", TypeError, "RG_ANIMATION_START", () => g.animate("a", [{ x: 
     }
     assert_checks(&log, 8);
 }
+
+/// `rotated` through the prelude (script-api.md section 6.13): commands
+/// in, commands out, and section 6.13's refusal a `RangeError`.
+#[test]
+fn rotated_through_the_prelude() {
+    let source = script(
+        r#"
+const g = nt.regis;
+equal("rotated", JSON.stringify(g.rotated([{ vector: [["+10", "+0"]] }], 90)), '[{"vector":[["+0","-10"]]}]');
+equal("about a pivot", JSON.stringify(g.rotated([{ position: [[200, 100]] }], 22.5, [100, 100])), '[{"position":[[192,62]]}]');
+throws("text by 30", RangeError, "ROTATED", () => g.rotated([{ text: "A" }], 30));
+done();
+"#,
+    );
+    let mut container = regis_page(&source);
+    assert_checks(&lines(&container.step(&tick(0, 0)).unwrap()), 3);
+}

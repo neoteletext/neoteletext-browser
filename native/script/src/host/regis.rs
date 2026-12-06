@@ -55,6 +55,7 @@ use crate::ops::{EventKind, Op, Property};
 mod animated;
 mod check;
 mod contents;
+mod rotated;
 mod text;
 mod ui;
 
@@ -1224,6 +1225,11 @@ impl Host {
                 let [location] = ints.exactly()?;
                 let value = document(payload)?;
                 self.regis_animate_colour_start(context, location, &value, &root)
+            }
+            Op::RG_ROTATED => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_rotated(context, &value, &root)
             }
             Op::RG_MACROGRAPH => {
                 let [] = ints.exactly()?;

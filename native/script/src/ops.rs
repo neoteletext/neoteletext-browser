@@ -232,6 +232,8 @@ numbered! {
     RG_HITS = 216,
     /// ReGIS: whether two drawings' rectangles intersect: JSON `{ a, b }`; gives 0 or 1 (section 6.13).
     RG_OVERLAPS = 217,
+    /// ReGIS: contents turned about a pivot: JSON `{ contents, degrees, pivot }`, the degrees any finite number; gives JSON `RegisCommand[]` (section 6.13).
+    RG_ROTATED = 218,
     /// ReGIS: starts a host-run animation of a drawing: JSON `{ id, keyframes, timing }`; gives the animation's id (section 3.9, 6.10).
     RG_ANIMATION_START = 219,
     /// ReGIS: starts a host-run animation of an output-map location: the location, and JSON `{ keyframes, timing }`; gives the animation's id (section 6.10).

@@ -64,7 +64,7 @@ pub(super) struct Setting<'a> {
 const RESYNCHRONISATION: u8 = b';';
 /// The greatest number a relative coordinate's digits may give: a move
 /// across the whole signed range (VT section 4.1.2).
-const MAX_RELATIVE: i64 = 2 * MAX_COORDINATE as i64 + 1;
+pub(super) const MAX_RELATIVE: i64 = 2 * MAX_COORDINATE as i64 + 1;
 /// A binary pattern's length, 2 to 8 bits (VT section 3.2.2).
 const BINARY_PATTERN_BITS: core::ops::RangeInclusive<usize> = 2..=8;
 /// The highest plane mask: four planes (VT section 3.4, table 3-3).

@@ -302,6 +302,10 @@
       const at = whole(location, undefined, "location");
       return core.animation(host(OP.RG_ANIMATE_COLOR, at, json({ keyframes, timing })));
     },
+    // Section 6.13: the turned commands, read from the host's JSON.
+    rotated(contents, degrees, pivot) {
+      return JSON.parse(host(OP.RG_ROTATED, json(pivot === undefined ? { contents, degrees } : { contents, degrees, pivot })));
+    },
   });
   // A page context has the API of its own page's renderer and no other;
   // the channel context has it for whatever page is shown, and the host
