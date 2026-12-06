@@ -1320,3 +1320,47 @@ mod key_asks {
         assert!(sent.is_ok(), "the decoder's message is sent: {sent:?}");
     }
 }
+
+/// TODO-7796 step 6 (effects.md section 4, REQ-6415): each effect's local
+/// sound, codecs 22 to 24, is read in the decoder, and its play gives the
+/// sound helper a local start of the effect's family with its setup
+/// block, as an instrument's play does. A decoder built without the
+/// effects' features reads their codes as reserved and starts nothing.
+#[test]
+fn an_effects_play_gives_the_sound_helper_its_local_start() {
+    use neoteletext_audio::Codec;
+    /// Input level 127 from channel 0 (controller 20) and take mask 1
+    /// (controller 24), at tick 0 (effects.md section 3, MIDI-23).
+    const SETUP: [u8; 8] = [0, 0xB0, 20, 127, 0, 0xB0, 24, 1];
+    /// The effect's audio channel: one above the channel it hears.
+    const EFFECT_CHANNEL: u8 = 1;
+    for codec in [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder] {
+        let local = Writer::local(1, 1, codec, &SETUP).unwrap();
+        let play = SoundCommand {
+            channel: EFFECT_CHANNEL,
+            sequence: 1,
+            operation: 1,
+            handle: 1,
+            generation: 1,
+            gain: 100,
+            fade_ms: 5,
+            flags: 0,
+            duck: 0,
+            page: Some(PAGE),
+            music: None,
+        };
+        let mut records = vec![local.object_record().unwrap()];
+        records.extend(local.data_records());
+        records.push(play.record());
+        let mut engine = Engine::new();
+        engine.open_page(Some(PAGE));
+        engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+        engine.finish();
+        let sounds = engine.take_sounds();
+        assert!(
+            matches!(sounds.as_slice(), [Audio::Local { channel: EFFECT_CHANNEL, start }]
+                if start.family == codec.code() && start.setup == SETUP && start.variant == 0),
+            "{codec:?}: {sounds:?}"
+        );
+    }
+}
