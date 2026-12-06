@@ -1038,7 +1038,7 @@ impl Painter {
                 if self.target != Target::Backdrop {
                     return Err(kind("only the backdrop waits: a WAIT inside a definition would do nothing"));
                 }
-                let tenths = within(tenths, 0, MAX_WAIT_TENTHS, "WAIT_BUDGET_TICKS", "a wait in tenths of a second")?;
+                let tenths = within(tenths, 0, MAX_WAIT_TENTHS, "MAX_WAIT_TENTHS", "a wait in tenths of a second, as one PDI carries")?;
                 self.pdi(opcode::WAIT, out);
                 out.push(WAIT_FORMAT);
                 // Each interval byte holds six bits; the receiver sums them.

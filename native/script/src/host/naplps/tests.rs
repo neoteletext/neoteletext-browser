@@ -11,6 +11,7 @@ use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::batch::NaplpsObjectKind;
 use protocol::script::{ContextFlags, Level};
 
+use super::limits::MAX_CYCLE_PERIOD;
 use super::program::Paint;
 use super::*;
 use crate::host::EventKind;
@@ -258,8 +259,9 @@ fn a_colour_changed_too_often_takes_its_latest_value_when_the_rate_allows() {
 }
 
 /// Section 7.1, `blink` and `steady`: BLINK with the other entry and the
-/// three intervals; at most `MAX_BLINKS` processes; a blink between the
-/// same two entries replaces the one before; `steady` is BLINK alone.
+/// three intervals; a process for every pair of entries (`MAX_BLINKS`, the
+/// renderer's `blink_pairs`); a blink between the same two entries
+/// replaces the one before; `steady` is BLINK alone.
 #[test]
 fn blinks_are_bounded_and_replace_one_another() {
     let mut host = host();
@@ -277,21 +279,24 @@ fn blinks_are_bounded_and_replace_one_another() {
     assert_eq!(host.naplps.blinks, [Blink { from: 8, to: 1, times: [9, 9, 0] }]);
     call(&mut host, Op::NP_BLINK, &[8, 1, 0, 9, 0]);
     assert_eq!(host.naplps.blinks, []);
-    // Thirty-two processes, four an entry, and no thirty-third.
+    // Every pair a script may blink blinks at once: each of the eight
+    // definable entries with each of the sixteen (the renderer withdrew
+    // its count of 32).
     at(&mut host, 100);
     for entry in 8..16 {
-        for to in 0..4 {
+        for to in 0..16 {
             assert_eq!(call(&mut host, Op::NP_BLINK, &[entry, to, 5, 5, 0]), Reply::Undefined, "{entry} to {to}");
         }
     }
-    assert_eq!(host.naplps.blinks.len(), MAX_BLINKS);
-    assert_range(&call(&mut host, Op::NP_BLINK, &[8, 5, 5, 5, 0]), "MAX_BLINKS");
+    let pairs = 8 * 16;
+    assert_eq!(host.naplps.blinks.len(), pairs);
+    assert!(pairs <= MAX_BLINKS);
     // Steady: BLINK with no operands after the entry is selected, and the entry's processes gone.
     staged(&mut host);
     assert_eq!(call(&mut host, Op::NP_BLINK, &[9, -1, 0, 0, 0]), Reply::Undefined);
     let (_, bytes) = staged(&mut host).unwrap();
     assert_eq!(bytes, [SELECT_COLOR, 0x64, BLINK, 0x1A]);
-    assert_eq!(host.naplps.blinks.len(), MAX_BLINKS - 4);
+    assert_eq!(host.naplps.blinks.len(), pairs - 16);
     assert!(host.naplps.blinks.iter().all(|blink| blink.from != 9));
     // Refusals.
     assert_range(&call(&mut host, Op::NP_BLINK, &[7, 1, 5, 5, 0]), "NAPLPS_COLOURS");
@@ -419,8 +424,8 @@ fn a_repaint_begins_a_generation_with_the_colours_and_blinks_again() {
 }
 
 /// Section 3.7: the budget report's NAPLPS entries, and section 7.3's
-/// `wait`: a generation's waits are counted in ticks against
-/// `WAIT_BUDGET_TICKS`.
+/// `wait`: a generation's waits are counted in ticks, with no limit (the
+/// renderer plays every WAIT whole).
 #[test]
 fn the_budget_reports_the_colour_map_the_bytes_and_the_waits() {
     let mut host = host();
@@ -430,9 +435,9 @@ fn the_budget_reports_the_colour_map_the_bytes_and_the_waits() {
     let appended = host.naplps.staged.len();
     let Reply::Text(budget) = call(&mut host, Op::BUDGET, &[]) else { panic!("the budget is text") };
     for entry in [
-        "\"blinks\":{\"used\":1,\"limit\":32}".to_owned(),
+        format!("\"blinks\":{{\"used\":1,\"limit\":{MAX_BLINKS}}}"),
         format!("\"appendedBytesThisSecond\":{{\"used\":{appended},\"limit\":262144}}"),
-        "\"waitTicks\":{\"used\":630,\"limit\":3600}".to_owned(),
+        "\"waitTicks\":{\"used\":630,\"limit\":null}".to_owned(),
         "\"colours\":{\"used\":1,\"limit\":8}".to_owned(),
     ] {
         assert!(budget.contains(&entry), "{entry} in {budget}");
@@ -523,25 +528,30 @@ fn actor(host: &mut Host, x: i32, y: i32, frames: &[i32]) -> i32 {
     }
 }
 
-/// Section 7.4 and 10.6, `DEFINABLE_CODES`, `MAX_MACRO_BYTES`,
-/// `MAX_ALL_MACRO_BYTES` and `CHANNEL_SHARE_SYMBOLS`: each at its bound
-/// and one past. A symbol is DEF MACRO with its contents and END.
+/// Section 7.4 and 10.6, `DEFINABLE_CODES`, `MAX_ALL_MACRO_BYTES` and
+/// `CHANNEL_SHARE_SYMBOLS`: each at its bound and one past; one symbol
+/// may hold more than the renderer's withdrawn `MAX_MACRO_BYTES`. A
+/// symbol is DEF MACRO with its contents and END.
 #[test]
 fn symbols_are_held_to_their_codes_and_their_bytes() {
     let mut host = host();
-    // The longest contents: 22 + 6 x 679 = 4,096 bytes, and six more are too many.
+    // 22 + 6 x 679 = 4,096 bytes, the withdrawn bound on one macro.
     let first = symbol(&mut host, &stepped(679));
     let (_, bytes) = staged(&mut host).unwrap();
     let at_definition = bytes.windows(3).position(|window| window == [0x1B, 0x40, 0x20]).expect("DEF MACRO of code 2/0");
     assert_eq!(bytes[at_definition + 3..].len(), 4_096 + 2);
     assert_eq!(bytes[bytes.len() - 2..], END_DEFINITION);
-    assert_range(&symbol_in(&mut host, PAGE, 0, (8, 8), &stepped(680)), "MAX_MACRO_BYTES");
-    assert_eq!(staged(&mut host), None, "a symbol refused appends nothing");
+    // Six more bytes than that are one symbol's now; then back to 4,096.
+    assert_eq!(symbol_in(&mut host, PAGE, first, (8, 8), &stepped(680)), Reply::Int(first));
+    assert_eq!(symbol_in(&mut host, PAGE, first, (8, 8), &stepped(679)), Reply::Int(first));
+    staged(&mut host);
     // Sixteen of the longest are exactly the 65,536 bytes; a seventeenth is past it.
     for _ in 1..16 {
         symbol(&mut host, &stepped(679));
     }
+    staged(&mut host);
     assert_range(&symbol_in(&mut host, PAGE, 0, (8, 8), &stepped(679)), "MAX_ALL_MACRO_BYTES");
+    assert_eq!(staged(&mut host), None, "a symbol refused appends nothing");
     // Redefined shorter, the first leaves room for one that fits what it gave up.
     assert_eq!(symbol_in(&mut host, PAGE, first, (8, 8), &stepped(1)), Reply::Int(first));
     symbol(&mut host, &stepped(600));
@@ -602,9 +612,9 @@ fn drcs_characters_and_textures_are_held_to_their_tables() {
     let (_, bytes) = staged(&mut host).unwrap();
     let define = bytes.windows(3).position(|window| window == [0x1B, 0x44, 0x41]).expect("DEF TEXTURE");
     assert!(bytes[..define].contains(&0x23));
-    // Each definition's contents and all of them together: eight of the longest, and no more.
-    assert_range(&drcs(&mut host, &stepped(681)), "MAX_MACRO_BYTES");
-    for _ in 0..7 {
+    // All of them together: the renderer's bound on its definitions,
+    // MAX_ALL_MACRO_BYTES, fifteen of 4,096 bytes beside the two above.
+    for _ in 0..15 {
         assert!(matches!(drcs(&mut host, &stepped(679)), Reply::Int(_)));
     }
     assert_range(&drcs(&mut host, &stepped(679)), "NAPLPS_MAX_PATTERN_BYTES");
@@ -691,8 +701,8 @@ fn the_cast_is_held_to_sixty_four_objects() {
 
 /// Section 7.5: an actor's moves, shows, order, frames, cycles and looks
 /// are `ANIMATE` operations (animation.md ANIM-6), bounded a step
-/// (`MAX_ANIMATE_OPERATIONS`) and in how many objects cycle
-/// (`MAX_CYCLING_OBJECTS`); a redefinition sends the one object again
+/// (`MAX_ANIMATE_OPERATIONS`), with any number of objects cycling (the
+/// renderer withdrew `MAX_CYCLING_OBJECTS`); a redefinition sends the one object again
 /// with its state, and a removal every object.
 #[test]
 #[expect(clippy::too_many_lines, reason = "every animation operation, each bound at its edge, and what the batches carry")]
@@ -745,7 +755,7 @@ fn actors_are_animated_by_operations_and_redefined_alone() {
     );
     // Refusals: each bound by its name, and nothing staged for them.
     assert_range(&animate(&mut host, first, [17, 16, 0, 0, 0]), "MAX_FRAME");
-    assert_range(&animate(&mut host, first, [18, 0, 1, 3_601, 0]), "MAX_CYCLE_PERIOD");
+    assert_range(&animate(&mut host, first, [18, 0, 1, MAX_CYCLE_PERIOD + 1, 0]), "MAX_CYCLE_PERIOD");
     assert_range(&animate(&mut host, first, [18, 0, 1, 0, 0]), "MAX_CYCLE_PERIOD");
     assert_range(&animate(&mut host, first, [16, 0, 0, 0, 0]), "LAYERS");
     assert_range(&animate(&mut host, first, [7, 4, 0, 0, 0]), "LOOKS");
@@ -754,14 +764,15 @@ fn actors_are_animated_by_operations_and_redefined_alone() {
     assert_type(&animate(&mut host, first, [20, 0, 0, 0, 0]));
     assert_type(&animate(&mut host, first + 100, [5, 0, 0, 0, 0]));
     assert_eq!(host.take_batch(0, &[]).animate, None);
-    // Sixteen objects cycle, and no seventeenth; one of them may start again.
+    // Seventeen objects cycle, past the withdrawn count of sixteen, the
+    // longest period among them; one of them may start again.
     for handle in &handles[..16] {
         assert_eq!(animate(&mut host, *handle, [18, 0, 1, 30, 0]), Reply::Undefined);
     }
-    assert_range(&animate(&mut host, handles[16], [18, 0, 1, 30, 0]), "MAX_CYCLING_OBJECTS");
+    assert_eq!(animate(&mut host, handles[16], [18, 0, 1, MAX_CYCLE_PERIOD, 0]), Reply::Undefined);
     assert_eq!(animate(&mut host, handles[3], [18, 1, 1, 9, 0]), Reply::Undefined);
     // Sixty-four operations a step, and no sixty-fifth.
-    for _ in 17..64 {
+    for _ in 18..64 {
         assert_eq!(animate(&mut host, first, [15, 1, 1, 0, 0]), Reply::Undefined);
     }
     assert_range(&animate(&mut host, first, [15, 1, 1, 0, 0]), "MAX_ANIMATE_OPERATIONS");

@@ -32,10 +32,10 @@ use regis::{CommitError, Event as RegisEvent, Validator};
 use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payload, range, renderer_name, text_of, type_error};
 use crate::limits::regis::{
     CHANNEL_SHARE_CONTENTS_BYTES, CHANNEL_SHARE_DRAWINGS, CHANNEL_SHARE_MACROGRAPH_BYTES, CHANNEL_SHARE_MACROGRAPHS, DEFAULT_LAYER, FIRST_DRAWING_NUMBER,
-    LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS, MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_ANIMATED_DRAWINGS, MAX_COLOUR_NAME_BYTES,
-    MAX_COLOUR_SETS_PER_SECOND, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_CYCLING_OBJECTS, MAX_DRAWING_DEPTH, MAX_FRAME, MAX_HUE, MAX_LOOK, MAX_MACROGRAPH_BYTES,
-    MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_PAINTER_WORDS, MAX_PERCENT, MAX_RGB24, MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS, MAX_WHEEL_THINGS,
-    MIN_COORDINATE, OPTION_NOT_GIVEN, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS, REGIS_MAX_DRAWINGS, REGIS_MAX_TOTAL_CONTENTS_BYTES,
+    LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS, MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES, MAX_COLOUR_SETS_PER_SECOND,
+    MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_DEPTH, MAX_FRAME, MAX_HUE, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE,
+    MAX_PAINTER_WORDS, MAX_PERCENT, MAX_RGB24, MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS, MAX_WHEEL_THINGS, MIN_COORDINATE, OPTION_NOT_GIVEN, OVERLAY_LAYER,
+    PAINT_RATE_UNSET, REGIS_COLOURS, REGIS_MAX_DRAWINGS, REGIS_MAX_TOTAL_CONTENTS_BYTES,
 };
 use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, TICKS_PER_SECOND};
 use crate::link::Context as _;
@@ -863,21 +863,27 @@ impl Host {
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         let (drawings, contents) = Regis::share(context);
         let watched = self.watched_paintings().len();
-        let entries: [(&str, usize, usize); 9] = [
-            ("drawings", regis.count(context), drawings),
-            ("contentBytes", regis.contents.get(slot(context)).copied().unwrap_or(0), contents),
-            ("stagedBytes", regis.out.len(), self.batch_limit),
-            ("animated", regis.drawings.iter().filter(|drawing| drawing.animated).count(), MAX_ANIMATED_DRAWINGS),
-            ("cycling", regis.drawings.iter().filter(|drawing| drawing.cycling).count(), MAX_CYCLING_OBJECTS),
-            ("watched", watched, MAX_WATCHED_PAINTINGS),
-            ("macrographBytes", regis.macrographs_of(context).1, Regis::macrograph_share(context).1),
-            ("colours", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), REGIS_COLOURS.saturating_sub(1)),
+        // A figure with no bound of its own is reported with a null limit:
+        // any drawing may hold animation state and cycle (the renderer
+        // withdrew `MAX_ANIMATED_DRAWINGS` and `MAX_CYCLING_OBJECTS`).
+        let entries: [(&str, usize, Option<usize>); 9] = [
+            ("drawings", regis.count(context), Some(drawings)),
+            ("contentBytes", regis.contents.get(slot(context)).copied().unwrap_or(0), Some(contents)),
+            ("stagedBytes", regis.out.len(), Some(self.batch_limit)),
+            ("animated", regis.drawings.iter().filter(|drawing| drawing.animated).count(), None),
+            ("cycling", regis.drawings.iter().filter(|drawing| drawing.cycling).count(), None),
+            ("watched", watched, Some(MAX_WATCHED_PAINTINGS)),
+            ("macrographBytes", regis.macrographs_of(context).1, Some(Regis::macrograph_share(context).1)),
+            ("colours", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(REGIS_COLOURS.saturating_sub(1))),
             // The validator does not say what a commit's rebuild costs
             // (the renderer's to-do); the limit is the renderer's.
-            ("rebuildWork", 0, usize::try_from(regis::limits::MAX_REBUILD_WORK).unwrap_or(usize::MAX)),
+            ("rebuildWork", 0, Some(usize::try_from(regis::limits::MAX_REBUILD_WORK).unwrap_or(usize::MAX))),
         ];
         for (name, used, limit) in entries {
-            let _ = write!(out, ",\"{name}\":{{\"used\":{},\"limit\":{}}}", count(used), count(limit));
+            let _ = match limit {
+                Some(limit) => write!(out, ",\"{name}\":{{\"used\":{},\"limit\":{}}}", count(used), count(limit)),
+                None => write!(out, ",\"{name}\":{{\"used\":{},\"limit\":null}}", count(used)),
+            };
         }
     }
 
@@ -938,7 +944,7 @@ impl Host {
                 let number = self.regis.resolve(context, handle)?;
                 let handles = ints_of(op, payload)?;
                 if handles.len() > MAX_OBJECT_FRAMES {
-                    return Err(range("MAX_OBJECT_FRAMES", "a frame list has at most 16 frames"));
+                    return Err(range("MAX_OBJECT_FRAMES", &format!("a frame list has at most {MAX_OBJECT_FRAMES} frames")));
                 }
                 let frames = handles.iter().map(|frame| self.regis.resolve(context, *frame)).collect::<Result<Vec<u16>, Reply>>()?;
                 self.regis_frames(number, frames)?;
@@ -1095,7 +1101,7 @@ impl Host {
             let byte = byte.ok_or_else(|| type_error("a label holds only ISO 8859-1's printable characters"))?;
             length = length.saturating_add(1);
             if length > MAX_LABEL_BYTES {
-                return Err(range("MAX_LABEL_BYTES", "a label is at most 64 bytes"));
+                return Err(range("MAX_LABEL_BYTES", &format!("a label is at most {MAX_LABEL_BYTES} bytes")));
             }
             // A quote is doubled inside a quoted string (chapter 7).
             if byte == b'\'' {
@@ -1319,7 +1325,7 @@ impl Host {
             });
         }
         if parent != 0 && regis.chain(parent).is_none_or(|length| length >= MAX_DRAWING_DEPTH) {
-            return Err(range("MAX_DRAWING_DEPTH", "a chain of parents is at most 16 drawings"));
+            return Err(range("MAX_DRAWING_DEPTH", &format!("a chain of parents is at most {MAX_DRAWING_DEPTH} drawings")));
         }
         if wheel && regis.drawings.iter().filter(|drawing| drawing.wheel).count() >= MAX_WHEEL_THINGS {
             return Err(range("MAX_WHEEL_THINGS", "as many drawings take the wheel as may"));
@@ -1454,7 +1460,7 @@ impl Host {
                         return Err(type_error("a drawing is not its own parent, nor the parent of a drawing above it"));
                     }
                     if regis.chain(parent).is_none_or(|length| length >= MAX_DRAWING_DEPTH) {
-                        return Err(range("MAX_DRAWING_DEPTH", "a chain of parents is at most 16 drawings"));
+                        return Err(range("MAX_DRAWING_DEPTH", &format!("a chain of parents is at most {MAX_DRAWING_DEPTH} drawings")));
                     }
                 } else if context == ContextId::Channel && i32::from(now.layer) != OVERLAY_LAYER {
                     return Err(type_error("the channel context draws only in the overlay layer, 3"));
@@ -1626,7 +1632,10 @@ impl Host {
     fn regis_animate(&mut self, number: u16, operation: i32, operands: [i32; 4]) -> Result<(), Reply> {
         let [first, second, third, fourth] = operands;
         let frame_of = |value: i32| {
-            u8::try_from(value).ok().filter(|frame| i32::from(*frame) <= MAX_FRAME).ok_or_else(|| range("MAX_OBJECT_FRAMES", "a frame is 0 to 15"))
+            u8::try_from(value)
+                .ok()
+                .filter(|frame| i32::from(*frame) <= MAX_FRAME)
+                .ok_or_else(|| range("MAX_OBJECT_FRAMES", &format!("a frame is 0 to {MAX_FRAME}")))
         };
         let kind = match u8::try_from(operation).unwrap_or(0) {
             code::LOOK => OperationKind::Look(
@@ -1644,20 +1653,15 @@ impl Host {
                 let period = u16::try_from(third)
                     .ok()
                     .filter(|period| (1..=MAX_CYCLE_PERIOD).contains(&i32::from(*period)))
-                    .ok_or_else(|| range("MAX_CYCLE_PERIOD", "a cycle's period is 1 to 3,600 ticks"))?;
+                    .ok_or_else(|| range("MAX_CYCLE_PERIOD", &format!("a cycle's period is 1 to {MAX_CYCLE_PERIOD} ticks")))?;
                 OperationKind::Cycle { first: from, last: to, period, once: flag(fourth, "whether a cycle runs once")? }
             }
             code::STOP_CYCLE => OperationKind::StopCycle,
             _ => return Err(type_error("a drawing's animation operations are look, frame, cycle and stop_cycle")),
         };
         let regis = &self.regis;
-        let Some(now) = regis.get(number) else { return Err(type_error("not a drawing")) };
-        if !now.animated && regis.drawings.iter().filter(|drawing| drawing.animated).count() >= MAX_ANIMATED_DRAWINGS {
-            return Err(range("MAX_ANIMATED_DRAWINGS", "as many drawings hold animation state as may"));
-        }
-        let cycles = matches!(kind, OperationKind::Cycle { .. });
-        if cycles && !now.cycling && regis.drawings.iter().filter(|drawing| drawing.cycling).count() >= MAX_CYCLING_OBJECTS {
-            return Err(range("MAX_CYCLING_OBJECTS", "as many drawings cycle their frames as may"));
+        if regis.get(number).is_none() {
+            return Err(type_error("not a drawing"));
         }
         if regis.animate.len() >= MAX_ANIMATE_OPERATIONS {
             return Err(range("MAX_ANIMATE_OPERATIONS", "the step asked for as many animation operations as it may"));

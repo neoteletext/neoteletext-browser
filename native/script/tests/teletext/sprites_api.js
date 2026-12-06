@@ -76,7 +76,7 @@ equal("frame", flagship.frame, 2);
 flagship.cycle(0, 2, 10);
 check("cycling", flagship.cycling === true && flagship.frame === 0);
 throws("cycle order", RangeError, "MAX_OBJECT_FRAMES: a cycle's first frame, 2, is after its last, 1", () => flagship.cycle(2, 1, 10));
-throws("cycle period", RangeError, "MAX_CYCLE_PERIOD: a cycle's period is 1 to 3600 ticks a frame, not 3601", () => flagship.cycle(0, 1, 3601));
+throws("cycle period", RangeError, "MAX_CYCLE_PERIOD: a cycle's period is 1 to " + __MAX_CYCLE_PERIOD__ + " ticks a frame, not " + (__MAX_CYCLE_PERIOD__ + 1), () => flagship.cycle(0, 1, __MAX_CYCLE_PERIOD__ + 1));
 throws("cycle period 0", RangeError, "MAX_CYCLE_PERIOD: ", () => flagship.cycle(0, 1, 0));
 throws("cycle last", RangeError, "MAX_OBJECT_FRAMES: a frame of this sprite is 0 to 2, not 3", () => flagship.cycle(0, 3, 10));
 flagship.stopCycle();

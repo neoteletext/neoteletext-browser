@@ -51,8 +51,11 @@ pub const OVERLAY_LAYER: i32 = LAYERS - 1;
 pub const MIN_COORDINATE: i32 = regis::limits::MIN_COORDINATE;
 /// See [`MIN_COORDINATE`].
 pub const MAX_COORDINATE: i32 = regis::limits::MAX_COORDINATE;
-/// The most entries of a frame list (the renderer's, by name).
-pub const MAX_OBJECT_FRAMES: usize = regis::limits::MAX_OBJECT_FRAMES;
+/// The most entries of a frame list: the frames the rule table's
+/// animation operations can name, 0 to its `MAX_FRAME` (the engine's, by
+/// name). The renderer holds lists of up to `MAX_FRAME_ENTRIES`; a longer
+/// list here would hold entries no operation can show.
+pub const MAX_OBJECT_FRAMES: usize = neoteletext_rules::limits::MAX_FRAME as usize + 1;
 /// The highest frame an animation operation names (the rule table's).
 pub const MAX_FRAME: i32 = neoteletext_rules::limits::MAX_FRAME as i32;
 /// The longest period of a cycle, in ticks (the rule table's).
@@ -60,10 +63,6 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 /// The highest forced look: 0 none, 1 hover, 2 pressed, 3 alternative
 /// (the rule table's).
 pub const MAX_LOOK: i32 = neoteletext_rules::limits::MAX_LOOK as i32;
-/// The most drawings that hold animation state at once (the renderer's).
-pub const MAX_ANIMATED_DRAWINGS: usize = regis::limits::MAX_ANIMATED_DRAWINGS;
-/// The most drawings cycling their frames at once (the renderer's).
-pub const MAX_CYCLING_OBJECTS: usize = regis::limits::MAX_CYCLING_OBJECTS;
 /// The most animation operations one step's batch carries (the link's).
 pub const MAX_ANIMATE_OPERATIONS: usize = neoteletext_rules::limits::MAX_ANIMATE_OPERATIONS;
 /// The most drawings whose painting is watched (the link's bound, which
@@ -162,6 +161,6 @@ const _: () = assert!(super::MAX_BATCH_BYTES <= regis::limits::MAX_STAGED_BYTES)
 const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= super::MAX_HOST_BYTES);
 // The link's bounds are the renderer's.
 const _: () = assert!(MAX_WATCHED_PAINTINGS == regis::limits::MAX_WATCHED_PAINTINGS);
-const _: () = assert!(super::MAX_LABEL_BYTES == regis::limits::MAX_LABEL_BYTES);
-const _: () = assert!(super::MAX_STEP_CYCLE_ENDS == MAX_CYCLING_OBJECTS);
-const _: () = assert!(MAX_OBJECT_FRAMES == neoteletext_rules::limits::MAX_FRAME as usize + 1);
+// A label the link carries is one the renderer takes (its string bound).
+const _: () = assert!(super::MAX_LABEL_BYTES <= regis::limits::MAX_STRING_BYTES);
+const _: () = assert!(MAX_OBJECT_FRAMES <= regis::limits::MAX_FRAME_ENTRIES);

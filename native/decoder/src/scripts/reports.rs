@@ -178,21 +178,24 @@ impl Reports {
         if let Some(at) = at {
             // A cycle that ran once has ended when its thing shows its
             // last frame; a thing that is gone ends nothing.
-            let mut ended = Vec::new();
+            // A step tells at most MAX_CYCLE_ENDS ends; one past them is
+            // kept and told at the next step, since any number of things
+            // may cycle (the renderers withdrew their cycling counts,
+            // REQ-7743) and no end is lost.
+            let cycle_ended = &mut self.cycle_ended;
             self.once.retain(|&(handle, last)| match engine.script_thing(at, handle) {
                 Some(state) if state.frame >= last => {
-                    ended.push(handle);
-                    false
+                    if cycle_ended.len() < MAX_CYCLE_ENDS {
+                        cycle_ended.push(handle);
+                        found = true;
+                        false
+                    } else {
+                        true
+                    }
                 }
                 Some(_) => true,
                 None => false,
             });
-            for handle in ended {
-                if self.cycle_ended.len() < MAX_CYCLE_ENDS {
-                    self.cycle_ended.push(handle);
-                    found = true;
-                }
-            }
             let cost = engine.script_animation_cost(at);
             for (count, (code, bound)) in [(cost.slowed, FAULT_ANIMATION_SLOWED), (cost.skipped, FAULT_ANIMATION_SKIPPED)] {
                 if count > 0 && self.faults.len() < MAX_STEP_FAULTS && !self.faults.iter().any(|fault| fault.code == code) {

@@ -100,10 +100,8 @@ fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
         step.extend_from_slice(CONTENTS_BEGIN);
         step.extend_from_slice(&contents);
         step.extend_from_slice(CONTENTS_END);
-        let refused = regis::Validator::new()
-            .feed_regis(&step)
-            .into_iter()
-            .any(|event| matches!(event, RegisEvent::CommitFailed { error: CommitError::Work, .. }));
+        let refused =
+            regis::Validator::new().feed_regis(&step).into_iter().any(|event| matches!(event, RegisEvent::CommitFailed { error: CommitError::Work, .. }));
         assert!(refused, "an accepted definition was staged nowhere: {}", String::from_utf8_lossy(&step));
         return;
     };

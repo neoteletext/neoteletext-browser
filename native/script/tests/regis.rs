@@ -219,7 +219,7 @@ throws("label", RangeError, "MAX_LABEL_BYTES", () => { plain.label = "x".repeat(
 throws("label's characters", TypeError, "a label holds only", () => { plain.label = "ł"; });
 throws("frames", RangeError, "MAX_OBJECT_FRAMES", () => { plain.frames = new Array(17).fill(master); });
 throws("frame", RangeError, "MAX_OBJECT_FRAMES", () => { plain.frame = 16; });
-throws("cycle", RangeError, "MAX_CYCLE_PERIOD", () => plain.cycle(0, 3, 3601));
+throws("cycle", RangeError, "MAX_CYCLE_PERIOD", () => plain.cycle(0, 3, __MAX_CYCLE_PERIOD__ + 1));
 throws("look", TypeError, "look is", () => { plain.look = "odd"; });
 throws("x is whole", TypeError, "x is a whole number", () => { plain.x = 1.5; });
 throws("visible is a boolean", TypeError, "visible is true or false", () => { plain.visible = 1; });

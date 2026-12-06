@@ -24,8 +24,8 @@ use protocol::script::{Batch, ContextId};
 
 use super::limits::{
     CANVAS_HEIGHT, CANVAS_TOP_LINE, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES,
-    MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD, MAX_CYCLING_OBJECTS, MAX_FRAME, MAX_MACRO_BYTES, MAX_MASK_DOTS, MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS,
-    NAPLPS_MAX_PATTERN_BYTES, TEXTURE_MASKS,
+    MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD, MAX_FRAME, MAX_MASK_DOTS, MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS, NAPLPS_MAX_PATTERN_BYTES,
+    TEXTURE_MASKS,
 };
 use super::writer::{Definitions, Painter};
 use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL, KIND_TEXTURE, program_of};
@@ -456,7 +456,7 @@ impl Cast {
         let slot = pool(ContextId::Page)
             .find(|slot| self.symbols.get(*slot).is_some_and(Option::is_none))
             .ok_or_else(|| range("DEFINABLE_CODES", "the page has as many symbols as it may, and a component needs one for its highlight, caret or thumb"))?;
-        if body.len() > MAX_MACRO_BYTES || self.symbol_bytes().saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
+        if self.symbol_bytes().saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
             return Err(range("MAX_ALL_MACRO_BYTES", "the symbols together are too long"));
         }
         if let Some(held) = self.symbols.get_mut(slot) {
@@ -487,12 +487,6 @@ impl Cast {
                 "MAX_OBJECTS",
                 "the page has as many actors and regions as it may, and a component needs one for each part the pointer takes, its highlight, caret or thumb",
             ));
-        }
-        if object.cycle.is_some()
-            && place.and_then(|place| self.actors.get(place)).is_none_or(|actor| actor.cycle.is_none())
-            && self.actors.iter().filter(|actor| actor.cycle.is_some()).count() >= MAX_CYCLING_OBJECTS
-        {
-            return Err(range("MAX_CYCLING_OBJECTS", "as many objects cycle as may"));
         }
         let narrow = |value: i32| i16::try_from(value).unwrap_or(0);
         let side = |value: i32| u16::try_from(value.max(1)).unwrap_or(1);
@@ -703,10 +697,10 @@ impl Host {
         let mut body = Vec::new();
         let mut painter = Painter::symbol(height);
         let language = self.naplps.language.clone();
-        painter.run(program, &language, &Defined(cast, context), &mut body, MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
+        painter.run(program, &language, &Defined(cast, context), &mut body, MAX_ALL_MACRO_BYTES, "MAX_ALL_MACRO_BYTES")?;
         painter.close(&mut body);
-        if body.len() > MAX_MACRO_BYTES {
-            return Err(range("MAX_MACRO_BYTES", "the symbol's contents are too long"));
+        if body.len() > MAX_ALL_MACRO_BYTES {
+            return Err(range("MAX_ALL_MACRO_BYTES", "the symbol's contents are too long"));
         }
         let before = cast.symbols.get(slot).and_then(Option::as_ref).map_or(0, |symbol| symbol.body.len());
         if cast.symbol_bytes().saturating_sub(before).saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
@@ -748,11 +742,8 @@ impl Host {
         let mut body = Vec::new();
         let mut painter = Painter::pattern(width, height);
         let language = self.naplps.language.clone();
-        painter.run(program, &language, &Defined(cast, context), &mut body, MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
+        painter.run(program, &language, &Defined(cast, context), &mut body, NAPLPS_MAX_PATTERN_BYTES, "NAPLPS_MAX_PATTERN_BYTES")?;
         painter.close(&mut body);
-        if body.len() > MAX_MACRO_BYTES {
-            return Err(range("MAX_MACRO_BYTES", "the definition's contents are too long"));
-        }
         if cast.pattern_bytes().saturating_add(body.len()) > NAPLPS_MAX_PATTERN_BYTES {
             return Err(range("NAPLPS_MAX_PATTERN_BYTES", "the DRCS characters and textures together are too long"));
         }
@@ -796,7 +787,7 @@ impl Host {
         let y = i16::try_from(y).ok().filter(|y| y.checked_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)).is_some());
         let y = y.ok_or_else(|| range("MAX_Y", "an object's place is sixteen bits down"))?;
         if frames.len() > MAX_OBJECT_FRAMES {
-            return Err(range("MAX_OBJECT_FRAMES", "an actor has at most 16 frames"));
+            return Err(range("MAX_OBJECT_FRAMES", &format!("an actor has at most {MAX_OBJECT_FRAMES} frames")));
         }
         let frames = frames.iter().map(|frame| cast.own_symbol(context, *frame)).collect::<Result<Vec<usize>, Reply>>()?;
         if region != frames.is_empty() {
@@ -952,10 +943,6 @@ impl Host {
                     1 => true,
                     _ => return Err(type_error("a cycle loops (0) or runs once (1)")),
                 };
-                // ANIM-14: a seventeenth cycling object would do nothing.
-                if actor.cycle.is_none() && cast.actors.iter().filter(|actor| actor.cycle.is_some()).count() >= MAX_CYCLING_OBJECTS {
-                    return Err(range("MAX_CYCLING_OBJECTS", "as many objects cycle as may"));
-                }
                 frames_only(OperationKind::Cycle { first: from, last, period, once })?
             }
             code::STOP_CYCLE => frames_only(OperationKind::StopCycle)?,

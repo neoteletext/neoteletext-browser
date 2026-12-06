@@ -372,11 +372,28 @@ fn the_channel_context_draws_only_in_the_overlay_within_its_share() {
     assert!(sent(&mut host).ends_with("D(Z)D(C)"));
 }
 
+/// The stack a test that commits drawings nested `MAX_DRAWING_DEPTH` deep
+/// runs on: the script host's own thread's, `SCRIPT_STACK_BYTES` (8 MiB),
+/// since the renderer's validation of a deep chain may need more than a
+/// test thread's 2 MiB in a debug build (as the renderer's own tests run
+/// theirs).
+const DEEP_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Runs `test` on a thread of [`DEEP_STACK_BYTES`].
+fn on_deep_stack(test: fn()) {
+    std::thread::Builder::new().stack_size(DEEP_STACK_BYTES).spawn(test).unwrap().join().unwrap();
+}
+
 /// Sections 6.2 and 10.6: at most 2,048 drawings for a page, of which the
-/// channel context's share is kept for it; a chain of parents at most 16;
-/// tracked, wheel, animated and cycling drawings each to their bound.
+/// channel context's share is kept for it; a chain of parents at most
+/// `MAX_DRAWING_DEPTH`; tracked and wheel drawings each to their bound;
+/// any drawing animated and cycling.
 #[test]
 fn the_tables_are_held_to_their_bounds() {
+    on_deep_stack(tables_held_to_their_bounds);
+}
+
+fn tables_held_to_their_bounds() {
     let mut host = host();
     let mut handles = Vec::new();
     for at in 0..REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS {
@@ -389,7 +406,7 @@ fn the_tables_are_held_to_their_bounds() {
     }
     refuses(&mut host, "REGIS_MAX_DRAWINGS", |host| call(host, Op::RG_DRAWING, &[0, 0, 1, 0, 0, 0, -1, 1]));
     assert!(host.budget(ContextId::Page).contains("\"drawings\":{\"used\":1984,\"limit\":1984}"));
-    // A chain of sixteen, and no seventeenth.
+    // A chain of MAX_DRAWING_DEPTH, and no more.
     for pair in handles[..MAX_DRAWING_DEPTH].windows(2) {
         assert_eq!(set(&mut host, pair[1], Property::PARENT, pair[0]), Reply::Undefined);
     }
@@ -406,21 +423,22 @@ fn the_tables_are_held_to_their_bounds() {
     let watch = batch.watch.unwrap();
     assert_eq!(watch.tracked.unwrap(), (1..=64).collect::<Vec<i32>>());
     assert_eq!(watch.wheel.unwrap(), (1..=16).collect::<Vec<i32>>());
-    // Animation state: 64 drawings hold it, 16 cycle.
+    // Animation state: any drawing holds it and cycles (the renderer
+    // withdrew MAX_ANIMATED_DRAWINGS and MAX_CYCLING_OBJECTS); one step's
+    // batch carries MAX_ANIMATE_OPERATIONS operations.
     host.begin_step(3000, true);
-    for handle in &handles[..MAX_CYCLING_OBJECTS] {
+    for handle in &handles[..MAX_ANIMATE_OPERATIONS] {
         assert_eq!(call(&mut host, Op::RG_ANIMATE, &[*handle, i32::from(code::CYCLE), 0, 3, 10, 0]), Reply::Undefined);
     }
-    refuses(&mut host, "MAX_CYCLING_OBJECTS", |host| call(host, Op::RG_ANIMATE, &[handles[MAX_CYCLING_OBJECTS], i32::from(code::CYCLE), 0, 3, 10, 0]));
-    for handle in &handles[MAX_CYCLING_OBJECTS..MAX_ANIMATED_DRAWINGS] {
-        assert_eq!(call(&mut host, Op::RG_ANIMATE, &[*handle, i32::from(code::FRAME), 2, 0, 0, 0]), Reply::Undefined);
-    }
-    // One step's batch carries 64 animation operations.
     refuses(&mut host, "MAX_ANIMATE_OPERATIONS", |host| call(host, Op::RG_ANIMATE, &[handles[0], i32::from(code::STOP_CYCLE), 0, 0, 0, 0]));
     assert_eq!(host.take_batch(3, &[]).animate.unwrap().len(), MAX_ANIMATE_OPERATIONS);
     host.begin_step(3001, true);
-    refuses(&mut host, "MAX_ANIMATED_DRAWINGS", |host| call(host, Op::RG_ANIMATE, &[handles[MAX_ANIMATED_DRAWINGS], i32::from(code::FRAME), 1, 0, 0, 0]));
-    assert!(host.budget(ContextId::Page).contains("\"animated\":{\"used\":64,\"limit\":64},\"cycling\":{\"used\":16,\"limit\":16}"));
+    for handle in &handles[MAX_ANIMATE_OPERATIONS..2 * MAX_ANIMATE_OPERATIONS] {
+        assert_eq!(call(&mut host, Op::RG_ANIMATE, &[*handle, i32::from(code::FRAME), 2, 0, 0, 0]), Reply::Undefined);
+    }
+    let both =
+        format!("\"animated\":{{\"used\":{},\"limit\":null}},\"cycling\":{{\"used\":{MAX_ANIMATE_OPERATIONS},\"limit\":null}}", 2 * MAX_ANIMATE_OPERATIONS);
+    assert!(host.budget(ContextId::Page).contains(&both), "{}", host.budget(ContextId::Page));
 }
 
 /// Section 6.2: `frame`, `cycle`, `stopCycle` and `look` are `ANIMATE`
@@ -437,7 +455,8 @@ fn animation_operations_are_the_receivers_and_held_to_their_ranges() {
     refuses(&mut host, "MAX_OBJECT_FRAMES", |host| animate(host, code::FRAME, [16, 0, 0, 0]));
     refuses(&mut host, "MAX_OBJECT_FRAMES", |host| animate(host, code::CYCLE, [0, 16, 1, 0]));
     refuses(&mut host, "MAX_CYCLE_PERIOD", |host| animate(host, code::CYCLE, [0, 3, 0, 0]));
-    refuses(&mut host, "MAX_CYCLE_PERIOD", |host| animate(host, code::CYCLE, [0, 3, 3601, 0]));
+    let past_period = MAX_CYCLE_PERIOD + 1;
+    refuses(&mut host, "MAX_CYCLE_PERIOD", |host| animate(host, code::CYCLE, [0, 3, past_period, 0]));
     mistypes(&mut host, |host| animate(host, code::CYCLE, [3, 2, 10, 0]));
     mistypes(&mut host, |host| animate(host, code::CYCLE, [0, 3, 10, 2]));
     mistypes(&mut host, |host| animate(host, code::LOOK, [4, 0, 0, 0]));
@@ -448,7 +467,7 @@ fn animation_operations_are_the_receivers_and_held_to_their_ranges() {
     }
     assert_eq!(animate(&mut host, code::FRAME, [15, 0, 0, 0]), Reply::Undefined);
     assert_eq!(animate(&mut host, code::LOOK, [3, 0, 0, 0]), Reply::Undefined);
-    assert_eq!(animate(&mut host, code::CYCLE, [1, 4, 3600, 1]), Reply::Undefined);
+    assert_eq!(animate(&mut host, code::CYCLE, [1, 4, MAX_CYCLE_PERIOD, 1]), Reply::Undefined);
     assert_eq!(get(&mut host, one, RegisField::FRAME.number()), Reply::Int(1));
     assert_eq!(get(&mut host, one, RegisField::LOOK.number()), Reply::Int(3));
     let target = Target { kind: TargetKind::Object, number: 1 };
@@ -457,7 +476,7 @@ fn animation_operations_are_the_receivers_and_held_to_their_ranges() {
         vec![
             Operation { target, kind: OperationKind::Frame(15) },
             Operation { target, kind: OperationKind::Look(3) },
-            Operation { target, kind: OperationKind::Cycle { first: 1, last: 4, period: 3600, once: true } },
+            Operation { target, kind: OperationKind::Cycle { first: 1, last: 4, period: u16::try_from(MAX_CYCLE_PERIOD).unwrap(), once: true } },
         ]
     );
     assert!(host.budget(ContextId::Page).contains("\"cycling\":{\"used\":1,"));

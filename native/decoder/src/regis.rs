@@ -29,15 +29,16 @@
 
 use std::collections::BTreeMap;
 
-use neoteletext_rules::animate::{AnimationStore, Applied, Operation};
+use neoteletext_rules::animate::Operation;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
 use neoteletext_rules::table::{Target, TargetKind};
 use neoteletext_web::records::regis::RegisRecord;
 use protocol::regis::{PictureLanguage, REGIS_COLOURS, RegisPick, RegisPicture, RegisViewer};
-use regis::limits::{MAX_ANIMATED_DRAWINGS, MAX_CYCLING_OBJECTS, MAX_WATCHED_PAINTINGS};
+use regis::limits::MAX_WATCHED_PAINTINGS;
 use regis::{Event, Font, ForcedLook, Pace, Picture, RepaintBudget, Replay, Rgb, Screen, Terminal, ViewerState};
 
 use crate::animation::frames::Paint;
+use crate::animation::store::Store;
 use crate::animation::{Counters, WholePicture, next_cycle_tick};
 
 use crate::parts::{Changed, Figures, Sent, parts_to_send};
@@ -161,7 +162,7 @@ struct Page {
     /// The animation state of its numbered drawings (animation.md ANIM-6),
     /// with the cycles the renderer has no clock to run (ANIM-14). The
     /// renderer is given each state as it changes, and holds the same.
-    animation: Box<AnimationStore<MAX_ANIMATED_DRAWINGS>>,
+    animation: Store,
     /// Whether it is painting and whether it is owed a repaint for its
     /// animation.
     motion: Motion,
@@ -260,7 +261,7 @@ impl Page {
             charged: 0,
             sent: None,
             picked: None,
-            animation: Box::new(AnimationStore::new()),
+            animation: Store::new(),
             motion: Motion::default(),
             paced: None,
             counters: Counters::default(),
@@ -468,13 +469,15 @@ impl Page {
 
     /// Carries out one animation operation at presentation tick `tick`
     /// (ANIM-6); false when it did nothing, which is counted: its target
-    /// is not a numbered drawing of the scene, or one more drawing than
-    /// may would hold state, or one more than may would cycle (ANIM-14).
+    /// is not a numbered drawing of the scene. Any drawing the renderer
+    /// holds may hold state and cycle: the renderer's byte bound on what
+    /// it holds bounds the states (REQ-7743 item 2).
     fn animate(&mut self, operation: &Operation, tick: u32) -> bool {
         let number = operation.target.number;
         let own = (operation.target.kind == TargetKind::Object).then(|| self.terminal.drawing_position(number)).flatten();
-        let applied = own.is_some_and(|own| self.animation.apply(operation, own, tick, MAX_CYCLING_OBJECTS) == Applied::Done);
-        if applied {
+        let applied = own.is_some();
+        if let Some(own) = own {
+            self.animation.apply(operation, own, tick);
             self.give(number);
         } else {
             self.counters.skipped = self.counters.skipped.saturating_add(1);

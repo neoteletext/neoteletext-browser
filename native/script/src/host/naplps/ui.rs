@@ -36,8 +36,8 @@
 //! field (its caret); and one for the page's focus ring. Of its 80
 //! symbols (`DEFINABLE_CODES` less the channel context's share): one or
 //! two for each different size of highlight, ring, caret and thumb,
-//! shared by every component that uses that size. Of the 16 objects
-//! that may cycle (`MAX_CYCLING_OBJECTS`): the ring and the caret. A
+//! shared by every component that uses that size. Any object may
+//! cycle; the ring and the caret do. A
 //! component the page has no object or symbol for is refused by that
 //! bound's name and nothing is changed.
 //!
@@ -688,7 +688,7 @@ impl Naplps {
         }
         let mut body = Vec::new();
         let mut painter = StreamPainter::symbol(height);
-        painter.run(&shape_program(shape, width, height), "", &writer::NoDefinitions, &mut body, super::limits::MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
+        painter.run(&shape_program(shape, width, height), "", &writer::NoDefinitions, &mut body, super::limits::MAX_ALL_MACRO_BYTES, "MAX_ALL_MACRO_BYTES")?;
         painter.close(&mut body);
         let slot = self.cast.ui_symbol(width, height, body)?;
         let mut live = self.begin();

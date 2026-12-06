@@ -149,8 +149,17 @@ pub fn assert_checks(lines: &[String], passed: u32) {
     assert_eq!(counted, passed, "the checks that passed, in {lines:#?}");
 }
 
-/// A script: the checks, then `body`.
+/// A script: the checks, then `body`, with each limit's name written
+/// `__NAME__` replaced by the library's constant of that name, so that a
+/// script's test names a bound rather than repeating its figure.
 pub fn script(body: &str) -> String {
+    let limits = [
+        ("__MAX_CYCLE_PERIOD__", neoteletext_script::limits::regis::MAX_CYCLE_PERIOD.to_string()),
+        ("__MAX_DRAWING_DEPTH__", neoteletext_script::limits::regis::MAX_DRAWING_DEPTH.to_string()),
+        ("__MAX_WAIT_TENTHS__", neoteletext_script::host::naplps::limits::MAX_WAIT_TENTHS.to_string()),
+        ("__MAX_BLINKS__", neoteletext_script::host::naplps::limits::MAX_BLINKS.to_string()),
+    ];
+    let body = limits.iter().fold(body.to_owned(), |body, (name, value)| body.replace(name, value));
     format!("{CHECKS}\n{body}")
 }
 

@@ -194,12 +194,13 @@ impl Source {
     /// (DEC-6638 item 3): a whole record replaces every object record; a
     /// record of one object replaces the record of that object, or that
     /// object inside the whole record, of its generation, and is added
-    /// only while that generation has fewer than the renderer's
-    /// `MAX_OBJECTS`, as the renderer refuses one more. Object records of
+    /// only while that generation's objects with it hold no more than the
+    /// renderer's `MAX_OBJECT_STATE_BYTES`, as the renderer measures them
+    /// (`object_state_bytes`) and refuses one more. Object records of
     /// a generation that is neither the record's nor the kept stream's
     /// are dropped: the renderer keeps those of one stream not yet begun
     /// (ANIM-11). So a source keeps a bounded number of object records,
-    /// however many come (P10-1).
+    /// however many come (P10-1), by the renderer's own byte bound.
     fn keep_objects(&mut self, item: &Held) {
         let Held::Objects { generation, scope, objects, .. } = item else { return };
         if *scope == crate::naplps::Scope::Whole {
@@ -230,13 +231,12 @@ impl Source {
             self.bytes = self.bytes.saturating_sub(before).saturating_add(held_bytes(held));
             return;
         }
-        let count = self
+        let kept = self
             .objects
             .iter()
             .filter(|held| of_generation(held))
-            .map(|held| if let Held::Objects { objects, .. } = held { objects.len() } else { 0 })
-            .fold(0, usize::saturating_add);
-        if count < naplps::limits::MAX_OBJECTS {
+            .flat_map(|held| if let Held::Objects { objects, .. } = held { objects.as_slice() } else { &[] });
+        if naplps::limits::object_state_bytes(kept.chain(core::iter::once(object))) <= naplps::limits::MAX_OBJECT_STATE_BYTES {
             self.bytes = self.bytes.saturating_add(held_bytes(item));
             self.objects.push(item.clone());
         }
