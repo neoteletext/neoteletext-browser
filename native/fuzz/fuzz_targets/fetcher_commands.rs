@@ -56,6 +56,9 @@ fn check(message: ToFetcher) {
             | ToFetcher::FetchContents
             | ToFetcher::FetchPage { .. }
             | ToFetcher::FetchSubPage { .. }
+            // A page and sub-code alone: the name is the channel file's,
+            // looked up by the fetcher's agent (TODO-7850).
+            | ToFetcher::FetchChannelFileScript { .. }
             | ToFetcher::MeasureRoundTrip(_)
             | ToFetcher::TabOpens
             | ToFetcher::TabLeaves => {}

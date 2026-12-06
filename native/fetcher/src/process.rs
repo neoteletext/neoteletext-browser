@@ -1184,6 +1184,19 @@ fn fetch(agent: &mut Agent<'_>, clock: &dyn Fn() -> Instant, asked: &ToFetcher, 
         }
         return;
     }
+    // The script the channel file names for a sub-page shown from a page
+    // file already held, which brought no fetch of its own (TODO-7850):
+    // the agent's table names it, for exactly that page and sub-code, or
+    // names none and nothing is fetched (script-api.md section 12.1).
+    if let ToFetcher::FetchChannelFileScript { page } = asked {
+        if let Some(address) = PageAddress::from_mpp(page.page) {
+            let subcode = (page.sub != 0).then(|| SubCode::new(page.sub));
+            if let Some(name) = agent.page_script(address, subcode) {
+                agent.handle(clock(), Input::FetchScript { page: address, subcode, name: name.as_str() }, &mut |out| collect(out, actions));
+            }
+        }
+        return;
+    }
     // A sound file a script loads, by its name alone, through the same
     // agent and the same rule as a script (script-api.md section 12.5 item
     // 4). A stream is the scripts' web client's (`crate::streams`).
@@ -1274,6 +1287,7 @@ impl Commands {
             | ToFetcher::FetchSubPages { .. }
             | ToFetcher::FetchSubPage { .. }
             | ToFetcher::FetchScript { .. }
+            | ToFetcher::FetchChannelFileScript { .. }
             | ToFetcher::Sound(_)) => self.wakes.send(Wake::Fetch(asked)).is_ok(),
             ToFetcher::TabOpens | ToFetcher::TabLeaves => false,
         }

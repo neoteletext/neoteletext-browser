@@ -51,6 +51,9 @@ pub(crate) struct State {
     /// The sub-pages of the open page asked of its fetcher since it
     /// opened: each is asked for once.
     fetched: BTreeSet<u16>,
+    /// The sub-pages of the open page whose channel-file script was asked
+    /// of its fetcher since it opened: each is asked for once.
+    scripts_asked: BTreeSet<u16>,
     /// The open page's list was asked for since it opened.
     catalogue_asked: bool,
     /// The requests for rows waiting on a page's list: for parts not yet
@@ -158,6 +161,7 @@ impl Core {
         let opened_it = pending.is_some_and(|(pending, _)| Some(pending) == key);
         let show = self.select_event(if opened_it { SelectionEvent::OpenedIt } else { SelectionEvent::OpenedOther }) == SelectionAction::Show;
         self.controls.fetched.clear();
+        self.controls.scripts_asked.clear();
         self.controls.catalogue_asked = false;
         if let Some(key) = key {
             if let Some(subpages) = self.channel_subpages(key.channel) {
@@ -455,6 +459,28 @@ impl Core {
     /// holds one.
     fn with_catalogue<T>(&mut self, key: PageKey, read: impl FnOnce(&Catalogue) -> T) -> Option<T> {
         self.channel_subpages(key.channel)?.catalogue(key.page).map(read)
+    }
+
+    /// Asks `channel`'s fetcher for the script its channel file names for
+    /// `page`, a sub-page now open, unless that sub-page was asked of the
+    /// fetcher since its page opened, which brought its script with it.
+    /// A sub-page shown from a page file already held (`602.t42` holds the
+    /// first of `602/`, creating-a-channel.md section 9) brought no fetch,
+    /// and the channel file's key for it is exact, so the script fetched
+    /// with the page is not its own (script-api.md section 12.1;
+    /// TODO-7850). The open page is told the decoder by the typing state,
+    /// which a build without input has not.
+    #[cfg(feature = "interaction")]
+    pub(super) fn ask_subpage_script(&mut self, channel: u32, page: protocol::rules::PageSub) {
+        // A live channel is asked for no file (REQ-703).
+        if !of_a_set(page.sub) || self.session.all_tabs().any(|tab| tab.channel.id == channel && tab.channel.live) {
+            return;
+        }
+        let open = self.controls.open.is_some_and(|key| key.channel == channel && key.page == page.page);
+        if open && (self.controls.fetched.contains(&page.sub) || !self.controls.scripts_asked.insert(page.sub)) {
+            return;
+        }
+        self.tell_fetcher(channel, &ToFetcher::FetchChannelFileScript { page });
     }
 
     /// Writes `message` to `channel`'s fetcher, when it has one.
@@ -861,6 +887,42 @@ mod tests {
         core::mem::take(&mut test.core.controls.told_fetchers).into_iter().map(|(_, told)| told).collect()
     }
 
+    /// The script API's section 12.1 (a channel file's keys are exact) and
+    /// TODO-7850: a sub-page shown from the page file already held, as
+    /// `121.t42` holds the first of `121/`, has the script its channel
+    /// file names for exactly that sub-page asked of the fetcher, which no
+    /// fetch brought; a sub-page asked of the fetcher, whose script came
+    /// with it, and a page of no set, are not asked for again.
+    #[cfg(feature = "interaction")]
+    #[test]
+    fn a_sub_page_shown_from_its_pages_file_has_its_own_script_asked_for() {
+        let mut test = super::super::test_support::Test::new("sub-page script");
+        test.core.session.open("https://news.invalid/teletext/").unwrap();
+        let channel = test.core.active_channel().unwrap();
+        let draw = |test: &mut super::super::test_support::Test, page: u16, sub: u16| {
+            let sends = test.core.typing.drawn(PageKey { channel, page }, sub);
+            test.core.deliver_typing(sends).unwrap();
+        };
+        let script = |page: u16, sub: u16| ToFetcher::FetchChannelFileScript { page: protocol::rules::PageSub::new(page, sub) };
+        let asked_scripts = |test: &mut super::super::test_support::Test| -> Vec<ToFetcher> {
+            told(test).into_iter().filter(|told| matches!(told, ToFetcher::FetchChannelFileScript { .. })).collect()
+        };
+        // Page 121 opens, and its file shows its first sub-page.
+        test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x121 }))).unwrap();
+        draw(&mut test, 0x121, 1);
+        assert_eq!(asked_scripts(&mut test), [script(0x121, 1)], "the first sub-page's own script");
+        draw(&mut test, 0x121, 1);
+        assert_eq!(asked_scripts(&mut test), [], "asked once while the page is open");
+        // Its third, asked of the fetcher, brought its script with it.
+        test.core.controls.fetched.insert(3);
+        draw(&mut test, 0x121, 3);
+        assert_eq!(asked_scripts(&mut test), [], "a sub-page fetched brought its script");
+        // A page of no set has the script fetched with its file.
+        test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x100 }))).unwrap();
+        draw(&mut test, 0x100, 0);
+        assert_eq!(asked_scripts(&mut test), [], "a page of no set");
+    }
+
     /// Decision 119, decision 112 item 3, REQ-1887 and REQ-1888: a page that
     /// is one of a set has part 0 of its list asked for when it opens; the
     /// list's 8,190 sub-pages are counted from it, the part a step from the
@@ -883,6 +945,11 @@ mod tests {
         let first = SubPageStep { count: 1, shown: subcodes[0], place: Some(0), previous: None, next: None };
         test.core.decoded(channel, FromDecoder::SubPages { page: 0x210, step: first }).unwrap();
         let part = |part| ToFetcher::FetchSubPages { page: 0x210, part };
+        // The first sub-page, shown from the page's file, has its own
+        // script asked for (TODO-7850); the files are what this counts.
+        let told = |test: &mut super::super::test_support::Test| -> Vec<ToFetcher> {
+            told(test).into_iter().filter(|told| !matches!(told, ToFetcher::FetchChannelFileScript { .. })).collect()
+        };
         assert_eq!(told(&mut test), [part(0)]);
         test.core.decoded(channel, FromDecoder::SubPages { page: 0x210, step: first }).unwrap();
         assert!(test.core.controls.told_fetchers.is_empty(), "asked once while it is open");

@@ -837,6 +837,12 @@ mod tests {
             write_from_fetcher(&mut wire, &message).unwrap();
             assert_eq!(read_from_fetcher(&mut wire.as_slice()).unwrap(), Some(message));
         }
+        // The channel file's script for a sub-page shown from a page file
+        // already held is asked for by the page alone (TODO-7850).
+        let listed = ToFetcher::FetchChannelFileScript { page: PageSub::new(0x121, 1) };
+        let mut wire = Vec::new();
+        write_to_fetcher(&mut wire, &listed).unwrap();
+        assert_eq!(read_to_fetcher(&mut wire.as_slice()).unwrap(), Some(listed));
         let fetch = ToFetcher::FetchScript { page: page(), name: "boat.js".into() };
         let mut wire = Vec::new();
         write_to_fetcher(&mut wire, &fetch).unwrap();
