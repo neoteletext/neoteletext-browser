@@ -19,6 +19,10 @@
 //! ahead of what has played. A pause stops the voice and keeps the place;
 //! a play, a seek and the end of a stall each start a new generation of
 //! the live sound from the block wanted, as the podcast does.
+//!
+//! The keeper is public so that the standalone runner, which stands in for
+//! the trusted core and the fetcher, carries out a script's loads and
+//! streams with this same code (TODO-7650 step B6).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -166,7 +170,7 @@ struct Feeder {
 
 /// The scripts' sound files and stream.
 #[derive(Debug, Default)]
-pub(super) struct Keeper {
+pub struct Keeper {
     loading: BTreeMap<u16, Loading>,
     held: BTreeMap<u16, Held>,
     generation: u16,
@@ -199,23 +203,26 @@ impl Keeper {
     /// The generation the receiver holds the sound of `handle` at: a
     /// script's loaded sound's is this decoder's; a page's own sounds' is
     /// the one the channel sends.
-    pub(super) fn generation_of(&self, handle: u8) -> u16 {
+    #[must_use]
+    pub fn generation_of(&self, handle: u8) -> u16 {
         self.generations.get(&handle).copied().unwrap_or(FIRST_GENERATION)
     }
 
     /// Reports that wait, for a step.
-    pub(super) fn take_reports(&mut self, room: usize) -> Vec<SoundReport> {
+    pub fn take_reports(&mut self, room: usize) -> Vec<SoundReport> {
         let count = room.min(self.reports.len());
         self.reports.drain(..count).collect()
     }
 
     /// Whether reports wait.
-    pub(super) fn any(&self) -> bool {
+    #[must_use]
+    pub fn any(&self) -> bool {
         !self.reports.is_empty()
     }
 
     /// When the loop must wake for the stream, on the engine's clock.
-    pub(super) fn due_us(&self, now_us: u64) -> Option<u64> {
+    #[must_use]
+    pub fn due_us(&self, now_us: u64) -> Option<u64> {
         if !self.ended.is_empty() || self.stopped {
             return Some(now_us);
         }
@@ -224,7 +231,7 @@ impl Keeper {
     }
 
     /// Reserves the scripts' handles in the receiver, once.
-    pub(super) fn reserve(&mut self, engine: &mut Engine) {
+    pub fn reserve(&mut self, engine: &mut Engine) {
         if !self.reserved {
             engine.script_sound_reserve(true);
             self.reserved = true;
@@ -234,7 +241,10 @@ impl Keeper {
     /// Carries out a batch's loads, releases and stream operations, before
     /// the rest of its sound. `declared` gives whether a context's
     /// manifest declared a file, and whether it may stream.
-    pub(super) fn operations(
+    ///
+    /// # Errors
+    /// When an ask for the trusted core cannot be written to `out`.
+    pub fn operations(
         &mut self,
         operations: &[SoundOperation],
         declared: &dyn Fn(ContextId, &SoundName) -> bool,
@@ -435,7 +445,7 @@ impl Keeper {
 
     /// A context ended: its loads are cancelled and released now, and its
     /// stream ends at the next feed, which has the engine.
-    pub(super) fn context_closing(&mut self, context: ContextId) {
+    pub fn context_closing(&mut self, context: ContextId) {
         self.loading.retain(|_, loading| loading.context != context);
         let released: Vec<u16> = self.held.iter().filter(|(_, held)| held.context == context).map(|(load, _)| *load).collect();
         for load in released {
@@ -454,7 +464,7 @@ impl Keeper {
     /// The scripts stopped for good (section 3.5.1): the script host,
     /// which stops what a context played when it ends, can no longer, so
     /// the decoder does, at the next feed.
-    pub(super) fn scripts_stopped(&mut self) {
+    pub fn scripts_stopped(&mut self) {
         self.context_closing(ContextId::Page);
         self.context_closing(ContextId::Channel);
         self.stopped = true;
@@ -487,7 +497,10 @@ impl Keeper {
     }
 
     /// The fetcher's answer, through the trusted core.
-    pub(super) fn answered(&mut self, answer: SoundAnswer, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
+    ///
+    /// # Errors
+    /// When an ask for the trusted core cannot be written to `out`.
+    pub fn answered(&mut self, answer: SoundAnswer, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
         match answer {
             SoundAnswer::Piece(piece) => {
                 let Some(loading) = self.loading.get_mut(&piece.load) else { return Ok(()) };
@@ -594,7 +607,10 @@ impl Keeper {
 
     /// Gives the receiver the stream's next blocks, keeping its lead, and
     /// reports its place. Called at every wake and every piece.
-    pub(super) fn feed(&mut self, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
+    ///
+    /// # Errors
+    /// When an ask for the trusted core cannot be written to `out`.
+    pub fn feed(&mut self, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
         for context in core::mem::take(&mut self.ended) {
             self.context_ended(context, engine, out)?;
         }

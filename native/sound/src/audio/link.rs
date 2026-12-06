@@ -97,7 +97,19 @@ impl Deadlines {
     /// as a start, and a view is never stopped for overrunning, so a slow
     /// build never turns a note into silence.
     pub const PATIENT: Self = Self { block: START_DEADLINE, start: START_DEADLINE, overrun_stops: false };
+    /// For sound rendered offline (`neoteletext-script-run render`,
+    /// script-api.md section 3.5.11): no device waits, so a block is
+    /// waited for as long as it takes to render, whatever the machine's
+    /// load, and a view is never stopped. The wait is a ceiling against an
+    /// instrument that has hung, not a budget.
+    pub const OFFLINE: Self = Self { block: OFFLINE_CEILING, start: OFFLINE_CEILING, overrun_stops: false };
 }
+
+/// How long [`Deadlines::OFFLINE`] waits for a block or a start before
+/// taking the instrument for hung: far past the slowest block measured,
+/// 3.5 million instructions (DEC-7888), on any machine that runs the
+/// browser.
+const OFFLINE_CEILING: Duration = Duration::from_secs(60);
 
 /// The sound helper's end of the link.
 pub struct Link {
