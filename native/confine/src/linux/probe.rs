@@ -370,3 +370,184 @@ pub fn make_node(path: &std::path::Path, kind: libc::mode_t) -> io::Result<()> {
     // SAFETY: mknodat reads the NUL-terminated name, alive for the call.
     checked(libc::c_long::from(unsafe { libc::mknodat(libc::AT_FDCWD, name.as_ptr(), kind | OWNER_ONLY, 0) })).map(drop)
 }
+
+/// `READ_IMPLIES_EXEC` (`include/uapi/linux/personality.h`): the persona
+/// under which every readable mapping is executable. The `libc` crate does
+/// not define it.
+const READ_IMPLIES_EXEC: libc::c_ulong = 0x0040_0000;
+/// `SHM_EXEC` (`include/uapi/linux/shm.h`, `shmat(2)`): attach the segment
+/// executable. The `libc` crate defines it only for uClibc.
+const SHM_EXEC: libc::c_int = 0o100_000;
+/// The permissions of the shared memory the probe makes: its owner's
+/// alone, execute included, which `shmat(2)` with `SHM_EXEC` asks for.
+const OWNER_ONLY: libc::c_int = 0o700;
+
+/// One page of this machine (`sysconf(_SC_PAGESIZE)`), the unit every
+/// mapping below is made in.
+fn page_bytes() -> io::Result<usize> {
+    // SAFETY: sysconf takes an integer.
+    let bytes = checked(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })?;
+    usize::try_from(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// A mapping made here and unmapped when dropped.
+struct Mapping {
+    address: *mut libc::c_void,
+    bytes: usize,
+}
+
+impl Mapping {
+    /// One page with `protection`, of `descriptor` when one is given
+    /// (shared), else anonymous (private).
+    fn new(protection: libc::c_int, descriptor: Option<RawFd>) -> io::Result<Self> {
+        let bytes = page_bytes()?;
+        let (flags, descriptor) = descriptor.map_or((libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1), |descriptor| (libc::MAP_SHARED, descriptor));
+        // SAFETY: a new mapping at an address the kernel chooses, over
+        // nothing that exists; it is unmapped when dropped.
+        let address = unsafe { libc::mmap(std::ptr::null_mut(), bytes, protection, flags, descriptor, 0) };
+        if address == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(Self { address, bytes }) }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the mapping was made by `new` with these bounds, and
+        // nothing refers to it any longer.
+        unsafe { libc::munmap(self.address, self.bytes) };
+    }
+}
+
+/// Maps an anonymous page executable, readable and, when `writable`,
+/// writable (`mmap(2)` with `PROT_EXEC`), as code that writes code and
+/// runs it would, and unmaps it again.
+///
+/// # Errors
+/// As `mmap(2)`.
+pub fn map_executable(writable: bool) -> io::Result<()> {
+    let write = if writable { libc::PROT_WRITE } else { 0 };
+    Mapping::new(libc::PROT_READ | write | libc::PROT_EXEC, None).map(drop)
+}
+
+/// Makes a page that was written executable instead (`mprotect(2)`, or
+/// `pkey_mprotect(2)` with no key when `with_key` says so).
+///
+/// # Errors
+/// As `mmap(2)` and `mprotect(2)` or `pkey_mprotect(2)`.
+pub fn make_executable(with_key: bool) -> io::Result<()> {
+    /// `pkey_mprotect(2)`'s key that means none: it is then `mprotect`.
+    const NO_KEY: libc::c_int = -1;
+    let page = Mapping::new(libc::PROT_READ | libc::PROT_WRITE, None)?;
+    let protection = libc::PROT_READ | libc::PROT_EXEC;
+    let result = if with_key {
+        // SAFETY: the page is this mapping's own, alive for the call.
+        unsafe { libc::syscall(libc::SYS_pkey_mprotect, page.address, page.bytes, protection, NO_KEY) }
+    } else {
+        // SAFETY: as above.
+        libc::c_long::from(unsafe { libc::mprotect(page.address, page.bytes, protection) })
+    };
+    checked(result).map(drop)
+}
+
+/// Makes a memory file a page long (`memfd_create(2)`), as wasmtime makes
+/// the copy-on-write image of a module's memory.
+///
+/// # Errors
+/// As `memfd_create(2)` and `ftruncate(2)`.
+fn memory_file() -> io::Result<OwnedFd> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: memfd_create reads the NUL-terminated name, a constant.
+    let file = owned(libc::c_long::from(unsafe { libc::memfd_create(c"confine-probe".as_ptr(), libc::MFD_CLOEXEC) }))?;
+    let bytes = libc::off_t::try_from(page_bytes()?).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    // SAFETY: ftruncate takes the descriptor just made and a length.
+    checked(libc::c_long::from(unsafe { libc::ftruncate(file.as_raw_fd(), bytes) }))?;
+    Ok(file)
+}
+
+/// Makes a memory file and closes it again: what the script host must
+/// still be able to do.
+///
+/// # Errors
+/// As `memfd_create(2)`.
+pub fn make_memory_file() -> io::Result<()> {
+    memory_file().map(drop)
+}
+
+/// Maps a memory file executable (`mmap(2)` of a `memfd_create(2)` file
+/// with `PROT_EXEC`): code written through one mapping of it and run
+/// through another.
+///
+/// # Errors
+/// As `memfd_create(2)` and `mmap(2)`.
+pub fn map_memory_file_executable() -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let file = memory_file()?;
+    Mapping::new(libc::PROT_READ | libc::PROT_EXEC, Some(file.as_raw_fd())).map(drop)
+}
+
+/// Asks for the process's persona (`personality(0xffffffff)`), which
+/// changes nothing.
+///
+/// # Errors
+/// As `personality(2)`.
+pub fn query_persona() -> io::Result<libc::c_ulong> {
+    #[allow(clippy::cast_possible_truncation, reason = "the query persona is 32 bits, which the kernel takes as an unsigned int")]
+    let query = super::seccomp::PERSONALITY_QUERY as libc::c_ulong;
+    // SAFETY: personality takes an integer; the query changes nothing.
+    let persona = checked(libc::c_long::from(unsafe { libc::personality(query) }))?;
+    libc::c_ulong::try_from(persona).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// Sets `READ_IMPLIES_EXEC` in the process's persona (`personality(2)`),
+/// under which every readable mapping made from then on is executable,
+/// and puts the persona back.
+///
+/// # Errors
+/// As `personality(2)`.
+pub fn read_implies_exec() -> io::Result<()> {
+    let persona = query_persona()?;
+    // SAFETY: personality takes an integer.
+    checked(libc::c_long::from(unsafe { libc::personality(persona | READ_IMPLIES_EXEC) }))?;
+    // SAFETY: as above, the persona it had.
+    checked(libc::c_long::from(unsafe { libc::personality(persona) })).map(drop)
+}
+
+/// Makes a System V shared memory segment, attaches it executable
+/// (`shmat(2)` with `SHM_EXEC`), and removes it again.
+///
+/// # Errors
+/// As `shmget(2)` and `shmat(2)`.
+pub fn attach_shared_memory_executable() -> io::Result<()> {
+    // SAFETY: shmget takes integers only.
+    let segment = checked(libc::c_long::from(unsafe { libc::shmget(libc::IPC_PRIVATE, page_bytes()?, libc::IPC_CREAT | OWNER_ONLY) }))?;
+    let segment = libc::c_int::try_from(segment).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    // SAFETY: shmat attaches the segment just made at an address the
+    // kernel chooses, over nothing that exists.
+    let address = unsafe { libc::shmat(segment, std::ptr::null(), SHM_EXEC | libc::SHM_RDONLY) };
+    let attached = if address as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(address) };
+    if let Ok(address) = attached {
+        // SAFETY: the address is the attachment just made, which nothing
+        // refers to.
+        unsafe { libc::shmdt(address) };
+    }
+    // SAFETY: IPC_RMID removes the segment just made; it reads no buffer.
+    unsafe { libc::shmctl(segment, libc::IPC_RMID, std::ptr::null_mut()) };
+    attached.map(drop)
+}
+
+/// Makes the page of this program's own code holding this function
+/// writable as well as executable (`mprotect(2)`), as code rewriting the
+/// program in place would, and makes it read and execute again.
+///
+/// # Errors
+/// As `mprotect(2)`.
+pub fn make_own_code_writable() -> io::Result<()> {
+    let bytes = page_bytes()?;
+    let own = make_own_code_writable as fn() -> io::Result<()> as usize;
+    let page = own.checked_rem(bytes).and_then(|into| own.checked_sub(into)).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))? as *mut libc::c_void;
+    // SAFETY: the page is this program's own code, mapped for its whole
+    // life; it stays executable throughout, and readable and executable
+    // again after.
+    checked(libc::c_long::from(unsafe { libc::mprotect(page, bytes, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) }))?;
+    // SAFETY: as above.
+    checked(libc::c_long::from(unsafe { libc::mprotect(page, bytes, libc::PROT_READ | libc::PROT_EXEC) })).map(drop)
+}

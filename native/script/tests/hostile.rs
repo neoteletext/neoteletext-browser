@@ -231,8 +231,9 @@ fn allocation_without_end_is_stopped_within_the_memory_cap() {
 }
 
 /// Section 3.1's table and section 10.1 rule 5: recursion without end
-/// meets the interpreter's stack limit, a trap that stops the container
-/// for good, whether it recurses directly or through native callbacks.
+/// meets the engine's stack limit (`MAX_WASM_STACK_BYTES`), a trap that
+/// stops the container for good, whether it recurses directly or through
+/// native callbacks, on x86-64 and `AArch64` alike.
 #[test]
 fn recursion_without_end_is_stopped_at_the_stack_limit() {
     common::unless_starved(|| {

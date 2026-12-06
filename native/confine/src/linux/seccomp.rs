@@ -106,6 +106,9 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     rules.insert(number(libc::SYS_clone), vec![not_a_thread]);
     sockets(role, &mut rules)?;
+    if role == Role::Script {
+        no_executable_memory(&mut rules)?;
+    }
     let refused = u32::try_from(libc::EPERM).map_err(|_| "EPERM")?;
     let filter = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Errno(refused), arch).map_err(|error| error.to_string())?;
     let program: BpfProgram = filter.try_into().map_err(|error: seccompiler::BackendError| error.to_string())?;
@@ -251,6 +254,45 @@ fn other_processes(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), St
     // or another process.
     for (syscall, a_process) in [(libc::SYS_setpriority, WHICH_PRIORITY_OF_A_PROCESS), (libc::SYS_ioprio_set, WHICH_IO_PRIORITY_OF_A_PROCESS)] {
         rules.insert(number(syscall), vec![rule(&[(WHICH_ARGUMENT, SeccompCmpOp::Ne, a_process)])?, another(WHO_ARGUMENT)?]);
+    }
+    Ok(())
+}
+
+/// The protection argument of `mmap(2)`, `mprotect(2)` and
+/// `pkey_mprotect(2)`: the third of each.
+const PROTECTION_ARGUMENT: u8 = 2;
+/// The one argument of `personality(2)`, the persona.
+const PERSONA_ARGUMENT: u8 = 0;
+/// The persona `personality(2)` takes as a query: it returns the current
+/// persona and changes nothing. The kernel takes the argument as an
+/// `unsigned int`, so its low 32 bits, which the rule compares, are all of
+/// it.
+pub(super) const PERSONALITY_QUERY: u64 = 0xffff_ffff;
+
+/// The script host may make no memory executable, from its first
+/// instruction on (DEC-7699 item 1; TODO-7703): the code it runs, the
+/// script engine's compiled module, lies in the program's own signed
+/// image (`neoteletext-script-code`), so a script host never needs a page
+/// made executable, and one compromised through the engine can neither
+/// write code and run it nor make the process able to.
+///
+/// - `mmap`, `mprotect` and `pkey_mprotect` are refused when their
+///   protection has `PROT_EXEC`. That refuses a page made executable in
+///   place, one mapped executable fresh, and a second, executable mapping
+///   of a memory file (`memfd_create`), which the copy-on-write images of
+///   the module's memory need and so stays allowed.
+/// - `personality` is refused but for its query, so `READ_IMPLIES_EXEC`,
+///   under which every readable mapping is executable, is never set.
+/// - System V shared memory is refused whole: `shmat` with `SHM_EXEC`
+///   maps it executable, and the script host uses none.
+fn no_executable_memory(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), String> {
+    let executable = u64::try_from(libc::PROT_EXEC).map_err(|_| "PROT_EXEC")?;
+    for syscall in [libc::SYS_mmap, libc::SYS_mprotect, libc::SYS_pkey_mprotect] {
+        rules.insert(number(syscall), vec![rule(&[(PROTECTION_ARGUMENT, SeccompCmpOp::MaskedEq(executable), executable)])?]);
+    }
+    rules.insert(number(libc::SYS_personality), vec![rule(&[(PERSONA_ARGUMENT, SeccompCmpOp::Ne, PERSONALITY_QUERY)])?]);
+    for syscall in [libc::SYS_shmget, libc::SYS_shmat, libc::SYS_shmctl, libc::SYS_shmdt] {
+        rules.insert(number(syscall), always());
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "neoteletext-script"
-description = "The script library (script-api.md, DEC-7262): a channel's JavaScript run in QuickJS compiled to WebAssembly and interpreted by wasmi, in a container with a channel context and a page context, behind one flat host call"
+description = "The script library (script-api.md, DEC-7262): a channel's JavaScript run in QuickJS compiled to WebAssembly and run by wasmtime from code compiled when the browser is built, in a container with a channel context and a page context, behind one flat host call"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,26 +8,22 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# The interpreter's plain loop in place of its tail calls, whatever the
-# build. wasmi chooses between them by the profile's optimisation level
-# and debug assertions as its build script sees them; a build that turns
-# debug assertions on by compiler flags alone, as the fuzz targets' does,
-# is not seen, and would run tail calls that are not tail calls and nest
-# on the native stack until it overflows.
-portable-dispatch = ["wasmi/portable-dispatch"]
+# A compiler for modules given at run time, for the tests and fuzz targets
+# that give the imports a module of their own (`machine::Probe`) and test
+# what the engine refuses. Never in a program that runs scripts: they run
+# only the module compiled when the browser is built (DEC-7699 item 4), and
+# scripts/check.sh holds Cranelift out of every shipped program's tree.
+compiler = ["wasmtime/cranelift"]
 
 [dependencies]
-# MIT or Apache-2.0, pure Rust: the WebAssembly interpreter the script
-# engine's module runs in, with fuel metering and memory limits (the
-# owner's DEC-7256; under the standing approval of pure-Rust libraries,
-# DEC-6579). `std`, `validate` and `auto-dispatch` and nothing else: no
-# text format, no 64-bit memories, no SIMD. `auto-dispatch` is wasmi's own
-# default: its interpreter loop is tail calls where the build is one in
-# which the compiler makes them (an optimised build without debug
-# assertions) and a plain loop otherwise. Without the feature it is tail
-# calls always, and in a build with debug assertions those nest on the
-# native stack until it overflows.
-wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+# The script engine's module, compiled when the browser is built and loaded
+# from the program's own code, and the engine's shared settings (DEC-7699
+# items 1 and 4).
+neoteletext-script-code = { path = "../script-code" }
+# Apache-2.0 WITH LLVM-exception: the WebAssembly runtime the module runs in
+# (the owner's DEC-7693 version 2; DEC-7699 item 4), at the release and
+# with the features `neoteletext-script-code` takes: the runtime alone.
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std"] }
 # HKDF-SHA-256 and ChaCha20, for a context's random sources (script-api.md
 # section 13 item 7; TODO-7279, TODO-7285 item 2).
 ring.workspace = true
@@ -80,6 +76,9 @@ neoteletext-core = { workspace = true, features = ["render"] }
 neoteletext-picture = { workspace = true, default-features = false }
 
 [dev-dependencies]
+# The library itself with a compiler, for the tests of the imports and of
+# what the engine refuses (the feature `compiler`).
+neoteletext-script = { path = ".", features = ["compiler"] }
 # The teletext tests' receiver (tests/teletext/receiver.rs): the engine as
 # the browser's decoder builds it, so that a kept picture is what the
 # browser would show.

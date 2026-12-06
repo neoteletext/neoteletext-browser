@@ -622,6 +622,24 @@ fn a_script_host_its_watchdog_ended_is_read_as_stopped_for_time() {
     assert_eq!(test.core.script_state(test.channel), ScriptState::Stopped(FailReason::Link));
 }
 
+/// DEC-7828: on macOS the broker holds a script host's memory from
+/// outside and ends it past its bound; the trusted core reads that end as
+/// the memory limit's, as it reads a stop for a limit the kernel holds,
+/// and its decoder is told so.
+#[test]
+fn a_script_host_its_broker_ended_for_its_memory_is_read_as_stopped_for_memory() {
+    let exit =
+        Exit { success: false, text: String::from("ended by its parent for holding 136 MiB, past its memory bound of 128 MiB"), past_memory_bound: true };
+    let mut test = Test::piped(|_| Some(ready()));
+    test.core.script_host_exited(test.channel, DECODER, &exit);
+    assert_eq!(test.core.script_state(test.channel), ScriptState::Stopped(FailReason::Memory));
+    assert!(matches!(test.decoder_reads(), Some(FromScriptHost::Failed { context: ContextId::Channel, reason: FailReason::Memory, .. })));
+    // The same end without the broker's word is the link's, as before.
+    let mut test = Test::piped(|_| Some(ready()));
+    test.core.script_host_exited(test.channel, DECODER, &Exit { past_memory_bound: false, ..exit });
+    assert_eq!(test.core.script_state(test.channel), ScriptState::Stopped(FailReason::Link));
+}
+
 /// Section 11.1: a script host is ended when its decoder is, and its
 /// channel's scripts are not marked stopped, so the channel's next
 /// decoder starts them again; a channel no tab holds is forgotten.

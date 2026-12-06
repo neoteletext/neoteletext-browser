@@ -1,0 +1,53 @@
+[package]
+name = "neoteletext-script-code"
+description = "The script engine's compiled code (DEC-7693 version 2, DEC-7699 items 1 and 4): the QuickJS module compiled by Cranelift when the browser is built, embedded in the program's own executable section, the one engine configuration the build and the program share, and the one function that loads it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Apache-2.0 WITH LLVM-exception: the WebAssembly runtime the script engine's
+# module runs in (the owner's DEC-7693 version 2, which names it; DEC-7699
+# item 4). The runtime alone: no compiler, so no program that runs scripts
+# links one (scripts/check.sh holds Cranelift and Winch out of every
+# shipped program's tree). 51.0.1 is the current patch release of the line
+# work package 0 proved (TODO-7700, on 51.0.0).
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std"] }
+
+[build-dependencies]
+# Apache-2.0 WITH LLVM-exception: the same release with Cranelift, at build
+# time only, to compile the module into the image this crate embeds
+# (DEC-7699 item 1). A build dependency's features never reach the
+# program's own tree (Cargo's resolver 2 and later).
+wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "std"] }
+# The module's SHA-256, checked against the recorded one before it is
+# compiled (TODO-7277).
+ring.workspace = true
+
+[dev-dependencies]
+# The same release with Cranelift, for the test that compiles the module
+# again and compares the result with the embedded image byte for byte
+# (DEC-7699 item 1, TODO-7701 step 7).
+wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "std"] }
+
+# The workspace's lints, except that unsafe code is denied rather than
+# forbidden: `src/image.rs` alone allows it, for the two sites plan A needs
+# (DESIGN.md section 4.3; DEC-7709 answer 1, requirement 10.12).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Every direct file operation outside the reviewed sites is refused
+# (DEC-7471 item 1, REQ-7504; the lists are in clippy.toml).
+disallowed_methods = "deny"
+disallowed_types = "deny"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"

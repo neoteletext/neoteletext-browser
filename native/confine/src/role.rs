@@ -18,16 +18,18 @@ pub const SCRIPT_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// store of at most `MAX_STORE_PAGES` sub-pages, four ReGIS and four
 /// NAPLPS sub-pages each within its renderer's `MAX_HELD_BYTES`, 32 MiB
 /// of kept picture source a tab, sheets of 64 KiB, and the receiver's
-/// instruments; the figure leaves room over those. Chosen without the
-/// owner and not yet measured against the heaviest honest channel
-/// (TODO-7601 common step 3).
+/// instruments; the figure leaves room over those. Measured on macOS (6
+/// December 2026, `sandboxing.md` section 15): a full page store of 4,096
+/// sub-pages peaked at a footprint of 20.2 MiB; not yet measured on
+/// Linux (TODO-7601 common step 3).
 pub const DECODER_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
 /// The most memory the operating system lets a decoder started to convert
 /// a picture the viewer chose (`--picture`) hold: 1 GiB, the 512 MiB the
 /// image library may allocate to decode one picture
 /// (`neoteletext-picture`'s `MAX_DECODE_BYTES`) and as much again for the
-/// picture converted from it.
+/// picture converted from it. Measured on macOS (6 December 2026): a
+/// 73-megapixel JPEG converted peaked at a footprint of 436.5 MiB.
 pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 
 /// The most memory the operating system lets a partition's web client
@@ -35,8 +37,9 @@ pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 /// twice what the web client holds of request bodies at most
 /// (`fetcher`'s `MAX_HELD_BODY_BYTES`, about 256 MiB), which leaves the other
 /// half for its connections, its jar and the answers it is passing on.
-/// Chosen without the owner and not yet measured (TODO-7601 common step
-/// 2).
+/// Measured on macOS (6 December 2026): the Hackaday channel's pages
+/// fetching through it peaked at a footprint of 5.9 MiB; not yet
+/// measured on Linux (TODO-7601 common step 3).
 pub const WEB_CLIENT_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
 /// The argument that starts the fetcher program as a partition's web
@@ -57,11 +60,13 @@ pub enum Role {
     /// ([`DECODER_PICTURE_MEMORY_BYTES`] started with
     /// [`PICTURE_ARGUMENT`]).
     Decoder,
-    /// A script host (`script-api.md` section 11.1, DEC-7266): exactly a
+    /// A script host (`script-api.md` section 11.1, DEC-7266): a
     /// decoder's confinement, its pipes and nothing else, and the
-    /// operating system's limit of [`SCRIPT_MEMORY_BYTES`] on its memory.
-    /// A role of its own, so that the two differ only by a recorded
-    /// decision.
+    /// operating system's limit of [`SCRIPT_MEMORY_BYTES`] on its memory;
+    /// and beyond a decoder's, no memory made executable from its start,
+    /// since the script engine's compiled code is in its own program
+    /// (DEC-7699 item 1, TODO-7703). A role of its own, so that the two
+    /// differ only by a recorded decision.
     Script,
     /// The fetcher program (a channel's fetcher, a partition's web client,
     /// a snapshot fetch) and the phone keyboard: no network of its own on any platform, only the
@@ -94,12 +99,15 @@ pub enum Role {
 }
 
 impl Role {
-    /// The operating system's limit on the memory of a helper of this role
-    /// started with `arguments`, set before it reads anything; `None` for
-    /// a role not limited. A property of the role and its mode (TODO-7601
-    /// common step 1), so that every platform applies the same figure:
-    /// the script host's, a decoder's by its mode, and the fetcher
-    /// program's only as a web client.
+    /// The bound on the memory of a helper of this role started with
+    /// `arguments`, in force before it reads anything; `None` for a role
+    /// not bounded. A property of the role and its mode (TODO-7601 common
+    /// step 1), so that every platform applies the same figure: the
+    /// script host's, a decoder's by its mode, and the fetcher program's
+    /// only as a web client. Linux holds it as `RLIMIT_DATA`, which the
+    /// helper sets on itself; Windows as its job object's limit; macOS,
+    /// which refuses such a limit, by the broker reading the helper's
+    /// footprint from outside (DEC-7828).
     #[must_use]
     pub fn memory_limit<A: AsRef<OsStr>>(self, arguments: &[A]) -> Option<usize> {
         let given = |flag: &str| arguments.iter().any(|argument| argument.as_ref() == OsStr::new(flag));

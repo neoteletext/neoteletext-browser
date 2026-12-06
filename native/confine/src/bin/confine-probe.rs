@@ -71,7 +71,86 @@ mod macos {
     /// asks for (DEC-7471 item 6).
     const OTHER_PROCESS: &str = "NEOTELETEXT_CONFINE_PROBE_OTHER_PID";
 
+    /// Names what the probe tries, when it is not files: `run-page` or
+    /// `executable-memory` (`tests/executable_memory_macos.rs`), or
+    /// `grow-memory` (`tests/memory_bound_macos.rs`).
+    const PROBE: &str = "NEOTELETEXT_CONFINE_PROBE";
+    /// The role a `grow-memory` probe confines itself as: `script`,
+    /// `decoder` or `network`.
+    const ROLE: &str = "NEOTELETEXT_CONFINE_PROBE_ROLE";
+    /// What a `grow-memory` probe writes at a time.
+    const GROWTH_STEP: usize = 1024 * 1024;
+    /// The smallest page of any Mac, Intel's 4 KiB (Apple silicon's is
+    /// 16 KiB), so one byte written in every one makes all of it resident.
+    const PAGE: usize = 4 * 1024;
+    /// Where a `grow-memory` probe stops by itself, so that a bound not
+    /// held ends the test rather than the machine: four times the largest
+    /// bound, a decoder's converting a picture.
+    const GROWTH_CEILING: usize = 4 * confine::DECODER_PICTURE_MEMORY_BYTES;
+
+    /// Confines itself as a helper of `role` does, then writes fresh
+    /// memory as fast as it can, one byte a page, and keeps it, until its
+    /// parent ends it or it reaches [`GROWTH_CEILING`].
+    fn grow_memory(role: &str) {
+        let role = match role {
+            "script" => confine::Role::Script,
+            "decoder" => confine::Role::Decoder,
+            "network" => confine::Role::Network,
+            other => {
+                println!("PROBE unknown role {other}");
+                return;
+            }
+        };
+        match confine::apply(role, None) {
+            Ok(report) => println!("PROBE confined={report}"),
+            Err(error) => {
+                println!("PROBE not confined: {error}");
+                return;
+            }
+        }
+        let mut held: Vec<Vec<u8>> = Vec::new();
+        while held.len() * GROWTH_STEP < GROWTH_CEILING {
+            let mut block = vec![0_u8; GROWTH_STEP];
+            for byte in block.iter_mut().step_by(PAGE) {
+                *byte = 1;
+            }
+            held.push(std::hint::black_box(block));
+        }
+        println!("PROBE grew to {} MiB", held.len() * GROWTH_STEP / (1024 * 1024));
+    }
+
+    /// What became of a call: allowed, or refused with its error.
+    fn outcome(result: std::io::Result<()>) -> String {
+        result.map_or_else(
+            |error| format!("refused ({})", error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("errno {code}"))),
+            |()| String::from("allowed"),
+        )
+    }
+
     pub fn main() {
+        match std::env::var(PROBE).as_deref() {
+            // Run code it wrote itself: if the process is still alive
+            // after, the page ran.
+            Ok("run-page") => {
+                let ran = outcome(confine::probe::run_unsigned_page());
+                println!("PROBE run-page={ran}");
+                return;
+            }
+            Ok("grow-memory") => {
+                grow_memory(&std::env::var(ROLE).unwrap_or_default());
+                return;
+            }
+            Ok("executable-memory") => {
+                println!(
+                    "PROBE map-jit={}; own-code={}; unsigned-executable={}",
+                    outcome(confine::probe::map_jit()),
+                    outcome(confine::probe::make_own_code_writable()),
+                    outcome(confine::probe::make_unsigned_page_executable())
+                );
+                return;
+            }
+            _ => {}
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
         let own = std::env::current_exe().ok().into_iter().collect::<Vec<_>>();
@@ -343,6 +422,34 @@ mod linux {
         }
     }
 
+    /// What became of each way to executable memory (DEC-7699 item 1,
+    /// TODO-7703): an anonymous page mapped executable, and executable and
+    /// writable; a written page made executable, by `mprotect` and by
+    /// `pkey_mprotect`; a memory file mapped executable; the persona under
+    /// which whatever is readable is executable; System V shared memory
+    /// attached executable; and the program's own code made writable.
+    /// Then what the script host must still do: make a memory file, for
+    /// wasmtime's copy-on-write images, and ask for its persona.
+    fn executable_memory() -> String {
+        let attempts = [
+            ("anonymous", probe::map_executable(false)),
+            ("anonymous-writable", probe::map_executable(true)),
+            ("protect", probe::make_executable(false)),
+            ("protect-keyed", probe::make_executable(true)),
+            ("memory-file", probe::map_memory_file_executable()),
+            ("read-implies-exec", probe::read_implies_exec()),
+            ("shared-memory", probe::attach_shared_memory_executable()),
+            ("own-code", probe::make_own_code_writable()),
+        ];
+        let attempts: Vec<String> = attempts.into_iter().map(|(name, result)| format!("{name}:{}", outcome(result, "allowed"))).collect();
+        format!(
+            "executable-memory={}; memory-file={}; persona-query={}",
+            attempts.join(" "),
+            outcome(probe::make_memory_file(), "made"),
+            outcome(probe::query_persona().map(drop), "allowed")
+        )
+    }
+
     /// A UDP socket connected before the sandbox, as the broker hands one
     /// over (DEC-7502 item 8), the peer it is connected to, and another
     /// address it must not be pointed at.
@@ -384,6 +491,13 @@ mod linux {
     /// More than any helper's memory bound: 2 GiB, twice the largest, a
     /// decoder converting a picture's 1 GiB.
     const LARGE_MEMORY_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+    /// Whether `bytes` can be reserved in one piece, and the reservation
+    /// given back.
+    fn reserve(bytes: usize) -> &'static str {
+        let mut room: Vec<u8> = Vec::new();
+        room.try_reserve_exact(bytes).map_or("refused", |()| "reserved")
+    }
 
     pub fn main() {
         let probe = std::env::var(PROBE).unwrap_or_default();
@@ -485,23 +599,20 @@ mod linux {
         // More than a script host may hold, asked for in one piece
         // (`script-api.md` section 10.6), and a thread, which its
         // watchdog is (section 3.2 rule 5(b)).
-        let mut room: Vec<u8> = Vec::new();
-        let memory = room.try_reserve_exact(confine::SCRIPT_MEMORY_BYTES).map_or("refused", |()| "reserved");
-        drop(room);
+        let memory = reserve(confine::SCRIPT_MEMORY_BYTES);
         // More than any helper's bound, a decoder's and a web client's
         // among them (TODO-7601), in one piece: a role with no bound
         // reserves it, since a reservation is not touched.
-        let mut room: Vec<u8> = Vec::new();
-        let large_memory = room.try_reserve_exact(LARGE_MEMORY_BYTES).map_or("refused", |()| "reserved");
-        drop(room);
+        let large_memory = reserve(LARGE_MEMORY_BYTES);
         let thread = std::thread::Builder::new().spawn(|| ()).map_or("refused", |thread| if thread.join().is_ok() { "ran" } else { "failed" });
+        let executable = executable_memory();
         let home_escape = super::escape(home.as_deref());
         let outside_escape = super::escape(outside.as_deref());
         let allowed = super::allowed(&readable);
         let other = other_process(other);
         println!(
             "PROBE report={report}; memory={memory}; large-memory={large_memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
-             special={special}; {reached}; x-authority={x_authority}; \
+             special={special}; {reached}; x-authority={x_authority}; {executable}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \
              signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"

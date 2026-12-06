@@ -1,7 +1,7 @@
-//! Measurements, which print their numbers and assert nothing: how long a
-//! slice of fuel takes across kinds of work (what `FUEL_SLICE` was chosen
-//! by), what the engine costs to compile and a context to start, and what
-//! a step of a trivial page costs. Run by hand, in a release build, on a
+//! Measurements, which print their numbers and assert nothing: how far
+//! past its limit each kind of work runs before the epoch stops it (what
+//! `TIME_CHECK_MARGIN` must hold), what the engine costs to load and a
+//! context to start, and what a step of a trivial page costs. Run by hand, in a release build, on a
 //! machine with processors to spare:
 //!   cargo test --release -p neoteletext-script --test measure -- --ignored --nocapture
 
@@ -11,6 +11,7 @@ mod common;
 use std::time::Instant;
 
 use common::{Opens as _, claim, limited as container, opening, tick};
+use neoteletext_script::limits::START_TIME_LIMIT;
 use protocol::script::ContextId;
 
 const WORK: &[(&str, &str)] = &[
@@ -55,12 +56,12 @@ const WORK: &[(&str, &str)] = &[
 
 #[test]
 #[ignore = "a measurement that prints its numbers and asserts nothing; run by hand in a release build on a quiet machine"]
-fn compile() {
+fn load() {
     for _ in 0..3 {
         let began = Instant::now();
         let engine = neoteletext_script::Engine::new().unwrap();
         let rss = std::fs::read_to_string("/proc/self/statm").unwrap();
-        println!("compile {:?} ({:?}) statm {}", began.elapsed(), engine.compile_time, rss.trim());
+        println!("load {:?} ({:?}) statm {}", began.elapsed(), engine.load_time, rss.trim());
     }
 }
 
@@ -80,32 +81,29 @@ fn throughput() {
             .map(|_| {
                 let mut container = container();
                 let (opened, took) = common::timed(|| container.open_with(opening(ContextId::Page), source.as_bytes()));
-                (took.running, container.costs().slices, opened.is_ok())
+                (took.running, opened.is_ok())
             })
             .min()
             .unwrap();
-        let fuel_a_millisecond = u128::from(best.1) * u128::from(neoteletext_script::limits::FUEL_SLICE) * 1000 / best.0.as_micros().max(1);
-        println!("{name:20} ran {:?} in {} slices ({fuel_a_millisecond} fuel a millisecond; finished: {})", best.0, best.1, best.2);
+        println!("{name:20} ran {:?} (finished: {})", best.0, best.1);
     }
 }
 
 #[test]
 #[ignore = "a measurement that prints its numbers and asserts nothing; run by hand in a release build on a quiet machine"]
-fn slices() {
+fn overruns() {
     for (name, source) in WORK {
         let mut container = container();
-        let began = Instant::now();
-        let result = container.open_with(opening(ContextId::Page), source.as_bytes());
-        let ran = began.elapsed();
-        let costs = container.costs();
-        println!("{name:22} ran {:>9.3?} longest slice {:>10.3?} stop {:?}", ran, costs.longest_slice, result.err().map(|error| error.to_string()));
+        let (result, took) = common::timed(|| container.open_with(opening(ContextId::Page), source.as_bytes()));
+        let past = took.running.saturating_sub(START_TIME_LIMIT);
+        println!("{name:22} ran {:>9.3?}, {:>9.3?} past the start limit, stop {:?}", took.running, past, result.err().map(|error| error.to_string()));
     }
 }
 
 #[test]
 #[ignore = "a measurement that prints its numbers and asserts nothing; run by hand in a release build on a quiet machine"]
 fn trivial_page() {
-    println!("module {} bytes", neoteletext_script::machine::MODULE.len());
+    println!("compiled module {} bytes", neoteletext_script_code::image().len());
     for _ in 0..3 {
         let mut container = container();
         let mut open = opening(ContextId::Page);
