@@ -17,7 +17,7 @@ use neoteletext_script::host::naplps::writer::{NoDefinitions, Painter, Target};
 const MAX_CALLS: usize = 256;
 /// Whole numbers at the edges of the painter's ranges: the canvas's
 /// sides, the places an operand reaches, the bounds on counts.
-const EDGES: [i32; 20] = [0, 1, -1, 2, 3, 15, 16, 63, 64, 128, 459, 460, 479, 480, -480, 600, 919, 1_024, 4_096, i32::MAX];
+const EDGES: [i32; 24] = [0, 1, -1, 2, 3, 15, 16, 63, 64, 128, 539, 540, 541, 958, 959, 960, 961, -959, -960, -961, 1_079, 1_080, 4_096, i32::MAX];
 /// The rooms a painting is given.
 const ROOMS: [usize; 4] = [0, 64, 4_096, 65_536];
 /// The languages text is written in.
