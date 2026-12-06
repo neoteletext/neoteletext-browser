@@ -262,7 +262,13 @@ let ticks = 0;
 nt.addEventListener("tick", () => { ticks++; if (ticks === 3) { check("part way", n.bounds("boat").x > 0.25 && n.bounds("boat").x < 0.5); n.colorMap.set(3, { green: 1, red: 0, blue: 0 }); } });
 "#,
     );
-    let mut container = naplps_page(&source);
+    // The page hears every tick (its tick divisor 1), as the script's
+    // part-way check needs.
+    let mut container = container();
+    let mut open = opening(ContextId::Page);
+    open.renderer = Renderer::Naplps;
+    open.tick_divisor = 1;
+    container.open_with(open, source.as_bytes()).expect("the page opens");
     let mut log = Vec::new();
     for at in 0..12 {
         log.extend(lines(&container.step(&tick(at, u64::from(at))).unwrap()));
