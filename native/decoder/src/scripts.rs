@@ -272,6 +272,14 @@ fn report(out: &mut dyn Write, report: ScriptReport) -> Result<(), ProtocolError
     write_to_core(out, &FromDecoder::Script(report))
 }
 
+/// Whether the sound trace is on: `NEOTELETEXT_AUDIO_TRACE`, the sound
+/// helper's switch, which a decoder is given for its own sound lines
+/// alone. Read once; the environment never changes after the start.
+fn audio_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some())
+}
+
 /// `text` as a line of the developer log: plain, within the log's bound.
 fn log_line(text: &str) -> String {
     text.chars().filter(|character| !character.is_control()).take(protocol::script::MAX_LOG_CHARS).collect()
@@ -1362,9 +1370,12 @@ impl Scripts {
             self.sound.operations(operations, &declared, &streams, open.page, engine, out)?;
             let keeper = &self.sound;
             engine.script_sound(open.page, operations, &|handle| keeper.generation_of(handle));
-            // Written to standard error by the trusted core, beside the
-            // sound helper's NEOTELETEXT_AUDIO_TRACE lines.
+            // Told to the page's console, and written beside the sound
+            // helper's lines when the sound trace is on.
             for line in engine.script_sound_state().take_unstarted() {
+                if audio_trace() {
+                    eprintln!("neoteletext-decoder: {line}");
+                }
                 report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(&line) })?;
             }
             self.reports.sounded(operations);

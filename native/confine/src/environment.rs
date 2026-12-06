@@ -62,6 +62,10 @@ const ENVIRONMENT_WINDOW_DEBUG: &[&str] = &[];
 /// configuration, and its own diagnostics.
 const ENVIRONMENT_SOUND: &[&str] =
     &["HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "PIPEWIRE_RUNTIME_DIR", "NEOTELETEXT_AUDIO_TRACE"];
+/// What a decoder is given: only the sound trace's switch, with which it
+/// writes a script's play that started nothing beside the sound helper's
+/// trace (TODO-6446, DEC-7924). It names no file, address or key.
+const ENVIRONMENT_DECODER: &[&str] = &["NEOTELETEXT_AUDIO_TRACE"];
 /// What the trusted core needs: where its settings are, and in a debug
 /// build the phone keyboard's relay override a test asks for. A release
 /// build does not pass the relay (finding F-64, decision 100 item 3): the
@@ -95,7 +99,8 @@ pub fn environment(role: Role) -> Vec<(OsString, OsString)> {
         Role::Sound => ENVIRONMENT_SOUND,
         Role::Core => ENVIRONMENT_CORE,
         Role::Updater => ENVIRONMENT_UPDATER,
-        Role::Decoder | Role::Script | Role::Instruments | Role::Network => &[],
+        Role::Decoder => ENVIRONMENT_DECODER,
+        Role::Script | Role::Instruments | Role::Network => &[],
     };
     let debug: &[&str] = if role == Role::Interface { ENVIRONMENT_WINDOW_DEBUG } else { &[] };
     let mut names: Vec<&str> = ENVIRONMENT_NEEDED.iter().chain(extra).chain(debug).copied().collect();
