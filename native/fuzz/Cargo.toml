@@ -28,8 +28,12 @@ icon = { path = "../icon", package = "neoteletext-icon" }
 # imports' target gives them (`machine::Probe`; the feature `compiler`).
 neoteletext-script = { path = "../script", features = ["compiler"] }
 # The NAPLPS renderer the browser pins, which reads what the script
-# library's NAPLPS painter writes (painter_programs).
-naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps", rev = "60e8816088bb9e1eec21caab7dff23bb6945bbf9" }
+# library's NAPLPS painter writes (painter_programs, script_raw_escape).
+naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps", rev = "6cee889a1a3a5ba5eade195398cd0efe649ff8bc" }
+# The ReGIS renderer the browser pins, whose own reader reads back what
+# the script library's ReGIS painter writes around a raw fragment
+# (script_raw_escape).
+regis = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-regis", rev = "0da4f04bc0e34b0824323645543d25ec0d9b0a1e" }
 # The script-host program's serving, on the same build of the library.
 script-host = { path = "../script-host", package = "neoteletext-script-host" }
 # The standalone runner's readers: its input script, its network file,
@@ -38,16 +42,16 @@ script-run = { path = "../script-run", package = "neoteletext-script-run" }
 # The sound helper's instrument process's work (DEC-7605), which reads a
 # page's bank images, setup blocks and MIDI messages.
 instruments = { path = "../instruments", package = "neoteletext-instruments" }
-neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "f6738e7e110e4106dd639b0324649b2285ffb813" }
-neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "f6738e7e110e4106dd639b0324649b2285ffb813" }
+neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "30c0b57aa09c0b90b6d2adeea4305cb597ca020d" }
+neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "30c0b57aa09c0b90b6d2adeea4305cb597ca020d" }
 # The engine's page limits, which the targets of a channel's pages hold
 # to (the engine's REQ-329).
-neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "f6738e7e110e4106dd639b0324649b2285ffb813", default-features = false }
+neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "30c0b57aa09c0b90b6d2adeea4305cb597ca020d", default-features = false }
 # The engine's ReGIS and NAPLPS stream records, as the decoder's pages
 # read them, for the targets of a channel's pictures (finding P15-1 of
 # the security review of 3 December 2026, TODO-7603 section 3). A crate
 # the decoder already links; the same source as the engine's other crates.
-neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "f6738e7e110e4106dd639b0324649b2285ffb813", default-features = false }
+neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "30c0b57aa09c0b90b6d2adeea4305cb597ca020d", default-features = false }
 
 [workspace]
 members = ["."]
@@ -454,6 +458,13 @@ bench = false
 [[bin]]
 name = "painter_programs"
 path = "fuzz_targets/painter_programs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_raw_escape"
+path = "fuzz_targets/script_raw_escape.rs"
 test = false
 doc = false
 bench = false

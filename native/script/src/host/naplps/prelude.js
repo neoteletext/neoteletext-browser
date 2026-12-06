@@ -180,6 +180,17 @@ const naplpsApi = (function () {
       return this.#call(NP.STAMP, handle, x, y);
     }
     wait(tenths) { return this.#call(NP.WAIT, tenths); }
+    // A fragment of NAPLPS codes written as they stand (section 7.3, "Raw
+    // NAPLPS"): the host reads it with the renderer's own reading,
+    // refuses it whole on the first rule it breaks, and frames it.
+    raw(bytes) {
+      if (!(bytes instanceof Uint8Array)) throw new TypeError("raw takes a Uint8Array of NAPLPS codes");
+      const words = wordsOf(this);
+      if (words.length + 2 + bytes.length > NP_BOUND.MAX_PAINTER_WORDS) throw new RangeError("MAX_PAINTER_WORDS: the painting has too many calls");
+      words.push(NP.RAW, bytes.length);
+      for (let index = 0; index < bytes.length; index++) words.push(bytes[index]);
+      return this;
+    }
   }
   Object.freeze(NaplpsPainter.prototype);
 

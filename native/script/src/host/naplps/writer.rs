@@ -26,8 +26,8 @@ use neoteletext_formats::picture_text::{self, PictureTextError, Stretch};
 use super::Fault;
 use super::limits::{
     CANVAS_HEIGHT, CANVAS_TOP_LINE, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, FIRST_TEXT_ROW, GRID_COLUMNS, LAST_TEXT_ROW, MAX_MASK_DOTS, MAX_POINTS,
-    MAX_POLYGON_VERTICES, MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_IMAGE_HEIGHT,
-    NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
+    MAX_POLYGON_VERTICES, MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK,
+    NAPLPS_MAX_IMAGE_HEIGHT, NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
 };
 use super::program::{Paint, Words};
 
@@ -166,6 +166,9 @@ pub trait Definitions {
     /// Which of the programmable patterns A to D, 0 to 3, the texture
     /// `handle` is, and its width in dots and height in lines.
     fn texture(&self, handle: i32) -> Option<(u8, i32, i32)>;
+    /// Whether the macro `code` is one of the context's symbols: what a
+    /// raw fragment may call.
+    fn calls(&self, code: u8) -> bool;
 }
 
 /// No definitions: every handle is stale.
@@ -180,6 +183,9 @@ impl Definitions for NoDefinitions {
     }
     fn texture(&self, _: i32) -> Option<(u8, i32, i32)> {
         None
+    }
+    fn calls(&self, _: u8) -> bool {
+        false
     }
 }
 
@@ -606,7 +612,7 @@ impl Painter {
             return Ok(());
         }
         if self.target == Target::Symbol {
-            let from = self.sent.point.ok_or_else(|| kind("inside a symbol the drawing point is not known after a stamp"))?;
+            let from = self.sent.point.ok_or_else(|| kind("inside a symbol the drawing point is not known after a stamp or a raw fragment"))?;
             let (dx, dy) = step(from, target)?;
             self.pdi(opcode::POINT_SET_RELATIVE, out);
             operand(dx, dy, out);
@@ -1011,6 +1017,20 @@ impl Painter {
                 // and leaves it as its own contents do: nothing sent
                 // before it is known afterwards.
                 out.extend_from_slice(&[ESC, INTO_G3, MACRO_SET, SS3, code]);
+                self.forget();
+            }
+            Paint::RAW => {
+                // A raw fragment (section 7.3, "Raw NAPLPS"; REQ-7711): read
+                // by the renderer's own reading, framed, and then every
+                // piece of state this painter tracks is forgotten, so that
+                // its next call writes the state in full.
+                let fragment = words.list(NAPLPS_MAX_BYTES_PER_CALLBACK, "NAPLPS_MAX_BYTES_PER_CALLBACK", "a raw fragment")?;
+                let (bytes, read) = super::raw::check(fragment, self.target == Target::Backdrop, definitions)?;
+                self.end(out);
+                out.extend_from_slice(&super::raw::ENTRY);
+                out.extend_from_slice(&bytes);
+                out.extend_from_slice(&super::raw::EXIT);
+                painted.wait_tenths = painted.wait_tenths.saturating_add(read.wait_tenths);
                 self.forget();
             }
             Paint::WAIT => {

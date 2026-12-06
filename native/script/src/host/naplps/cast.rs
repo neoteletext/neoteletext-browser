@@ -585,6 +585,11 @@ impl Definitions for Defined<'_> {
         let texture = self.0.textures.get(usize::try_from(slot).ok()?)?;
         (kind == KIND_TEXTURE).then(|| (u8::try_from(slot).unwrap_or(0), texture.width, texture.height))
     }
+
+    fn calls(&self, code: u8) -> bool {
+        let slot = usize::from(code.wrapping_sub(FIRST_CODE));
+        pool(self.1).contains(&slot) && self.0.symbols.get(slot).is_some_and(Option::is_some)
+    }
 }
 
 /// `value` when it is from `low` to `high`, else a `RangeError` naming `bound`.

@@ -547,6 +547,8 @@ numbered! {
     TEXT = 21,
     /// `call(macrograph)`.
     CALL = 22,
+    /// `raw(text)`: the fragment as a string (REQ-7711).
+    RAW = 23,
 }
 
 numbered! {
