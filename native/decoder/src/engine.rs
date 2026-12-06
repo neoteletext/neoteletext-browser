@@ -96,8 +96,12 @@ const FASTEXT_ROW: usize = 24;
 const AUDIO_ARENA: usize = 4 * 1024 * 1024;
 const AUDIO_OBJECTS: usize = 256;
 const AUDIO_RECORDS: usize = 8;
-/// What the receiver built from these holds.
-const AUDIO_LIMITS: ReceiverLimits = ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS };
+/// What the receiver built from these holds. The sound helper renders
+/// every local sound on the mixer's clock, so the port has no capacity of
+/// local sounds to refuse past (the engine's DEC-7888: only a port with
+/// no clock names one).
+const AUDIO_LIMITS: ReceiverLimits =
+    ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS, local_capacity: None };
 // REQ-AUD-017: a desktop receiver, audio Level B, holds at least that
 // level's minimum, which the engine names once (its DEC-2372).
 const _: () = assert!(AUDIO_LIMITS.meets(&LEVEL_B_MINIMUM), "the audio receiver is smaller than audio Level B's minimum");

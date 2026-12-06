@@ -137,10 +137,22 @@ impl Playing {
                 }
                 SoundOperation::Midi { local, status, data1, data2, at } => {
                     assert!(*at <= MOST_AT, "a message {at} ahead");
-                    let message = Message::Channel(ChannelMessage { status: *status, data1: *data1, data2: *data2 });
+                    let message = if protocol::audio::is_real_time(*status) {
+                        Message::RealTime(*status)
+                    } else {
+                        Message::Channel(ChannelMessage { status: *status, data1: *data1, data2: *data2 })
+                    };
                     self.accepted(*local, &message);
                 }
-                SoundOperation::SystemExclusive { local, bytes, .. } => self.accepted(*local, &Message::SystemExclusive(bytes)),
+                SoundOperation::SystemExclusive { local, bytes, .. } => {
+                    // A synth7 bank (gap M7) is held as the device's bank,
+                    // not taken as a message.
+                    let whole: Vec<u8> = core::iter::once(0xF0).chain(bytes.iter().copied()).collect();
+                    let bank = self.0.get(local).is_some_and(|&(_, code, _)| watch::bank_message(code, &whole));
+                    if !bank {
+                        self.accepted(*local, &Message::SystemExclusive(bytes));
+                    }
+                }
                 SoundOperation::Clear { local } => assert!(self.0.contains_key(local), "a clear of local id {local}, which is not playing"),
                 SoundOperation::Watch { items, .. } => {
                     assert!(items.len() <= MAX_WATCH_ITEMS);

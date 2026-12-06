@@ -22,13 +22,12 @@
 //! interface module of its family, reached through the kind's code and
 //! variant, so that no device's surface is flattened here (DEC-7880).
 
-use neoteletext_audio_instruments::effects::interface as effect;
-use neoteletext_audio_instruments::inline;
 use neoteletext_audio_instruments::midi::block::{BlockWriter, WriteError};
 use neoteletext_audio_instruments::midi::{CHANNEL_MASK, ChannelMessage, Message, family, status};
 use neoteletext_audio_instruments::synth8::interface::KEY_MODE_SPLIT;
 use neoteletext_audio_instruments::synth6581::interface::{self as chip, CLOCK_NTSC, REGISTER_IDS, RegisterData};
 use neoteletext_audio_instruments::watch;
+use neoteletext_audio_instruments::{inline, packing};
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::table::{CLASS_BEND, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
 use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget, is_metered};
@@ -90,6 +89,7 @@ const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
 const _: () = assert!(family::SYNTH6581 == SYNTH6581 && family::SYNTH8 == SYNTH8);
 
 mod settings;
+pub(crate) use settings::{SYNTH80_TONE_PREFIXES, default_value, preset_settings};
 
 /// The wire's time offsets in a second: tenths of a millisecond.
 const AT_UNITS_PER_SECOND: u64 = 1_000 * AT_UNITS_PER_MS as u64;
@@ -345,26 +345,13 @@ fn settings_of(bytes: &[u8]) -> Result<Vec<(u16, i32)>, Reply> {
         .collect())
 }
 
-/// An effect's setting as its messages (EFX-13): one control change, or
-/// the tape echo's time pair; `starting` for the setup block, which alone
-/// sets the tape length (TE-3).
-fn setting_of(code: u8, number: u16, value: i32, starting: bool) -> Result<Vec<Owned>, Reply> {
-    let settings = effect::settings(code);
-    let setting = settings.get(usize::from(number)).ok_or_else(|| type_error("the effect has no setting of that number"))?;
-    if !starting && !setting.settable_after_start() {
-        return Err(type_error("that setting is set only at the start"));
-    }
-    let (messages, count) =
-        effect::set_messages(code, number, value).ok_or_else(|| range("FIELD_RANGE", "a setting's value is within its field's least and greatest"))?;
-    Ok(messages.iter().take(count).map(|message| Owned::Channel(*message)).collect())
-}
-
-/// A message held: a channel voice message or a system exclusive message
-/// after its `0xF0`.
+/// A message held: a channel voice message, a system exclusive message
+/// after its `0xF0`, or a system real-time message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Owned {
     Channel(ChannelMessage),
     SystemExclusive(Vec<u8>),
+    RealTime(u8),
 }
 
 impl Owned {
@@ -372,6 +359,7 @@ impl Owned {
         match message {
             Message::Channel(channel) => Self::Channel(*channel),
             Message::SystemExclusive(bytes) => Self::SystemExclusive(bytes.to_vec()),
+            Message::RealTime(byte) => Self::RealTime(*byte),
         }
     }
 
@@ -379,6 +367,7 @@ impl Owned {
         match self {
             Self::Channel(channel) => Message::Channel(*channel),
             Self::SystemExclusive(bytes) => Message::SystemExclusive(bytes),
+            Self::RealTime(byte) => Message::RealTime(*byte),
         }
     }
 
@@ -386,8 +375,18 @@ impl Owned {
         match self {
             Self::Channel(ChannelMessage { status, data1, data2 }) => SoundOperation::Midi { local, status, data1, data2, at },
             Self::SystemExclusive(bytes) => SoundOperation::SystemExclusive { local, bytes, at },
+            // Carried as a status with both data bytes 0
+            // (`protocol::audio::REAL_TIME_STATUSES`).
+            Self::RealTime(status) => SoundOperation::Midi { local, status, data1: 0, data2: 0, at },
         }
     }
+}
+
+/// A message a script's `raw.message` names: a system real-time message
+/// for one of `protocol::audio::REAL_TIME_STATUSES`, else a channel voice
+/// message.
+fn midi_message(status: u8, data1: u8, data2: u8) -> Message<'static> {
+    if protocol::audio::is_real_time(status) { Message::RealTime(status) } else { Message::Channel(ChannelMessage { status, data1, data2 }) }
 }
 
 /// A cursor over a setup list's bytes.
@@ -601,28 +600,27 @@ impl Host {
         let kind = u8::try_from(code).ok().zip(u8::try_from(variant).ok()).and_then(|(code, variant)| kind_of(code, variant));
         let kind = kind.ok_or_else(|| type_error("no such kind (section 3.5.6)"))?;
         let bytes = bytes_of(payload)?;
+        let refused = |refused: packing::Refused| match refused {
+            packing::Refused::NoPatch => type_error("this kind has no patch"),
+            packing::Refused::Patch => type_error("the family's patch check refused the patch"),
+            packing::Refused::Field(number) => range("FIELD_RANGE", &format!("setting {number} is outside its range, or no setting of the patch")),
+        };
         if op == Op::PATCH_PACK {
-            settings_of(bytes)?;
-            // The packers from named settings are ttxaudio's (gap M4 of
-            // section 3.5.13): nothing is packed here in their place.
-            return Err(type_error("nt.sound.patch.pack waits for the families' packers (gap M4 of section 3.5.13)"));
+            // The family's own packer, every setting left out at the
+            // default patch's value (gap M4).
+            let pairs: Vec<(u16, u16)> = settings_of(bytes)?.into_iter().map(|(number, value)| (number, u16::try_from(value).unwrap_or(u16::MAX))).collect();
+            let mut out = [0_u8; packing::MOST_PATCH_FORM_BYTES];
+            let length = packing::pack(kind.code, kind.variant, &pairs, &mut out).map_err(refused)?;
+            return Ok(Reply::Bytes(out.get(..length).map(<[u8]>::to_vec).unwrap_or_default()));
         }
-        // The family's own patch check reads the bytes into the messages
-        // they stand for (MIDI-63), and the engine's own tracker reads each
-        // readable field from them (RULE-29): the same reading a page's
-        // rules make of the device.
-        let messages = patch_of(kind.code, kind.variant, bytes, 0)?;
-        let banks = neoteletext_audio_instruments::midi::Banks::none();
-        let mut tracker = watch::Watched::new(kind.code, kind.variant, &banks).ok_or_else(|| type_error("this kind has no settings"))?;
-        for message in &messages {
-            tracker.take(&message.message(), &banks);
-        }
-        let mut out = Vec::with_capacity(tracker.fields().len().saturating_mul(SETTING_BYTES));
-        for number in 0..u16::try_from(tracker.fields().len()).unwrap_or(u16::MAX) {
-            let value = tracker.field(0, number, &banks).unwrap_or(0);
+        // The family's own patch check first, then every setting the patch
+        // holds, read by the family's own table.
+        let mut out = Vec::new();
+        packing::unpack(kind.code, kind.variant, bytes, &mut |number, value| {
             out.extend_from_slice(&number.to_be_bytes());
-            out.extend_from_slice(&u16::try_from(value).unwrap_or(0).to_be_bytes());
-        }
+            out.extend_from_slice(&value.to_be_bytes());
+        })
+        .map_err(refused)?;
         Ok(Reply::Bytes(out))
     }
 
@@ -752,8 +750,10 @@ impl Host {
                     let status = u8::try_from(status).map_err(|_| type_error("a MIDI message's status is a byte"))?;
                     let data1 = within(data1, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
                     let data2 = within(data2, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
-                    protocol::audio::check_midi(status, data1, data2).map_err(|_| {
-                        type_error("a MIDI message is a note off, note on, key pressure, control change, program change, channel pressure (second byte 0) or pitch bend")
+                    protocol::audio::check_device_midi(status, data1, data2).map_err(|_| {
+                        type_error(
+                            "a MIDI message is a note off, note on, key pressure, control change, program change, channel pressure (second byte 0), pitch bend, or a timing clock, start, continue or stop (both data bytes 0)",
+                        )
                     })?;
                     operations.push(SoundOperation::Midi { local: sound.id, status, data1, data2, at });
                 }
@@ -762,7 +762,7 @@ impl Host {
                 // message of the call holds it.
                 for operation in &operations {
                     let SoundOperation::Midi { status, data1, data2, .. } = *operation else { continue };
-                    if !watch::accepts(sound.code, sound.variant, &Message::Channel(ChannelMessage { status, data1, data2 })) {
+                    if !watch::accepts(sound.code, sound.variant, &midi_message(status, data1, data2)) {
                         return Err(type_error("the family does not take that message (its document lists what it takes)"));
                     }
                 }
@@ -794,6 +794,23 @@ impl Host {
                                 ),
                             ));
                         }
+                        // The family's own largest message (gap M7): synth7's
+                        // 32-voice dump, 256 bytes for every other family.
+                        if bytes.len() >= watch::most_message_bytes(sound.code) {
+                            return Err(range(
+                                "MOST_MESSAGE_BYTES",
+                                &format!("this kind's system exclusive message is at most {} bytes from its 0xF0", watch::most_message_bytes(sound.code)),
+                            ));
+                        }
+                        let whole: Vec<u8> = core::iter::once(status::SYSTEM_EXCLUSIVE).chain(bytes.iter().copied()).collect();
+                        if watch::bank_message(sound.code, &whole) {
+                            // A DX7 bank (`Dx7.bank`, S7-41): the bank its
+                            // programs choose among, which the instrument
+                            // process holds, not a message the family's
+                            // interface takes.
+                            let operation = Owned::SystemExclusive(bytes.to_vec()).operation(sound.id, at);
+                            return Ok(Planned::one(operation));
+                        }
                         vec![Owned::SystemExclusive(bytes.to_vec())]
                     }
                     FORM_PATCH => patch_of(sound.code, sound.variant, bytes, midi_channel(channel)?)?,
@@ -806,8 +823,20 @@ impl Host {
                         }
                         messages
                     }
+                    // S80-42: the tone's settings from the preset's values,
+                    // each sent as its control (form 4).
                     FORM_PRESET if sound.code == family::SYNTH80 => {
-                        return Err(type_error("a CS-80 preset tone waits for the families' packers and the preset tones' table (gap M4 of section 3.5.13)"));
+                        let &[tone, preset] = bytes else {
+                            return Err(type_error("a preset tone is the tone, 0 or 1, and the preset's number"));
+                        };
+                        let pairs = preset_settings(usize::from(tone), usize::from(preset))
+                            .ok_or_else(|| range("FIELD_RANGE", "a preset tone is for tone 0 or 1, and one of the 22 presets of S80-42"))?;
+                        let part = midi_channel(channel)?;
+                        let mut messages = Vec::new();
+                        for (number, value) in pairs {
+                            messages.extend(settings::set_field(sound.code, sound.variant, part, number, value, false)?);
+                        }
+                        messages
                     }
                     _ => return Err(type_error("this kind takes no message of that form")),
                 };

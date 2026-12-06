@@ -35,7 +35,7 @@ use std::io::{self, Read, Write};
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_rules::limits::MAX_PART;
 
-use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, check_instrument, check_midi};
+use crate::audio::{MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, check_device_midi, check_instrument};
 use crate::framing::HEADER_BYTES;
 use crate::script::batch::whole_system_exclusive;
 use crate::{Fields, ProtocolError, write_frame};
@@ -113,9 +113,10 @@ const KIND_BLOCK: u8 = 5;
 /// bank count, every bank after its four-byte length, and the setup block.
 const MAX_START_PAYLOAD: usize = 4 + 4 + 1 + MOST_BANKS * (4 + MAX_BANK_IMAGE) + MAX_LOCAL_SETUP;
 /// A render request's fixed fields: the local sound's number, the
-/// sequence, the release, the samples asked for, the placed messages'
-/// length in bytes and the tap mask.
-const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 2 + 2 + 1;
+/// sequence, the release, whether the sound plays with fewer voices, the
+/// samples asked for, the placed messages' length in bytes and the tap
+/// mask.
+const RENDER_FIXED_PAYLOAD: usize = 4 + 4 + 1 + 1 + 2 + 2 + 1;
 /// A render request's largest payload: its fixed fields, its placed
 /// messages, and a whole block of every channel's taps.
 const MAX_RENDER_PAYLOAD: usize = RENDER_FIXED_PAYLOAD + MAX_PLACED_BYTES + TAP_CHANNELS * MAX_BLOCK_SAMPLES * SAMPLE_BYTES;
@@ -198,11 +199,14 @@ fn names(mask: u8, channel: usize) -> bool {
 }
 
 /// One message a render request places: a channel voice message as
-/// RULE-21 allows it, or one whole system exclusive message from a script
-/// (RULE-63's `LocalSystemExclusive`).
+/// RULE-21 allows it, or a script's system real-time message carried the
+/// same way, its data bytes 0 (`audio::REAL_TIME_STATUSES`), or one whole
+/// system exclusive message from a script (RULE-63's
+/// `LocalSystemExclusive`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
-    /// A status and two data bytes.
+    /// A status and two data bytes: a channel voice message, or a
+    /// real-time message with both data bytes 0.
     Channel([u8; 3]),
     /// The bytes after the `0xF0`: one whole message, at most
     /// [`MAX_LOCAL_SYSTEM_EXCLUSIVE`]. The instrument process checks it
@@ -233,6 +237,12 @@ pub struct Render {
     /// Every note is released at this offset: the sound was stopped,
     /// ended, replaced or paused (RULE-60, script-api.md section 3.5.2).
     pub release: Option<u8>,
+    /// The render budget's first rung holds the sound to half its voices
+    /// (DEC-7888 step (a), gap M6): true from the request the ladder
+    /// stepped down on until the view is restored. The instrument process
+    /// gives the family its "most voices" (`Instrument::set_most_voices`)
+    /// when this changes.
+    pub fewer_voices: bool,
     /// The samples asked for, 1 to [`MAX_BLOCK_SAMPLES`].
     pub samples: usize,
     /// The messages, their offsets never decreasing and each below
@@ -412,13 +422,15 @@ impl PlacedBytes {
         Ok(())
     }
 
-    /// Places a channel voice message at `offset`.
+    /// Places a channel voice message, or a script's real-time message, at
+    /// `offset`.
     ///
     /// # Errors
     /// When it does not fit, its offset is before the last or past a
-    /// block, or RULE-21 does not allow it.
+    /// block, or it is neither a message RULE-21 allows nor a real-time
+    /// message a script's device takes.
     pub fn push_channel(&mut self, offset: u8, [status, data1, data2]: [u8; 3]) -> Result<(), ProtocolError> {
-        check_midi(status, data1, data2)?;
+        check_device_midi(status, data1, data2)?;
         self.put(offset, &[&[status, data1, data2]])
     }
 
@@ -472,12 +484,27 @@ fn read_placed(bytes: &[u8], samples: usize) -> Result<Vec<Placed>, ProtocolErro
             Message::SystemExclusive(bytes.to_vec())
         } else {
             let [data1, data2] = fields.array()?;
-            check_midi(lead, data1, data2)?;
+            check_device_midi(lead, data1, data2)?;
             Message::Channel([lead, data1, data2])
         };
         placed.push(Placed { offset, message });
     }
     Ok(placed)
+}
+
+/// The fixed fields of a render request, as [`Render`] holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderHead {
+    /// The local sound.
+    pub local: u32,
+    /// The request's sequence number.
+    pub sequence: u32,
+    /// The sample every note is released at, if any.
+    pub release: Option<u8>,
+    /// Whether the family is held to half its voices (DEC-7888 step (a)).
+    pub fewer_voices: bool,
+    /// The samples asked for.
+    pub samples: usize,
 }
 
 /// Encodes a render request into `out`, framed, without allocating: for the
@@ -487,15 +514,8 @@ fn read_placed(bytes: &[u8], samples: usize) -> Result<Vec<Placed>, ProtocolErro
 /// When a field is out of its bounds: no samples or more than
 /// [`MAX_BLOCK_SAMPLES`], a message or the release placed at or past the
 /// samples asked for, or a tap mask past [`TAP_MASK_ALL`].
-pub fn encode_render(
-    out: &mut RenderBytes,
-    local: u32,
-    sequence: u32,
-    release: Option<u8>,
-    samples: usize,
-    placed: &PlacedBytes,
-    taps: &TapBlock,
-) -> Result<usize, ProtocolError> {
+pub fn encode_render(out: &mut RenderBytes, head: RenderHead, placed: &PlacedBytes, taps: &TapBlock) -> Result<usize, ProtocolError> {
+    let RenderHead { local, sequence, release, fewer_voices, samples } = head;
     if samples == 0 || samples > MAX_BLOCK_SAMPLES {
         return Err(ProtocolError::BadValue("block samples"));
     }
@@ -519,6 +539,7 @@ pub fn encode_render(
     cursor.put(&local.to_be_bytes())?;
     cursor.put(&sequence.to_be_bytes())?;
     cursor.put(&[release])?;
+    cursor.put(&[u8::from(fewer_voices)])?;
     cursor.put(&samples.to_be_bytes())?;
     cursor.put(&placed_length.to_be_bytes())?;
     cursor.put(&[taps.mask])?;
@@ -563,7 +584,18 @@ pub fn write_to_instruments(out: &mut dyn Write, message: &ToInstruments) -> Res
             }
             let mut bytes = vec![0_u8; MAX_RENDER_BYTES].into_boxed_slice();
             let fixed: &mut RenderBytes = (&mut *bytes).try_into().map_err(|_| ProtocolError::TooLong(MAX_RENDER_BYTES))?;
-            let written = encode_render(fixed, render.local, render.sequence, render.release, render.samples, &placed, &render.taps)?;
+            let written = encode_render(
+                fixed,
+                RenderHead {
+                    local: render.local,
+                    sequence: render.sequence,
+                    release: render.release,
+                    fewer_voices: render.fewer_voices,
+                    samples: render.samples,
+                },
+                &placed,
+                &render.taps,
+            )?;
             out.write_all(bytes.get(..written).unwrap_or_default())?;
             return Ok(());
         }
@@ -606,6 +638,11 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
             let local = fields.u32()?;
             let sequence = fields.u32()?;
             let release = fields.u8()?.checked_sub(1);
+            let fewer_voices = match fields.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(ProtocolError::BadValue("fewer voices")),
+            };
             let samples = usize::from(fields.u16()?);
             if samples == 0 || samples > MAX_BLOCK_SAMPLES || release.is_some_and(|offset| usize::from(offset) >= samples) {
                 return Err(ProtocolError::BadValue("block samples"));
@@ -627,7 +664,7 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
                     }
                 }
             }
-            ToInstruments::Render(Render { local, sequence, release, samples, placed, taps })
+            ToInstruments::Render(Render { local, sequence, release, fewer_voices, samples, placed, taps })
         }
         KIND_END => ToInstruments::End { local: fields.u32()? },
         other => return Err(ProtocolError::UnknownKind(other)),

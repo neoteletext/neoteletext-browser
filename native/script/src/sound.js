@@ -9,10 +9,12 @@
 // nothing of the prelude around it, so that the same model can drive the
 // instruments over another port, such as the page runner's. The port is:
 //   kinds, midi, bounds          the tables: KINDS (section 3.5.6), MIDI's numbers, the bounds it names
+//   cs80Presets, deviceBands     the CS-80's preset tones (S80-42), synth8's selector bands (S8-21) and the CS-80's glide bands (S80-27)
 //   play(channel, sound, gain, flags, fade, duck, at) => local id or 0
 //   stop(channel, fade, at)      gain(channel, gain, fade, at)
 //   start(channel, code, variant, gain, fade, duck, option, split, at, setup) => local id
-//   send(local, messages, at)    channel voice messages [status, data1, data2], all sent or none
+//   send(local, messages, at)    channel voice messages [status, data1, data2], or real-time messages
+//                                [status, 0, 0] (the arpeggiators' clock), all sent or none
 //   note(local, part, key, velocity, length, at)
 //   message(local, form, part, at, bytes)
 //                                a system exclusive message (form 0), a patch (1), register writes (2), settings (3) or a preset tone (4)
@@ -26,12 +28,11 @@
 // A port throws the API's errors itself. This layer checks only what it
 // must to build a message; every check that matters is the port's.
 //
-// The settings' descriptions here carry what the engine at its pinned
-// commit publishes: the name, the range, the positions, the start value
-// and, for an effect, whether it is settable after the start. Their group,
-// priority, unit and law are ttxaudio's tables to come (gap M3, TODO-7908);
-// until then `group` is empty, `priority` and `law` are null, and `unit`
-// is the plainest the field's shape allows.
+// The settings' descriptions are the devices' core's generated tables
+// (gap M3, TODO-7908): the name, the range, the positions, the start
+// value, settable, inert, the group, the priority, the unit and the law.
+// Where the core publishes a linear law, toUnit and fromUnit compute it;
+// this layer keeps no law of its own.
 
 function soundDevices(port) {
   "use strict";
@@ -112,10 +113,12 @@ function soundDevices(port) {
   };
   const PRESSURE = { synth7: "channel", synth80: "key and channel" };
   const WITH_VELOCITY = ["synth7", "synth80", "bandvocoder"];
-  const CS80_PRESETS = [
-    "STRING 1", "STRING 2", "STRING 3", "STRING 4", "BRASS 1", "BRASS 2", "BRASS 3", "FLUTE", "ELECTRIC PIANO", "BASS", "CLAVICHORD 1",
-    "CLAVICHORD 2", "HARPSICHORD 1", "HARPSICHORD 2", "ORGAN 1", "ORGAN 2", "GUITAR 1", "GUITAR 2", "FUNKY 1", "FUNKY 2", "FUNKY 3", "FUNKY 4",
-  ];
+  // S80-42: the preset tones in their order, each its tone's settings.
+  const CS80_PRESET_TONES = port.cs80Presets;
+  const CS80_PRESETS = Object.freeze(CS80_PRESET_TONES.map((preset) => preset.name));
+  // The value of each position of synth8's selectors (S8-21 item 4) and of
+  // the CS-80's GLIDE MODE (S80-27).
+  const BANDS = port.deviceBands;
 
   // ------------------------------------------------------------ values
 
@@ -174,28 +177,49 @@ function soundDevices(port) {
 
   // ------------------------------------------------------------ the kinds' descriptions
 
-  function unitOf(kind, field) {
-    if (SIDS.includes(kind)) return "register byte";
-    if (field.values.length === 2 && field.values[0] === "false" && field.values[1] === "true") return "switch";
-    if (field.values.length > 0) return "choice";
-    return "position";
+  // A published linear law both ways (section 3.5.4): the amount, in the
+  // law's unit, of a value, null where the value turns the control off;
+  // and the value of the field's range whose amount is nearest a quantity.
+  function lawOf(field) {
+    const law = field.law;
+    if (law === null) return {};
+    const toUnit = (value) => {
+      const whole = num(value, undefined, "a value");
+      if (law.onFrom !== null && whole < law.onFrom) return null;
+      const held = Math.min(law.high === null ? whole : law.high, Math.max(law.low === null ? whole : law.low, whole));
+      return Math.floor((law.offset + held * law.numerator) / law.denominator) / law.fraction;
+    };
+    const fromUnit = (quantity) => {
+      const wanted = num(quantity, undefined, "a quantity");
+      let best = field.least;
+      let distance = Infinity;
+      for (let value = field.least; value <= field.greatest; value += 1) {
+        const amount = toUnit(value);
+        if (amount !== null && Math.abs(amount - wanted) < distance) {
+          best = value;
+          distance = Math.abs(amount - wanted);
+        }
+      }
+      return best;
+    };
+    return { toUnit, fromUnit };
   }
   const KINDS = {};
   for (const kind of Object.keys(KINDS_TABLE)) {
     const table = KINDS_TABLE[kind];
-    const settings = table.fields.map((field) => Object.freeze({
+    const settings = table.fields.map((field) => Object.freeze(Object.assign({
       name: field.name,
       least: field.least,
       greatest: field.greatest,
       positions: field.values,
       start: field.values.length > 0 ? positionValue(field, field.start) : field.start,
       settable: field.settable,
-      inert: null,
-      group: "",
-      priority: null,
-      unit: unitOf(kind, field),
-      law: null,
-    }));
+      inert: field.inert,
+      group: field.group,
+      priority: field.priority,
+      unit: field.unit,
+      law: field.law === null ? null : field.law.text,
+    }, lawOf(field))));
     KINDS[kind] = Object.freeze({
       kind,
       code: table.code,
@@ -222,11 +246,14 @@ function soundDevices(port) {
   }
   // A setting's value in the device's own scale: a number, a position's
   // name, or a boolean for a switch, whether its positions are named false
-  // and true or it is a range of 0 to 1 (synth53's Poly-Mod destinations
-  // and unison, S53-25).
+  // and true, it is a range of 0 to 1 (synth53's Poly-Mod destinations
+  // and unison, S53-25), or its unit is a switch (its least off, its
+  // greatest on).
   function settingValue(kind, number, value) {
     const field = KINDS_TABLE[kind].fields[number];
-    if (typeof value === "boolean" && field.values.length === 0 && field.least === 0 && field.greatest === 1) return value ? 1 : 0;
+    if (typeof value === "boolean" && field.values.length === 0 && ((field.least === 0 && field.greatest === 1) || field.unit === "switch")) {
+      return value ? field.greatest : field.least;
+    }
     if (field.values.length > 0 && (typeof value === "string" || typeof value === "boolean" || typeof value === "number")) {
       const index = field.values.indexOf(String(value));
       if (index >= 0) return index;
@@ -473,7 +500,78 @@ function soundDevices(port) {
     if (!Array.isArray(channels)) throw new TypeError("the channels taken are an array");
     return channels.reduce((mask, one) => mask | (1 << below(channel, one)), 0);
   }
-  function waits(gap, what) { throw new TypeError(what + " waits for gap " + gap + " of section 3.5.13"); }
+  // A CS-80 preset tone's settings by name (S80-42).
+  function presetTone(name) {
+    const found = CS80_PRESET_TONES.find((preset) => preset.name === name);
+    if (!found) throw unknown("preset tone named", name);
+    return found.tone;
+  }
+
+  // The arpeggiators' modes as the API names them (section 3.5.7), in the
+  // order of synth60's positions; synth8 has random besides.
+  const ARPEGGIO_MODE_NAMES = ["up", "up and down", "down", "random"];
+  const ARPEGGIO_MODES = ["up", "up_and_down", "down"];
+  // synth8's ARPEGGIO_CLOCKS order (S8-33), and synth60's positions.
+  const ARPEGGIO_CLOCK_NAMES = ["internal", "eighths", "eighth_triplets", "sixteenths"];
+  // A mode's place in the family's own order: synth60's up, up and down,
+  // down; synth8's up, down, up and down, random.
+  function arpeggioMode(mode, count) {
+    const place = ARPEGGIO_MODE_NAMES.indexOf(mode);
+    if (place < 0 || place >= count) throw new TypeError("an arpeggio's mode is " + ARPEGGIO_MODE_NAMES.slice(0, count).join(", "));
+    if (count === 3) return place;
+    return [0, 2, 1, 3][place];
+  }
+  // What steps the arpeggio: its own clock without a page's clock; on the
+  // page's clock, a step each of its steps where the family has that
+  // division (eighths, eighth-note triplets or sixteenths), else `division`.
+  const DIVISION_OF_STEPS = { 2: "eighths", 3: "eighth_triplets", 4: "sixteenths" };
+  function divisionOf(a) {
+    if (a.clock === undefined) return "internal";
+    if (!(a.clock instanceof Clock)) throw new TypeError("an arpeggio follows a clock from nt.sound.clock");
+    const division = a.division !== undefined ? a.division : DIVISION_OF_STEPS[Math.round(a.clock.beat / a.clock.period)] || "sixteenths";
+    if (!ARPEGGIO_CLOCK_NAMES.includes(division) || division === "internal") throw new TypeError("an arpeggio's division is eighths, eighth_triplets or sixteenths");
+    return division;
+  }
+  // MIDI's timing clock, 24 a quarter note (MIDI 1.0, "System Real Time
+  // Messages"), which the arpeggiators count (S8-33, S106-42).
+  const CLOCKS_PER_BEAT = 24;
+  // The page's clock carried to a device as MIDI's: a start at its next
+  // step, then on each of its steps the timing clocks that fall in it, as
+  // many a beat as MIDI's and spread over the step (its swing with it),
+  // until it stops, when a stop is sent.
+  function clockFollower(device) {
+    let following = null;
+    const stop = (options) => {
+      if (following === null) return;
+      following.clock.removeEventListener("step", following.listener);
+      following = null;
+      if (device.live) send(device, [[MIDI.STOP, 0, 0]], options);
+    };
+    const follow = (clock, options) => {
+      stop(options);
+      if (clock === undefined) return;
+      let first = null;
+      const listener = (step) => {
+        if (!device.live) {
+          stop();
+          return;
+        }
+        const id = idOf(device);
+        const perStep = CLOCKS_PER_BEAT * clock.period / clock.beat;
+        if (first === null) {
+          first = step.index;
+          port.send(id, [[MIDI.START, 0, 0]], atUnits(step.at));
+        }
+        const from = Math.floor((step.index - first) * perStep);
+        const count = Math.floor((step.index - first + 1) * perStep) - from;
+        for (let one = 0; one < count; one += 1) port.send(id, [[MIDI.TIMING_CLOCK, 0, 0]], atUnits(step.at + (one * step.length) / count));
+      };
+      following = { clock, listener };
+      clock.addEventListener("step", listener);
+    };
+    return { follow, stop };
+  }
+  function atUnits(ms) { return Math.round(Math.min(BOUND.SCHEDULE_HORIZON_MS, Math.max(0, ms)) * BOUND.AT_UNITS_PER_MS); }
 
   // The shared core of every device (section 3.5.6).
   class Device {
@@ -729,8 +827,35 @@ function soundDevices(port) {
         hold(down, options) { control(device, 0, CC.HOLD, down ? DATA_MASK : 0, options); },
         modulation(amount, options) { control(device, 0, CC.MODULATION, amount, options); },
       });
-      if (kind === "synth106") methods.push({ portamento() { waits("M5", "the Juno-106's portamento"); } });
-      else methods.push({ arpeggio() { waits("M5", "the Juno-60's arpeggiator"); } });
+      if (kind === "synth106") {
+        methods.push({
+          // S106-41: the PORTAMENTO switch and knob, settings no patch
+          // holds (DEC-7904 item 11).
+          portamento(time, options) {
+            setSettings(device, 0, "", time === false ? { portamento: false } : { portamento: true, portamento_time: time }, options);
+          },
+        });
+      } else {
+        const follower = clockFollower(device);
+        methods.push({
+          // S106-42: the arpeggio's switch, mode, range and rate, stepped
+          // by its own clock or the page's.
+          arpeggio(arpeggio, options) {
+            if (arpeggio === false) {
+              setSettings(device, 0, "", { arpeggio: false }, options);
+              follower.stop(options);
+              return;
+            }
+            const a = arpeggio || {};
+            const settings = { arpeggio: true, arpeggio_clock: divisionOf(a) };
+            if (a.mode !== undefined) settings.arpeggio_mode = ARPEGGIO_MODES[arpeggioMode(a.mode, 3)];
+            if (a.range !== undefined) settings.arpeggio_range = a.range;
+            if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
+            setSettings(device, 0, "", settings, options);
+            follower.follow(a.clock, options);
+          },
+        });
+      }
     } else if (kind === "synthd") {
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
         // SD-16, SD-17: the GLIDE switch and knob together.
@@ -781,9 +906,19 @@ function soundDevices(port) {
       };
     } else if (kind === "synth8") {
       const halves = [partOf(device, 0), partOf(device, 1)];
+      const jupiterClock = clockFollower(device);
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
         assign: halves[0].assign,
-        keyMode() { waits("M5", "synth8's key mode as a live message"); },
+        // S8-18 and S8-32: whole, dual or split, live, with the split's
+        // key.
+        keyMode(mode, options) {
+          const position = KEY_MODES[mode];
+          if (position === undefined) throw new TypeError("synth8's key mode is whole, dual or split");
+          const o = options || {};
+          const settings = { key_mode: BANDS.keyMode[position] };
+          if (o.split !== undefined) settings.split_point = keyOf(o.split);
+          setSettings(device, 0, "", settings, o);
+        },
         portamento(portamento, options) {
           const p = portamento || {};
           const mode = JUPITER_PORTAMENTO_MODES[p.mode];
@@ -794,7 +929,26 @@ function soundDevices(port) {
           send(device, messages, options);
         },
         balance(amount, options) { control(device, 0, CC.BALANCE, amount, options); },
-        arpeggio() { waits("M5", "the Jupiter-8's arpeggiator"); },
+        // S8-33: the arpeggio's switch, mode, range and rate, stepped by
+        // its own clock or the page's.
+        arpeggio(arpeggio, options) {
+          if (arpeggio === false) {
+            setSettings(device, 0, "", { arpeggio: false }, options);
+            jupiterClock.stop(options);
+            return;
+          }
+          const a = arpeggio || {};
+          const settings = { arpeggio: true, arpeggio_clock: BANDS.arpeggioClock[ARPEGGIO_CLOCK_NAMES.indexOf(divisionOf(a))] };
+          if (a.mode !== undefined) settings.arpeggio_mode = BANDS.arpeggioMode[arpeggioMode(a.mode, 4)];
+          if (a.range !== undefined) {
+            const range = int(a.range, undefined, "an arpeggio's range");
+            if (range < 1 || range > BANDS.arpeggioRange.length) throw new RangeError("FIELD_RANGE: the arpeggio's range is 1 to " + BANDS.arpeggioRange.length + " octaves");
+            settings.arpeggio_range = BANDS.arpeggioRange[range - 1];
+          }
+          if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
+          setSettings(device, 0, "", settings, options);
+          jupiterClock.follow(a.clock, options);
+        },
       });
       props.upper = { value: halves[0] };
       props.lower = { value: halves[1] };
@@ -814,10 +968,25 @@ function soundDevices(port) {
             send(device, [[MIDI.KEY_PRESSURE, keyOf(keyOrAmount), data(amountOrOptions, "pressure")]], options);
           }
         },
-        ribbon() { waits("M5", "the CS-80's ribbon"); },
-        sustain(mode, options) { setSettings(device, 0, "", "sustain_mode", mode, options); },
+        // S80-48: the finger's movement from where it first touched, -1
+        // to 1 of the ribbon's length, as the 14-bit position about its
+        // centre, coarse then fine.
+        ribbon(movement, options) {
+          const moved = num(movement, undefined, "a ribbon's movement");
+          if (moved < -1 || moved > 1) throw new RangeError("FIELD_RANGE: the ribbon's movement is -1 to 1 of its length");
+          const position = Math.min(BEND_MOST, Math.round(BEND_CENTRE + moved * BEND_CENTRE));
+          send(device, [[MIDI.CONTROL_CHANGE, MIDI.CS80_RIBBON, position >> DATA_BITS], [MIDI.CONTROL_CHANGE, MIDI.CS80_RIBBON_FINE, position & DATA_MASK]], options);
+        },
+        // S80-32: SUSTAIN II is the switch on.
+        sustain(mode, options) {
+          if (mode !== "I" && mode !== "II") throw new TypeError("the CS-80's sustain is I or II");
+          setSettings(device, 0, "", "sustain_mode", mode === "II", options);
+        },
+        // S80-27: GLIDE MODE's bands, portamento, off and glissando.
         glide(mode, speed, options) {
-          const settings = { glide_mode: mode };
+          const band = ["portamento", "off", "glissando"].indexOf(mode);
+          if (band < 0) throw new TypeError("the CS-80's glide is portamento, off or glissando");
+          const settings = { glide_mode: BANDS.cs80Glide[band] };
           if (speed !== undefined) settings.glide_speed = speed;
           setSettings(device, 0, "", settings, options);
         },
@@ -826,8 +995,8 @@ function soundDevices(port) {
           if (!Array.isArray(tones) || tones.length !== 2) throw new TypeError("a memory is two tones");
           const settings = Object.assign({}, master || {});
           tones.forEach((one, index) => {
-            if (typeof one === "string") waits("M4", "a preset tone in a memory");
-            for (const name of Object.keys(one)) settings["channel_" + (index + 1) + "_" + name] = one[name];
+            const tone = typeof one === "string" ? presetTone(one) : one;
+            for (const name of Object.keys(tone)) settings["channel_" + (index + 1) + "_" + name] = tone[name];
           });
           device.patch(settings, options);
         },
@@ -948,6 +1117,14 @@ function soundDevices(port) {
     const settings = (pairs) => { for (const [number, value] of pairs) list.push(SETUP.SETTING, number >> 8, number & BYTE, value >> 8, value & BYTE); };
     if (o.patch instanceof Uint8Array) list.push(SETUP.PATCH, 0, o.patch.length >> 8, o.patch.length & BYTE, ...o.patch);
     else if (o.patch !== undefined) settings(panelOf(kind, o.patch));
+    // S80-42: both tones from preset tones, by name.
+    if (o.tones !== undefined) {
+      if (kind !== "synth80" || !Array.isArray(o.tones) || o.tones.length !== 2) throw new TypeError("the start option tones is two preset tones' names, on a CS-80");
+      o.tones.forEach((name, index) => {
+        const tone = presetTone(name);
+        settings(Object.keys(tone).map((field) => [fieldNumber(kind, "channel_" + (index + 1) + "_" + field), tone[field]]));
+      });
+    }
     if (o.settings !== undefined) settings(pairsOf(kind, o.settings, ""));
     if (EFFECTS.includes(kind)) {
       const named = {};
@@ -957,7 +1134,6 @@ function soundDevices(port) {
       if (o.modulator !== undefined) settings([[fieldNumber(kind, "modulator"), settingValue(kind, fieldNumber(kind, "modulator"), below(channel, o.modulator))]]);
       if (o.carrier !== undefined) settings([[fieldNumber(kind, "carrier"), o.carrier === "own" ? 0 : below(channel, o.carrier) + 1]]);
     }
-    if (o.tones !== undefined) waits("M4", "a start from preset tones");
     return new Uint8Array(list);
   }
 

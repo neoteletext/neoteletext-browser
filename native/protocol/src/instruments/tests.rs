@@ -51,7 +51,8 @@ fn every_message_round_trips() {
         offset: u8::try_from(MAX_BLOCK_SAMPLES - 1).unwrap(),
         message: Message::SystemExclusive([vec![0x7F; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat()),
     });
-    let render = ToInstruments::Render(Render { local: 7, sequence: 9, release: Some(5), samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(taps) });
+    let render =
+        ToInstruments::Render(Render { local: 7, sequence: 9, release: Some(5), fewer_voices: true, samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(taps) });
     let effect = ToInstruments::Start(Start { local: 8, family: TAPE_ECHO, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() });
     for message in [start, render, effect, ToInstruments::End { local: 7 }] {
         assert_eq!(round_trip_to(&message), message);
@@ -82,10 +83,13 @@ fn a_render_encoded_without_allocating_is_the_one_written() {
     let mut taps = TapBlock { mask: 0b101, ..TapBlock::NONE };
     taps.samples[0][..100].fill(1000);
     taps.samples[2][..100].fill(-1000);
-    let written = encode_render(&mut fixed, 3, 4, Some(50), 100, &bytes, &taps).unwrap();
+    let written = encode_render(&mut fixed, RenderHead { local: 3, sequence: 4, release: Some(50), fewer_voices: false, samples: 100 }, &bytes, &taps).unwrap();
     let mut grown = Vec::new();
-    write_to_instruments(&mut grown, &ToInstruments::Render(Render { local: 3, sequence: 4, release: Some(50), samples: 100, placed, taps: Box::new(taps) }))
-        .unwrap();
+    write_to_instruments(
+        &mut grown,
+        &ToInstruments::Render(Render { local: 3, sequence: 4, release: Some(50), fewer_voices: false, samples: 100, placed, taps: Box::new(taps) }),
+    )
+    .unwrap();
     assert_eq!(&fixed[..written], grown.as_slice());
 }
 
@@ -100,7 +104,9 @@ fn a_render_carries_only_the_taps_its_mask_names() {
         channel.fill(7);
     }
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
-    let written = encode_render(&mut fixed, 1, 1, None, SAMPLES, &PlacedBytes::new(), &taps).unwrap();
+    let written =
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: SAMPLES }, &PlacedBytes::new(), &taps)
+            .unwrap();
     assert_eq!(written, HEADER_BYTES + RENDER_FIXED_PAYLOAD + SAMPLES * SAMPLE_BYTES, "one channel's samples");
     let Some(ToInstruments::Render(read)) = read_to_instruments(&mut &fixed[..written]).unwrap() else { panic!("a render") };
     assert_eq!(read.taps.mask, 0b010);
@@ -114,17 +120,39 @@ fn a_render_carries_only_the_taps_its_mask_names() {
 fn a_render_out_of_its_bounds_is_refused() {
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
     let none = PlacedBytes::new();
-    assert!(encode_render(&mut fixed, 1, 1, None, 0, &none, &TapBlock::NONE).is_err(), "no samples");
-    assert!(encode_render(&mut fixed, 1, 1, None, MAX_BLOCK_SAMPLES + 1, &none, &TapBlock::NONE).is_err(), "more than a block");
-    assert!(encode_render(&mut fixed, 1, 1, Some(1), 1, &none, &TapBlock::NONE).is_err(), "a release past the samples asked for");
+    assert!(
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: 0 }, &none, &TapBlock::NONE).is_err(),
+        "no samples"
+    );
+    assert!(
+        encode_render(
+            &mut fixed,
+            RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: MAX_BLOCK_SAMPLES + 1 },
+            &none,
+            &TapBlock::NONE
+        )
+        .is_err(),
+        "more than a block"
+    );
+    assert!(
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: Some(1), fewer_voices: false, samples: 1 }, &none, &TapBlock::NONE).is_err(),
+        "a release past the samples asked for"
+    );
     let mut late = PlacedBytes::new();
     late.push_channel(1, NOTE_ON).unwrap();
-    assert!(encode_render(&mut fixed, 1, 1, None, 1, &late, &TapBlock::NONE).is_err(), "a message past the samples asked for");
+    assert!(
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: 1 }, &late, &TapBlock::NONE).is_err(),
+        "a message past the samples asked for"
+    );
     let past = TapBlock { mask: TAP_MASK_ALL + 1, ..TapBlock::NONE };
-    assert!(encode_render(&mut fixed, 1, 1, None, 1, &none, &past).is_err(), "the highest channel, which no effect hears");
+    assert!(
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: 1 }, &none, &past).is_err(),
+        "the highest channel, which no effect hears"
+    );
     // Read: a mask naming the highest channel, written by hand after the
     // fixed fields before it.
-    let written = encode_render(&mut fixed, 1, 1, None, 1, &none, &TapBlock::NONE).unwrap();
+    let written =
+        encode_render(&mut fixed, RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: 1 }, &none, &TapBlock::NONE).unwrap();
     let mask_at = HEADER_BYTES + RENDER_FIXED_PAYLOAD - 1;
     fixed[mask_at] = TAP_MASK_ALL + 1;
     assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "a mask past the tap channels");
@@ -203,16 +231,35 @@ fn placed_messages_hold_their_order_and_bounds() {
     placed.push_channel(10, NOTE_ON).unwrap();
     assert!(placed.push_channel(9, NOTE_ON).is_err(), "before the last");
     assert!(placed.push_channel(u8::try_from(MAX_BLOCK_SAMPLES).unwrap(), NOTE_ON).is_err(), "past a block");
-    assert!(placed.push_channel(10, [0xF8, 0, 0]).is_err(), "a system real-time message");
+    assert!(placed.push_channel(10, [0xF8, 1, 0]).is_err(), "a real-time message with a data byte");
+    assert!(placed.push_channel(10, [0xFE, 0, 0]).is_err(), "active sensing, which no device takes");
     assert!(placed.push_channel(10, [0x90, 128, 0]).is_err(), "a data byte above 127");
     assert!(placed.push_channel(10, [0xD0, 1, 2]).is_err(), "channel pressure with a second byte");
     placed.push_channel(10, [0xA0, 60, 1]).unwrap();
     placed.push_channel(10, [0xD0, 1, 0]).unwrap();
+    // The arpeggiators' clock (gap M5): start and a timing clock.
+    placed.push_channel(10, [0xFA, 0, 0]).unwrap();
+    placed.push_channel(10, [0xF8, 0, 0]).unwrap();
     // Read: the second message's offset written below the first's.
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
-    let written = encode_render(&mut fixed, 1, 1, None, MAX_BLOCK_SAMPLES, &placed, &TapBlock::NONE).unwrap();
+    let written = encode_render(
+        &mut fixed,
+        RenderHead { local: 1, sequence: 1, release: None, fewer_voices: false, samples: MAX_BLOCK_SAMPLES },
+        &placed,
+        &TapBlock::NONE,
+    )
+    .unwrap();
     let Some(ToInstruments::Render(read)) = read_to_instruments(&mut &fixed[..written]).unwrap() else { panic!("a render") };
-    assert_eq!(read.placed.len(), 3);
+    assert_eq!(read.placed.len(), 5);
+    assert_eq!(read.placed[4].message, Message::Channel([0xF8, 0, 0]), "a real-time message carried as it was placed");
+    // The fewer-voices byte is 0 or 1 (gap M6).
+    let fewer_at = HEADER_BYTES + 4 + 4 + 1;
+    fixed[fewer_at] = 2;
+    assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "a fewer-voices byte past 1");
+    fixed[fewer_at] = 1;
+    let Some(ToInstruments::Render(fewer)) = read_to_instruments(&mut &fixed[..written]).unwrap() else { panic!("a render") };
+    assert!(fewer.fewer_voices);
+    fixed[fewer_at] = 0;
     let second_at = HEADER_BYTES + RENDER_FIXED_PAYLOAD + PLACED_CHANNEL_BYTES;
     fixed[second_at] = 9;
     assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "an offset before the last");

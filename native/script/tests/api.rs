@@ -652,8 +652,12 @@ throws("unannounced", TypeError, "the channel announced no such sound", () => nt
 throws("bend", RangeError, "MAX_MIDI_BEND: ", () => keys.bend(1.5));
 throws("whole", TypeError, "a fade is a whole number", () => nt.sound.channels[0].stop({ fade: 1.5 }));
 throws("a message the family does not take", TypeError, "the family does not take", () => keys.raw.systemExclusive(new Uint8Array([0x41, 0x10, 0xf7])));
-throws("the packers wait for gap M4", TypeError, "nt.sound.patch.pack waits for the families' packers (gap M4", () => nt.sound.patch.pack("synth106", {}));
+equal("a patch packed and read back", nt.sound.patch.unpack("synth106", nt.sound.patch.pack("synth106", { attack: 90, chorus: "two" })).chorus, "two");
+throws("a packed value out of range", RangeError, "FIELD_RANGE: ", () => nt.sound.patch.pack("synth106", { attack: 128 }));
+throws("a patch the family's check refuses", TypeError, "the family's patch check refused", () => nt.sound.patch.unpack("synth106", new Uint8Array(3)));
 equal("a setting described", keys.describe("algorithm").greatest, 31);
+equal("its group, priority and unit", [keys.describe("algorithm").group, keys.describe("algorithm").priority, keys.describe("algorithm").unit].join(), "ALGORITHM,1,panel number");
+equal("a law both ways", [keys.describe("transpose").toUnit(36), keys.describe("transpose").fromUnit(-5), typeof keys.describe("algorithm").toUnit].join(), "12,19,undefined");
 equal("the drums by name", nt.sound.kinds.synth808.drums.slice(0, 3).join(), "bass_drum,rim_shot,snare_drum");
 equal("the budget used and left", nt.sound.budget.used > 0 && nt.sound.budget.left >= 0, true);
 nt.sound.addEventListener("refused", (e) => console.log("refused " + e.reason + " " + (e.device === drums) + " " + drums.live));
@@ -739,8 +743,85 @@ fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
     assert_eq!(view(&hidden).sound, vec![midi(1, 0x80, 62, 64, protocol::script::batch::MOST_AT)]);
     let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(4, 3).flags }, ..tick(4, 3) }).unwrap();
     assert_checks(&lines(&batch), 0);
-    assert_checks(&lines(&shown), 13);
+    assert_checks(&lines(&shown), 17);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
+}
+
+const CONTROLS_PAGE: &str = r#"
+const juno = nt.sound.channels[0].start("synth106");
+juno.portamento(90);
+const jupiter = nt.sound.channels[1].start("synth8");
+jupiter.keyMode("split", { split: "C4" });
+const clock = nt.sound.clock({ tempo: 120 });
+jupiter.arpeggio({ mode: "up and down", range: 2, clock });
+clock.start();
+const cs = nt.sound.channels[2].start("synth80", { tones: ["BRASS 1", "STRING 2"] });
+cs.ribbon(-0.5);
+throws("a mode synth60 lacks", TypeError, "an arpeggio's mode is up, up and down, down", () => nt.sound.channels[3].start("synth60").arpeggio({ mode: "random" }));
+throws("a ribbon past its length", RangeError, "FIELD_RANGE: ", () => cs.ribbon(1.5));
+throws("no such preset", TypeError, "no preset tone named", () => cs.tones[0].preset("BRASS 9"));
+equal("the presets in S80-42's order", nt.sound.kinds.synth80.presets.slice(0, 3).join(), "STRING 1,STRING 3,BRASS 1");
+cs.sustain("II");
+cs.glide("glissando", 30);
+done();
+"#;
+
+/// Gaps M4 and M5 in the devices' own words (script-api.md section
+/// 3.5.7): the Juno-106's portamento, synth8's key mode and arpeggio, the
+/// arpeggio stepped by MIDI's start and timing clocks on the page's clock,
+/// the CS-80 started from two preset tones and its ribbon, each the
+/// messages the family's own settings give. Fails on the code before it,
+/// where each threw as waiting for its gap.
+#[test]
+fn the_devices_missing_controls_send_their_messages() {
+    use neoteletext_audio_instruments::synth8::interface::canonical;
+    let mut container = container();
+    container.open_with(opening(ContextId::Page), script(CONTROLS_PAGE).as_bytes()).unwrap();
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 4);
+    let sound = view(&batch).sound;
+    let of = |local: u16| -> Vec<(u8, u8, u8, u16)> {
+        sound
+            .iter()
+            .filter_map(|operation| match *operation {
+                SoundOperation::Midi { local: to, status, data1, data2, at } if to == local => Some((status, data1, data2, at)),
+                _ => None,
+            })
+            .collect()
+    };
+    let jupiter = of(2);
+    // S8-18, S8-33: key mode split (the third of three bands), the split
+    // at C4, the arpeggio on, up and down (the third of four), two
+    // octaves (the second of four), on sixteenths (the fourth of four).
+    for (controller, value) in [(111, canonical(2, 3)), (112, 60), (113, 127), (114, canonical(2, 4)), (115, canonical(1, 4)), (117, canonical(3, 4))] {
+        assert!(
+            jupiter.iter().any(|&(status, data1, data2, _)| status == 0xB0 && data1 == controller && data2 == value),
+            "controller {controller} at {value}: {jupiter:?}"
+        );
+    }
+    // The page's clock carried: a start, then six timing clocks a
+    // sixteenth (MIDI's 24 a quarter), the first at the start.
+    let real_time: Vec<(u8, u16)> = jupiter.iter().filter(|(status, ..)| *status >= 0xF8).map(|&(status, _, _, at)| (status, at)).collect();
+    assert_eq!(real_time.first(), Some(&(0xFA, 0)), "{real_time:?}");
+    let clocks: Vec<u16> = real_time.iter().filter(|(status, _)| *status == 0xF8).map(|&(_, at)| at).collect();
+    assert!(clocks.len() >= 6 && clocks.windows(2).all(|pair| pair[1] > pair[0]), "{clocks:?}");
+    // S80-48: half the ribbon leftwards, 4,096 of its 16,384 positions.
+    let cs = of(3);
+    assert!(cs.windows(2).any(|pair| pair == [(0xB0, 14, 32, 0), (0xB0, 15, 0, 0)]), "{cs:?}");
+    // S106-41: the portamento switch and its time, both control changes.
+    assert!(of(1).len() >= 2 && of(1).iter().all(|&(status, ..)| status == 0xB0), "{:?}", of(1));
+    // S80-32 and S80-27: SUSTAIN II is the switch on (byte 76, controller
+    // of `sustain_mode`), GLISSANDO the third of GLIDE MODE's bands.
+    assert!(cs.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == 127), "SUSTAIN II: {cs:?}");
+    assert!(
+        cs.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS[2]),
+        "GLISSANDO: {cs:?}"
+    );
+    // The CS-80's setup holds its two tones' settings.
+    let Some(SoundOperation::LocalStart { setup, .. }) = sound.iter().find(|operation| matches!(operation, SoundOperation::LocalStart { local: 3, .. })) else {
+        panic!("no CS-80 start: {sound:?}")
+    };
+    assert!(!setup.is_empty(), "the preset tones in the setup");
 }
 
 /// Section 9.1: `DOMException` is a global of every context, the second

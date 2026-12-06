@@ -124,6 +124,7 @@ fn local_operations() -> Vec<Audio> {
         Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0xE1, data1: 0, data2: 64 },
         Audio::LocalMidi { channel: 2, device: u16::MAX, at: MOST_AT, status: 0xA1, data1: 60, data2: 127 },
         Audio::LocalMidi { channel: 2, device: 7, at: 1, status: 0xDF, data1: 127, data2: 0 },
+        Audio::LocalMidi { channel: 2, device: 7, at: 1, status: 0xF8, data1: 0, data2: 0 },
         Audio::Local { channel: 2, device: 7, at: MOST_AT, start: local_start() },
         Audio::LocalEnd { channel: 2, device: 7, fade_ms: 5, at: MOST_AT },
         Audio::LocalClear { channel: 3, device: 0 },
@@ -195,6 +196,16 @@ fn local_operations_out_of_bounds_are_refused() {
     }
     // Pressure is carried (DEC-7904 item 12): key pressure with its two
     // data bytes, channel pressure with one, so its second is 0.
+    // A script's device (never device 0, the rules') also takes the
+    // arpeggiators' clock: timing clock, start, continue and stop, both
+    // data bytes 0 (gap M5).
+    for status in REAL_TIME_STATUSES {
+        assert!(!refused(Audio::LocalMidi { channel: 0, device: 1, at: 0, status, data1: 0, data2: 0 }), "status {status:#x} to a script's device");
+        assert!(refused(Audio::LocalMidi { channel: 0, device: 1, at: 0, status, data1: 1, data2: 0 }), "status {status:#x} with a data byte");
+    }
+    for status in [0xF0, 0xF9, 0xFE, 0xFF] {
+        assert!(refused(Audio::LocalMidi { channel: 0, device: 1, at: 0, status, data1: 0, data2: 0 }), "status {status:#x} to a script's device");
+    }
     assert!(!refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xA0, data1: 60, data2: 127 }));
     assert!(!refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xD0, data1: 127, data2: 0 }));
     assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xD0, data1: 127, data2: 1 }), "channel pressure has one data byte");

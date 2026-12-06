@@ -663,6 +663,7 @@ impl Mixers {
             let Self { channels, told, .. } = self;
             for (&channel, held) in channels.iter_mut().filter(|(_, held)| held.locals.step != 0) {
                 held.locals.step = 0;
+                held.locals.fewer_voices(None);
                 for strip in &mut held.locals.strips {
                     strip.ahead = false;
                 }
@@ -687,11 +688,12 @@ impl Mixers {
         let Some(held) = self.channels.get_mut(&channel) else { return };
         let locals = &mut held.locals;
         let told = match locals.step {
-            // (a) The most voices of its costliest device halved: the
-            // instruments have no such setting yet (gap M6), so the step is
-            // told and changes nothing.
+            // (a) The most voices of its costliest device halved, through
+            // the family's own "most voices" (gap M6): its instrument steals
+            // voices as the hardware does.
             0 => locals.costliest().map(|(voice, device)| {
                 locals.stepped = (voice, device);
+                locals.fewer_voices(Some((voice, device)));
                 (voice, device, Refusal::Voices)
             }),
             // (b) Its devices asked a step ahead, 2.67 milliseconds later

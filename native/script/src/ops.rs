@@ -732,6 +732,7 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "CAUSE", &mut NavigateCause::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "HANDLE", &mut Handle::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     kinds(&mut out);
+    device_tables(&mut out);
     sid_addresses(&mut out);
     table(&mut out, "MIDI", &mut midi_numbers().into_iter());
     // The bounds the prelude itself needs: to round delays to ticks, to
@@ -801,6 +802,7 @@ pub fn prelude_of(parts: Parts) -> String {
 fn midi_numbers() -> Vec<(&'static str, i64)> {
     use neoteletext_audio_instruments::effects::interface::{INPUT_LEVEL_FIRST, TAKE_MASK};
     use neoteletext_audio_instruments::midi::{controller, status};
+    use neoteletext_audio_instruments::synth80::interface::{RIBBON, RIBBON_FINE};
     [
         ("NOTE_OFF", status::NOTE_OFF),
         ("NOTE_ON", status::NOTE_ON),
@@ -820,6 +822,15 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
         ("ALL_NOTES_OFF", controller::ALL_NOTES_OFF),
         ("INPUT_LEVEL_FIRST", INPUT_LEVEL_FIRST),
         ("TAKE_MASK", TAKE_MASK),
+        // The system real-time messages synth8's and synth60's
+        // arpeggiators follow (MIDI 1.0 Table VI; S8-33, S106-42).
+        ("TIMING_CLOCK", status::TIMING_CLOCK),
+        ("START", status::START),
+        ("CONTINUE", status::CONTINUE),
+        ("STOP", status::STOP),
+        // S80-48: the CS-80's ribbon, coarse and fine.
+        ("CS80_RIBBON", RIBBON),
+        ("CS80_RIBBON_FINE", RIBBON_FINE),
     ]
     .into_iter()
     .map(|(name, number)| (name, i64::from(number)))
@@ -827,20 +838,19 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
 }
 
 /// Writes `KINDS`, section 3.5.6's record of every kind a script may
-/// start, from the engine's tables: each kind's code, variant, family
-/// document and readable fields (RULE-29), each field with its value on
-/// the family's default patch (MIDI-61, as the engine's tracker starts it)
-/// and whether it may be set after the start (TE-3); and the TR-808's
-/// drums by name with the first key of each (S808-3), frozen. A field's
-/// group, priority, unit and law are not published by the engine at its
-/// pinned commit (gap M3 of section 3.5.13, TODO-7908).
+/// start, from the engine's generated tables (gap M3, TODO-7908): each
+/// kind's code, variant, family document and settings (`watch::settings`,
+/// appendix A's fields and then the settings no patch holds), each with
+/// its value when nothing sets it (the family's `default_value`), whether
+/// it may be set after the start (TE-3), whether it is inert, its panel
+/// group, its priority, its unit and its law as the devices' core
+/// publishes them; and the TR-808's drums by name with the first key of
+/// each (S808-3), frozen.
 fn kinds(out: &mut String) {
     use core::fmt::Write as _;
-    use neoteletext_audio_instruments::effects::interface as effect;
-    use neoteletext_audio_instruments::midi::Banks;
+    use neoteletext_audio_instruments::midi::{Law, Priority};
     use neoteletext_audio_instruments::watch;
     let quoted = |text: &str| format!("{text:?}");
-    let banks = Banks::none();
     out.push_str("const KINDS = Object.freeze({");
     for kind in &crate::host::sound::KINDS {
         let _ = write!(
@@ -852,19 +862,38 @@ fn kinds(out: &mut String) {
             kind.variant,
             quoted(kind.document)
         );
-        let tracker = watch::Watched::new(kind.code, kind.variant, &banks);
-        let effect = crate::host::sound::is_effect(kind.code);
-        for (number, field) in (0_u16..).zip(watch::fields(kind.code, kind.variant).unwrap_or(&[])) {
+        for (number, field) in (0_u16..).zip(watch::settings(kind.code, kind.variant).unwrap_or(&[])) {
             let values: Vec<String> = field.values.iter().map(|value| quoted(value)).collect();
-            let start = tracker.as_ref().and_then(|tracker| tracker.field(0, number, &banks)).unwrap_or(field.least);
-            let settable = !effect || effect::settings(kind.code).get(usize::from(number)).is_none_or(|setting| setting.settable_after_start());
+            let start = crate::host::sound::default_value(kind.code, kind.variant, number).unwrap_or(field.least);
+            // script-api.md section 3.5.4: inert is why, or null. The
+            // devices' core marks the field and its family document says
+            // why (hallreverb's HR-5).
+            let inert = if field.inert { quoted(INERT) } else { "null".to_owned() };
+            let priority = if field.priority == Priority::Main { "1" } else { "null" };
+            let law = match field.law {
+                Law::None => "null".to_owned(),
+                Law::Linear(linear) => format!(
+                    "Object.freeze({{ text: {}, offset: {}, numerator: {}, denominator: {}, fraction: {}, onFrom: {}, low: {}, high: {} }})",
+                    quoted(&law_text(&linear)),
+                    linear.offset,
+                    linear.numerator,
+                    linear.denominator,
+                    linear.fraction,
+                    bound(linear.on_from),
+                    bound(linear.low),
+                    bound(linear.high)
+                ),
+            };
             let _ = write!(
                 out,
-                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]), start: {start}, settable: {settable} }}),",
-                quoted(api_name(kind.code, field.name)),
+                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]), start: {start}, settable: {}, inert: {inert}, group: {}, priority: {priority}, unit: {}, law: {law} }}),",
+                quoted(field.name),
                 field.least,
                 field.greatest,
-                values.join(",")
+                values.join(","),
+                field.settable,
+                quoted(field.group),
+                quoted(field.unit.name()),
             );
         }
         out.push_str("]), drums: Object.freeze([");
@@ -878,15 +907,71 @@ fn kinds(out: &mut String) {
     out.push_str("});\n");
 }
 
-/// A field's name in the API: the engine's, but where page-rules.md
-/// appendix A renamed it ahead of the instruments' tables (6 December
-/// 2026, DEC-7904 item 1): synth303's ACCENT and synth808's ACCENT LEVEL
-/// knobs are `accent_level`, not `accent`, so that the knob's name does
-/// not collide with a step's or a hit's accent. TODO-7908 renames them in
-/// the tables, and this is then deleted.
-fn api_name(code: u8, name: &'static str) -> &'static str {
-    use neoteletext_audio_instruments::midi::family;
-    if matches!(code, family::SYNTH303 | family::SYNTH808) && name == "accent" { "accent_level" } else { name }
+/// What `describe` gives as an inert setting's reason (script-api.md
+/// section 3.5.4): the devices' core marks a setting inert and its family
+/// document gives the particular reason (hallreverb's HR-5).
+const INERT: &str = "accepted and changes nothing (the family document says why)";
+
+/// A linear law as `describe` shows it: the amount in its unit from the
+/// value `v`, as the devices' core's `Linear::amount` computes it.
+fn law_text(law: &neoteletext_audio_instruments::midi::Linear) -> String {
+    let mut text = format!("floor(({} + v × {}) ÷ {})", law.offset, law.numerator, law.denominator);
+    if law.fraction != 1 {
+        text = format!("{text} ÷ {}", law.fraction);
+    }
+    text = format!("{text} {}", law.unit.name());
+    if law.low != i32::MIN || law.high != i32::MAX {
+        text = format!("{text}, v held to {} to {}", law.low, law.high);
+    }
+    if law.on_from != i32::MIN {
+        text = format!("{text}, off below {}", law.on_from);
+    }
+    text
+}
+
+/// A law's bound in the prelude: null where the law has none (the
+/// devices' core's `i32::MIN` and `i32::MAX`).
+fn bound(value: i32) -> String {
+    if value == i32::MIN || value == i32::MAX { "null".to_owned() } else { value.to_string() }
+}
+
+/// Writes `CS80_PRESET_TONES`: the CS-80's 22 preset tones in S80-42's order,
+/// each its name and its tone settings by name after the channel's prefix,
+/// from synth80's own `PRESETS` read through its table (gap M4); and
+/// `DEVICE_BANDS`, the value of each position of synth8's banded selectors
+/// that no patch holds (S8-21 item 4, the family's own `canonical`) and of
+/// the CS-80's GLIDE MODE (S80-27, its `GLIDE_BANDS`).
+fn device_tables(out: &mut String) {
+    use core::fmt::Write as _;
+    use neoteletext_audio_instruments::synth8::interface::{ARPEGGIO_CLOCKS, ARPEGGIO_MODES, ARPEGGIO_OCTAVES, KEY_MODES, canonical};
+    use neoteletext_audio_instruments::synth80::interface::{PARAMETERS, PRESETS};
+    use neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS;
+    let prefix = crate::host::sound::SYNTH80_TONE_PREFIXES[0];
+    out.push_str("const CS80_PRESET_TONES = Object.freeze([");
+    for (place, (name, _)) in PRESETS.iter().enumerate() {
+        let _ = write!(out, "Object.freeze({{ name: {name:?}, tone: Object.freeze({{");
+        for (number, value) in crate::host::sound::preset_settings(0, place).unwrap_or_default() {
+            let field = PARAMETERS.get(usize::from(number)).and_then(|field| field.name.strip_prefix(prefix));
+            if let Some(field) = field {
+                let _ = write!(out, "{field}: {value}, ");
+            }
+        }
+        out.push_str("}) }),");
+    }
+    out.push_str("]);\n");
+    let bands = |positions: usize| -> String {
+        let positions = u8::try_from(positions).unwrap_or(u8::MAX);
+        (0..positions).map(|position| canonical(position, positions).to_string()).collect::<Vec<_>>().join(",")
+    };
+    let _ = writeln!(
+        out,
+        "const DEVICE_BANDS = Object.freeze({{ keyMode: Object.freeze([{}]), arpeggioMode: Object.freeze([{}]), arpeggioRange: Object.freeze([{}]), arpeggioClock: Object.freeze([{}]), cs80Glide: Object.freeze([{}]) }});",
+        bands(usize::from(KEY_MODES)),
+        bands(ARPEGGIO_MODES.len()),
+        bands(usize::from(ARPEGGIO_OCTAVES)),
+        bands(ARPEGGIO_CLOCKS.len()),
+        GLIDE_BANDS.map(|band| band.to_string()).join(",")
+    );
 }
 
 /// The TR-808's drums in the API's words, each with the first of its keys

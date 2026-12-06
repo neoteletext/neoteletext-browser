@@ -10,7 +10,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS, MIDI_STATUS_KINDS, MOST_AT};
+use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS, MIDI_STATUS_KINDS, MOST_AT, REAL_TIME_STATUSES};
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
 use protocol::script::Refusal;
@@ -47,10 +47,12 @@ fn check(audio: &Audio, from_decoder: bool) {
             assert!(start.setup.len() <= MAX_LOCAL_SETUP);
         }
         // Script-api.md section 3.5.4: any channel voice message, each
-        // data byte 0 to 127, channel pressure with its one.
-        Audio::LocalMidi { channel, at, status, data1, data2, .. } => {
+        // data byte 0 to 127, channel pressure with its one; to a script's
+        // device also a real-time message, both data bytes 0.
+        Audio::LocalMidi { channel, device, at, status, data1, data2 } => {
             assert!(*channel < CHANNELS && *at <= MOST_AT);
-            assert!(MIDI_STATUS_KINDS.contains(&(status & 0xF0)));
+            let real_time = REAL_TIME_STATUSES.contains(status);
+            assert!(MIDI_STATUS_KINDS.contains(&(status & 0xF0)) || (real_time && *device != 0 && *data1 == 0 && *data2 == 0));
             assert!(*data1 <= 127 && *data2 <= 127);
             assert!(status & 0xF0 != CHANNEL_PRESSURE || *data2 == 0);
         }

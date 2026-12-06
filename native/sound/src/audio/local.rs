@@ -154,6 +154,10 @@ pub(super) struct Device {
     order: u64,
     /// Microseconds the audio thread waited for it in this device buffer.
     pub(super) waited_us: u64,
+    /// The render budget's first rung holds it to half its voices
+    /// (DEC-7888 item 4 (a), gap M6): carried in every request until the
+    /// view is restored.
+    pub(super) fewer_voices: bool,
     /// A note-on went with its last request, and its first sample that is
     /// not silence is still to come (RULE-66).
     #[cfg(feature = "timed-test")]
@@ -187,6 +191,7 @@ impl Device {
             masks: ChannelMasks::default(),
             order: 0,
             waited_us: 0,
+            fewer_voices: false,
             #[cfg(feature = "timed-test")]
             note_awaited: false,
         }))
@@ -235,7 +240,7 @@ impl Device {
     fn ask(&mut self, samples: usize) -> bool {
         #[cfg(feature = "timed-test")]
         let note_began = is_note_on(self.placed.as_bytes());
-        match self.link.ask(self.local, self.release, samples, &self.placed, &self.taps) {
+        match self.link.ask(self.local, self.release, self.fewer_voices, samples, &self.placed, &self.taps) {
             Asked::Sent(sequence) => {
                 self.outstanding = Some(sequence);
                 self.asked = samples;
@@ -629,6 +634,25 @@ impl Locals {
             .flat_map(|(strip, voice)| strip.devices.iter().filter(|device| device.live()).map(move |device| (device.waited_us, voice, device.id)))
             .max()
             .map(|(_, voice, id)| (voice, id))
+    }
+
+    /// Holds the open device `id` of `voice` to half its voices, or every
+    /// device of the view back to its full voices with `None` (DEC-7888
+    /// item 4 (a)): the instrument process gives the family its "most
+    /// voices" with the next request.
+    pub(super) fn fewer_voices(&mut self, device: Option<(u8, u16)>) {
+        match device {
+            Some((voice, id)) => {
+                if let Some(device) = self.strips.get_mut(usize::from(voice)).and_then(|strip| strip.live_mut(id)) {
+                    device.fewer_voices = true;
+                }
+            }
+            None => {
+                for device in self.strips.iter_mut().flat_map(|strip| strip.devices.iter_mut()) {
+                    device.fewer_voices = false;
+                }
+            }
+        }
     }
 
     /// Stops the open device `id` of `voice`, its notes released at once

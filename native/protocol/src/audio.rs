@@ -148,6 +148,21 @@ pub const MIDI_KIND_MASK: u8 = 0xF0;
 /// Channel pressure's kind: its one data byte is the first, and the second
 /// is carried as 0 (script-api.md section 10.2, operation 33).
 const CHANNEL_PRESSURE: u8 = 0xD0;
+/// The system real-time messages a script's device takes, each carried
+/// as a status with both data bytes 0: the timing clock, start, continue
+/// and stop, which synth8's and synth60's arpeggiators follow (MIDI 1.0
+/// Detailed Specification, Table VI; neoteletext-common's
+/// midi-architecture.md MIDI-8 and MIDI-23 as amended, TODO-7932). The
+/// engine's `midi::block::carried_real_time` takes the same four, which
+/// the script host asserts. A rule's `midi` action never carries one
+/// (RULE-21): only a script's device, never device 0, is given one.
+pub const REAL_TIME_STATUSES: [u8; 4] = [0xF8, 0xFA, 0xFB, 0xFC];
+
+/// Whether `status` is one of [`REAL_TIME_STATUSES`].
+#[must_use]
+pub fn is_real_time(status: u8) -> bool {
+    REAL_TIME_STATUSES.contains(&status)
+}
 
 const FLAG_LOOP: u8 = 1;
 const FLAG_AFTER_CURRENT: u8 = 2;
@@ -344,7 +359,8 @@ pub enum Audio {
         /// As [`Audio::Start`]'s.
         at: u16,
         /// Any channel voice message ([`MIDI_STATUS_KINDS`]), with the
-        /// part's MIDI channel in its low four bits.
+        /// part's MIDI channel in its low four bits; to a script's device
+        /// also one of [`REAL_TIME_STATUSES`], its data bytes 0.
         status: u8,
         /// 0 to 127.
         data1: u8,
@@ -693,7 +709,9 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
             let channel = channel(fields)?;
             let (device, at) = (fields.u16()?, at(fields)?);
             let (status, data1, data2) = (fields.u8()?, fields.u8()?, fields.u8()?);
-            check_midi(status, data1, data2)?;
+            // Device 0 is the channel's own, which rules reach: RULE-21's
+            // channel voice messages alone.
+            if device == 0 { check_midi(status, data1, data2) } else { check_device_midi(status, data1, data2) }?;
             Audio::LocalMidi { channel, device, at, status, data1, data2 }
         }
     })
@@ -726,6 +744,31 @@ pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -
 /// The effects' codecs (neoteletext-common `docs/audio/effects.md` section
 /// 4, the engine's DEC-7769): each is a local sound only, with no banks.
 const EFFECT_CODECS: [Codec; 3] = [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder];
+
+/// A message for a script's device: a channel voice message as
+/// [`check_midi`] takes it, or one of [`REAL_TIME_STATUSES`] with both data
+/// bytes 0 (script-api.md section 10.2, operation 33, as DEC-7960 extends it).
+///
+/// # Errors
+/// When the message is none of those.
+pub fn check_device_midi(status: u8, data1: u8, data2: u8) -> Result<(), ProtocolError> {
+    if is_real_time(status) {
+        return if data1 == 0 && data2 == 0 { Ok(()) } else { Err(ProtocolError::BadValue("real-time message")) };
+    }
+    check_midi(status, data1, data2)
+}
+
+/// Holds `image`, a 32-voice dump a script sent its synth7 device
+/// (`Dx7.bank`, gap M7), as the device's bank index 0: the internal memory
+/// its programs 0 to 31 choose among (S7-50, MIDI-59). A cartridge given
+/// at the start, index 1, stays. The sound helper's instrument process and
+/// the decoder's tracker hold the same.
+pub fn hold_bank(banks: &mut Vec<Vec<u8>>, image: Vec<u8>) {
+    match banks.first_mut() {
+        Some(first) => *first = image,
+        None => banks.push(image),
+    }
+}
 
 /// Whether `code` is an effect's codec, built into this receiver or not.
 fn is_effect_code(code: u8) -> bool {

@@ -692,10 +692,11 @@ fn waited(mixers: &mut Mixers, view: u32, waited_us: u64) {
 /// DEC-7888 item 4: when the thread's waits on local sounds pass
 /// `LOCAL_RENDER_SHARE` of the buffers for 2 buffers running, the view
 /// furthest over its fair share steps down, each step told with its
-/// device: (a) its costliest device's voices halved, which waits on gap
-/// M6 and is told only; (b) its devices asked a step ahead; (c) its newest
-/// device stopped. After a second under budget it returns to full, and is
-/// told. Fails on the code before it, which had no budget.
+/// device: (a) its costliest device's voices halved, its requests carrying
+/// the instrument's "most voices" halved (gap M6); (b) its devices asked a
+/// step ahead; (c) its newest device stopped. After a second under budget
+/// it returns to full, every device's voices given back, and is told.
+/// Fails on the code before it, which had no budget.
 #[test]
 fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
     let (mixers, told) = level_mixers(Deadlines::SHIPPED);
@@ -710,6 +711,11 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
         waited(&mut mixers, VIEW, over);
         mixers.budget(FILLS_US);
         steps.push(stops_and_steps(&told));
+        let fewer: Vec<(u16, bool)> =
+            mixers.channels.get(&VIEW).unwrap().locals.strips[usize::from(VOICE)].devices.iter().map(|device| (device.id, device.fewer_voices)).collect();
+        if steps.len() == 2 {
+            assert_eq!(fewer, [(1, true), (2, false)], "the costliest device alone holds half its voices");
+        }
     }
     let degraded = |device, what| vec![Told::Degraded { channel: VIEW, voice: VOICE, device, what }];
     assert_eq!(
@@ -738,6 +744,7 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
     let locals = &mixers.channels.get(&VIEW).unwrap().locals;
     assert_eq!(locals.step, 0);
     assert!(!locals.strips[usize::from(VOICE)].ahead);
+    assert!(locals.strips.iter().flat_map(|strip| strip.devices.iter()).all(|device| !device.fewer_voices), "every device's voices given back");
 }
 
 /// DEC-7888 item 4: of two views, the one furthest over its fair share of

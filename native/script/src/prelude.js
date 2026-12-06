@@ -770,6 +770,8 @@ const soundPort = Object.freeze({
   midi: MIDI,
   bounds: BOUND,
   sidAddresses: SID_ADDRESS,
+  cs80Presets: CS80_PRESET_TONES,
+  deviceBands: DEVICE_BANDS,
   play(channel, sound, gain, flags, fade, duck, at) { return host(OP.SOUND_PLAY, channel, sound, gain, flags, fade, duck, at); },
   stop(channel, fade, at) { host(OP.SOUND_STOP, channel, fade, at); },
   gain(channel, gain, fade, at) { host(OP.SOUND_GAIN, channel, gain, fade, at); },
