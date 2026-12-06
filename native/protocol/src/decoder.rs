@@ -54,6 +54,9 @@ pub const MAX_WHOLE: usize = crate::MAX_PAYLOAD - 1;
 const INPUT_HEAD_BYTES: usize = 2 + 2 + 4;
 /// A whole page's flags, before its bytes.
 const WHOLE_FLAGS_BYTES: usize = 1;
+/// Every flag a whole message's flags byte may set: packets (bit 0),
+/// pushed (bit 1) and more pieces follow (bit 2).
+const WHOLE_FLAGS_ALL: u8 = 0b111;
 
 /// The longest text of a channel's log line: the engine's
 /// `neoteletext_formats::log::MAX_LOG_TEXT_BYTES`, which the decoder
@@ -96,6 +99,11 @@ pub enum ToDecoder {
         packets: bool,
         /// Pushed by the channel, not fetched.
         pushed: bool,
+        /// A piece of a fetched file of packets that more pieces of the
+        /// same file follow (the browser's DEC-6817): its ReGIS and NAPLPS
+        /// streams are complete only with the file's last piece
+        /// (TODO-7945).
+        more: bool,
         /// The bytes.
         bytes: Vec<u8>,
     },
@@ -566,12 +574,12 @@ pub fn write_to_decoder(out: &mut dyn Write, message: &ToDecoder) -> Result<(), 
             }
             KIND_OPENED
         }
-        ToDecoder::Whole { packets, pushed, bytes } => {
+        ToDecoder::Whole { packets, pushed, more, bytes } => {
             if bytes.len() > MAX_WHOLE {
                 return Err(ProtocolError::TooLong(bytes.len()));
             }
             payload.reserve_exact(WHOLE_FLAGS_BYTES.saturating_add(bytes.len()));
-            payload.push(u8::from(*packets) | (u8::from(*pushed) << 1));
+            payload.push(u8::from(*packets) | (u8::from(*pushed) << 1) | (u8::from(*more) << 2));
             payload.extend_from_slice(bytes);
             KIND_WHOLE
         }
@@ -814,14 +822,19 @@ pub fn read_from_core(input: &mut dyn Read) -> Result<Option<ToDecoder>, Protoco
         KIND_OPENED => ToDecoder::Opened(if payload.is_empty() { None } else { Some(fields.channel_page()?) }),
         KIND_WHOLE => {
             let flags = fields.u8()?;
-            if flags > 3 {
+            if flags > WHOLE_FLAGS_ALL {
                 return Err(ProtocolError::BadValue("whole form"));
             }
             let length = fields.remaining();
             if length > MAX_WHOLE {
                 return Err(ProtocolError::TooLong(length));
             }
-            return Ok(Some(ToDecoder::Whole { packets: flags & 1 != 0, pushed: flags & 2 != 0, bytes: crate::tail(payload, WHOLE_FLAGS_BYTES) }));
+            return Ok(Some(ToDecoder::Whole {
+                packets: flags & 1 != 0,
+                pushed: flags & 2 != 0,
+                more: flags & 4 != 0,
+                bytes: crate::tail(payload, WHOLE_FLAGS_BYTES),
+            }));
         }
         KIND_REGION => ToDecoder::Region(read_region(&mut fields)?),
         KIND_PICTURE => ToDecoder::Picture(crate::picture::read_choice(&mut fields)?),

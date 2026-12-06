@@ -103,7 +103,9 @@ const ENTRY_SECTION: u8 = 1;
 const ENTRY_PAGE: u8 = 2;
 
 /// Where page bytes came from, and so how the decoder reads them. Each
-/// is whole: a page file, a bundle or one pushed message.
+/// is whole (a page file, a bundle or one pushed message), or the last
+/// piece of a page file of packets too large for one message, but for
+/// [`Origin::FetchedPacketsPiece`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// Fetched, of a format the decoder detects (`text/plain`, or no
@@ -113,6 +115,11 @@ pub enum Origin {
     FetchedPage,
     /// Fetched as T42 packets.
     FetchedPackets,
+    /// Fetched as T42 packets: a piece of a page file too large for one
+    /// message, that more pieces of the same file follow (the browser's
+    /// DEC-6817). The last piece is [`Origin::FetchedPackets`]: a ReGIS or
+    /// NAPLPS stream the file carries is complete only then (TODO-7945).
+    FetchedPacketsPiece,
     /// A WebSocket binary message: whole 42-byte packets.
     PushedPackets,
 }
@@ -121,6 +128,26 @@ const ORIGIN_FETCHED: u8 = 0;
 const ORIGIN_PUSHED_PACKETS: u8 = 2;
 const ORIGIN_FETCHED_PAGE: u8 = 3;
 const ORIGIN_FETCHED_PACKETS: u8 = 4;
+const ORIGIN_FETCHED_PACKETS_PIECE: u8 = 5;
+
+impl Origin {
+    /// Whole 42-byte packets, not a TTI page or a format to detect.
+    #[must_use]
+    pub const fn packets(self) -> bool {
+        matches!(self, Self::FetchedPackets | Self::FetchedPacketsPiece | Self::PushedPackets)
+    }
+
+    /// Its byte in a page message.
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Fetched => ORIGIN_FETCHED,
+            Self::FetchedPage => ORIGIN_FETCHED_PAGE,
+            Self::FetchedPackets => ORIGIN_FETCHED_PACKETS,
+            Self::FetchedPacketsPiece => ORIGIN_FETCHED_PACKETS_PIECE,
+            Self::PushedPackets => ORIGIN_PUSHED_PACKETS,
+        }
+    }
+}
 
 /// One entry of a channel's contents file, in its order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -973,12 +1000,7 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromFetcher) -> Result<(), P
             if bytes.len() >= MAX_PAYLOAD {
                 return Err(ProtocolError::TooLong(bytes.len()));
             }
-            payload.push(match origin {
-                Origin::Fetched => ORIGIN_FETCHED,
-                Origin::FetchedPage => ORIGIN_FETCHED_PAGE,
-                Origin::FetchedPackets => ORIGIN_FETCHED_PACKETS,
-                Origin::PushedPackets => ORIGIN_PUSHED_PACKETS,
-            });
+            payload.push(origin.byte());
             payload.extend_from_slice(bytes);
             KIND_PAGE
         }
@@ -1083,6 +1105,7 @@ pub fn read_from_fetcher(input: &mut dyn Read) -> Result<Option<FromFetcher>, Pr
                 ORIGIN_FETCHED => Origin::Fetched,
                 ORIGIN_FETCHED_PAGE => Origin::FetchedPage,
                 ORIGIN_FETCHED_PACKETS => Origin::FetchedPackets,
+                ORIGIN_FETCHED_PACKETS_PIECE => Origin::FetchedPacketsPiece,
                 ORIGIN_PUSHED_PACKETS => Origin::PushedPackets,
                 _ => return Err(ProtocolError::BadValue("page origin")),
             };

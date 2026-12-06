@@ -803,7 +803,8 @@ fn draw_snapshot_with(mut child: Helper, bytes: Arc<Vec<u8>>, page: u16, sub: u1
             let mut input = input.ok_or("the snapshot decoder has no input")?;
             let output = output.ok_or("the snapshot decoder has no output")?;
             for piece in bytes.chunks(protocol::decoder::MAX_WHOLE) {
-                write_to_decoder(&mut input, &ToDecoder::Whole { packets: false, pushed: false, bytes: piece.to_vec() }).map_err(|error| error.to_string())?;
+                write_to_decoder(&mut input, &ToDecoder::Whole { packets: false, pushed: false, more: false, bytes: piece.to_vec() })
+                    .map_err(|error| error.to_string())?;
             }
             write_to_decoder(&mut input, &ToDecoder::Snapshot { page, sub }).map_err(|error| error.to_string())?;
             input.flush().map_err(|error| error.to_string())?;

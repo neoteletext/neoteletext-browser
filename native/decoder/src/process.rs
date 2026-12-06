@@ -382,7 +382,8 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
         let Some(message) = message? else { return Ok(()) };
         let arrived = match message {
             ToDecoder::Data(bytes) => engine.feed(&bytes),
-            ToDecoder::Whole { packets, pushed, bytes } => engine.feed_whole(packets, pushed, &bytes),
+            ToDecoder::Whole { packets, pushed, more: false, bytes } => engine.feed_whole(packets, pushed, &bytes),
+            ToDecoder::Whole { packets, pushed, more: true, bytes } => engine.feed_piece(packets, pushed, &bytes),
             ToDecoder::End => engine.finish(),
             ToDecoder::Showing(pages) => {
                 sent.retain(|page, _| pages.contains(page));

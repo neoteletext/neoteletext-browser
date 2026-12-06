@@ -134,8 +134,9 @@ fn a_naplps_pictures_first_band_and_its_pick_record_go_to_the_core() {
 fn every_kind_round_trips() {
     for message in [
         ToDecoder::Data(vec![1, 2, 3]),
-        ToDecoder::Whole { packets: true, pushed: true, bytes: vec![0; 42] },
-        ToDecoder::Whole { packets: false, pushed: false, bytes: b"PN,10000\n".to_vec() },
+        ToDecoder::Whole { packets: true, pushed: true, more: false, bytes: vec![0; 42] },
+        ToDecoder::Whole { packets: false, pushed: false, more: false, bytes: b"PN,10000\n".to_vec() },
+        ToDecoder::Whole { packets: true, pushed: false, more: true, bytes: vec![0; 42] },
         ToDecoder::End,
         ToDecoder::Showing(vec![0x100, 0x899]),
         ToDecoder::Close,

@@ -34,6 +34,11 @@ pub(super) const MAX_LOGS_HELD: usize = 64;
 /// names at most the engine's `MAX_SCRIPT_PAGES` scripts.
 pub(super) const MAX_SCRIPT_NAMES_HELD: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
 
+/// The most streams a fetched file is noted as carrying, to be ended with
+/// it (TODO-7945): as many sub-pages as the ReGIS and NAPLPS stores keep
+/// between them, since a stream fed before those has been forgotten there.
+const MAX_FETCHED_STREAMS: usize = crate::regis::MAX_REGIS_PAGES + crate::naplps::MAX_NAPLPS_PAGES;
+
 /// Tells the developer console, once for each retired type, that a
 /// picture record of a type retired with the screens before 960 by 540
 /// was refused, and what converts it (DEC-7716 item 8, DEC-7792 item 8):
@@ -122,7 +127,23 @@ impl Engine {
     /// the pages in it at once: a page shows as it arrives, not when the
     /// next page of its magazine begins (`interaction.md` section 10). A
     /// fetched copy of a page the channel pushed is older, and dropped.
+    /// A fetched file of packets ends here, so each ReGIS and NAPLPS
+    /// stream it carried is complete (TODO-7945).
     pub fn feed_whole(&mut self, packets: bool, pushed: bool, bytes: &[u8]) -> Vec<(u16, String)> {
+        self.feed_message(packets, pushed, true, bytes)
+    }
+
+    /// Feeds one piece of a fetched file of packets that more pieces of
+    /// the same file follow (the browser's DEC-6817): as
+    /// [`Self::feed_whole`], but its ReGIS and NAPLPS streams are not yet
+    /// complete, since a command may continue in the next piece.
+    pub fn feed_piece(&mut self, packets: bool, pushed: bool, bytes: &[u8]) -> Vec<(u16, String)> {
+        self.feed_message(packets, pushed, false, bytes)
+    }
+
+    /// [`Self::feed_whole`] and [`Self::feed_piece`]: `last` says the
+    /// message ends its file.
+    fn feed_message(&mut self, packets: bool, pushed: bool, last: bool, bytes: &[u8]) -> Vec<(u16, String)> {
         let mut items = Vec::new();
         let mut pages = PageLines {
             #[cfg(feature = "links")]
@@ -238,7 +259,7 @@ impl Engine {
         } else {
             self.drop_pushed(&mut items);
             if packets {
-                self.read_fetched_records(&items);
+                self.read_fetched_records(&items, last);
             }
         }
         self.page_files_came(&items);
@@ -301,7 +322,8 @@ impl Engine {
     /// connection's. A file larger than one message comes as several, its
     /// record packets in pieces (the browser's DEC-6817), so the reader is
     /// kept from one to the next and joins a record that lies across two.
-    fn read_fetched_records(&mut self, items: &[(Packet, PacketMeta)]) {
+    /// With the file's `last` piece each stream it carried is ended.
+    fn read_fetched_records(&mut self, items: &[(Packet, PacketMeta)], last: bool) {
         use crate::animation::frames::{Held, Taken};
         // Taken out while what it reads is applied, and put back after.
         let mut reader = core::mem::replace(&mut self.fetched_records, neoteletext_web::records::RecordReader::new());
@@ -311,6 +333,9 @@ impl Engine {
                 note_retired(&mut self.retired_told, &mut self.logs, picture);
             }
             if let Some(Taken::Change(held @ (Held::Stream { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Sheet { .. }))) = Taken::of(&read) {
+                if let Held::Stream { language, page, sub, generation, .. } = held {
+                    self.note_fetched_stream(language, page, sub, generation);
+                }
                 self.apply_held(vec![held]);
             }
             // A `SCRIPT_REF` record names the script of its page and
@@ -330,6 +355,41 @@ impl Engine {
             }
         }
         self.fetched_records = reader;
+        if last {
+            self.end_fetched_streams();
+        }
+    }
+
+    /// Notes that the fetched file being read carries the `language`
+    /// stream of generation `generation` of the sub-page `sub` of `page`,
+    /// to be ended with the file. Only the latest generation of a
+    /// sub-page is kept, and no more sub-pages than the ReGIS and NAPLPS
+    /// stores hold between them.
+    fn note_fetched_stream(&mut self, language: crate::animation::frames::Language, page: u16, sub: u16, generation: u16) {
+        self.fetched_streams.retain(|&(held_language, held_page, held_sub, _)| (held_language, held_page, held_sub) != (language, page, sub));
+        if self.fetched_streams.len() >= MAX_FETCHED_STREAMS {
+            self.fetched_streams.remove(0);
+        }
+        self.fetched_streams.push((language, page, sub, generation));
+    }
+
+    /// The fetched file being read has ended, so each ReGIS and NAPLPS
+    /// stream it carried is complete (TODO-7945). A page file is the whole
+    /// of its sub-page's stream (`PROTOCOL.html`, "In a static channel":
+    /// one stream of generation 1 from offset 0), so its last command is
+    /// drawn now, as the engine's `neottx render` draws it at the end of
+    /// the file with each renderer's `Terminal::finish`. Under ANSI
+    /// X3.110-1983 clause 5.3.1.1 a NAPLPS instruction collects its
+    /// operands until the next opcode or other presentation-layer code
+    /// ends it, and the ReGIS renderer's reader holds a string after its
+    /// closing quote, or a number, until the byte after it says it is
+    /// complete, so without an end the stream's last command is never
+    /// drawn. The end is applied as a record, so that the picture's kept
+    /// source is ended at the same byte.
+    fn end_fetched_streams(&mut self) {
+        for (language, page, sub, generation) in core::mem::take(&mut self.fetched_streams) {
+            self.apply_held(vec![crate::animation::frames::Held::StreamEnd { language, page, sub, generation }]);
+        }
     }
 
     /// Drops the fetched packets of pages the channel has pushed: a page

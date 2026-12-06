@@ -64,9 +64,11 @@ impl Core {
             // (`interaction.md` section 10).
             FromFetcher::Page { origin, bytes } => {
                 if bytes.len() <= MAX_WHOLE {
-                    let packets = matches!(origin, Origin::PushedPackets | Origin::FetchedPackets);
                     let pushed = matches!(origin, Origin::PushedPackets);
-                    self.tell(channel, ToDecoder::Whole { packets, pushed, bytes });
+                    // A piece of a page file that more follow: its ReGIS
+                    // and NAPLPS streams end with the last (TODO-7945).
+                    let more = matches!(origin, Origin::FetchedPacketsPiece);
+                    self.tell(channel, ToDecoder::Whole { packets: origin.packets(), pushed, more, bytes });
                 }
             }
             FromFetcher::Notice(text) => self.log(Level::Warning, Some(channel), &format!("channel {channel}: {}", clean(&text, MAX_NOTICE))),
@@ -306,7 +308,7 @@ impl Core {
         match message {
             FromFetcher::Page { origin, bytes } => {
                 let pushed = matches!(origin, Origin::PushedPackets);
-                let packets = matches!(origin, Origin::PushedPackets | Origin::FetchedPackets);
+                let packets = origin.packets();
                 self.console.received(channel, pushed, packets, bytes);
                 // What the open page or sub-page has brought (REQ-6352).
                 self.console.downloaded(channel, self.selection_shown(channel), bytes.len());

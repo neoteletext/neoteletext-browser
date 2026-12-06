@@ -155,7 +155,7 @@ mod tests {
         sleep.keep(3, ToDecoder::End);
         assert_eq!(sleep.kept(3), [data, ToDecoder::End], "data, not requests");
         assert!(sleep.has_everything(3));
-        sleep.keep(3, ToDecoder::Whole { packets: false, pushed: true, bytes: vec![0; MAX_KEPT_BYTES] });
+        sleep.keep(3, ToDecoder::Whole { packets: false, pushed: true, more: false, bytes: vec![0; MAX_KEPT_BYTES] });
         assert_eq!(sleep.kept(3), [] as [ToDecoder; 0]);
         assert!(!sleep.has_everything(3));
         assert!(sleep.awake(3, None, start), "what it showed would be lost");

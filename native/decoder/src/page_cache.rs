@@ -122,6 +122,11 @@ struct Source {
     /// while it names that stream's language and generation.
     paint: Option<Held>,
     stream: Option<Held>,
+    /// The length the kept stream had when its page file was read whole
+    /// and the stream ended (TODO-7945): a picture drawn again from
+    /// the source is ended at the same byte. `None` while it has not
+    /// ended; a stream begun again forgets it.
+    ended: Option<usize>,
     /// Its `NAPLPS_OBJECTS` records: at most one whole record and one
     /// record for each object number, of the kept stream's generation and
     /// of one other, as the renderer holds them (P10-1).
@@ -262,6 +267,22 @@ impl Source {
         }
     }
 
+    /// The kept stream's records as they are applied again: the stream,
+    /// and where it ended (TODO-7945) its end, after the bytes it had
+    /// then and before any that came after.
+    fn ended_stream(&self, (page, sub): (u16, u16)) -> Vec<Held> {
+        let Some(stream) = &self.stream else { return Vec::new() };
+        let (Some(at), Held::Stream { language, generation, offset, data, .. }) = (self.ended, stream) else { return vec![stream.clone()] };
+        let end = Held::StreamEnd { language: *language, page, sub, generation: *generation };
+        let (before, after) = data.split_at(at.min(data.len()));
+        let mut records = vec![Held::Stream { language: *language, page, sub, generation: *generation, offset: *offset, data: before.to_vec() }, end];
+        if !after.is_empty() {
+            let at = offset.saturating_add(u32::try_from(before.len()).unwrap_or(u32::MAX));
+            records.push(Held::Stream { language: *language, page, sub, generation: *generation, offset: at, data: after.to_vec() });
+        }
+        records
+    }
+
     /// The PAINT record kept, when it is the kept stream's: of its
     /// language and its generation. A PAINT record comes before its
     /// stream's first byte, so the one kept may be the next stream's,
@@ -306,7 +327,8 @@ impl PictureSources {
         }
         // Only a picture's own records are kept: no source is made for
         // anything else, which would hold no byte and so never be dropped.
-        if !matches!(item, Held::Stream { .. } | Held::Sheet { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Paint { .. }) {
+        if !matches!(item, Held::Stream { .. } | Held::Sheet { .. } | Held::Objects { .. } | Held::Cursor { .. } | Held::Paint { .. } | Held::StreamEnd { .. })
+        {
             return;
         }
         let Some(key) = item.key() else { return };
@@ -317,6 +339,10 @@ impl PictureSources {
             Held::Stream { generation, offset, .. } => {
                 let renewed = *offset == 0 && source.stream_generation() != Some(*generation);
                 Source::change(&mut source.bytes, &mut source.stream, |kept| Source::extend(kept, item));
+                // A first byte begins the stream again, not yet ended.
+                if *offset == 0 {
+                    source.ended = None;
+                }
                 // A new stream's objects come with it, after it.
                 if renewed {
                     source.drop_objects(|held| !matches!(held, Held::Objects { generation: of, .. } if of == generation));
@@ -328,6 +354,15 @@ impl PictureSources {
             // Kept with the stream, so that a picture drawn again from its
             // source is replayed as it was first painted (DEC-7031 item 1).
             Held::Paint { .. } => Source::change(&mut source.bytes, &mut source.paint, |kept| *kept = Some(item.clone())),
+            // Only the kept stream of the language and generation that
+            // ended.
+            Held::StreamEnd { language, generation, .. } => {
+                if let Some(Held::Stream { language: kept_language, generation: kept, data, .. }) = &source.stream
+                    && (kept_language, kept) == (language, generation)
+                {
+                    source.ended = Some(data.len());
+                }
+            }
             _ => {}
         }
         source.stored_us = now_us;
@@ -403,7 +438,14 @@ impl PictureSources {
         let source = self.sources.get_mut(&key)?;
         let last_use = core::mem::replace(&mut source.used, uses);
         // The PAINT record goes before the stream it is for, as it came.
-        let records = source.sheet.iter().chain(source.paint_of_stream()).chain(&source.stream).chain(&source.objects).chain(&source.cursor).cloned().collect();
+        let records = source
+            .sheet
+            .iter()
+            .chain(source.paint_of_stream())
+            .cloned()
+            .chain(source.ended_stream(key))
+            .chain(source.objects.iter().chain(&source.cursor).cloned())
+            .collect();
         let links = source.links.clone().map(|links| (key.0, key.1, links));
         self.order.remove(&last_use);
         self.order.insert(uses, key);
@@ -541,6 +583,47 @@ mod tests {
         sources.record(&paint(Language::Naplps, 2), 0);
         let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
         assert!(matches!(records.as_slice(), [Held::Stream { generation: 2, .. }]), "another language's is not given back: {records:?}");
+    }
+
+    // TODO-7945, PAR-34: a kept stream that ended is given back ended at
+    // the same byte, before any bytes of its generation that came after;
+    // its first byte again forgets the end, and an end of another
+    // generation, or of the other language's stream, is not kept.
+    #[cfg(feature = "page-cache")]
+    #[test]
+    fn a_kept_stream_is_given_back_ended_where_it_ended() {
+        let naplps =
+            |generation, offset, data: &[u8]| Held::Stream { language: Language::Naplps, page: PAGE, sub: SUB, generation, offset, data: data.to_vec() };
+        let end = |generation| Held::StreamEnd { language: Language::Naplps, page: PAGE, sub: SUB, generation };
+        let mut sources = PictureSources::default();
+        sources.record(&naplps(1, 0, b"AB"), 0);
+        sources.record(&end(2), 0);
+        let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
+        assert!(matches!(records.as_slice(), [Held::Stream { data, .. }] if data == b"AB"), "another generation's end: {records:?}");
+        sources.record(&end(1), 0);
+        sources.record(&naplps(1, 2, b"C"), 0);
+        let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
+        assert!(
+            matches!(records.as_slice(), [
+                Held::Stream { offset: 0, data: before, .. },
+                Held::StreamEnd { language: Language::Naplps, generation: 1, .. },
+                Held::Stream { offset: 2, data: after, .. },
+            ] if before == b"AB" && after == b"C"),
+            "{records:?}"
+        );
+        sources.record(&naplps(1, 0, b"AB"), 0);
+        let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
+        assert!(matches!(records.as_slice(), [Held::Stream { data, .. }] if data == b"AB"), "sent again from its first byte: {records:?}");
+        sources.record(&stream(PAGE, 1, 0, b"P[1,1]".to_vec()), 0);
+        sources.record(&end(1), 0);
+        let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
+        assert!(matches!(records.as_slice(), [Held::Stream { language: Language::Regis, .. }]), "a NAPLPS end is not a ReGIS stream's: {records:?}");
+        sources.record(&Held::StreamEnd { language: Language::Regis, page: PAGE, sub: SUB, generation: 1 }, 0);
+        let (records, _) = sources.restore(PAGE, Some(SUB), 0).unwrap();
+        assert!(
+            matches!(records.as_slice(), [Held::Stream { language: Language::Regis, .. }, Held::StreamEnd { language: Language::Regis, generation: 1, .. }]),
+            "a ReGIS stream's own end is kept: {records:?}"
+        );
     }
 
     // PAR-34: past MAX_KEPT_PICTURE_SOURCE_BYTES the source drawn longest

@@ -184,6 +184,10 @@ struct Page {
     painted: Vec<u16>,
     /// Whether the whole picture's "painted" event is owed.
     whole: WholePicture,
+    /// The length its stream had when it was said to be complete
+    /// (TODO-7945), while `Terminal::finish` is owed for it: run once the
+    /// replay has fed every byte it holds, then `None` again.
+    end_owed: Option<u32>,
 }
 
 /// What a sub-page's animation is doing.
@@ -270,7 +274,23 @@ impl Page {
             replay: Replay::new(),
             painted: Vec::new(),
             whole: WholePicture::default(),
+            end_owed: None,
         }
+    }
+
+    /// Ends its stream when the end is owed and the replay has fed every
+    /// byte it holds (TODO-7945): the renderer's `Terminal::finish` acts
+    /// on a string or number that was only waiting for the byte after it,
+    /// as the engine's `neottx render` does at the end of the file. Bytes
+    /// that follow still draw.
+    fn finish_owed(&mut self, at_once: bool) {
+        if self.end_owed.is_none() || !self.replay.idle() {
+            return;
+        }
+        self.end_owed = None;
+        let events = self.terminal.finish(&mut self.screen);
+        self.after_feed(&events, at_once);
+        self.whole.drew();
     }
 
     /// Takes what the terminal did with bytes it was fed, by the stream's
@@ -517,6 +537,7 @@ impl Page {
             let events = self.replay.advance(&mut self.terminal, &mut self.screen, passed);
             self.after_feed(&events, at_once);
         }
+        self.finish_owed(at_once);
         let was = self.motion.painting;
         self.motion.painting = self.terminal.advance_ticks(if at_once { u32::MAX } else { passed });
         // What the ticks bought is painted by the next repaint.
@@ -843,6 +864,19 @@ impl RegisPages {
         let events = page.replay.push(&mut page.terminal, &mut page.screen, record.data);
         page.after_feed(&events, self.at_once || self.reduced);
         page.whole.drew();
+    }
+
+    /// The generation `generation` of the ReGIS stream of the sub-page
+    /// `sub` of `page` is complete: the page file that carried it was read
+    /// whole (TODO-7945). Its last command is acted on, once the replay
+    /// has fed every byte it holds. A stream of another generation, or one
+    /// that lost a record, is left as it is: nothing more of a lost
+    /// generation is applied.
+    pub fn end(&mut self, page: u16, sub: u16, generation: u16) {
+        let at_once = self.at_once || self.reduced;
+        let Some(held) = self.pages.get_mut(&(page, sub)).filter(|held| held.generation == generation && !held.lost) else { return };
+        held.end_owed = Some(held.next);
+        held.finish_owed(at_once);
     }
 
     /// Takes a PAINT record for a sub-page's ReGIS stream (DEC-7031 item
@@ -1279,6 +1313,28 @@ mod tests {
         assert!(pages.take(0x100, Some(0), 0).is_none(), "nothing changed since");
         pages.show_again(0x100);
         assert!(pages.take(0x100, None, 0).is_some(), "sent again when the page comes on screen");
+    }
+
+    /// TODO-7945, REQ-7024: a stream fed at its line speed is ended only
+    /// once the replay has fed its last byte, and then its last text, held
+    /// until the byte after it, is drawn, as at once.
+    #[test]
+    fn a_paced_stream_is_ended_when_its_last_byte_is_fed() {
+        use crate::animation::frames::Paint;
+        let stream = b"W(I3)P[100,100]T(S4)'MMMM'";
+        let colour_3 = |pages: &mut RegisPages| {
+            pages.show_again(0x100);
+            pages.take(0x100, Some(0), 0).map_or(0, |drawn| unpack(&drawn.joined().unwrap().packed).iter().map(|&pixel| usize::from(pixel == 3)).sum())
+        };
+        let mut pages = RegisPages::default();
+        pages.read_paint(0x100, 0, 1, Paint { line_speed: Some(neoteletext_web::consts::MIN_LINE_SPEED), default_rate: None });
+        pages.read(&record(0x100, 1, 0, stream));
+        pages.end(0x100, 0, 1);
+        pages.advance(0x100, Some(0), 0);
+        pages.advance(0x100, Some(0), 1);
+        assert_eq!(colour_3(&mut pages), 0, "the line has not delivered the text yet, and the end waits for it");
+        pages.advance(0x100, Some(0), u32::MAX);
+        assert!(colour_3(&mut pages) > 100, "the last byte fed, the stream is ended and its text drawn");
     }
 
     /// Renderer parity PAR-36 item 4 (PAR-12): every ReGIS terminal has the
