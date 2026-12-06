@@ -1132,6 +1132,7 @@ impl Host {
                 no_payload(op, payload)?;
                 self.sound_operation(context, op, ints)
             }
+            Op::TEXT_MEASURE | Op::TEXT_WRAP => self.text_tool(context, op, ints, payload),
             Op::URL_PARSE
             | Op::FETCH
             | Op::FETCH_BODY
@@ -1668,6 +1669,7 @@ pub use regis::painter_contents as regis_painter_contents;
 pub(crate) use regis::prelude_bounds as regis_prelude_bounds;
 mod ui;
 pub(crate) use ui::ui_prelude_numbers;
+mod text;
 
 #[cfg(test)]
 mod tests;

@@ -252,6 +252,12 @@ numbered! {
     NP_REMOVE = 311,
     /// NAPLPS: measures text; gives `width,height` in dots.
     NP_MEASURE = 312,
+    /// The text tools (section 3.10): each string's width in the
+    /// renderer's own unit, as a `Float64Array`'s bytes.
+    TEXT_MEASURE = 401,
+    /// The text tools (section 3.10): line starts and ends in UTF-16 code
+    /// units, as an `Int32Array`'s bytes.
+    TEXT_WRAP = 402,
 }
 
 numbered! {

@@ -602,6 +602,25 @@ const synth = Object.freeze({
   stop(part) { host(OP.SYNTH_STOP, whole(part, undefined, "part")); },
 });
 
+// The text tools (section 3.10; operations 401 and 402): widths in the
+// renderer's own unit and line breaks in UTF-16 offsets, measured by the
+// host with the renderer's own encoder.
+const text = Object.freeze({
+  measure(strings, options) {
+    const list = Array.from(strings, String);
+    const bytes = host(OP.TEXT_MEASURE, JSON.stringify(options === undefined ? { strings: list } : { strings: list, options }));
+    // A copy starts at offset 0, aligned for the wider array; WebAssembly
+    // is little-endian, as the host writes the numbers.
+    return new Float64Array(bytes.slice().buffer);
+  },
+  wrap(string, width, options) {
+    const document = { text: String(string), width: Number(width) };
+    if (options !== undefined) document.options = options;
+    const bytes = host(OP.TEXT_WRAP, JSON.stringify(document));
+    return new Int32Array(bytes.slice().buffer);
+  },
+});
+
 class Nt extends EventTarget {
   get version() { return VERSION; }
   get level() { return isPage ? "page" : "channel"; }
@@ -616,6 +635,7 @@ class Nt extends EventTarget {
   get shared() { return shared; }
   get sound() { return sound; }
   get synth() { return synth; }
+  get text() { return text; }
   get naplps() { return naplpsNow(); }
   get teletext() { return teletextApi; }
   get ui() { return uiApi; }

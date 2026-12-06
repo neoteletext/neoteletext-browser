@@ -631,3 +631,28 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     assert_checks(&lines(&shown), 7);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
 }
+
+/// The text tools (script-api.md section 3.10; operations 401 and 402):
+/// `nt.text.measure` gives teletext widths in cells from the engine's
+/// encoder, and `nt.text.wrap` breaks after spaces and hyphens, at line
+/// feeds, and inside a word wider than the line, in UTF-16 offsets
+/// (TODO-7734).
+#[test]
+fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
+    let mut container = page(&script(
+        r#"
+        const widths = nt.text.measure(["", "HELLO", "café"], { renderer: "teletext" });
+        check("a Float64Array", widths instanceof Float64Array);
+        equal("widths", Array.from(widths).join(), "0,5,4");
+        equal("lines", Array.from(nt.text.wrap("the quick brown fox", 10, { renderer: "teletext" })).join(), "0,9,10,19");
+        equal("a long word cut", Array.from(nt.text.wrap("abcdefghij", 4)).join(), "0,4,4,8,8,10");
+        equal("UTF-16 offsets", Array.from(nt.text.wrap("café au", 4)).join(), "0,4,5,7");
+        throws("an unknown option named", TypeError, "nt.text.measure: $.options: no member \"langauge\" here; did you mean \"language\"?", () => nt.text.measure(["x"], { langauge: "en" }));
+        throws("a width of 0", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 0));
+        throws("a width past the page", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 41));
+        done();
+        "#,
+    ));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 8);
+}
