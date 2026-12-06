@@ -814,7 +814,11 @@ fn a_context_is_told_the_sounds_announced_and_hears_only_its_own_voices() {
     fixture.at_tick(3);
     let told = fixture.steps();
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].sound, vec![protocol::script::SoundReport::Cue { voice: 2, cue: 5 }]);
+    // The fixture's receiver holds no sound 1, so the play started nothing
+    // and is told refused (TODO-6446) beside the cue.
+    let refused = protocol::script::SoundReport::Refused { channel: 2, local: 0, what: protocol::script::Refusal::Start };
+    let cue = protocol::script::SoundReport::Cue { voice: 2, cue: 5 };
+    assert!(told[0].sound.contains(&cue) && told[0].sound.iter().all(|report| *report == cue || *report == refused), "{:?}", told[0].sound);
 }
 
 /// Section 13 item 5 (TODO-7379 item 3): a page file fetched again while

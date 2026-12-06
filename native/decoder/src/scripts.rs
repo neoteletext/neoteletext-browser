@@ -1358,6 +1358,11 @@ impl Scripts {
             self.sound.operations(operations, &declared, &streams, open.page, engine, out)?;
             let keeper = &self.sound;
             engine.script_sound(open.page, operations, &|handle| keeper.generation_of(handle));
+            // Written to standard error by the trusted core, beside the
+            // sound helper's NEOTELETEXT_AUDIO_TRACE lines.
+            for line in engine.script_sound_state().take_unstarted() {
+                report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(&line) })?;
+            }
             self.reports.sounded(operations);
             self.reports.refused(engine);
             self.owed |= self.sound.any();
