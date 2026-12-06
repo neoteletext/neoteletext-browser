@@ -723,7 +723,10 @@ neoteletext-browser/
                             watchdog.rs, which advances the engine's epoch at each entry's deadline), the
                             host's operations, the encoders, the prelude; qjs/, the QuickJS module
                             nt-quickjs.wasm that build.sh makes reproducibly, its recorded SHA-256, and the
-                            prelude's bytecode nt-prelude.bytecode, made by examples/prelude-bytecode.rs
+                            prelude's bytecode, made by examples/prelude-bytecode.rs: nt-prelude.bytecode
+                            with every part, and nt-prelude-local.bytecode without the network's part
+                            (src/web/streams.js, fetch.js, sockets.js), for a context without network: true
+                            (DEC-7863, TODO-7704 step 2)
     script-code/            the script engine's compiled code (DEC-7693 version 2, DEC-7699): build.rs compiles
                             nt-quickjs.wasm with Cranelift, when the browser is built, into a wasmtime image
                             for the target; src/image.rs embeds it in the program's own code section and

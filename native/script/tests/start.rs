@@ -22,6 +22,7 @@ const PARTS: &[(&str, &str)] = &[
     ("components", include_str!("../src/ui.js")),
     ("streams polyfill", include_str!("../src/web/streams/ponyfill.js")),
     ("web: encoding, URL", include_str!("../src/web/encoding_url.js")),
+    ("web: streams", include_str!("../src/web/streams.js")),
     ("web: fetch", include_str!("../src/web/fetch.js")),
     ("web: sockets", include_str!("../src/web/sockets.js")),
 ];
@@ -83,9 +84,9 @@ fn what_the_snapshot_and_the_web_parts_cost_a_start() {
         opened.iter().min().unwrap()
     );
     let all = beside_a_channel_takes(Parts::ALL);
-    let without_web = beside_a_channel_takes(Parts { web: false, ..Parts::ALL });
+    let without_web = beside_a_channel_takes(Parts::LOCAL);
     println!(
-        "a page context beside a channel context runs the prelude: {all:?} with every part, {without_web:?} without the web's: {:?} saved",
+        "a page context beside a channel context runs the prelude: {all:?} with every part, {without_web:?} without the network's: {:?} saved",
         all.saturating_sub(without_web)
     );
 }
@@ -106,7 +107,8 @@ fn where_a_contexts_start_goes() {
         ("teletext, bitmap, sprites", Parts { teletext: true, ..Parts::CORE }),
         ("ReGIS", Parts { regis: true, ..Parts::CORE }),
         ("NAPLPS", Parts { naplps: true, ..Parts::CORE }),
-        ("web with the streams", Parts { web: true, ..Parts::CORE }),
+        ("web without the network", Parts { web: true, ..Parts::CORE }),
+        ("web with the network", Parts { web: true, network: true, ..Parts::CORE }),
     ] {
         let with = opening_takes(";", parts);
         println!("  {name:28} adds {:>12.3?} ({} bytes)", with.saturating_sub(core), prelude_of(parts).len() - prelude_of(Parts::CORE).len());

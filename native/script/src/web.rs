@@ -26,20 +26,67 @@ const STREAMS: &str = include_str!("web/streams/ponyfill.js");
 /// The SHA-256 of each bundled file, as `sha256sum` writes them.
 #[cfg(test)]
 const STREAMS_SUMS: &str = include_str!("web/streams/SHA256SUMS");
-/// The script's side, in the order it is written into the prelude: each
-/// part uses the ones before it.
-const PARTS: [&str; 3] = [include_str!("web/encoding_url.js"), include_str!("web/fetch.js"), include_str!("web/sockets.js")];
+/// The script's side every context has: the Encoding standard's
+/// `TextEncoder` and `TextDecoder`, and `URL` and `URLSearchParams`.
+const EVERY_CONTEXT: &str = include_str!("web/encoding_url.js");
+/// The network's part of the script's side, in the order it is written
+/// into the prelude after [`EVERY_CONTEXT`]: each part uses the ones
+/// before it. Only a context with `network: true` has it (script-api.md
+/// section 9.1; DEC-7863, TODO-7704 step 2).
+const NETWORK_PARTS: [&str; 3] = [include_str!("web/streams.js"), include_str!("web/fetch.js"), include_str!("web/sockets.js")];
+
+/// The globals the network's part defines, and so the globals a context
+/// without the network lacks (script-api.md section 9.1, DEC-7863). A
+/// context started from the snapshot, which holds every part, has them
+/// deleted before any of its page's code runs; the crate's test
+/// `a_context_without_the_network_has_none_of_its_globals` holds this list
+/// to what the two preludes define.
+pub const NETWORK_GLOBALS: [&str; 26] = [
+    "fetch",
+    "Request",
+    "Response",
+    "Headers",
+    "Blob",
+    "File",
+    "FormData",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableByteStreamController",
+    "ReadableStreamDefaultController",
+    "WritableStream",
+    "WritableStreamDefaultWriter",
+    "WritableStreamDefaultController",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "ByteLengthQueuingStrategy",
+    "CountQueuingStrategy",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "EventSource",
+    "WebSocket",
+    "MessageEvent",
+    "CloseEvent",
+];
+
+/// The script that takes the network's globals off a context started from
+/// the snapshot: the host's own, run before any of the page's code.
+#[must_use]
+pub fn network_withdrawal() -> String {
+    let mut script = String::new();
+    for name in NETWORK_GLOBALS {
+        let _ = write!(script, "delete globalThis.{name};");
+    }
+    script
+}
 
 /// Writes the web APIs' part of the prelude after the shared core's,
-/// inside the prelude's one function: the bundled streams, held in one
-/// function of their own that gives its exports and adds no global; the
-/// tables the two halves must agree on; and the script's side.
-pub(crate) fn write_prelude(out: &mut String) {
-    // The package is a universal module: given `exports` and `module` it
-    // puts its classes on `exports` and touches nothing else.
-    out.push_str("\nconst WebStreams = (function () {\nconst exports = {};\nconst module = { exports };\n");
-    out.push_str(STREAMS);
-    out.push_str("\nreturn exports;\n}).call(globalThis);\n");
+/// inside the prelude's one function: the tables the two halves must agree
+/// on and the part every context has, then, when `network`, the bundled
+/// streams, held in one function of their own that gives its exports and
+/// adds no global, and the network's part.
+pub(crate) fn write_prelude(out: &mut String, network: bool) {
     for (name, entries) in crate::host::web::prelude_tables() {
         let _ = write!(out, "const {name} = Object.freeze({{");
         for (key, number) in entries {
@@ -47,7 +94,19 @@ pub(crate) fn write_prelude(out: &mut String) {
         }
         out.push_str("});\n");
     }
-    for part in PARTS {
+    out.push_str(EVERY_CONTEXT);
+    out.push('\n');
+    if !network {
+        // No event of the network reaches a realm without it.
+        out.push_str("\nfunction webDispatch() { return 0; }\n");
+        return;
+    }
+    // The package is a universal module: given `exports` and `module` it
+    // puts its classes on `exports` and touches nothing else.
+    out.push_str("\nconst WebStreams = (function () {\nconst exports = {};\nconst module = { exports };\n");
+    out.push_str(STREAMS);
+    out.push_str("\nreturn exports;\n}).call(globalThis);\n");
+    for part in NETWORK_PARTS {
         out.push_str(part);
         out.push('\n');
     }

@@ -839,30 +839,24 @@ fn data_addresses_are_fetched_here_and_blob_and_about_reject() {
     assert!(mock.seen().is_empty(), "{:?}", mock.seen());
 }
 
-/// Script-api.md section 3.1, the manifest's `network`: when it is false
-/// `fetch`, `EventSource` and `WebSocket` fail at once, as the standard
-/// fails each, and nothing is asked of the web client.
+/// Script-api.md sections 2 and 9.1, the manifest's `network` (DEC-7863):
+/// when it is false `fetch`, `EventSource`, `WebSocket` and the rest of
+/// the network's globals are absent, the other web APIs work, and nothing
+/// is asked of the web client.
 #[test]
-fn without_the_manifests_network_everything_fails_at_once() {
+fn without_the_manifests_network_its_globals_are_absent() {
     let mut container = container();
     container
         .open_with(
             opening(ContextId::Page),
             script(
                 r#"
-                (async () => {
-                  equal("fetch", await fetch("/x").then(() => "resolved", (error) => error.constructor.name), "TypeError");
-                  equal("data: needs no network", await (await fetch("data:,ok")).text(), "ok");
-                  const seen = [];
-                  const stream = new EventSource("/events");
-                  stream.onerror = () => seen.push("stream error " + stream.readyState);
-                  const socket = new WebSocket("wss://example.test/socket");
-                  socket.onerror = () => seen.push("socket error");
-                  socket.onclose = (event) => seen.push("socket close " + event.code + event.wasClean + socket.readyState);
-                  await new Promise((resolve) => setTimeout(resolve, 0));
-                  equal("event stream and socket", seen.join(), "stream error 2,socket error,socket close 1006false3");
-                  done();
-                })();
+                equal("fetch", typeof fetch, "undefined");
+                equal("event stream and socket", typeof EventSource + typeof WebSocket, "undefinedundefined");
+                equal("streams and bodies", typeof ReadableStream + typeof Blob + typeof Response, "undefinedundefinedundefined");
+                equal("URL and text", new URL("b", "https://example.test/a/").href + new TextDecoder().decode(new TextEncoder().encode("!")),
+                  "https://example.test/a/b!");
+                done();
                 "#,
             )
             .as_bytes(),
@@ -870,7 +864,7 @@ fn without_the_manifests_network_everything_fails_at_once() {
         .unwrap();
     let mut mock = silent();
     let log = run(&mut container, &mut mock, 3);
-    assert_checks(&log, 3);
+    assert_checks(&log, 4);
     assert_eq!(mock.seen(), Vec::new());
 }
 
@@ -1261,4 +1255,53 @@ fn the_in_process_link_carries_requests_and_answers() {
         log.extend(lines(&link.step(tick(u32::try_from(at).unwrap(), at)).unwrap()));
     }
     assert_checks(&log, 1);
+}
+
+/// What a context's realm has as globals: how many names, a hash of them
+/// all in order (FNV-1a), and how many of the network's globals are there
+/// (a count, because a log line is bounded).
+const GLOBALS_REPORT: &str = r#"
+    const names = Object.getOwnPropertyNames(globalThis).sort();
+    let hash = 0x811c9dc5;
+    for (const ch of names.join(",")) hash = Math.imul(hash ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+    console.log(names.length + " " + hash);
+    console.log(String(NETWORK.filter((name) => name in globalThis).length));
+"#;
+
+/// The globals report of a page context with or without the network,
+/// opened first in its container (from the snapshot) or beside a channel
+/// context (by running its prelude's bytecode).
+fn globals_of(network: bool, first: bool) -> Vec<String> {
+    let mut container = container();
+    if !first {
+        container.open_with(opening(ContextId::Channel), b";").unwrap();
+    }
+    let mut open = opening(ContextId::Page);
+    open.flags.network = network;
+    let names: Vec<String> = neoteletext_script::web::NETWORK_GLOBALS.iter().map(|name| format!("\"{name}\"")).collect();
+    let source = format!("const NETWORK = [{}];\n{GLOBALS_REPORT}", names.join(","));
+    container.open_with(open, source.as_bytes()).unwrap();
+    lines(&container.step(&tick(1, 0)).unwrap())
+}
+
+/// Script-api.md section 9.1, DEC-7863 (TODO-7704 step 2): a context
+/// without `network: true` has none of the network's globals and every
+/// other global, whether it was started from the snapshot, which has the
+/// network's globals taken off, or by running the prelude without the
+/// network's part; a context with the network has every one of them.
+#[test]
+fn a_context_without_the_network_has_none_of_its_globals() {
+    let every = neoteletext_script::web::NETWORK_GLOBALS.len().to_string();
+    let (local_first, local_beside) = (globals_of(false, true), globals_of(false, false));
+    let (network_first, network_beside) = (globals_of(true, true), globals_of(true, false));
+    assert_eq!(local_first, local_beside, "the snapshot's context without the network differs from one made without it");
+    assert_eq!(network_first, network_beside);
+    assert_eq!(local_first[1], "0");
+    assert_eq!(network_first[1], every);
+    let count = |report: &[String]| report[0].split(' ').next().unwrap().parse::<usize>().unwrap();
+    assert_eq!(
+        count(&network_first) - count(&local_first),
+        neoteletext_script::web::NETWORK_GLOBALS.len(),
+        "the network's part defines other globals than the list"
+    );
 }

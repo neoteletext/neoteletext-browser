@@ -430,6 +430,12 @@ const PRELUDE_NAME: &str = "nt:prelude";
 /// gates.
 pub const PRELUDE_BYTECODE: &[u8] = include_bytes!("../qjs/nt-prelude.bytecode");
 
+/// The prelude of a context without the network ([`Parts::LOCAL`]),
+/// compiled when the browser was built as [`PRELUDE_BYTECODE`] is
+/// (TODO-7704 step 2, DEC-7863): `prelude-bytecode local` writes it, and
+/// the test `the_prelude_bytecode_is_the_prelude_compiled_now` holds it.
+pub const PRELUDE_LOCAL_BYTECODE: &[u8] = include_bytes!("../qjs/nt-prelude-local.bytecode");
+
 /// The engine every container of a process shares: the module, loaded once
 /// for the process from the program's own code
 /// ([`neoteletext_script_code::loaded`]), and linked once to the imports,
@@ -460,10 +466,11 @@ impl Engine {
         Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default() })
     }
 
-    /// The prelude with `parts` as QuickJS's bytecode. With every part, as
-    /// the script host and the runner open every context, it is
-    /// [`PRELUDE_BYTECODE`], made when the browser was built, and nothing
-    /// is compiled (TODO-7704 step 1). Any other choice of parts, which
+    /// The prelude with `parts` as QuickJS's bytecode. With every part, or
+    /// every part but the network's, as the script host and the runner open
+    /// every context, it is [`PRELUDE_BYTECODE`] or
+    /// [`PRELUDE_LOCAL_BYTECODE`], made when the browser was built, and
+    /// nothing is compiled (TODO-7704 steps 1 and 2). Any other choice of parts, which
     /// only the measurements ask for, is compiled the first time it is
     /// asked for and kept (rdm TODO-7386), once for the engine, in a
     /// container of its own that is then thrown away.
@@ -482,7 +489,11 @@ impl Engine {
         if let Some((_, bytecode)) = preludes.iter().find(|(kept, _)| *kept == parts) {
             return Ok(Arc::clone(bytecode));
         }
-        let bytecode: Arc<[u8]> = if parts == Parts::ALL { PRELUDE_BYTECODE.into() } else { self.compile_prelude(parts)?.into() };
+        let bytecode: Arc<[u8]> = match parts {
+            Parts::ALL => PRELUDE_BYTECODE.into(),
+            Parts::LOCAL => PRELUDE_LOCAL_BYTECODE.into(),
+            _ => self.compile_prelude(parts)?.into(),
+        };
         preludes.push((parts, Arc::clone(&bytecode)));
         Ok(bytecode)
     }
@@ -1260,14 +1271,18 @@ mod tests {
     #[test]
     fn the_prelude_bytecode_is_the_prelude_compiled_now() {
         let engine = Engine::new().unwrap();
-        let fresh = engine.compile_prelude(Parts::ALL).unwrap();
-        assert!(
-            fresh == PRELUDE_BYTECODE,
-            "qjs/nt-prelude.bytecode ({} bytes) is not the prelude compiled now ({} bytes): write it again with \
-             cargo run -p neoteletext-script --example prelude-bytecode > native/script/qjs/nt-prelude.bytecode",
-            PRELUDE_BYTECODE.len(),
-            fresh.len()
-        );
-        assert_eq!(&*engine.prelude(Parts::ALL).unwrap(), PRELUDE_BYTECODE);
+        for (parts, held, file, argument) in
+            [(Parts::ALL, PRELUDE_BYTECODE, "nt-prelude.bytecode", ""), (Parts::LOCAL, PRELUDE_LOCAL_BYTECODE, "nt-prelude-local.bytecode", " local")]
+        {
+            let fresh = engine.compile_prelude(parts).unwrap();
+            assert!(
+                fresh == held,
+                "qjs/{file} ({} bytes) is not the prelude compiled now ({} bytes): write it again with \
+                 cargo run -p neoteletext-script --example prelude-bytecode{argument} > native/script/qjs/{file}",
+                held.len(),
+                fresh.len()
+            );
+            assert_eq!(&*engine.prelude(parts).unwrap(), held);
+        }
     }
 }

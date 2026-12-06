@@ -338,11 +338,13 @@ impl Container {
     /// When a field is past its bound, the context is already open, or
     /// the container is or becomes stopped.
     pub fn open(&mut self, open: ContextOpen, source: &[u8]) -> Result<(), LinkError> {
-        // Every part, whatever the context: with the prelude compiled
-        // once for the engine, leaving out the parts a context cannot use
-        // would save it under 3 ms of the 21 ms its start takes, and cost
-        // the engine a compilation for each choice (rdm TODO-7386).
-        self.open_with_parts(open, source, Parts::ALL)
+        // Every part, the network's only for a context with the network
+        // (script-api.md section 9.1, DEC-7863): it is about half of what
+        // running the prelude costs (TODO-7704 step 2). Leaving out the
+        // parts of the other renderers would save under 3 ms and cost a
+        // second prelude for each choice (rdm TODO-7386).
+        let parts = Parts::for_context(open.flags.network);
+        self.open_with_parts(open, source, parts)
     }
 
     /// As [`Self::open`], with the parts of the prelude named and not
@@ -378,11 +380,22 @@ impl Container {
         let seed = math_seed(&open.seed);
         let result = (|| {
             // The container's first context starts from the snapshot, its
-            // prelude already run, when it has every part (TODO-7704 step
-            // 3); any other runs the prelude's bytecode.
-            let adopted = parts == Parts::ALL && self.machine.has_spare();
+            // prelude already run, when it has every part or every part
+            // but the network's (TODO-7704 step 3); any other runs the
+            // prelude's bytecode.
+            let adopted = (parts == Parts::ALL || parts == Parts::LOCAL) && self.machine.has_spare();
             if adopted {
                 self.machine.adopt_context(context, seed, deadline)?;
+                // The snapshot holds every part: a context without the
+                // network has the network's globals taken off before any
+                // of its page's code runs, as if its prelude never made
+                // them (DEC-7863).
+                if parts == Parts::LOCAL {
+                    let withdrawn = self.machine.eval(context, crate::web::network_withdrawal().as_bytes(), "nt:withdrawal", true, deadline)?;
+                    if withdrawn.threw {
+                        return Err(Stop::Container(format!("the network's globals were not withdrawn: {}", withdrawn.error.unwrap_or_default())));
+                    }
+                }
             } else {
                 self.machine.drop_spare(deadline)?;
                 self.machine.open_context(context, seed, deadline)?;
