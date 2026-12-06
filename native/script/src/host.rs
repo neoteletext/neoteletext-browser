@@ -17,10 +17,9 @@ use std::fmt::Write as _;
 
 use crate::limits::{
     AUDIO_CHANNELS, CONTEXTS, MAX_BATCH_BYTES, MAX_CONSECUTIVE_FAILURES, MAX_GAIN, MAX_HOST_STATE_BYTES, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_LABEL_BYTES,
-    MAX_LISTEN_KINDS, MAX_LISTENS, MAX_LOG_CHARS, MAX_LOG_LEVEL, MAX_LOG_LINES, MAX_MIDI_DATA, MAX_NAVIGATIONS_PER_SECOND, MAX_NOTE_TICKS, MAX_RANDOM_BYTES,
-    MAX_SCOPE_DEPTH, MAX_SCOPES, MAX_SCRIPT_BYTES, MAX_SHARED_BYTES, MAX_SHARED_KEY_BYTES, MAX_SHARED_KEYS, MAX_SHARED_VALUE_BYTES, MAX_SOUND_NUMBER,
-    MAX_SOUND_OPERATIONS_PER_CALLBACK, MAX_SOUND_OPERATIONS_PER_SECOND, MAX_SOUND_OPERATIONS_PER_STEP, MAX_SYNTH_VARIANT, MAX_TIMER_TICKS, MAX_TIMERS,
-    MAX_TITLE_BYTES, MAX_URL_BYTES, QUICKJS_HEAP_BYTES, TICKS_PER_SECOND,
+    MAX_LISTEN_KINDS, MAX_LOG_CHARS, MAX_LOG_LEVEL, MAX_LOG_LINES, MAX_MIDI_DATA, MAX_NAVIGATIONS_PER_SECOND, MAX_NOTE_TICKS, MAX_RANDOM_BYTES,
+    MAX_SCRIPT_BYTES, MAX_SOUND_NUMBER, MAX_SOUND_OPERATIONS_PER_CALLBACK, MAX_SOUND_OPERATIONS_PER_SECOND, MAX_SOUND_OPERATIONS_PER_STEP, MAX_SYNTH_VARIANT,
+    MAX_TIMER_TICKS, MAX_TITLE_BYTES, MAX_URL_BYTES, QUICKJS_HEAP_BYTES, TICKS_PER_SECOND,
 };
 use protocol::script::batch::{ContextState, LogLine, MAX_SOUND_OPERATIONS, SoundOperation, Verdict, Watch};
 use protocol::script::{Batch, ContextId, ContextOpen, FailReason, MAX_WATCHED_PAINTINGS, Renderer};
@@ -39,11 +38,6 @@ const MIDI_NOTE_ON: u8 = 0x90;
 const MIDI_CONTROL: u8 = 0xB0;
 const MIDI_PROGRAM: u8 = 0xC0;
 const MIDI_BEND: u8 = 0xE0;
-/// The most notes waiting for their release.
-const MAX_PENDING_NOTES: usize = 256;
-/// The most shared-store changes waiting to be told to the other context:
-/// one for each key, each way.
-const MAX_SHARED_NOTICES: usize = MAX_SHARED_KEYS * CONTEXTS;
 /// What every string held here is counted as costing beside its bytes.
 const STRING_OVERHEAD: usize = size_of::<String>();
 /// A whole percentage's ceiling.
@@ -1276,7 +1270,7 @@ impl Host {
 
     fn timer(&mut self, context: ContextId, ticks: i32, repeat: i32) -> Result<Reply, Reply> {
         if !(1..=MAX_TIMER_TICKS).contains(&ticks) {
-            return Err(range("MAX_TIMER_TICKS", "a timer's delay is 1 to 216,000 ticks"));
+            return Err(range("MAX_TIMER_TICKS", &format!("a timer's delay is 1 to {MAX_TIMER_TICKS} ticks")));
         }
         if !(0..=1).contains(&repeat) {
             return Err(type_error("a timer repeats (1) or does not (0)"));
@@ -1284,9 +1278,6 @@ impl Host {
         self.room(size_of::<Timer>(), 0)?;
         let tick = self.tick;
         let held = self.context_mut(context).ok_or_else(|| type_error("the context is not open"))?;
-        if held.timers.len() >= MAX_TIMERS {
-            return Err(range("MAX_TIMERS", "the context has as many timers as it may"));
-        }
         // A number no live timer has; numbers go round after two thousand
         // million timers.
         let mut id = held.next_timer;
@@ -1345,12 +1336,6 @@ impl Host {
             let [] = ints.exactly()?;
             self.room(size_of::<i32>().saturating_mul(2), 0)?;
             let held = self.context_mut(context).ok_or_else(|| type_error("the context is not open"))?;
-            if held.scope_stack.len() >= MAX_SCOPE_DEPTH {
-                return Err(range("MAX_SCOPE_DEPTH", "scopes nest no deeper"));
-            }
-            if held.scopes.len() >= MAX_SCOPES {
-                return Err(range("MAX_SCOPES", "the context has as many scopes as it may"));
-            }
             let mut id = held.next_scope.max(1);
             while held.scopes.contains(&id) {
                 id = id.checked_add(1).unwrap_or(1);
@@ -1403,9 +1388,6 @@ impl Host {
             Op::SHARED_GET | Op::SHARED_DELETE => {
                 let [] = ints.exactly()?;
                 let key = text_of(op, payload)?;
-                if key.len() > MAX_SHARED_KEY_BYTES {
-                    return Err(range("MAX_SHARED_KEY_BYTES", "the key is too long"));
-                }
                 let found = self.shared.iter().position(|(held, _)| held == key);
                 if op == Op::SHARED_GET {
                     return Ok(found.and_then(|index| self.shared.get(index)).map_or(Reply::Undefined, |(_, value)| Reply::Text(value.clone())));
@@ -1420,29 +1402,17 @@ impl Host {
                 let [key_length] = ints.exactly()?;
                 let whole = text_of(op, payload)?;
                 let key_length = usize::try_from(key_length).map_err(|_| type_error("the key's length is not negative"))?;
-                if key_length > MAX_SHARED_KEY_BYTES {
-                    return Err(range("MAX_SHARED_KEY_BYTES", "the key is too long"));
-                }
                 let (Some(key), Some(value)) = (whole.get(..key_length), whole.get(key_length..)) else {
                     return Err(type_error("the key's length is not a place between two characters of the payload"));
                 };
-                if value.len() > MAX_SHARED_VALUE_BYTES {
-                    return Err(range("MAX_SHARED_VALUE_BYTES", "the value is too long as JSON"));
-                }
+                // REQ-7743 item 2: the store's keys and values, and the
+                // notice of the change, are charged at their size against
+                // MAX_HOST_STATE_BYTES, the one bound on what the host
+                // holds; there is no count of keys and no length of one.
                 let found = self.shared.iter().position(|(held, _)| held == key);
-                if found.is_none() && self.shared.len() >= MAX_SHARED_KEYS {
-                    return Err(range("MAX_SHARED_KEYS", "the shared store has as many keys as it may"));
-                }
-                let other: usize = self
-                    .shared
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| Some(*index) != found)
-                    .fold(0, |sum, (_, (key, value))| sum.saturating_add(key.len()).saturating_add(value.len()));
-                if other.saturating_add(key.len()).saturating_add(value.len()) > MAX_SHARED_BYTES {
-                    return Err(range("MAX_SHARED_BYTES", "the shared store is full"));
-                }
-                self.room(cost(key).saturating_mul(2).saturating_add(cost(value)), 0)?;
+                let replaced = found.and_then(|index| self.shared.get(index)).map_or(0, |(_, value)| cost(value));
+                let more = cost(key).saturating_mul(2).saturating_add(size_of::<ContextId>()).saturating_add(cost(value));
+                self.room(more.saturating_sub(replaced), 0)?;
                 match found.and_then(|index| self.shared.get_mut(index)) {
                     Some((_, held)) => value.clone_into(held),
                     None => self.shared.push((key.to_owned(), value.to_owned())),
@@ -1459,9 +1429,9 @@ impl Host {
         if !self.is_open(to) || self.shared_notices.iter().any(|(waiting, held)| *waiting == to && held == key) {
             return;
         }
-        if self.shared_notices.len() < MAX_SHARED_NOTICES {
-            self.shared_notices.push_back((to, key.to_owned()));
-        }
+        // Charged in the room the change was given: one notice for each
+        // key each way, which a context's own change of it replaces.
+        self.shared_notices.push_back((to, key.to_owned()));
     }
 
     fn listen(&mut self, context: ContextId, handle: i32, kind: i32, on: i32) -> Result<Reply, Reply> {
@@ -1487,9 +1457,6 @@ impl Host {
         let found = held.listens.iter().position(|entry| *entry == (handle, kind));
         match (on == 1, found) {
             (true, None) => {
-                if held.listens.len() >= MAX_LISTENS {
-                    return Err(range("MAX_LISTENS", "the context listens to as many things as it may"));
-                }
                 held.listens.push((handle, kind));
                 self.watch_changed = true;
             }
@@ -1549,9 +1516,7 @@ impl Host {
                 if !(1..=MAX_NOTE_TICKS).contains(&ticks) {
                     return Err(range("MAX_NOTE_TICKS", "a note is held for 1 to 600 ticks"));
                 }
-                if self.pending_notes.len() >= MAX_PENDING_NOTES {
-                    return Err(range("MAX_PENDING_NOTES", "as many notes wait for their release as may"));
-                }
+                self.room(size_of::<PendingNote>(), 0)?;
                 let due = self.tick.saturating_add(u64::try_from(ticks).unwrap_or(1));
                 (SoundOperation::Midi { part, status: MIDI_NOTE_ON, data1: note, data2: velocity }, Some(PendingNote { due, part, note, context }))
             }
@@ -1613,29 +1578,34 @@ impl Host {
         let held = self.context(context);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         let mut second = RateWindow { counts: self.sound_second.counts.clone() };
-        let entries: [(&str, u64, u64); 14] = [
-            ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), count(MAX_SCRIPT_BYTES)),
-            ("heapBytes", count(self.heap_bytes), u64::from(QUICKJS_HEAP_BYTES.unsigned_abs())),
-            ("timers", held.map_or(0, |held| count(held.timers.len())), count(MAX_TIMERS)),
-            ("listeners", held.map_or(0, |held| count(held.listens.len())), count(MAX_LISTENS)),
+        // Timers and listeners have no count of their own (REQ-7743: they
+        // are charged at their size against hostBytes); their limit is null.
+        let entries: [(&str, u64, Option<u64>); 14] = [
+            ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), Some(count(MAX_SCRIPT_BYTES))),
+            ("heapBytes", count(self.heap_bytes), Some(u64::from(QUICKJS_HEAP_BYTES.unsigned_abs()))),
+            ("timers", held.map_or(0, |held| count(held.timers.len())), None),
+            ("listeners", held.map_or(0, |held| count(held.listens.len())), None),
             // Fetches under way and waiting; sockets and event streams.
-            ("requests", count(self.web.budget().0), count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED)),
-            ("sockets", count(self.web.budget().1), count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS)),
-            ("soundOperations", u64::from(second.count(self.tick)), u64::from(MAX_SOUND_OPERATIONS_PER_SECOND)),
-            ("callbackPercent", u64::from(self.figures.callback_percent), PERCENT),
-            ("callbackPercentMax", u64::from(self.figures.callback_percent_max), PERCENT),
-            ("stepPercentMax", u64::from(self.figures.step_percent_max), PERCENT),
-            ("secondPercent", u64::from(self.figures.second_percent), PERCENT),
-            ("batchBytes", count(self.batch_bytes()), count(self.batch_limit)),
-            ("hostBytes", count(self.state_bytes()), count(self.state_limit)),
-            ("failures", held.map_or(0, |held| u64::from(held.failures)), u64::from(MAX_CONSECUTIVE_FAILURES)),
+            ("requests", count(self.web.budget().0), Some(count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED))),
+            ("sockets", count(self.web.budget().1), Some(count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS))),
+            ("soundOperations", u64::from(second.count(self.tick)), Some(u64::from(MAX_SOUND_OPERATIONS_PER_SECOND))),
+            ("callbackPercent", u64::from(self.figures.callback_percent), Some(PERCENT)),
+            ("callbackPercentMax", u64::from(self.figures.callback_percent_max), Some(PERCENT)),
+            ("stepPercentMax", u64::from(self.figures.step_percent_max), Some(PERCENT)),
+            ("secondPercent", u64::from(self.figures.second_percent), Some(PERCENT)),
+            ("batchBytes", count(self.batch_bytes()), Some(count(self.batch_limit))),
+            ("hostBytes", count(self.state_bytes()), Some(count(self.state_limit))),
+            ("failures", held.map_or(0, |held| u64::from(held.failures)), Some(u64::from(MAX_CONSECUTIVE_FAILURES))),
         ];
         let mut out = String::from("{");
         for (index, (name, used, limit)) in entries.iter().enumerate() {
             if index > 0 {
                 out.push(',');
             }
-            let _ = write!(out, "\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
+            let _ = match limit {
+                Some(limit) => write!(out, "\"{name}\":{{\"used\":{used},\"limit\":{limit}}}"),
+                None => write!(out, "\"{name}\":{{\"used\":{used},\"limit\":null}}"),
+            };
         }
         self.naplps.budget(context, &mut out);
         self.teletext.budget(&mut out);

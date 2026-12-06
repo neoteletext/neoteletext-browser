@@ -132,7 +132,11 @@ fn timers_and_clocks_keep_to_the_tick() {
         let count = 0;
         const every = setInterval(() => { fired.push("every@" + nt.now()); if (++count === 3) clearInterval(every); }, 20);
         throws("string handler", TypeError, "a timer's handler is a function", () => setTimeout("fired.push('evaluated')", 1));
-        throws("too long", RangeError, "MAX_TIMER_TICKS: ", () => setTimeout(() => {}, 3600001));
+        // HTML's timeout is a WebIDL long: ToInt32 wraps a longer delay,
+        // and a negative one is 0, so no delay is refused.
+        const longest = setTimeout(() => {}, 2147483647);
+        clearTimeout(longest);
+        clearTimeout(setTimeout(() => {}, 2147483648));
         const before = [Date.now(), performance.now()];
         let spin = 0; for (let i = 0; i < 20000; i++) spin += i;
         equal("Date does not move in a callback", Date.now(), before[0]);
@@ -146,9 +150,11 @@ fn timers_and_clocks_keep_to_the_tick() {
           equal("fired", fired.join(" "), "zero@1 sixteen@1 args:xy seventeen@2 every@2 fifty@3 every@4 every@6");
           equal("Date at tick 9", Date.now(), 1800000000150);
           equal("performance at tick 9", performance.now(), 150);
+          // Past the withdrawn count of 32: timers are held by their bytes.
           const held = [];
-          for (let i = 0; i < 32; i++) held.push(setTimeout(() => {}, 1000));
-          throws("too many", RangeError, "MAX_TIMERS: ", () => setTimeout(() => {}, 1));
+          for (let i = 0; i < 1000; i++) held.push(setTimeout(() => {}, 1000));
+          equal("a thousand timers", nt.budget().timers.used, 1000);
+          equal("timers have no count of their own", nt.budget().timers.limit, null);
           held.forEach(clearTimeout);
           done();
         }, 150);
@@ -272,8 +278,10 @@ fn two_contexts_share_only_the_store() {
                   check("a fresh copy each time", nt.shared.get("score") !== nt.shared.get("score"));
                   equal("keys", nt.shared.keys().join(), "score");
                   throws("not JSON", TypeError, "a shared value", () => nt.shared.set("f", () => 1));
-                  throws("key bound", RangeError, "MAX_SHARED_KEY_BYTES: ", () => nt.shared.set("é".repeat(33), 1));
-                  throws("value bound", RangeError, "MAX_SHARED_VALUE_BYTES: ", () => nt.shared.set("big", "x".repeat(16384)));
+                  // Past the withdrawn 64-byte key and 16,384-byte value.
+                  nt.shared.set("long".repeat(17), "x".repeat(16384));
+                  equal("a long value", nt.shared.get("long".repeat(17)).length, 16384);
+                  nt.shared.delete("long".repeat(17));
                   equal("missing", nt.shared.get("missing"), undefined);
                   done();
                 });
@@ -288,6 +296,7 @@ fn two_contexts_share_only_the_store() {
     let batch = container.step(&with_events(1, 0, vec![show, key(EventKind::KeyDown, "Enter", 0), key(EventKind::KeyDown, "a", 0), hide])).unwrap();
     let log = lines(&batch);
     let order: Vec<&str> = log.iter().map(String::as_str).filter(|line| line.starts_with("page ") || line.starts_with("channel ")).collect();
+    let long_key = format!("channel sharedchange {}=undefined", "long".repeat(17));
     assert_eq!(
         order,
         vec![
@@ -295,6 +304,8 @@ fn two_contexts_share_only_the_store() {
             "page keydown Enter",
             // In the same step, after the callback that made the change.
             "channel sharedchange score={\"n\":3,\"list\":[1,\"two\"]}",
+            // A key set and deleted in the callback: told once, as it is now.
+            long_key.as_str(),
             // The page stopped propagation; the channel context still hears it, with no target.
             "channel keydown Enter null",
             // The page did not claim "a"; the channel did, and cancels it.
@@ -304,7 +315,7 @@ fn two_contexts_share_only_the_store() {
     );
     // Enter: heard, not cancelled. "a": cancelled by the channel context.
     assert_eq!(view(&batch).verdicts, vec![2, 2, 3, 2]);
-    assert_checks(&log, 12);
+    assert_checks(&log, 11);
 }
 
 /// Section 3.1's table: a page context ends with one handling of `close`,
@@ -427,14 +438,16 @@ fn a_scope_ends_with_its_listeners_and_timers() {
           equal("what was outside it did not", outer, 9);
           equal("timers left", nt.budget().timers.used, 0);
           let depth = 0;
-          const nest = () => { depth++; nt.scope(nest); };
-          throws("depth", RangeError, "MAX_SCOPE_DEPTH: ", nest);
-          equal("depth reached", depth, 9);
+          // Past the withdrawn depth of 8: scopes nest as deep as the
+          // script's own stack and the host's bytes allow.
+          const nest = () => { if (++depth < 50) nt.scope(nest); };
+          nt.scope(nest);
+          equal("depth reached", depth, 50);
           done();
         }, 150);
         "#,
     ));
-    assert_checks(&all_lines(&run(&mut container, 0, 12)), 7);
+    assert_checks(&all_lines(&run(&mut container, 0, 12)), 6);
 }
 
 /// Section 3.3's standard globals: `crypto`, `structuredClone` (departure

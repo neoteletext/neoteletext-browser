@@ -15,8 +15,9 @@ use protocol::script::{Bounds, ContextFlags, ContextId, ContextOpen, Event, Even
 
 /// The most commands one input gives.
 const MAX_COMMANDS: usize = 512;
-/// The longest payload one command gives: past `MAX_SHARED_VALUE_BYTES`,
-/// so that the store's bounds are reached.
+/// The longest payload one command gives: past 16,384 bytes, the
+/// shared store's withdrawn value bound, so that long values are held to
+/// the host's byte bound.
 const MAX_PAYLOAD: usize = 20_000;
 /// Whole numbers at the edges of every operation's ranges.
 const EDGES: [i32; 12] = [0, 1, -1, 2, 3, 4, 64, 127, 128, 255, i32::MAX, i32::MIN];

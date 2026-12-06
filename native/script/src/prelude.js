@@ -367,13 +367,13 @@ const timers = new Map(); // the host's number -> { callback, args, repeat }
 function setTimer(callback, delay, args, repeat) {
   // A string is never compiled: there is no timer that evaluates text.
   if (typeof callback !== "function") throw new TypeError("a timer's handler is a function");
-  let milliseconds = Number(delay);
-  if (!(milliseconds > 0)) milliseconds = 0;
+  // HTML's timeout is a WebIDL long: ToInt32, then a negative delay is 0
+  // (HTML, timer initialization steps 4 and 5).
+  let milliseconds = Number(delay) | 0;
+  if (milliseconds < 0) milliseconds = 0;
   // Rounded up to whole ticks; the least is one tick (departure D12).
   let ticks = Math.ceil((milliseconds * TICKS_PER_SECOND) / 1000);
   if (ticks < 1) ticks = 1;
-  // Past the bound the host refuses it, naming the bound.
-  if (ticks > BOUND.MAX_TIMER_TICKS) ticks = BOUND.MAX_TIMER_TICKS + 1;
   const id = host(OP.TIMER, ticks, repeat ? 1 : 0);
   timers.set(id, { callback, args, repeat });
   if (currentScope) currentScope.timers.push(id);
