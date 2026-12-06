@@ -104,8 +104,7 @@ pub fn output_bytes(batch: &Batch) -> usize {
     let rows = batch.teletext_rows.as_ref().map_or(0, |rows| rows.len().saturating_mul(ROW_BYTES));
     let enhancement = batch.teletext_enhancement.as_ref().map_or(0, |triplets| triplets.len().saturating_mul(TRIPLET_BYTES));
     let settings = batch.teletext_settings.as_ref().map_or(0, |settings| SETTINGS_BYTES.saturating_add(settings.colours.len().saturating_mul(COLOUR_BYTES)));
-    let objects = batch.teletext_objects.iter().flatten().map(|object| object.triplets.len().saturating_mul(TRIPLET_BYTES).saturating_add(FRAME_BYTES));
-    let sprites = batch.sprites.iter().flatten().map(|sprite| sprite.objects.len().saturating_mul(FRAME_BYTES).saturating_add(SPRITE_BYTES));
+    let sprites = batch.sprites.iter().flatten().map(|sprite| sprite.frames.len().saturating_mul(FRAME_BYTES).saturating_add(SPRITE_BYTES));
     let animate = batch.animate.as_ref().map_or(0, |operations| operations.len().saturating_mul(neoteletext_rules::animate::MAX_OPERATION_BYTES));
     let regis = batch.regis.as_ref().map_or(0, Vec::len);
     let naplps = batch.naplps.as_ref().map_or(0, |append| append.bytes.len());
@@ -113,7 +112,7 @@ pub fn output_bytes(batch: &Batch) -> usize {
         let objects = cast.objects.iter().map(|object| NAPLPS_OBJECT_BYTES.saturating_add(object.frames.len()).saturating_add(object.label.len()));
         objects.fold(cast.title.len(), usize::saturating_add)
     });
-    [rows, enhancement, settings, animate, regis, naplps, cast].into_iter().chain(objects).chain(sprites).fold(0, usize::saturating_add)
+    [rows, enhancement, settings, animate, regis, naplps, cast].into_iter().chain(sprites).fold(0, usize::saturating_add)
 }
 
 impl Rates {

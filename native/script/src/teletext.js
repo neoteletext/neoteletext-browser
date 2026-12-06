@@ -14,8 +14,7 @@ let teletextSprites;
 {
   const COLOUR8 = Object.freeze({ black: 0, red: 1, green: 2, yellow: 3, blue: 4, magenta: 5, cyan: 6, white: 7 });
   const SIZES = Object.freeze({ normal: 1, "double-height": 2, "double-width": 3, "double-size": 4 });
-  const LOOKS = Object.freeze([null, "hover", "pressed"]);
-  // TT_LEVEL's codes as the standard numbers the levels (clauses 10.1 and
+    // TT_LEVEL's codes as the standard numbers the levels (clauses 10.1 and
   // 10.2; DEC-7834 item 58).
   const LEVELS = Object.freeze({ 10: 1, 15: 1.5, 25: 2.5, 35: 3.5 });
 
@@ -166,99 +165,9 @@ let teletextSprites;
   for (const name of Object.keys(TT)) if (name.startsWith("LIMIT_")) limits[name.slice("LIMIT_".length)] = TT[name];
   Object.freeze(limits);
 
-  // Controls (section 5.7), by handle as version 1 had them until the
-  // operations by id (160 to 165) are built: things, whose pointer events
-  // go on to nt.
-  const controlStates = new WeakMap();
-  const stateOf = (control) => {
-    const state = controlStates.get(control);
-    if (!state) throw new TypeError("not a control");
-    return state;
-  };
-  const liveOf = (control) => {
-    const state = stateOf(control);
-    if (state.removed) throw new TypeError("the control was removed");
-    return state;
-  };
-  // Forgets a control here: its listeners first, while the host still
-  // knows its handle, so that the host is told each is gone.
-  const forget = (control) => {
-    const state = controlStates.get(control);
-    if (!state || state.removed) return false;
-    const byType = listenersOf.get(control);
-    if (byType) for (const [type, list] of Array.from(byType)) for (const record of list.slice()) removeRecord(control, type, record);
-    state.removed = true;
-    things.delete(state.handle);
-    handleOf.delete(control);
-    parentOf.delete(control);
-    return true;
-  };
-  class Control extends EventTarget {
-    get row() { return stateOf(this).row; }
-    get column() { return stateOf(this).column; }
-    get columns() { return stateOf(this).columns; }
-    get rows() { return stateOf(this).rows; }
-    get detectable() { return true; }
-    get label() { return stateOf(this).label; }
-    set label(text) {
-      const state = liveOf(this);
-      if (typeof text !== "string") throw new TypeError("a label is a string");
-      host(OP.TT_LABEL, state.handle, text);
-      state.label = text;
-    }
-    get look() { return LOOKS[stateOf(this).look]; }
-    set look(look) {
-      const state = liveOf(this);
-      const number = LOOKS.indexOf(look);
-      if (number < 0) throw new TypeError("look is \"hover\", \"pressed\" or null");
-      host(OP.TT_ANIMATE, state.handle, TT.LOOK, number, 0, 0, 0);
-      state.look = number;
-    }
-    remove() {
-      const state = stateOf(this);
-      if (state.removed) return;
-      const handle = state.handle;
-      forget(this);
-      host(OP.TT_REMOVE, handle);
-    }
-    // In cells (section 3.9).
-    bounds() {
-      const state = stateOf(this);
-      return state.removed ? null : { x: state.column, y: state.row, width: state.columns, height: state.rows };
-    }
-    overlaps(other) {
-      const a = this.bounds();
-      const b = other && typeof other.bounds === "function" ? other.bounds() : null;
-      return !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-    }
-  }
-  Object.freeze(Control.prototype);
-  const control = (row, column, columns, options) => {
-    const o = optionsOf(options);
-    if (o.joined !== undefined && typeof o.joined !== "boolean") throw new TypeError("joined is true or false");
-    if (o.label !== undefined && typeof o.label !== "string") throw new TypeError("a label is a string");
-    const handle = host(OP.TT_CONTROL, row, column, columns, o.joined ? 1 : 0);
-    // A joined run is one more row of the control above, whose handle the
-    // host gives again.
-    let thing = things.get(handle);
-    if (thing) {
-      stateOf(thing).rows += 1;
-    } else {
-      thing = new Control();
-      controlStates.set(thing, { handle, row, column, columns, rows: 1, look: 0, label: "", removed: false });
-      things.set(handle, thing);
-      handleOf.set(thing, handle);
-      parentOf.set(thing, nt);
-      const made = thing;
-      core.scopeEnds(() => { forget(made); });
-    }
-    if (o.label !== undefined) thing.label = o.label;
-    return thing;
-  };
-
   teletextHelpers = Object.freeze({ optionsOf, entryOf, textOf, languageOf });
   const api = {
-    page, enhancement, colourMap, control, limits,
+    page, enhancement, colourMap, limits,
     // Local Objects (section 5.4; clause 13.1).
     defineObject(id, definition) { return host(OP.TT_OBJECT_DEFINE, JSON.stringify({ id, definition })); },
     removeObject(id) {
@@ -266,7 +175,17 @@ let teletextSprites;
       host(OP.TT_OBJECT_REMOVE, id);
     },
     block(columns, rows) { return teletextSprites.block(columns, rows); },
-    sprite(options) { return teletextSprites.sprite(options); },
+    // Sprites and controls by id (section 5.7).
+    sprite(id, sprite) { teletextSprites.sprite(id, sprite); },
+    set(target, changes) { return teletextSprites.set(target, changes); },
+    remove(target) { return teletextSprites.remove(target); },
+    get animation() { return teletextSprites.animation; },
+    animate(id, keyframes, timing) { return teletextSprites.animate(id, keyframes, timing); },
+    control(id, row, column, columns, options) { teletextSprites.control(id, row, column, columns, options); },
+    on(type, target, handler) { return teletextSprites.on(type, target, handler); },
+    bounds(id) { return teletextSprites.bounds(id); },
+    overlaps(a, b) { return teletextSprites.overlaps(a, b); },
+    hits(id, target) { return teletextSprites.hits(id, target); },
     bitmap: teletextBitmap,
     get level() { return LEVELS[host(OP.TT_LEVEL)]; },
     measure(text, options) { return host(OP.TT_MEASURE, languageOf(optionsOf(options).language), textOf(text)); },

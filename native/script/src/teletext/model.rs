@@ -98,11 +98,20 @@ pub struct Control {
     pub height: u8,
     /// The look forced on it: 0 none, 1 hover, 2 pressed.
     pub look: u8,
+    /// Whether ANIMATE operation 6 hid it (ANIM-6; section 5.7).
+    pub hidden: bool,
     /// The scope it belongs to, or 0.
     pub scope: i32,
 }
 
 impl Control {
+    /// Its cells, column, row, width and height, or none while it is
+    /// hidden (section 5.7).
+    #[must_use]
+    pub fn cells(&self) -> Option<[i32; 4]> {
+        (!self.hidden).then(|| [i32::from(self.column), i32::from(self.row), i32::from(self.width), i32::from(self.height)])
+    }
+
     /// Whether any of its cells is on `row` from `column` to before `end`.
     fn overlaps(&self, row: u8, column: u8, end: u8) -> bool {
         row >= self.row && row < self.row.saturating_add(self.height) && column < self.column.saturating_add(self.width) && self.column < end

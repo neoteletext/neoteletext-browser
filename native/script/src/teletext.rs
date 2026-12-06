@@ -54,25 +54,24 @@ use neoteletext_core::consts::{
     ALPHA_BLACK, BLACK_BACKGROUND, COLOUR_BLACK, COLUMNS, CONCEAL, CONTIGUOUS_MOSAICS, DOUBLE_HEIGHT, DOUBLE_SIZE, DOUBLE_WIDTH, END_BOX, FLASH, HOLD_MOSAICS,
     MOSAIC_BLACK, NEW_BACKGROUND, NORMAL_SIZE, RELEASE_MOSAICS, SEPARATED_MOSAICS, SPACE, START_BOX, STEADY,
 };
-use neoteletext_rules::animate::{Operation, OperationKind, code};
+use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
 use protocol::script::batch::{Label, MAX_ROW_CODE, TeletextRow, TeletextSettings, Triplet};
-use protocol::script::teletext::{CONTROL_HANDLE_BASE, control_cell, control_handle};
+use protocol::script::teletext::{control_cell, control_handle};
 use protocol::script::{Batch, ContextId, ContextOpen, Level, Renderer};
 
 use self::colours::ColourMap;
 use self::enhancement::{LOCAL, Place, document, read_list, read_object};
 use self::limits::{
-    BLIT_CODES, FIRST_ROW, LAST_COLOUR8, LAST_COLUMN, LAST_CONTROL_LOOK, LAST_DOUBLE_HEIGHT_ROW, LAST_ROW, LOCAL_TRIPLETS, MAX_CONTROLS, PLANE_ROWS,
-    TELETEXT_DEFINABLE_COLOURS,
+    BLIT_CODES, FIRST_ROW, LAST_COLOUR8, LAST_COLUMN, LAST_DOUBLE_HEIGHT_ROW, LAST_ROW, LOCAL_TRIPLETS, MAX_CONTROLS, PLANE_ROWS, TELETEXT_DEFINABLE_COLOURS,
 };
 use self::model::{Control, Model, PlaneCell, Rect, foreground_at};
-use self::sprites::Sprites;
-use self::sprites::limits::MAX_ANIMATED_OBJECTS;
+use self::sprites::limits::{CHANNEL_SHARE_SPRITES, CONTROL_SHARE_OPERATIONS, MAX_ANIMATED_OBJECTS, MAX_SPRITES, PAGE_SHARE_SPRITES};
+use self::sprites::{Matching, SpriteOwn, Sprites, ThingOperation, WRITTEN_ALL, class_of, has_class, label_of, overlap};
 use self::text::Languages;
 use crate::host::{Payload, Reply};
-use crate::json::{self, Fields, Path};
-use crate::limits::MAX_LABEL_BYTES;
+use crate::json::{self, Fields, Path, Value};
+use crate::limits::{MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::ops::Op;
 
 /// The script-side half of the teletext API, which follows the shared
@@ -117,7 +116,9 @@ pub fn prelude_numbers() -> Vec<(&'static str, i64)> {
         ("HOLD_SHIFT", i64::from(HOLD_SHIFT)),
         ("MOSAIC_SHIFT", i64::from(MOSAIC_SHIFT)),
         ("NONE", i64::from(NONE)),
-        ("LOOK", i64::from(code::LOOK)),
+        ("QUERY_BOUNDS", i64::from(QUERY_BOUNDS)),
+        ("QUERY_OVERLAPS", i64::from(QUERY_OVERLAPS)),
+        ("QUERY_HITS", i64::from(QUERY_HITS)),
         ("FIRST_ROW", i64::from(FIRST_ROW)),
         ("LAST_ROW", i64::from(LAST_ROW)),
         ("LAST_COLUMN", i64::from(LAST_COLUMN)),
@@ -164,7 +165,7 @@ fn limit_numbers() -> Vec<(&'static str, i64)> {
         ("LIMIT_sidePanelColumns", i64::from(SIDE_PANEL_HALF_COLUMNS).saturating_mul(2)),
         ("LIMIT_colourMapEntries", count(COLOUR_MAP_ENTRIES)),
         ("LIMIT_definableColours", count(TELETEXT_DEFINABLE_COLOURS)),
-        ("LIMIT_maxSprites", count(sprites::limits::MAX_SPRITES)),
+        ("LIMIT_maxSprites", count(MAX_SPRITES)),
         ("LIMIT_maxObjectFrames", count(sprites::limits::MAX_OBJECT_FRAMES)),
         ("LIMIT_maxControls", count(MAX_CONTROLS)),
         ("LIMIT_maxTextChars", count(limits::MAX_TEXT_CHARS)),
@@ -226,8 +227,8 @@ fn documents(elements: &[enhancement::Element]) -> String {
 }
 
 /// An id given as a payload string, as the JSON reader's value of it.
-fn enhancement_id_value(id: &str) -> json::Value {
-    json::Value::Text(id.to_owned())
+fn enhancement_id_value(id: &str) -> Value {
+    Value::Text(id.to_owned())
 }
 
 /// `value` from `low` to `high` as a byte, or a `RangeError` naming
@@ -420,6 +421,103 @@ impl Style {
     }
 }
 
+/// `TT_QUERY`'s kinds (section 10.2): a thing's bounds, whether two
+/// overlap, and what a thing hits.
+const QUERY_BOUNDS: i32 = 0;
+const QUERY_OVERLAPS: i32 = 1;
+const QUERY_HITS: i32 = 2;
+/// The things a page has at most: the record's sprites and the controls.
+const MAX_SPRITES_AND_CONTROLS: usize = MAX_SPRITES + MAX_CONTROLS;
+/// The looks a control takes by name (ANIM-6 operation 7; section 5.7),
+/// by their numbers: none, hover and pressed.
+const LOOKS: [&str; 2] = ["hover", "pressed"];
+
+/// A script's control by id (section 5.7).
+#[derive(Clone, Debug)]
+struct ControlName {
+    id: Box<str>,
+    /// Its classes, space-separated.
+    class: String,
+    /// Its first cell, row and column, which names it among the page's
+    /// controls and gives its handle.
+    cell: (u8, u8),
+}
+
+impl ControlName {
+    fn matches(&self, target: &Matching<'_>) -> bool {
+        match target {
+            Matching::Id(id) => *self.id == **id,
+            Matching::Class(class) => has_class(&self.class, class),
+        }
+    }
+}
+
+/// The members of each ANIMATE operation as strict JSON
+/// (`NtAnimateOperation`, `TeletextMove`), after `operation` and `id`.
+const OPERATION_MEMBERS: [(&str, &[&str]); 9] = [
+    ("show", &[]),
+    ("hide", &[]),
+    ("look", &["look"]),
+    ("move", &["row", "column"]),
+    ("order", &["layer", "order"]),
+    ("frame", &["frame"]),
+    ("cycle", &["first", "last", "periodTicks", "once"]),
+    ("stopCycle", &[]),
+    ("reset", &[]),
+];
+
+/// The `RangeError` of a page context whose sprites and controls hold
+/// its whole share of `MAX_SPRITES` (section 5.7: the record's places are
+/// shared with controls).
+fn things_full() -> Reply {
+    range(
+        "MAX_SPRITES",
+        &format!("a page has at most {MAX_SPRITES} sprites and controls, of which {CHANNEL_SHARE_SPRITES} are kept for the channel context's sprites"),
+    )
+}
+
+/// One ANIMATE operation as strict JSON: the thing's id and the
+/// operation. Its values are held to their ranges where the thing's
+/// own are known.
+fn read_operation(document: &Value, path: &Path) -> Result<(String, ThingOperation), Reply> {
+    let mut fields = Fields::of(document, path)?;
+    let (value, at) = fields.required("operation")?;
+    let names = OPERATION_MEMBERS.map(|(name, _)| name);
+    let name = json::one_of(value, &at, &names)?;
+    let (value, at) = fields.required("id")?;
+    let id = enhancement::id(value, &at)?.to_owned();
+    let mut number = |member: &str| -> Result<i64, Reply> {
+        let (value, at) = fields.required(member)?;
+        json::integer(value, &at, i64::from(i32::MIN), i64::from(i32::MAX), "the operation's field")
+    };
+    let operation = match name {
+        "show" => ThingOperation::Show,
+        "hide" => ThingOperation::Hide,
+        "move" => ThingOperation::Move { row: number("row")?, column: number("column")? },
+        "order" => ThingOperation::Order { layer: number("layer")?, order: number("order")? },
+        "frame" => ThingOperation::Frame(number("frame")?),
+        "cycle" => {
+            let (first, last, period) = (number("first")?, number("last")?, number("periodTicks")?);
+            let once = fields.optional("once").map(|(value, at)| json::boolean(value, &at)).transpose()?.unwrap_or(false);
+            ThingOperation::Cycle { first, last, period, once }
+        }
+        "stopCycle" => ThingOperation::StopCycle,
+        "look" => {
+            let (value, at) = fields.required("look")?;
+            let look = match value {
+                Value::Null => 0,
+                _ => json::one_of(value, &at, &LOOKS).map(|look| if look == LOOKS[0] { 1 } else { 2 })?,
+            };
+            ThingOperation::Look(look)
+        }
+        _ => ThingOperation::Reset,
+    };
+    let own = OPERATION_MEMBERS.iter().find(|(held, _)| *held == name).map_or(&[][..], |(_, members)| members);
+    let known: Vec<&str> = ["operation", "id"].into_iter().chain(own.iter().copied()).collect();
+    fields.finish(&known)?;
+    Ok((id, operation))
+}
+
 /// What the host holds for the teletext page a script draws on.
 pub struct Teletext {
     /// The page as the script drew it.
@@ -431,17 +529,25 @@ pub struct Teletext {
     /// The receiver's presentation level: 10, 15, 25 or 35.
     level: u8,
     /// What the decoder was last told: the rows' codes, the enhancement
-    /// data, the settings, and the look forced on each control by the
-    /// number the engine gives it.
+    /// data, the settings, and the look forced on each control and
+    /// whether it is hidden, by the number the engine gives it.
     rows_told: Box<[[u8; COLUMNS]; PLANE_ROWS]>,
     stream_told: Vec<Triplet>,
     settings_told: TeletextSettings,
-    looks_told: [u8; MAX_CONTROLS],
+    looks_told: [(u8, bool); MAX_CONTROLS],
     /// Labels not yet told, one at most for a control or a sprite.
     labels: Vec<Label>,
-    /// The page's sprites and the Object page their frames are on (work
-    /// package T2).
+    /// The page's sprites (section 5.7).
     sprites: Sprites,
+    /// The script's controls by id: each its id, its classes and its
+    /// first cell, which names it in the page's controls.
+    names: Vec<ControlName>,
+    /// What the calls since the host last asked wrote of each sprite, by
+    /// its number, for one writer a property (section 3.9).
+    written: Vec<(u16, u8)>,
+    /// The handles of the things removed since the host last asked, whose
+    /// listeners go with them.
+    removed: Vec<i32>,
     /// The control numbers the receiver holds an animation state for: it
     /// keeps one from a number's first look on (ANIM-6), and the page's
     /// sprites share its few.
@@ -484,9 +590,12 @@ impl Teletext {
             rows_told: Box::new([[SPACE; COLUMNS]; PLANE_ROWS]),
             stream_told: Vec::new(),
             settings_told: TeletextSettings::default(),
-            looks_told: [0; MAX_CONTROLS],
+            looks_told: [(0, false); MAX_CONTROLS],
             labels: Vec::new(),
             sprites: Sprites::default(),
+            names: Vec::new(),
+            written: Vec::new(),
+            removed: Vec::new(),
             control_states: [false; MAX_CONTROLS],
             shown,
             page_open: false,
@@ -508,6 +617,8 @@ impl Teletext {
             .saturating_add(LOCAL_TRIPLETS.saturating_mul(size_of::<Triplet>()).saturating_mul(2))
             .saturating_add(self.languages.state_bytes())
             .saturating_add(Sprites::state_bytes())
+            .saturating_add(MAX_CONTROLS.saturating_mul(size_of::<ControlName>().saturating_add(limits::MAX_ID_BYTES.saturating_mul(2))))
+            .saturating_add(MAX_SPRITES_AND_CONTROLS.saturating_mul(size_of::<(u16, u8)>().saturating_add(size_of::<i32>())))
             .saturating_add(size_of::<bitmap::Bitmap>());
         fixed.saturating_add(self.batch_bytes())
     }
@@ -524,7 +635,7 @@ impl Teletext {
     fn control_states(&self) -> usize {
         let mut held = self.control_states;
         for (slot, control) in held.iter_mut().zip(self.model.controls_in_order()) {
-            *slot |= control.look != 0;
+            *slot |= control.look != 0 || control.hidden;
         }
         held.iter().filter(|held| **held).count()
     }
@@ -819,118 +930,301 @@ impl Teletext {
         control_cell(handle).and_then(|(row, column)| self.model.control_at(row, column)).ok_or_else(|| type_error("no such thing"))
     }
 
-    /// `control(...)` (section 5.4): a new control, or with `joined` one
-    /// more row of the control that ends on the row above.
+    /// The place among the controls of the script's control `id`.
+    fn control_named(&self, id: &str) -> Option<usize> {
+        let name = self.names.iter().find(|name| *name.id == *id)?;
+        self.model.control_at(name.cell.0, name.cell.1)
+    }
+
+    /// `control(id, row, column, columns, options)` (section 5.7;
+    /// operation `TT_CONTROL`): a new control, one that replaces the
+    /// control of the same id, or with `joined` one more row of the
+    /// control of the id that ends on the row above. Its handle.
     fn control(&mut self, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32) -> Result<Reply, Reply> {
         let [row, column, columns, joined] = exactly(op, ints)?;
-        no_payload(op, payload)?;
-        let (line, at) = (row_of(row)?, column_of(column)?);
+        let call = "nt.teletext.control";
+        let document = json::parse(call, json_of(op, payload)?)?;
+        let path = Path::root(call);
+        let mut fields = Fields::of(&document, &path)?;
+        let (value, at) = fields.required("id")?;
+        let id = enhancement::id(value, &at)?.to_owned();
+        let label = fields.optional("label").map(|(value, at)| label_of(value, &at)).transpose()?;
+        let class = fields.optional("class").map(|(value, at)| class_of(value, &at)).transpose()?;
+        fields.finish(&["id", "label", "class"])?;
+        if self.sprites.has(ContextId::Page, &id) {
+            return Err(at.type_error("a sprite has the id: a sprite and a control are named apart (section 3.9)"));
+        }
+        let (line, start) = (row_of(row)?, column_of(column)?);
         let width = within(columns, 1, LAST_COLUMN.saturating_sub(column).saturating_add(1), "COLUMNS", "the columns of a control from this column")?;
         if !(0..=1).contains(&joined) {
             return Err(type_error("joined is true or false"));
         }
-        if self.model.control_over(line, at, at.saturating_add(width)) {
-            return Err(type_error("a control already holds one of those cells"));
-        }
+        let held = self.control_named(&id);
+        let room = self.control_room();
         let above = if joined == 1 {
-            Some(
-                self.model
-                    .control_above(line, at, width)
-                    .ok_or_else(|| type_error("a joined control continues one that ends on the row above at the same column and width"))?,
-            )
-        } else {
-            if self.model.controls.len() >= MAX_CONTROLS {
-                return Err(range("MAX_CONTROLS", &format!("a page has at most {MAX_CONTROLS} controls")));
+            let above = self
+                .model
+                .control_above(line, start, width)
+                .ok_or_else(|| type_error("a joined control continues one that ends on the row above at the same column and width"))?;
+            if held != Some(above) {
+                return Err(at.type_error("a joined control continues the control of the same id"));
             }
+            Some(above)
+        } else {
             None
         };
         let first = self.change(|model| {
             if let Some(place) = above {
+                if model.control_over(line, start, start.saturating_add(width)) {
+                    return Err(type_error("a control already holds one of those cells"));
+                }
                 let control = model.controls.get_mut(place).ok_or_else(|| type_error("no such thing"))?;
                 control.height = control.height.saturating_add(1);
-                Ok((control.row, control.column))
-            } else {
-                model.controls.push(Control { row: line, column: at, width, height: 1, look: 0, scope });
-                Ok((line, at))
+                return Ok((control.row, control.column));
             }
+            // An id given again redefines its control (section 3.9).
+            if let Some(place) = held {
+                model.controls.remove(place);
+            }
+            if model.control_over(line, start, start.saturating_add(width)) {
+                return Err(type_error("a control already holds one of those cells"));
+            }
+            if model.controls.len() >= room {
+                return Err(things_full());
+            }
+            model.controls.push(Control { row: line, column: start, width, height: 1, look: 0, hidden: false, scope });
+            Ok((line, start))
         })?;
-        control_handle(first.0, first.1).map(Reply::Int).ok_or_else(|| type_error("no such thing"))
+        let handle = control_handle(first.0, first.1).ok_or_else(|| type_error("no such thing"))?;
+        if above.is_none() {
+            if let Some(name) = self.names.iter().find(|name| *name.id == *id)
+                && name.cell != first
+                && let Some(old) = control_handle(name.cell.0, name.cell.1)
+            {
+                self.labels.retain(|staged| staged.handle != old);
+                self.removed.push(old);
+            }
+            self.names.retain(|name| *name.id != *id);
+            self.names.push(ControlName { id: Box::from(id.as_str()), class: class.unwrap_or_default(), cell: first });
+        } else if let (Some(class), Some(name)) = (class, self.names.iter_mut().find(|name| *name.id == *id)) {
+            name.class = class;
+        }
+        if let Some(label) = label {
+            self.stage_label(handle, label);
+        }
+        Ok(Reply::Int(handle))
     }
 
-    /// `TT_LABEL`, `TT_ANIMATE` and `TT_REMOVE` for a control or a sprite
-    /// (sections 5.3, 5.4 and 3.9). A handle below every control's is a
-    /// sprite's number; a control is the page context's.
-    fn thing(&mut self, op: Op, ints: &[i32], payload: Payload<'_>, context: ContextId) -> Result<Reply, Reply> {
-        let sprite = ints.first().is_some_and(|handle| *handle < CONTROL_HANDLE_BASE);
-        if !sprite && context != ContextId::Page {
-            return Err(type_error("no such thing"));
+    /// How many controls the page may hold with its sprites: the page
+    /// context's share of `MAX_SPRITES`, which its sprites and controls
+    /// share (section 5.7).
+    pub(super) fn control_room(&self) -> usize {
+        PAGE_SHARE_SPRITES.saturating_sub(self.sprites.count(ContextId::Page))
+    }
+
+    /// Stages a label for the thing `handle` names, in place of one
+    /// waiting.
+    fn stage_label(&mut self, handle: i32, label: String) {
+        self.labels.retain(|staged| staged.handle != handle);
+        self.labels.push(Label { handle, label });
+    }
+
+    /// The type of the Local Object `id`, when the page defines one.
+    fn local_kind(model: &Model, id: &str) -> Option<neoteletext_core::packet::ObjectKind> {
+        model.enhancement.object(id).map(|object| object.kind)
+    }
+
+    /// `sprite(id, sprite)` (section 5.7; operation `TT_SPRITE`): its
+    /// handle, for the prelude's events.
+    fn sprite(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32) -> Result<Reply, Reply> {
+        let [] = exactly(op, ints)?;
+        let call = "nt.teletext.sprite";
+        let document = json::parse(call, json_of(op, payload)?)?;
+        let path = Path::root(call);
+        let mut fields = Fields::of(&document, &path)?;
+        let (value, at) = fields.required("id")?;
+        let id = enhancement::id(value, &at)?.to_owned();
+        let (sprite, sprite_at) = fields.required("sprite")?;
+        fields.finish(&["id", "sprite"])?;
+        if context == ContextId::Page && self.names.iter().any(|name| *name.id == *id) {
+            return Err(at.type_error("a control has the id: a sprite and a control are named apart (section 3.9)"));
         }
-        match op {
-            Op::TT_LABEL => {
-                let [handle] = exactly(op, ints)?;
-                let label = text_of(op, payload)?;
-                if sprite {
-                    if !self.sprites.owns(context, handle) {
-                        return Err(type_error("no such thing"));
-                    }
-                } else {
-                    self.control_of(handle)?;
-                }
-                if label.len() > MAX_LABEL_BYTES {
-                    return Err(range("MAX_LABEL_BYTES", &format!("a label is at most {MAX_LABEL_BYTES} bytes of UTF-8")));
-                }
-                if label.chars().any(char::is_control) {
-                    return Err(type_error("a label holds no control character"));
-                }
-                self.labels.retain(|staged| staged.handle != handle);
-                self.labels.push(Label { handle, label: label.to_owned() });
+        let model = &self.model;
+        if !self.sprites.has(context, &id) {
+            self.sprites.room(context, if context == ContextId::Page { model.controls.len() } else { 0 })?;
+        }
+        let made = self.sprites.define(context, scope, &id, sprite, &sprite_at, &|local| Self::local_kind(model, local))?;
+        if let Ok(number) = u16::try_from(made.handle)
+            && made.replaced
+        {
+            // A sprite replaced is written whole: its animations end.
+            self.written.push((number, WRITTEN_ALL));
+        }
+        match made.label {
+            Some(label) => self.stage_label(made.handle, label),
+            None if made.replaced => self.stage_label(made.handle, String::new()),
+            None => {}
+        }
+        Ok(Reply::Int(made.handle))
+    }
+
+    /// `set(target, changes)` (section 5.7; operation `TT_SET`): how many
+    /// sprites changed.
+    fn set(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
+        let [] = exactly(op, ints)?;
+        let call = "nt.teletext.set";
+        let document = json::parse(call, json_of(op, payload)?)?;
+        let path = Path::root(call);
+        let mut fields = Fields::of(&document, &path)?;
+        let (value, at) = fields.required("target")?;
+        let target = Matching::of(json::text(value, &at)?, &at)?;
+        let (changes, changes_at) = fields.required("changes")?;
+        fields.finish(&["target", "changes"])?;
+        let model = &self.model;
+        let done = self.sprites.set(context, target, changes, &changes_at, &|local| Self::local_kind(model, local))?;
+        let count = done.len();
+        for (number, written, label) in done {
+            self.written.push((number, written));
+            if let Some(label) = label {
+                self.stage_label(i32::from(number), label);
             }
-            Op::TT_ANIMATE => {
-                let [handle, operation, look, second, third, fourth] = exactly(op, ints)?;
-                no_payload(op, payload)?;
-                if sprite {
-                    let states = self.control_states();
-                    self.sprites.animate(context, handle, [operation, look, second, third, fourth], states, self.tick)?;
-                    return Ok(Reply::Undefined);
-                }
-                let place = self.control_of(handle)?;
-                if operation != i32::from(code::LOOK) || (second, third, fourth) != (0, 0, 0) {
-                    return Err(type_error("a control takes the animation operation look alone"));
-                }
-                let look = within(look, 0, LAST_CONTROL_LOOK, "MAX_LOOK", "a control's look")?;
-                let before = self.model.controls.get(place).map_or(0, |control| control.look);
-                if let Some(control) = self.model.controls.get_mut(place) {
-                    control.look = look;
-                }
-                // The control's animation state is one of the few the
-                // page's sprites and controls share (ANIM-6).
-                if self.control_states().saturating_add(self.sprites.lasting_states()) > MAX_ANIMATED_OBJECTS {
-                    if let Some(control) = self.model.controls.get_mut(place) {
-                        control.look = before;
-                    }
-                    return Err(range(
-                        "MAX_ANIMATED_OBJECTS",
-                        &format!("a page's sprites and controls hold at most {MAX_ANIMATED_OBJECTS} animation states, and a control's look is one"),
-                    ));
-                }
-            }
-            _ => {
-                let [handle] = exactly(op, ints)?;
-                no_payload(op, payload)?;
-                if sprite {
-                    self.sprites.remove(context, handle)?;
-                    self.labels.retain(|staged| staged.handle != handle);
-                    return Ok(Reply::Undefined);
-                }
-                let place = self.control_of(handle)?;
-                self.labels.retain(|staged| staged.handle != handle);
+        }
+        Ok(Reply::Int(i32::try_from(count).unwrap_or(i32::MAX)))
+    }
+
+    /// `remove(target)` (section 5.7; operation `TT_REMOVE`): how many
+    /// sprites and controls went.
+    fn remove(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
+        let [] = exactly(op, ints)?;
+        let text = text_of(op, payload)?;
+        let target = Matching::of(text, &Path::root("nt.teletext.remove"))?;
+        let mut handles = self.sprites.remove(context, target);
+        if context == ContextId::Page {
+            let going: Vec<(u8, u8)> = self.names.iter().filter(|name| name.matches(&target)).map(|name| name.cell).collect();
+            if !going.is_empty() {
                 self.change(|model| {
-                    model.controls.remove(place);
+                    model.controls.retain(|control| !going.contains(&(control.row, control.column)));
                     Ok(())
                 })?;
+                self.names.retain(|name| !going.contains(&name.cell));
+                handles.extend(going.iter().filter_map(|(row, column)| control_handle(*row, *column)));
             }
         }
+        self.labels.retain(|staged| !handles.contains(&staged.handle));
+        let count = handles.len();
+        self.removed.extend(handles);
+        Ok(Reply::Int(i32::try_from(count).unwrap_or(i32::MAX)))
+    }
+
+    /// One ANIMATE operation (section 5.7; operation `TT_ANIMATE`): a
+    /// sprite takes every one but `look`; a control `show`, `hide`,
+    /// `look` and `reset`.
+    fn animate(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
+        let [] = exactly(op, ints)?;
+        let call = "nt.teletext.animation";
+        let document = json::parse(call, json_of(op, payload)?)?;
+        let (id, operation) = read_operation(&document, &Path::root(call))?;
+        if self.sprites.has(context, &id) {
+            let states = self.control_states();
+            let written = self.sprites.operate(context, &id, operation, states, self.tick)?;
+            self.written.push(written);
+            return Ok(Reply::Undefined);
+        }
+        let place = (context == ContextId::Page).then(|| self.control_named(&id)).flatten().ok_or_else(|| type_error("no sprite or control has the id"))?;
+        let before = self.model.controls.get(place).map(|control| (control.look, control.hidden)).unwrap_or_default();
+        let after = match operation {
+            ThingOperation::Show => (before.0, false),
+            ThingOperation::Hide => (before.0, true),
+            ThingOperation::Look(look) => (look, before.1),
+            ThingOperation::Reset => (0, false),
+            _ => return Err(type_error("a control takes the animation operations show, hide, look and reset (section 5.7)")),
+        };
+        if let Some(control) = self.model.controls.get_mut(place) {
+            (control.look, control.hidden) = after;
+        }
+        // The control's animation state is one of the few the page's
+        // sprites and controls share (ANIM-6).
+        if self.control_states().saturating_add(self.sprites.lasting_states()) > MAX_ANIMATED_OBJECTS {
+            if let Some(control) = self.model.controls.get_mut(place) {
+                (control.look, control.hidden) = before;
+            }
+            return Err(range(
+                "MAX_ANIMATED_OBJECTS",
+                &format!("a page's sprites and controls hold at most {MAX_ANIMATED_OBJECTS} animation states, and a control's look or hiding is one"),
+            ));
+        }
         Ok(Reply::Undefined)
+    }
+
+    /// The cells of `context`'s sprite or control `id`, or none while it
+    /// is hidden; a `TypeError` for no such thing.
+    fn cells_of(&self, context: ContextId, id: &str, path: &Path) -> Result<Option<[i32; 4]>, Reply> {
+        if let Some(cells) = self.sprites.cells(context, id) {
+            return Ok(cells);
+        }
+        (context == ContextId::Page)
+            .then(|| self.control_named(id))
+            .flatten()
+            .and_then(|place| self.model.controls.get(place))
+            .map(Control::cells)
+            .ok_or_else(|| path.type_error(&format!("no sprite or control has the id {}", json::quote(id))))
+    }
+
+    /// `bounds`, `overlaps` and `hits` (section 5.7; operation
+    /// `TT_QUERY`), in cells at this tick, as the host-run animations
+    /// have placed the sprites.
+    fn query(&self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
+        let [kind] = exactly(op, ints)?;
+        let call = match kind {
+            QUERY_BOUNDS => "nt.teletext.bounds",
+            QUERY_OVERLAPS => "nt.teletext.overlaps",
+            QUERY_HITS => "nt.teletext.hits",
+            _ => return Err(type_error("a query is bounds (0), overlaps (1) or hits (2)")),
+        };
+        let document = json::parse(call, json_of(op, payload)?)?;
+        let path = Path::root(call);
+        let mut fields = Fields::of(&document, &path)?;
+        let (value, at) = fields.required("id")?;
+        let id = json::text(value, &at)?;
+        let cells = self.cells_of(context, id, &at)?;
+        let answer = match kind {
+            QUERY_BOUNDS => {
+                fields.finish(&["id"])?;
+                cells.map_or_else(|| "null".to_owned(), |[x, y, width, height]| format!("{{\"x\":{x},\"y\":{y},\"width\":{width},\"height\":{height}}}"))
+            }
+            QUERY_OVERLAPS => {
+                let (value, other_at) = fields.required("other")?;
+                let other = self.cells_of(context, json::text(value, &other_at)?, &other_at)?;
+                fields.finish(&["id", "other"])?;
+                let meet = cells.zip(other).is_some_and(|(a, b)| overlap(a, b));
+                meet.to_string()
+            }
+            _ => {
+                let (value, target_at) = fields.required("target")?;
+                let target = Matching::of(json::text(value, &target_at)?, &target_at)?;
+                fields.finish(&["id", "target"])?;
+                let mut ids: Vec<&str> = Vec::new();
+                if let Some(cells) = cells {
+                    // Sprites lie over the page and its controls (clause
+                    // 13.2; section 5.7), topmost first among them.
+                    let mut sprites = self.sprites.meeting(context, target, cells, self.tick);
+                    sprites.sort_unstable_by_key(|(rank, _)| *rank);
+                    ids.extend(sprites.into_iter().map(|(_, found)| found));
+                    if context == ContextId::Page {
+                        for name in self.names.iter().filter(|name| name.matches(&target)) {
+                            let place = self.model.control_at(name.cell.0, name.cell.1);
+                            if place.and_then(|place| self.model.controls.get(place)).and_then(Control::cells).is_some_and(|other| overlap(cells, other)) {
+                                ids.push(&name.id);
+                            }
+                        }
+                    }
+                }
+                ids.retain(|found| *found != id);
+                ids.truncate(MAX_POINTER_OBJECTS);
+                format!("[{}]", ids.iter().map(|found| json::quote(found)).collect::<Vec<_>>().join(","))
+            }
+        };
+        Ok(Reply::Text(answer))
     }
 
     /// One operation of a context that may draw: any of the page
@@ -939,8 +1233,11 @@ impl Teletext {
     fn operate(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32, tick: u64) -> Result<Reply, Reply> {
         self.tick = tick;
         match op {
-            Op::TT_SPRITE => return self.sprites.create(op, ints, payload, context, scope),
-            Op::TT_LABEL | Op::TT_ANIMATE | Op::TT_REMOVE => return self.thing(op, ints, payload, context),
+            Op::TT_SPRITE => return self.sprite(context, op, ints, payload, scope),
+            Op::TT_SET => return self.set(context, op, ints, payload),
+            Op::TT_REMOVE => return self.remove(context, op, ints, payload),
+            Op::TT_ANIMATE => return self.animate(context, op, ints, payload),
+            Op::TT_QUERY => return self.query(context, op, ints, payload),
             // Renderer state belongs to the page: the plane, the overlay,
             // the Colour Map and the controls are the page context's.
             _ if context != ContextId::Page => {
@@ -1023,7 +1320,8 @@ impl Teletext {
         if !rows.is_empty() {
             batch.teletext_rows = Some(rows);
         }
-        let stream = self.model.stream(self.languages.page_value());
+        let layout = self.model.layout(self.languages.page_value());
+        let stream: Vec<Triplet> = layout.triplets.iter().map(|triplet| Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }).collect();
         if stream != self.stream_told {
             self.stream_told.clone_from(&stream);
             batch.teletext_enhancement = Some(stream);
@@ -1041,23 +1339,33 @@ impl Teletext {
             self.settings_told.clone_from(&settings);
             batch.teletext_settings = Some(settings);
         }
-        // The engine keeps a forced look by the control's number, and
-        // numbers controls in the order their triplets come: a control
-        // made or removed renumbers those after it. So what is told is
-        // the look each number is to have, wherever that differs from
-        // what the number was last told.
-        let mut looks = [0_u8; MAX_CONTROLS];
+        // The engine keeps a forced look and a hiding by the control's
+        // number, and numbers controls in the order their triplets come:
+        // a control made or removed renumbers those after it. So what is
+        // told is the look and the hiding each number is to have,
+        // wherever that differs from what the number was last told; past
+        // the controls' share of the record, the rest wait for the next
+        // step.
+        let mut looks = [(0_u8, false); MAX_CONTROLS];
         for (look, control) in looks.iter_mut().zip(self.model.controls_in_order()) {
-            *look = control.look;
+            *look = (control.look, control.hidden);
         }
         let mut operations = Vec::new();
-        for ((number, look), told) in (1_u16..).zip(looks).zip(self.looks_told.iter_mut()) {
-            if look != *told {
-                *told = look;
-                operations.push(Operation { target: Target::control(number), kind: OperationKind::Look(look) });
-                if let Some(held) = self.control_states.get_mut(usize::from(number.saturating_sub(1))) {
-                    *held = true;
-                }
+        for ((number, (look, hidden)), told) in (1_u16..).zip(looks).zip(self.looks_told.iter_mut()) {
+            let mut kinds = Vec::new();
+            if look != told.0 {
+                kinds.push(OperationKind::Look(look));
+            }
+            if hidden != told.1 {
+                kinds.push(if hidden { OperationKind::Hide } else { OperationKind::Show });
+            }
+            if kinds.is_empty() || operations.len().saturating_add(kinds.len()) > CONTROL_SHARE_OPERATIONS {
+                continue;
+            }
+            *told = (look, hidden);
+            operations.extend(kinds.into_iter().map(|kind| Operation { target: Target::control(number), kind }));
+            if let Some(held) = self.control_states.get_mut(usize::from(number.saturating_sub(1))) {
+                *held = true;
             }
         }
         if !operations.is_empty() {
@@ -1067,7 +1375,7 @@ impl Teletext {
             batch.labels.get_or_insert_default().append(&mut self.labels);
         }
         let states = self.control_states();
-        self.sprites.fill(batch, states, self.tick);
+        self.sprites.fill(batch, states, self.tick, &layout);
     }
 }
 
@@ -1204,6 +1512,7 @@ impl Slot {
                 held.model.controls.iter().filter(|control| control.scope == scope).filter_map(|control| control_handle(control.row, control.column)).collect();
             if !controls.is_empty() {
                 held.model.controls.retain(|control| control.scope != scope);
+                held.names.retain(|name| control_handle(name.cell.0, name.cell.1).is_none_or(|handle| !controls.contains(&handle)));
                 held.used = held.model.stream(held.languages.page_value()).len();
             }
             handles.extend(controls);
@@ -1217,6 +1526,45 @@ impl Slot {
     #[must_use]
     pub fn has_thing(&self, context: ContextId, handle: i32) -> bool {
         self.drawn_by(context).is_some_and(|held| held.sprites.owns(context, handle) || (context == ContextId::Page && held.control_of(handle).is_ok()))
+    }
+
+    /// What the last call wrote of each sprite, by its number, as
+    /// [`sprites::WRITTEN_ALL`]'s bits, now taken: the host ends the
+    /// running animations of what a script writes itself (section 3.9).
+    pub fn take_written(&mut self) -> Vec<(u16, u8)> {
+        self.0.as_mut().map(|held| core::mem::take(&mut held.written)).unwrap_or_default()
+    }
+
+    /// The handles of the things the last call removed, now taken: their
+    /// listeners go with them.
+    pub fn take_removed(&mut self) -> Vec<i32> {
+        self.0.as_mut().map(|held| core::mem::take(&mut held.removed)).unwrap_or_default()
+    }
+
+    /// `context`'s sprite `id` as a host-run animation starts on it (see
+    /// [`Sprites::animation_own`]), and whether a frame past the first
+    /// would find room for its animation state; none for no such sprite
+    /// or a page `context` may not draw on.
+    #[must_use]
+    pub fn animation_own(&self, context: ContextId, id: &str) -> Option<(SpriteOwn, bool)> {
+        let held = self.drawn_by(context)?;
+        let own = held.sprites.animation_own(context, id, held.tick)?;
+        Some((own, held.sprites.frame_room(own.number, held.control_states())))
+    }
+
+    /// Whether `owner`'s sprite `id` is still the sprite `number` an
+    /// animation was started on, on a page `owner` may draw on.
+    #[must_use]
+    pub fn animated(&self, owner: ContextId, id: &str, number: u16) -> bool {
+        self.drawn_by(owner).is_some_and(|held| held.sprites.animated(owner, id, number))
+    }
+
+    /// A host-run animation's values for sprite `number` (see
+    /// [`Sprites::animation_send`]).
+    pub fn animation_send(&mut self, number: u16, row: Option<i8>, column: Option<i8>, shown: Option<bool>, frame: Option<u8>) {
+        if let Some(held) = self.0.as_mut() {
+            held.sprites.animation_send(number, row, column, shown, frame);
+        }
     }
 
     /// The bytes held for the page.
@@ -1285,7 +1633,7 @@ impl Slot {
         if !may {
             // Of the page, the channel context draws sprites alone, shown
             // the page or not.
-            let sprites = matches!(op, Op::TT_SPRITE | Op::TT_LABEL | Op::TT_ANIMATE | Op::TT_REMOVE);
+            let sprites = matches!(op, Op::TT_SPRITE | Op::TT_SET | Op::TT_REMOVE | Op::TT_ANIMATE | Op::TT_QUERY);
             return Err(type_error(if context == ContextId::Channel && !sprites {
                 "only the page context draws on the page plane, the local enhancement data, the Colour Map and the controls"
             } else {

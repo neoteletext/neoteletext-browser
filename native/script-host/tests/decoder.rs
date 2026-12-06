@@ -542,7 +542,9 @@ const LOG_POINTER_EVENTS: &str = r#"
 fn a_teletext_controls_pointer_events_say_the_cell_within_it_and_the_pages_row_and_column() {
     use protocol::rules::PointerAction as Told;
     let page = PageSub::new(0x100, 0);
-    let script = format!("/*! nt {{\"api\":1,\"pointer\":\"move\"}} */\nconst thing = nt.teletext.control(10, 2, 36);{LOG_POINTER_EVENTS}");
+    let script = format!(
+        "/*! nt {{\"api\":1,\"pointer\":\"move\"}} */\nnt.teletext.control(\"thing\", 10, 2, 36);\nconst thing = {{ addEventListener: (type, handler) => nt.teletext.on(type, \"thing\", handler) }};{LOG_POINTER_EVENTS}"
+    );
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"PN,10000\nSC,0000\nPS,8000\nOL,10,  A ROW THAT IS A CONTROL\n");
         browser.open(page, "100.js", script.as_bytes());

@@ -21,7 +21,7 @@
 //! A component is drawn whole into a copy of the page, and the copy is
 //! kept only when the page's local enhancement data still fits
 //! ([`Teletext::change`]): a component the page has no triplets or
-//! controls for is refused by `LOCAL_TRIPLETS` or `MAX_CONTROLS`, and
+//! controls for is refused by `LOCAL_TRIPLETS` or `MAX_SPRITES`, and
 //! nothing is changed. Erasing a component blanks the cells it wrote,
 //! clears the overlay where it set it and removes its controls: the
 //! cells of its area it never wrote, where another component may lie,
@@ -31,7 +31,7 @@ use neoteletext_core::consts::{ALPHA_BLACK, COLOUR_BLACK, COLOUR_WHITE, DOUBLE_H
 use protocol::script::batch::Label;
 use protocol::script::teletext::{control_cell, control_handle};
 
-use super::limits::{LAST_COLOUR8, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY, MAX_CONTROLS};
+use super::limits::{LAST_COLOUR8, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY};
 use super::model::{Control, OverlayCell, PlaneCell, Rect};
 use super::{Teletext, range, type_error};
 use crate::host::Reply;
@@ -430,6 +430,7 @@ impl Painter for Teletext {
                 index: *part,
             }));
         }
+        let room = self.control_room();
         self.change(|model| {
             model.controls.retain(|control| !removed.contains(&(control.row, control.column)));
             for rect in &erased {
@@ -452,13 +453,12 @@ impl Painter for Teletext {
                 if model.control_over(*row, *column, column.saturating_add(*width)) {
                     return Err(type_error("a control already holds one of the cells the component's control needs"));
                 }
-                if model.controls.len() >= MAX_CONTROLS {
-                    return Err(range(
-                        "MAX_CONTROLS",
-                        &format!("a page has at most {MAX_CONTROLS} controls, and each row of a component the pointer takes is one"),
-                    ));
+                // Each row of a component the pointer takes is a control,
+                // one of the page's places it shares with its sprites.
+                if model.controls.len() >= room {
+                    return Err(super::things_full());
                 }
-                model.controls.push(Control { row: *row, column: *column, width: *width, height: 1, look: 0, scope: 0 });
+                model.controls.push(Control { row: *row, column: *column, width: *width, height: 1, look: 0, hidden: false, scope: 0 });
             }
             Ok(())
         })?;

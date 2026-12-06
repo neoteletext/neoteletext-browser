@@ -235,6 +235,20 @@ pub struct Layout {
     pub triplets: Vec<Triplet>,
     /// Each Local Object's id and its triplets, its definition's included.
     pub objects: Vec<(String, usize)>,
+    /// Each Local Object's id, type and number (Table 28): where an
+    /// invocation of it, a sprite's frame among them, points.
+    pub placed: Vec<(String, ObjectKind, ObjectNumber)>,
+    /// The number an invocation of an object no longer defined points at:
+    /// the Termination Marker, where the receiver finds no definition.
+    pub nowhere: Option<ObjectNumber>,
+}
+
+impl Layout {
+    /// The type and number of the Local Object `id`, as laid out.
+    #[must_use]
+    pub fn local(&self, id: &str) -> Option<(ObjectKind, ObjectNumber)> {
+        self.placed.iter().find(|(held, _, _)| held == id).map(|(_, kind, number)| (*kind, *number))
+    }
 }
 
 /// A triplet `function` writes.
@@ -351,6 +365,19 @@ fn reference(value: &Value, path: &Path) -> Result<Reference, Reply> {
         if source == "public" { Reference::Public(number) } else { Reference::Global(number) }
     };
     Ok(read)
+}
+
+/// A sprite's frame (section 5.7): a Local Object's id, or a
+/// `TeletextObjectReference`.
+///
+/// # Errors
+/// A `TypeError` for a document the schema refuses, a `RangeError` for
+/// an object number out of range.
+pub fn frame_reference(value: &Value, path: &Path) -> Result<Reference, Reply> {
+    match value {
+        Value::Text(_) => Ok(Reference::Local(id(value, path)?.to_owned())),
+        _ => reference(value, path),
+    }
 }
 
 /// One `TeletextTriplet` document at `place`.
@@ -766,7 +793,8 @@ impl Enhancement {
                 }
             })
             .collect();
-        Layout { triplets, objects: sizes }
+        let placed = placed.into_iter().map(|(id, kind, number)| (id.to_owned(), kind, number)).collect();
+        Layout { triplets, objects: sizes, placed, nowhere: Some(nowhere) }
     }
 }
 

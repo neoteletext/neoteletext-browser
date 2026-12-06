@@ -9,7 +9,6 @@
 use libfuzzer_sys::fuzz_target;
 use protocol::script::batch::{
     FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_BATCH_BYTES, MAX_LABELS, MAX_LOCAL_TRIPLETS, MAX_NAPLPS_OBJECTS, MAX_SOUND_OPERATIONS, MAX_SPRITES,
-    MAX_TELETEXT_OBJECTS,
 };
 use protocol::script::{
     Batch, FromScriptHost, MAX_LOG_CHARS, MAX_LOG_LINES, MAX_STEP_EVENTS, is_to_decoder_kind, is_to_host_kind, read_to_decoder, read_to_host, write_to_decoder,
@@ -24,7 +23,6 @@ fn check(batch: &Batch) {
     // Rows 0 and 24 are never a script's.
     assert!(batch.teletext_rows.iter().flatten().all(|row| (FIRST_SCRIPT_ROW..=LAST_SCRIPT_ROW).contains(&row.row)));
     assert!(batch.teletext_enhancement.as_ref().is_none_or(|triplets| triplets.len() <= MAX_LOCAL_TRIPLETS));
-    assert!(batch.teletext_objects.as_ref().is_none_or(|objects| objects.len() <= MAX_TELETEXT_OBJECTS));
     assert!(batch.sprites.as_ref().is_none_or(|sprites| sprites.len() <= MAX_SPRITES));
     assert!(batch.animate.iter().flatten().all(|operation| operation.check().is_ok()));
     assert!(batch.naplps_objects.as_ref().is_none_or(|objects| objects.objects.len() <= MAX_NAPLPS_OBJECTS && (!objects.one || objects.objects.len() == 1)));

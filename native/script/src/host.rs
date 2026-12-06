@@ -1173,6 +1173,10 @@ impl Host {
             | Op::NP_OVERLAPS
             | Op::NP_HITS
             | Op::NP_MEASURE => self.naplps_operation(context, op, ints, payload),
+            Op::TT_ANIMATION_START => {
+                let [] = ints.exactly()?;
+                self.teletext_animation_start(context, payload)
+            }
             Op::TT_PUT
             | Op::TT_CODES
             | Op::TT_BLIT
@@ -1183,11 +1187,12 @@ impl Host {
             | Op::TT_COLOUR_DEFINE
             | Op::TT_COLOUR_SET
             | Op::TT_SPRITE
-            | Op::TT_BLOCK_TEXT
-            | Op::TT_LABEL
-            | Op::TT_ANIMATE
+            | Op::TT_SET
             | Op::TT_REMOVE
+            | Op::TT_ANIMATE
             | Op::TT_CONTROL
+            | Op::TT_QUERY
+            | Op::TT_BLOCK_TEXT
             | Op::TT_MEASURE
             | Op::TT_LANGUAGES
             | Op::TT_LEVEL
@@ -1207,22 +1212,25 @@ impl Host {
             | Op::BM_BLIT
             | Op::BM_TEXT
             | Op::BM_PRESENT => {
-                // A label waiting to leave, and the sections a sprite's
-                // making puts in the step's output, are what teletext
-                // stages whose size a script chooses.
+                // A label waiting to leave, and the sprites' declaration a
+                // sprite's making or changing puts in the step's output,
+                // are what teletext stages whose size a script chooses.
                 let output = match op {
-                    Op::TT_LABEL => MAX_LABEL_BYTES,
-                    Op::TT_SPRITE => crate::teletext::sprites::limits::SPRITE_OUTPUT_BYTES,
+                    Op::TT_SPRITE | Op::TT_SET | Op::TT_CONTROL => crate::teletext::sprites::limits::SPRITE_OUTPUT_BYTES.saturating_add(MAX_LABEL_BYTES),
                     _ => 0,
                 };
                 self.room(MAX_LABEL_BYTES, output)?;
                 let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
-                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick)?;
-                // A thing removed has no listeners left to count.
-                if let (Op::TT_REMOVE, Some(removed), Some(held)) = (op, ints.ints.first().copied(), self.context_mut(context)) {
-                    held.listens.retain(|(handle, _)| *handle != removed);
+                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick);
+                // What a script writes itself ends the animations of it
+                // (section 3.9: one writer a property), and a thing
+                // removed has no listeners left to count.
+                self.teletext_written();
+                let removed = self.teletext.take_removed();
+                if let Some(held) = self.context_mut(context) {
+                    held.listens.retain(|(handle, _)| !removed.contains(handle));
                 }
-                Ok(reply)
+                reply
             }
             Op::RG_OUTPUT_MAP_DEFINE
             | Op::RG_OUTPUT_MAP_SET
@@ -1241,7 +1249,8 @@ impl Host {
             | Op::RG_OVERLAPS
             | Op::RG_ROTATED
             | Op::RG_ANIMATION_START
-            | Op::RG_ANIMATE_COLOR => self.regis_operate(context, op, ints, payload),
+            | Op::RG_ANIMATE_COLOR
+            | Op::RG_OUTPUT_MAP_GET => self.regis_operate(context, op, ints, payload),
         }
     }
 
@@ -1689,6 +1698,7 @@ fn is_page_target(target: &str) -> bool {
 
 mod animation;
 mod regis;
+mod teletext_animated;
 pub use regis::contents_text as regis_contents_text;
 pub(crate) use regis::prelude_bounds as regis_prelude_bounds;
 mod ui;

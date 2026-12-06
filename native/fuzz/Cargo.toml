@@ -610,13 +610,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "sprite_cells"
-path = "fuzz_targets/sprite_cells.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "regis_contents"
 path = "fuzz_targets/regis_contents.rs"
 test = false

@@ -19,7 +19,6 @@ use neoteletext_core::limits::{FIRST_PAGE_ADDRESS, LAST_PAGE_ADDRESS};
 use neoteletext_script::host::{Host, Payload};
 use neoteletext_script::limits::MAX_HOST_INTS;
 use neoteletext_script::ops::Op;
-use protocol::script::sprites::SCRIPT_OBJECT_PAGE;
 use protocol::script::{ContextFlags, ContextId, ContextOpen, FromScriptHost, Level, Renderer, read_to_decoder};
 
 thread_local! {
@@ -41,8 +40,8 @@ const MAX_PAYLOAD: usize = 8192;
 /// Whole numbers at the edges of the operations' ranges.
 const EDGES: [i32; 14] = [0, 1, -1, 2, 23, 24, 39, 40, 255, 256, 1024, 65_535, i32::MAX, i32::MIN];
 /// The pages a script may open: the first and last there are, the last
-/// of a magazine, the Object page itself, and page FF, which is no page.
-const PAGES: [u16; 5] = [FIRST_PAGE_ADDRESS, 0x1FE, LAST_PAGE_ADDRESS, SCRIPT_OBJECT_PAGE, 0x1FF];
+/// of a magazine, and page FF, which is no page.
+const PAGES: [u16; 4] = [FIRST_PAGE_ADDRESS, 0x1FE, LAST_PAGE_ADDRESS, 0x1FF];
 /// The largest pixel picked, past every renderer's picture.
 const MAX_PIXEL: u16 = 1100;
 
@@ -104,7 +103,7 @@ fn opening(renderer: Renderer, page: u16, sub: u16) -> ContextOpen {
 /// The operations a page of `renderer` has, with the shared core's.
 fn operations(renderer: Renderer) -> Vec<Op> {
     let own = match renderer {
-        Renderer::Teletext => 100..157,
+        Renderer::Teletext => 100..167,
         Renderer::Regis => 200..216,
         Renderer::Naplps => 300..313,
     };
@@ -115,7 +114,7 @@ fn operations(renderer: Renderer) -> Vec<Op> {
 fn apply(engine: &mut Engine, at: ScriptPage, batch: &protocol::script::Batch, designate: bool, pixel: (u16, u16)) {
     if let Ok(arrived) = engine.apply_script(at, batch, designate) {
         for (page, _) in &arrived {
-            assert!(*page == at.page || *page == SCRIPT_OBJECT_PAGE, "a batch for page {:03X} made page {page:03X} arrive", at.page);
+            assert!(*page == at.page, "a batch for page {:03X} made page {page:03X} arrive", at.page);
             core::hint::black_box(engine.render(*page));
         }
     }

@@ -35,7 +35,6 @@ pub mod batch;
 pub mod link;
 pub mod naplps;
 pub mod relay;
-pub mod sprites;
 pub mod teletext;
 
 pub use batch::Batch;

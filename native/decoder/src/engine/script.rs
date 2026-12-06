@@ -20,21 +20,15 @@
 
 use neoteletext_audio::record::{Control, Operation as ControlOperation};
 use neoteletext_core::consts::{
-    C4_ERASE, CELL_HEIGHT, CELL_WIDTH, COLOUR_MAP_DEFAULTS, COLOUR_WORDS, COLUMNS, COMPOSITIONAL_LINKS, DATA_BYTES, DESIGNATION_CODES,
-    DESIGNATION_LEVEL_35_DATA, HEADER_DISPLAY_BYTES, LINK_FUNCTION_GPOP, LINK_FUNCTION_POP, NO_SECOND_G0, PACKET_ENHANCEMENT, PAGE_TIME_FILLING, ROWS, SPACE,
-    TRIPLETS_PER_PACKET,
+    C4_ERASE, CELL_HEIGHT, CELL_WIDTH, COLOUR_MAP_DEFAULTS, COLOUR_WORDS, COLUMNS, DATA_BYTES, DESIGNATION_CODES, DESIGNATION_LEVEL_35_DATA,
+    HEADER_DISPLAY_BYTES, NO_SECOND_G0, PACKET_ENHANCEMENT, ROWS, SPACE, TRIPLETS_PER_PACKET,
 };
 use neoteletext_core::ecc::with_odd_parity;
-use neoteletext_core::packet::{
-    CompositionalLink, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Packet, PacketMeta, PageFormat, Triplet, TripletFunction, encode,
-};
-use neoteletext_core::types::{
-    ColourWords, ControlBits, DefaultColourFields, Designations, PageAddress, PageNumber, PresentationFields, Rgb12, SidePanelFields, SubCode,
-};
+use neoteletext_core::packet::{Packet, PacketMeta, PageFormat, Triplet, TripletFunction, encode};
+use neoteletext_core::types::{ColourWords, ControlBits, DefaultColourFields, Designations, PageAddress, PresentationFields, Rgb12, SidePanelFields, SubCode};
 use protocol::audio::Audio;
 use protocol::decoder::FromDecoder;
 use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, NaplpsObject, NaplpsObjectKind, SoundOperation, TeletextSettings};
-use protocol::script::sprites::{SCRIPT_OBJECT_PAGE, object_place};
 use protocol::script::{Batch, Renderer};
 
 use super::Engine;
@@ -88,68 +82,15 @@ pub struct ScriptPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotApplied(pub &'static str);
 
-/// The usage of an object a sprite's frame is: at Level 2.5 and at Level
-/// 3.5 (EN 300 706 Table 28).
-const BOTH_LEVELS: u8 = 0b11;
-/// The designation code of the packet X/27 that carries a page's links
-/// to its Object pages and DRCS pages for Levels 2.5 and 3.5 (clause
-/// 9.6.3).
-const COMPOSITIONAL_LINKS_DESIGNATION: u8 = 4;
-
-/// The packets of the script's Object page (section 5.3; DEC-7380,
-/// TODO-7382 step 2(a)): each of a batch's objects a Passive object for
-/// both levels, defined at the sub-page and index its number names, its
-/// body between the Object Definition triplet and the Termination Marker
-/// the engine's authoring code writes, with the pointer tables of clause
-/// 10.5.1.2. None when an object has no place or a sub-page's
-/// definitions do not fit it: the batch is then refused.
-fn object_page_packets(objects: &[protocol::script::batch::TeletextObject]) -> Option<Vec<Packet>> {
-    use neoteletext_formats::author::{ObjectPage, Stream, Triplets};
-    let mut page = ObjectPage::new(PageAddress::from_mpp(SCRIPT_OBJECT_PAGE)?, false);
-    for object in objects {
-        let (subpage, index) = object_place(object.number)?;
-        let mut body = Triplets::new();
-        for triplet in &object.triplets {
-            body.raw(Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data });
-        }
-        page.define_at(u8::try_from(subpage).ok()?, ObjectKind::Passive, ObjectUsage(BOTH_LEVELS), index, body).ok()?;
-    }
-    let mut stream = Stream::new();
-    stream.extend(page.build().ok()?);
-    Some(stream.packets())
-}
-
-/// The packet X/27/4 that names the script's Object page as the open
-/// page's Public Object Page, every sub-page of it, for both levels
-/// (TODO-7382 step 2(b)). The other links name no page.
-fn object_page_link(magazine: neoteletext_core::types::Magazine) -> Option<Packet> {
-    let pop = PageAddress::from_mpp(SCRIPT_OBJECT_PAGE)?;
-    let link = |function: u8, page: PageNumber| CompositionalLink {
-        function,
-        validity: BOTH_LEVELS,
-        magazine: pop.magazine,
-        page,
-        subpages: u16::MAX,
-        marker_first: true,
-        marker_second: false,
-    };
-    let none = PageNumber(PAGE_TIME_FILLING);
-    // The link functions in the standard's order (Table 7): GPOP, POP,
-    // GDRCS, DRCS; the last two links are unused.
-    let links: [CompositionalLink; COMPOSITIONAL_LINKS] =
-        [link(LINK_FUNCTION_GPOP, none), link(LINK_FUNCTION_POP, pop.page), link(0b10, none), link(0b11, none), link(0, none), link(0, none)];
-    Some(encode::compositional_links(magazine, COMPOSITIONAL_LINKS_DESIGNATION, &links))
-}
-
 /// A sprite of the engine from a batch's (TODO-7382 step 2(d)): each
-/// frame an object of the script's Object page, a Passive object.
+/// frame the object the script host named, with the fields of an Object
+/// Invocation triplet (ANIM-7).
 fn sprite_of(declared: &protocol::script::batch::Sprite) -> Option<neoteletext_core::sprites::Sprite> {
-    use neoteletext_core::sprites::{FrameRef, Sprite};
-    let frame = |number: u16| FrameRef { source: ObjectSource::Public, kind: ObjectKind::Passive, number: ObjectNumber(number) };
-    let (first, rest) = declared.objects.split_first()?;
-    let mut sprite = Sprite::new(declared.number, (declared.row, declared.column), (declared.height, declared.width), frame(*first));
-    for object in rest {
-        sprite.frames.push(frame(*object)).then_some(())?;
+    use neoteletext_core::sprites::Sprite;
+    let (first, rest) = declared.frames.split_first()?;
+    let mut sprite = Sprite::new(declared.number, (declared.row, declared.column), (declared.height, declared.width), *first);
+    for frame in rest {
+        sprite.frames.push(*frame).then_some(())?;
     }
     Some(Sprite { shown: declared.shown, detectable: declared.detectable, layer: declared.layer, order: declared.order, ..sprite })
 }
@@ -332,12 +273,6 @@ impl Engine {
         let mut packets = Vec::new();
         let Some(header) = self.script_header(address, at.sub) else { return packets };
         packets.push(header);
-        // The link to the script's Object page, before that page's own
-        // packets: the engine keeps a page of a reserved number only once
-        // a page has named it.
-        if batch.teletext_objects.is_some() {
-            packets.extend(object_page_link(address.magazine));
-        }
         if designate || batch.teletext_settings.is_some() {
             packets.push(self.script_page_data(at, address, batch.teletext_settings.as_ref()));
         }
@@ -410,11 +345,7 @@ impl Engine {
     /// When the batch carries a section of another renderer than the
     /// page's: nothing of it is applied.
     pub fn apply_script(&mut self, at: ScriptPage, batch: &Batch, designate: bool) -> Result<Vec<(u16, String)>, NotApplied> {
-        let teletext = batch.teletext_rows.is_some()
-            || batch.teletext_enhancement.is_some()
-            || batch.teletext_settings.is_some()
-            || batch.teletext_objects.is_some()
-            || batch.sprites.is_some();
+        let teletext = batch.teletext_rows.is_some() || batch.teletext_enhancement.is_some() || batch.teletext_settings.is_some() || batch.sprites.is_some();
         let naplps = batch.naplps.is_some() || batch.naplps_objects.is_some();
         let foreign = match at.renderer {
             Renderer::Teletext => batch.regis.is_some() || naplps,
@@ -428,20 +359,14 @@ impl Engine {
         // The teletext packets first, whole into the store, so that an
         // ANIMATE operation of the same batch finds the controls the new
         // enhancement data gives (TODO-7362 item 2(d)).
-        if batch.teletext_rows.is_some() || batch.teletext_enhancement.is_some() || batch.teletext_settings.is_some() || batch.teletext_objects.is_some() {
-            // The Object page's packets after the open page's, which name
-            // it; a batch whose objects do not fit it is refused whole,
-            // before anything of it is applied.
-            let objects = match &batch.teletext_objects {
-                Some(objects) => object_page_packets(objects).ok_or(NotApplied("a batch's objects do not fit the script's Object page"))?,
-                None => Vec::new(),
-            };
-            let sprites_fit = batch.sprites.iter().flatten().all(|sprite| sprite_of(sprite).is_some());
-            if !sprites_fit {
-                return Err(NotApplied("a batch's sprite has no frame, or more than a sprite has"));
-            }
+        // A batch whose sprite the engine could not hold is refused whole,
+        // before anything of it is applied.
+        if !batch.sprites.iter().flatten().all(|sprite| sprite_of(sprite).is_some()) {
+            return Err(NotApplied("a batch's sprite has no frame, or more than a sprite has"));
+        }
+        if batch.teletext_rows.is_some() || batch.teletext_enhancement.is_some() || batch.teletext_settings.is_some() {
             let packets: Vec<(Packet, PacketMeta)> =
-                self.script_packets(at, address, batch, designate).into_iter().chain(objects).map(|packet| (packet, PacketMeta::default())).collect();
+                self.script_packets(at, address, batch, designate).into_iter().map(|packet| (packet, PacketMeta::default())).collect();
             self.push_all(&packets);
             self.complete();
         }

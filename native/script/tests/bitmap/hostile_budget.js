@@ -9,7 +9,7 @@ nt.addEventListener("tick", () => {
   bm.blit(0, 0, 80, 69, frame);
   for (let row = 1; row <= 23; row++) {
     attempt(() => tt.enhancement.put(row, (row + t) % 38, "é", { foreground: (row + t) % 32, background: (row * 3) % 32, flash: true }));
-    attempt(() => tt.control(row, (row * 5 + t) % 40, 1));
+    attempt(() => tt.control("c" + row + "-" + t, row, (row * 5 + t) % 40, 1));
     attempt(() => tt.page.put(row, 2, "page", { foreground: "red" }));
     attempt(() => tt.page.codes(row, 0, new Uint8Array(40).fill(0x7f)));
   }

@@ -152,24 +152,16 @@ numbered! {
     TT_COLOUR_DEFINE = 110,
     /// Teletext: redefines a Colour Map entry.
     TT_COLOUR_SET = 111,
-    /// Teletext: makes a sprite of frames given as blocks' cells; gives its handle.
-    TT_SPRITE = 112,
-    /// Teletext: labels a sprite or a control.
-    TT_LABEL = 113,
-    /// Teletext: an animation operation on a sprite or a control.
-    TT_ANIMATE = 114,
-    /// Teletext: removes a sprite or a control.
-    TT_REMOVE = 115,
-    /// Teletext: declares a control.
-    TT_CONTROL = 116,
     /// Teletext: the cells a text takes.
     TT_MEASURE = 117,
     /// Teletext: the languages the engine writes, as JSON text.
     TT_LANGUAGES = 118,
     /// Teletext: the receiver's presentation level.
     TT_LEVEL = 119,
-    /// Teletext: a text as the cells of a block, three bytes a cell.
-    TT_BLOCK_TEXT = 120,
+    /// Teletext: a text as the cells of a block, three bytes a cell. 121,
+    /// which section 10.2 leaves free: 120 is `TT_PROGRAM`, the cell
+    /// programs (section 5.9).
+    TT_BLOCK_TEXT = 121,
     /// Teletext: appends a JSON array of `TeletextTriplet` to the local enhancement data; gives the triplets used.
     TT_ENHANCEMENT_PROGRAM = 150,
     /// Teletext: text in non-spacing attributes as X/26 triplets; gives them as JSON.
@@ -184,6 +176,20 @@ numbered! {
     TT_OBJECT_DEFINE = 155,
     /// Teletext: removes a Local Object.
     TT_OBJECT_REMOVE = 156,
+    /// Teletext: makes or replaces a sprite: JSON `{ id, sprite }`; gives its handle, for the prelude's events (section 5.7).
+    TT_SPRITE = 160,
+    /// Teletext: changes the sprites of a target: JSON `{ target, changes }`; gives the count (section 5.7).
+    TT_SET = 161,
+    /// Teletext: removes the sprites and controls of a target, given as text; gives the count (section 5.7).
+    TT_REMOVE = 162,
+    /// Teletext: an ANIMATE operation on a sprite or a control: JSON `NtAnimateOperation` or `TeletextMove` (section 5.7).
+    TT_ANIMATE = 163,
+    /// Teletext: declares a control: row, column, columns, joined, and JSON `{ id, label?, class? }`; gives its handle (section 5.7).
+    TT_CONTROL = 164,
+    /// Teletext: asks of sprites and controls: the kind (0 bounds, 1 overlaps, 2 hits), and JSON `{ id }`, `{ id, other }` or `{ id, target }`; gives JSON (section 5.7).
+    TT_QUERY = 165,
+    /// Teletext: starts a host-run animation of a sprite: JSON `{ id, keyframes, timing }`; gives the animation's id (sections 3.9 and 5.7).
+    TT_ANIMATION_START = 166,
     /// The teletext sixel bitmap: the rows it owns.
     BM_ROWS = 130,
     /// The sixel bitmap: fills the back buffer and frees its text cells.
@@ -238,6 +244,8 @@ numbered! {
     RG_ANIMATION_START = 219,
     /// ReGIS: starts a host-run animation of an output-map location: the location, and JSON `{ keyframes, timing }`; gives the animation's id (section 6.10).
     RG_ANIMATE_COLOR = 220,
+    /// ReGIS: an output-map location's colour as a host-run animation last sent it: the location; gives JSON `{ h, l, s }`, or null when the script's own value stands (section 6.3). 221, which section 10.2 leaves free.
+    RG_OUTPUT_MAP_GET = 221,
     /// NAPLPS: allocates and sets a colour-map entry, JSON `{ name, color }`; gives the entry.
     NP_COLOR_DEFINE = 300,
     /// NAPLPS: sets a colour-map entry, JSON `{ entry, color }`.

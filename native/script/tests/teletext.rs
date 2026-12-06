@@ -187,7 +187,13 @@ fn a_hostile_page_cannot_pass_the_pages_local_triplets_or_grow_the_host() {
     }
     let said = batches.iter().flat_map(lines).collect::<Vec<_>>();
     assert_eq!(said.len(), 3, "{said:?}");
-    assert!(said.iter().all(|line| line.starts_with("refused ") && line.ends_with(" used 208")), "{said:?}");
+    // Full: the last put that would fit may need more triplets than are
+    // left, so the page stands at or just under the bound, and the same
+    // on every tick.
+    let used: Vec<usize> = said.iter().filter_map(|line| line.strip_prefix("refused ")?.split_once(" used ")?.1.parse().ok()).collect();
+    assert_eq!(used.len(), said.len(), "{said:?}");
+    assert!(used.iter().all(|each| *each <= LOCAL_TRIPLETS && *each == used[0]), "{said:?}");
+    assert!(said.iter().all(|line| !line.starts_with("refused 0 ")), "{said:?}");
     assert!(
         container.host_bytes() <= before + 4096 && container.host_bytes() <= MAX_HOST_STATE_BYTES,
         "{} bytes held, {before} before",

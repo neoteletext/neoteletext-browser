@@ -256,3 +256,66 @@ fn a_refused_commit_sends_again() {
     assert!(host.regis_take_failure(ContextId::Page).is_some());
     assert_eq!(tick(&mut host, 2).0, vec![moved(70, 20)]);
 }
+
+/// Section 6.13 and TODO-7736: `bounds`, `overlaps` and `hits` follow an
+/// ANIMATE move, a script's or a host-run animation's, from the drawing's
+/// own place; a `set` of x returns them to the drawing's own.
+#[test]
+fn the_queries_follow_an_animated_position() {
+    let mut host = Host::new();
+    host.open(opening(ContextId::Page), 200);
+    host.begin_step(0, true);
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a", "drawing": { "contents": { "regisText": "P[10,10]V[50,50]" } } }"#);
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "b", "drawing": { "class": "rock", "contents": { "regisText": "P[200,10]V[240,50]" } } }"#);
+    let _ = host.take_batch(0, &[]);
+    host.begin_step(1, true);
+    let bounds = |host: &mut Host| {
+        let Reply::Text(bounds) = call(host, Op::RG_BOUNDS, &[], "a") else { panic!() };
+        bounds
+    };
+    // The query's payload is the id itself, not a document.
+    assert!(bounds(&mut host).starts_with("{\"x\":10,\"y\":10,"), "{}", bounds(&mut host));
+    assert_eq!(call(&mut host, Op::RG_OVERLAPS, &[], r#"{ "a": "a", "b": "b" }"#), Reply::Int(0));
+    assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "move", "id": "a", "x": 190, "y": 0 }"#), Reply::Undefined);
+    assert!(bounds(&mut host).starts_with("{\"x\":200,\"y\":10,"), "{}", bounds(&mut host));
+    assert_eq!(call(&mut host, Op::RG_OVERLAPS, &[], r#"{ "a": "a", "b": "b" }"#), Reply::Int(1));
+    assert_eq!(call(&mut host, Op::RG_HITS, &[], r#"{ "id": "a", "target": ".rock" }"#), Reply::Text("[\"b\"]".into()));
+    // The script's own x is a later writer: once committed, the drawing
+    // is where its attributes say (the queries read the committed stream).
+    call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "x": 5 } }"#);
+    let _ = host.take_batch(1, &[]);
+    host.begin_step(2, true);
+    assert!(bounds(&mut host).starts_with("{\"x\":15,\"y\":10,"), "{}", bounds(&mut host));
+    // A host-run animation moves it with no script, and the queries
+    // follow it.
+    assert!(matches!(
+        call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 100 }], "timing": { "duration": 100 } }"#),
+        Reply::Int(_)
+    ));
+    for at in 2..=8 {
+        let _ = tick(&mut host, at);
+    }
+    assert!(bounds(&mut host).starts_with("{\"x\":110,\"y\":10,"), "{}", bounds(&mut host));
+}
+
+/// Section 6.4 and TODO-7736: `outputMap.get` answers a location's colour
+/// as a running `animateColor` last wrote it, and the script's own value
+/// again once `outputMap.set` writes the location.
+#[test]
+fn the_output_map_follows_a_colour_animation() {
+    let mut host = page();
+    host.begin_step(1, true);
+    assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text("null".into()), "no animation has written it");
+    assert!(matches!(
+        call(&mut host, Op::RG_ANIMATE_COLOR, &[2], r#"{ "keyframes": [{ "color": "R" }, { "color": "B" }], "timing": { "duration": 33.4 } }"#),
+        Reply::Int(_)
+    ));
+    let _ = tick(&mut host, 1);
+    let _ = tick(&mut host, 2);
+    assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text(r#"{"h":60,"l":50,"s":100}"#.into()));
+    let _ = tick(&mut host, 3);
+    assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text(r#"{"h":0,"l":50,"s":100}"#.into()));
+    call(&mut host, Op::RG_OUTPUT_MAP_SET, &[2], r#""W""#);
+    assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text("null".into()), "the script's own value again");
+    assert!(matches!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[16], ""), Reply::Range(_)));
+}

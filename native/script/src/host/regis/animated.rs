@@ -196,6 +196,9 @@ impl Host {
             return false;
         }
         animation::note_sent(sent, Animated::Colour, whole);
+        if let Some(held) = self.regis.colours.get_mut(usize::from(location)) {
+            held.animated = Some(whole);
+        }
         true
     }
 }

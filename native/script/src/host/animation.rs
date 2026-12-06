@@ -481,6 +481,8 @@ pub(super) enum Subject {
     NaplpsObject { id: Box<str>, number: u16 },
     /// A colour-map entry (section 7.8).
     NaplpsEntry(u8),
+    /// A teletext sprite (section 5.7).
+    TeletextSprite { id: Box<str>, number: u16 },
 }
 
 impl Subject {
@@ -488,7 +490,8 @@ impl Subject {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::RegisDrawing { number: a, .. }, Self::RegisDrawing { number: b, .. })
-            | (Self::NaplpsObject { number: a, .. }, Self::NaplpsObject { number: b, .. }) => a == b,
+            | (Self::NaplpsObject { number: a, .. }, Self::NaplpsObject { number: b, .. })
+            | (Self::TeletextSprite { number: a, .. }, Self::TeletextSprite { number: b, .. }) => a == b,
             (Self::RegisLocation(a), Self::RegisLocation(b)) | (Self::NaplpsEntry(a), Self::NaplpsEntry(b)) => a == b,
             _ => false,
         }
@@ -542,7 +545,7 @@ impl Running {
                 tables.saturating_add(usize::from(matches!(self.timing.easing, Easing::Table(_)))).saturating_mul(size_of::<[i32; EASING_ENTRIES]>()),
             )
             .saturating_add(match &self.subject {
-                Subject::RegisDrawing { id, .. } | Subject::NaplpsObject { id, .. } => id.len(),
+                Subject::RegisDrawing { id, .. } | Subject::NaplpsObject { id, .. } | Subject::TeletextSprite { id, .. } => id.len(),
                 Subject::RegisLocation(_) | Subject::NaplpsEntry(_) => 0,
             })
     }
@@ -694,6 +697,19 @@ impl Host {
         }
     }
 
+    /// Forgets what each running animation of `subject` last sent of
+    /// `properties`: the receiver forgot it (ANIM-6), and the next tick
+    /// sends it again.
+    pub(super) fn animations_forgotten(&mut self, subject: &Subject, properties: &[Property]) {
+        for running in self.animations.running.iter_mut().filter(|running| running.subject.same(subject)) {
+            for property in properties {
+                if let Some(slot) = running.sent.get_mut(property.index()) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     /// The animations' ends to tell `context`, taken: each its id and
     /// whether it ran its course (event 50, section 10.3).
     pub fn take_animation_ends(&mut self, context: ContextId) -> Vec<(i32, bool)> {
@@ -737,6 +753,9 @@ impl Host {
                     self.naplps_animated(owner, id, *number).then(|| self.naplps_animation_send(*number, &frame.values, &mut sent))
                 }
                 Subject::NaplpsEntry(entry) => self.naplps.active.then(|| self.naplps_animation_colour(*entry, &frame.values, &mut sent)),
+                Subject::TeletextSprite { id, number } => {
+                    self.teletext.animated(owner, id, *number).then(|| self.teletext_animation_send(*number, &frame.values, &mut sent))
+                }
             };
             match outcome {
                 None => self.animations.end(index, false),

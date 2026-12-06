@@ -210,6 +210,11 @@ struct Drawing {
     cycling: bool,
     frame: u8,
     look: u8,
+    /// Where the last ANIMATE move (operation 15) put it, its `X` and `Y`
+    /// as the receiver now takes them, until a reset or a change of `X`
+    /// or `Y` forgets it (ANIM-6): what `bounds`, `hits` and `overlaps`
+    /// follow (section 6.13, "at this tick").
+    moved: Option<(i16, i16)>,
     clip: Option<[i16; 4]>,
     /// The contents last sent, to send nothing when the next encoding is
     /// the same (section 6.4; TODO-7734 step 5).
@@ -251,6 +256,10 @@ struct Colour {
     name: Option<String>,
     /// The colour set and not yet written, as `S(M n…)` writes it.
     pending: Option<String>,
+    /// The hue, lightness and saturation a host-run animation last sent,
+    /// which `outputMap.get` answers until the script sets the location
+    /// itself (section 6.3; section 3.9, one writer a property).
+    animated: Option<[i64; 3]>,
 }
 
 /// One macrograph as the host holds it (section 6.8): its owner, its id
@@ -706,8 +715,34 @@ impl Regis {
 
     /// Drawing `number`'s rectangle on the renderer's screen as the stream
     /// last committed it (section 6.13), from the host's own terminal.
+    /// The host's terminal draws the committed stream, which carries no
+    /// ANIMATE operation, so the rectangle is moved here by what each
+    /// ANIMATE move of the drawing and of its ancestors changed of its
+    /// position, and cut to the screen as the receiver cuts it.
     fn bounds(&self, number: u16) -> Option<regis::Rectangle> {
-        self.receiver.as_ref()?.terminal.bounds(number)
+        let drawn = self.receiver.as_ref()?.terminal.bounds(number)?;
+        let (mut right_by, mut down_by) = (0_i64, 0_i64);
+        let mut at = number;
+        for _ in 0..=self.drawings.len() {
+            let Some(drawing) = self.get(at) else { break };
+            if let Some((x, y)) = drawing.moved {
+                right_by = right_by.saturating_add(i64::from(x).saturating_sub(i64::from(drawing.x)));
+                down_by = down_by.saturating_add(i64::from(y).saturating_sub(i64::from(drawing.y)));
+            }
+            if drawing.parent == 0 {
+                break;
+            }
+            at = drawing.parent;
+        }
+        let cut = |start: u32, length: u32, by: i64, screen: u32| -> Option<(u32, u32)> {
+            let from = i64::from(start).saturating_add(by);
+            let to = from.saturating_add(i64::from(length)).min(i64::from(screen));
+            let from = from.max(0);
+            (to > from).then(|| (u32::try_from(from).unwrap_or(0), u32::try_from(to.saturating_sub(from)).unwrap_or(0)))
+        };
+        let (x, width) = cut(drawn.x, drawn.width, right_by, regis::SCREEN_WIDTH)?;
+        let (y, height) = cut(drawn.y, drawn.height, down_by, regis::SCREEN_HEIGHT)?;
+        Some(regis::Rectangle { x, y, width, height })
     }
 
     /// Where drawing `number` stands among those on the screen, topmost
@@ -942,6 +977,48 @@ impl Attributes {
     }
 }
 
+/// The attributes of a new drawing's set command: only what differs from
+/// a new drawing's defaults is written (`regis-v2.md`, "Attributes"); `X0`
+/// alone makes the drawing.
+fn drawing_attributes(new: &NewDrawing) -> Vec<u8> {
+    let NewDrawing { parent, source, layer: in_layer, x, y, depth, rate, visible, detectable, .. } = *new;
+    let mut text = Vec::new();
+    let add = |text: &mut Vec<u8>, attribute: core::fmt::Arguments<'_>| {
+        if !text.is_empty() {
+            text.push(b',');
+        }
+        put(text, attribute);
+    };
+    if parent != 0 {
+        add(&mut text, format_args!("P{parent}"));
+    }
+    if source != 0 {
+        add(&mut text, format_args!("R{source}"));
+    }
+    if i32::from(in_layer) != DEFAULT_LAYER {
+        add(&mut text, format_args!("G{in_layer}"));
+    }
+    if x != 0 || (text.is_empty() && y == 0 && depth == 0 && rate.is_none() && visible && !detectable) {
+        add(&mut text, format_args!("X{x}"));
+    }
+    if y != 0 {
+        add(&mut text, format_args!("Y{y}"));
+    }
+    if depth != 0 {
+        add(&mut text, format_args!("L{depth}"));
+    }
+    if let Some(rate) = rate {
+        add(&mut text, format_args!("T{rate}"));
+    }
+    if !visible {
+        add(&mut text, format_args!("V0"));
+    }
+    if detectable {
+        add(&mut text, format_args!("I1"));
+    }
+    text
+}
+
 impl Host {
     /// Whether the ReGIS API is `context`'s to call: the page shown is a
     /// ReGIS page (section 3.1: the channel context is given the renderer
@@ -1157,6 +1234,14 @@ impl Host {
                 self.regis_colour_set(context, location, colour)?;
                 self.regis_colour_written(location);
                 Ok(Reply::Undefined)
+            }
+            Op::RG_OUTPUT_MAP_GET => {
+                let [location] = ints.exactly()?;
+                let held = usize::try_from(location)
+                    .ok()
+                    .and_then(|location| self.regis.colours.get(location))
+                    .ok_or_else(|| range("REGIS_COLOURS", "an output-map location is 0 to 15 (VT section 2.4, table 2-3)"))?;
+                Ok(Reply::Text(held.animated.map_or_else(|| "null".to_owned(), |[h, l, s]| format!("{{\"h\":{h},\"l\":{l},\"s\":{s}}}"))))
             }
             Op::RG_DRAWING => {
                 let [] = ints.exactly()?;
@@ -1750,6 +1835,9 @@ impl Host {
     /// The script set output-map location `location`: an animation of it
     /// ends (section 3.9, one writer a property).
     fn regis_colour_written(&mut self, location: usize) {
+        if let Some(held) = self.regis.colours.get_mut(location) {
+            held.animated = None;
+        }
         if let Ok(location) = u8::try_from(location) {
             self.animation_written(&Subject::RegisLocation(location), &[Animated::Colour]);
         }
@@ -1801,42 +1889,7 @@ impl Host {
         if wheel && regis.drawings.iter().filter(|drawing| drawing.wheel).count() >= MAX_WHEEL_THINGS {
             return Err(range("MAX_WHEEL_THINGS", "as many drawings take the wheel as may"));
         }
-        // Only what differs from a new drawing's defaults is written
-        // (`regis-v2.md`, "Attributes"); `X0` alone makes the drawing.
-        let mut text = Vec::new();
-        let add = |text: &mut Vec<u8>, attribute: core::fmt::Arguments<'_>| {
-            if !text.is_empty() {
-                text.push(b',');
-            }
-            put(text, attribute);
-        };
-        if parent != 0 {
-            add(&mut text, format_args!("P{parent}"));
-        }
-        if source != 0 {
-            add(&mut text, format_args!("R{source}"));
-        }
-        if i32::from(in_layer) != DEFAULT_LAYER {
-            add(&mut text, format_args!("G{in_layer}"));
-        }
-        if x != 0 || (text.is_empty() && y == 0 && depth == 0 && rate.is_none() && visible && !detectable) {
-            add(&mut text, format_args!("X{x}"));
-        }
-        if y != 0 {
-            add(&mut text, format_args!("Y{y}"));
-        }
-        if depth != 0 {
-            add(&mut text, format_args!("L{depth}"));
-        }
-        if let Some(rate) = rate {
-            add(&mut text, format_args!("T{rate}"));
-        }
-        if !visible {
-            add(&mut text, format_args!("V0"));
-        }
-        if detectable {
-            add(&mut text, format_args!("I1"));
-        }
+        let text = drawing_attributes(&new);
         self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 1)?;
         self.room(id.len(), 0)?;
         let Some(number) = self.regis.allocate(context) else { return Err(Reply::Error("no drawing number is free".to_owned())) };
@@ -1865,6 +1918,7 @@ impl Host {
             cycling: false,
             frame: 0,
             look: 0,
+            moved: None,
             clip: None,
             sent: Box::default(),
             label: None,
@@ -2031,9 +2085,24 @@ impl Host {
         if text.is_empty() {
             return Ok(());
         }
+        // The receiver forgets the animation state's part the change
+        // touches when the `D(S)` is committed (ANIM-6: X or Y the whole
+        // position, V the visibility), so what the running animations of
+        // the drawing last sent of it is forgotten too, and the next tick
+        // sends it again: an animation of Y alone moves the drawing back
+        // after a script's change of X.
+        let forgotten: &[Animated] = match property {
+            Property::X | Property::Y => &[Animated::X, Animated::Y],
+            Property::VISIBLE => &[Animated::Shown],
+            _ => &[],
+        };
         self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
+        self.animations_forgotten(&Subject::RegisDrawing { id: Box::default(), number }, forgotten);
         if let Some(drawing) = self.regis.get_mut(number) {
             change(drawing);
+            if matches!(property, Property::X | Property::Y) {
+                drawing.moved = None;
+            }
         }
         self.regis.stage_set(number, &text);
         Ok(())
@@ -2160,6 +2229,11 @@ impl Host {
         if let Some(drawing) = regis.get_mut(number) {
             drawing.animated = true;
             match kind {
+                OperationKind::Move { relative: false, x, y } => drawing.moved = Some((x, y)),
+                OperationKind::Move { relative: true, x, y } => {
+                    let (from_x, from_y) = drawing.moved.unwrap_or((drawing.x, drawing.y));
+                    drawing.moved = Some((from_x.saturating_add(x), from_y.saturating_add(y)));
+                }
                 OperationKind::Look(look) => drawing.look = look,
                 OperationKind::Frame(frame) => {
                     drawing.frame = frame;
@@ -2169,7 +2243,8 @@ impl Host {
                     drawing.frame = first;
                     drawing.cycling = true;
                 }
-                OperationKind::StopCycle | OperationKind::Reset => drawing.cycling = false,
+                OperationKind::StopCycle => drawing.cycling = false,
+                OperationKind::Reset => (drawing.cycling, drawing.moved) = (false, None),
                 _ => {}
             }
         }

@@ -11,6 +11,8 @@
 //! refuses but for its pixel work.
 #![no_main]
 
+use std::fmt::Write as _;
+
 use libfuzzer_sys::fuzz_target;
 use naplps::{Act, Refusal};
 use neoteletext_script::host::{Host, Payload, Reply, regis_contents_text};
@@ -67,7 +69,9 @@ fn json_string(text: &[u8]) -> String {
                 out.push(char::from(*byte));
             }
             0x20..=0x7E => out.push(char::from(*byte)),
-            _ => out.push_str(&format!("\\u{byte:04x}")),
+            _ => {
+                let _ = write!(out, "\\u{byte:04x}");
+            }
         }
     }
     out.push('"');

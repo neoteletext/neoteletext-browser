@@ -13,13 +13,13 @@
 //! authority.
 
 use neoteletext_core::consts::{
-    COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_BODY_TRIPLETS, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH,
-    REMAPPING_MASK, ROWS,
+    COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH, REMAPPING_MASK, ROWS,
 };
 use neoteletext_core::limits::LAST_LAYER;
 /// The most frames a sprite or a NAPLPS object has, and the most sprites
 /// a page has: the engine's, by its names.
 pub use neoteletext_core::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
+pub use neoteletext_core::sprites::FrameRef;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
 use neoteletext_rules::limits::{
     AUDIO_CHANNELS, FIRST_FAMILY, LAST_FAMILY, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_PART, MAX_POINTER_OBJECTS, MAX_VARIANT,
@@ -73,11 +73,6 @@ pub const MAX_TRIPLET_MODE: u8 = 0x1F;
 pub const MAX_TRIPLET_DATA: u8 = 0x7F;
 /// The most triplets of a page's local enhancement data: the engine's.
 pub const MAX_LOCAL_TRIPLETS: usize = LOCAL_TRIPLETS as usize;
-/// The most triplets of one object's body: the engine's.
-pub const MAX_OBJECT_TRIPLETS: usize = OBJECT_BODY_TRIPLETS as usize;
-/// The most objects of one batch: a frame for every frame of every
-/// sprite.
-pub const MAX_TELETEXT_OBJECTS: usize = MAX_SPRITES * MAX_OBJECT_FRAMES;
 /// The greatest object number: nine bits (EN 300 706 Table 28).
 pub const MAX_OBJECT_NUMBER: u16 = (1 << OBJECT_NUMBER_BITS) - 1;
 /// The greatest colour-map entry (EN 300 706 clause 12.4): 32 entries.
@@ -168,19 +163,18 @@ pub(super) const VERDICTS: u8 = 1;
 pub(super) const TELETEXT_ROWS: u8 = 2;
 pub(super) const TELETEXT_ENHANCEMENT: u8 = 3;
 pub(super) const TELETEXT_SETTINGS: u8 = 4;
-pub(super) const TELETEXT_OBJECTS: u8 = 5;
-pub(super) const SPRITES: u8 = 6;
-pub(super) const ANIMATE: u8 = 7;
-pub(super) const REGIS: u8 = 8;
-pub(super) const NAPLPS: u8 = 9;
-pub(super) const NAPLPS_OBJECTS: u8 = 10;
-pub(super) const SOUND: u8 = 11;
-pub(super) const WATCH: u8 = 12;
-pub(super) const LABELS: u8 = 13;
-pub(super) const TITLE: u8 = 14;
-pub(super) const NAVIGATE: u8 = 15;
-pub(super) const LOG: u8 = 16;
-pub(super) const STATE: u8 = 17;
+pub(super) const SPRITES: u8 = 5;
+pub(super) const ANIMATE: u8 = 6;
+pub(super) const REGIS: u8 = 7;
+pub(super) const NAPLPS: u8 = 8;
+pub(super) const NAPLPS_OBJECTS: u8 = 9;
+pub(super) const SOUND: u8 = 10;
+pub(super) const WATCH: u8 = 11;
+pub(super) const LABELS: u8 = 12;
+pub(super) const TITLE: u8 = 13;
+pub(super) const NAVIGATE: u8 = 14;
+pub(super) const LOG: u8 = 15;
+pub(super) const STATE: u8 = 16;
 
 /// What became of one event of the step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -250,18 +244,8 @@ pub struct TeletextSidePanels {
     pub left_columns: u8,
 }
 
-/// A passive object: one frame of a sprite.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TeletextObject {
-    /// Its number, at most [`MAX_OBJECT_NUMBER`]; a batch's objects are in
-    /// rising order of it.
-    pub number: u16,
-    /// Its body, at most [`MAX_OBJECT_TRIPLETS`].
-    pub triplets: Vec<Triplet>,
-}
-
 /// A teletext sprite: the fields of the engine's `SPRITES` record for one
-/// sprite, with object numbers for its frames and no page.
+/// sprite, with no page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {
     /// Its number, 1 to 65,535, distinct among a batch's.
@@ -282,9 +266,12 @@ pub struct Sprite {
     pub width: u8,
     /// Its height in cells, 1 to [`MAX_SPRITE_HEIGHT`].
     pub height: u8,
-    /// Its frames' object numbers: 1 to the engine's `MAX_OBJECT_FRAMES`
-    /// of them, each at most [`MAX_OBJECT_NUMBER`].
-    pub objects: Vec<u16>,
+    /// Its frames: 1 to the engine's `MAX_OBJECT_FRAMES` objects, each
+    /// with the fields of an Object Invocation triplet (EN 300 706 Table
+    /// 28), as the engine's `SPRITES` record carries them (ANIM-7): a
+    /// Local Object of the page's own packets X/26, or an object of its
+    /// Public or Global Public Object Page.
+    pub frames: Vec<FrameRef>,
 }
 
 /// NAPLPS bytes to append to the open page's stream.
@@ -483,8 +470,6 @@ pub struct Batch {
     pub teletext_enhancement: Option<Vec<Triplet>>,
     /// The page's settings, whole.
     pub teletext_settings: Option<TeletextSettings>,
-    /// The passive objects sprites' frames are.
-    pub teletext_objects: Option<Vec<TeletextObject>>,
     /// The page's sprites, whole.
     pub sprites: Option<Vec<Sprite>>,
     /// Animation operations: `show`, `hide`, `look`, `move`, `order`,
@@ -662,42 +647,14 @@ impl TeletextSettings {
     }
 }
 
-fn check_objects(objects: &[TeletextObject]) -> Result<(), ProtocolError> {
-    hold(objects.len() <= MAX_TELETEXT_OBJECTS, "too many objects")?;
-    hold(objects.iter().all(|object| object.number <= MAX_OBJECT_NUMBER), "object number")?;
-    hold(rising(objects.iter().map(|object| object.number)), "objects out of order")
-}
-
-fn write_objects(objects: &[TeletextObject], body: &mut Vec<u8>) -> Result<(), ProtocolError> {
-    check_objects(objects)?;
-    push_count(body, objects.len(), MAX_TELETEXT_OBJECTS, "too many objects")?;
-    for object in objects {
-        body.extend_from_slice(&object.number.to_be_bytes());
-        write_triplets(&object.triplets, MAX_OBJECT_TRIPLETS, body)?;
-    }
-    Ok(())
-}
-
-fn read_objects(section: &mut Fields<'_>) -> Result<Vec<TeletextObject>, ProtocolError> {
-    let count = section.count_u16(MAX_TELETEXT_OBJECTS, "too many objects")?;
-    // Room is taken as objects are read, not for the count a hostile
-    // sender claims.
-    let mut objects = Vec::new();
-    for _ in 0..count {
-        objects.push(TeletextObject { number: section.u16()?, triplets: read_triplets(section, MAX_OBJECT_TRIPLETS)? });
-    }
-    check_objects(&objects)?;
-    Ok(objects)
-}
-
 impl Sprite {
     fn check(&self) -> Result<(), ProtocolError> {
         hold(self.number >= 1, "sprite number")?;
         hold((1..=LAST_LAYER).contains(&self.layer), "sprite layer")?;
         hold(self.column.unsigned_abs() <= MAX_SPRITE_COLUMN && self.row.unsigned_abs() <= MAX_SPRITE_ROW, "sprite origin")?;
         hold((1..=MAX_SPRITE_WIDTH).contains(&self.width) && (1..=MAX_SPRITE_HEIGHT).contains(&self.height), "sprite size")?;
-        hold((1..=MAX_OBJECT_FRAMES).contains(&self.objects.len()), "sprite frames")?;
-        hold(self.objects.iter().all(|&object| object <= MAX_OBJECT_NUMBER), "object number")
+        hold((1..=MAX_OBJECT_FRAMES).contains(&self.frames.len()), "sprite frames")?;
+        hold(self.frames.iter().all(|frame| FrameRef::from_reference(frame.reference()) == Some(*frame)), "sprite frame")
     }
 }
 
@@ -719,9 +676,9 @@ fn write_sprites(sprites: &[Sprite], body: &mut Vec<u8>) -> Result<(), ProtocolE
             body.extend_from_slice(&signed.to_be_bytes());
         }
         body.extend_from_slice(&[sprite.width, sprite.height]);
-        push_count(body, sprite.objects.len(), MAX_OBJECT_FRAMES, "sprite frames")?;
-        for object in &sprite.objects {
-            body.extend_from_slice(&object.to_be_bytes());
+        push_count(body, sprite.frames.len(), MAX_OBJECT_FRAMES, "sprite frames")?;
+        for frame in &sprite.frames {
+            body.extend_from_slice(&frame.reference().to_be_bytes());
         }
     }
     Ok(())
@@ -735,8 +692,10 @@ fn read_sprites(section: &mut Fields<'_>) -> Result<Vec<Sprite>, ProtocolError> 
         let [shown, detectable] = unpack(section.u8()?, "sprite flags")?;
         let (layer, order, column, row, width, height) = (section.u8()?, section.i8()?, section.i8()?, section.i8()?, section.u8()?, section.u8()?);
         let frames = section.count_u16(MAX_OBJECT_FRAMES, "sprite frames")?;
-        let objects = (0..frames).map(|_| section.u16()).collect::<Result<_, _>>()?;
-        sprites.push(Sprite { number, shown, detectable, layer, order, column, row, width, height, objects });
+        let frames = (0..frames)
+            .map(|_| section.u16().and_then(|reference| FrameRef::from_reference(reference).ok_or(ProtocolError::BadValue("sprite frame"))))
+            .collect::<Result<_, _>>()?;
+        sprites.push(Sprite { number, shown, detectable, layer, order, column, row, width, height, frames });
     }
     check_sprites(&sprites)?;
     Ok(sprites)
@@ -1081,9 +1040,6 @@ impl Batch {
         if let Some(settings) = &self.teletext_settings {
             section(out, TELETEXT_SETTINGS, |body| settings.write(body))?;
         }
-        if let Some(objects) = &self.teletext_objects {
-            section(out, TELETEXT_OBJECTS, |body| write_objects(objects, body))?;
-        }
         if let Some(sprites) = &self.sprites {
             section(out, SPRITES, |body| write_sprites(sprites, body))?;
         }
@@ -1154,7 +1110,6 @@ impl Batch {
                 TELETEXT_ROWS => batch.teletext_rows = Some(read_rows(&mut body)?),
                 TELETEXT_ENHANCEMENT => batch.teletext_enhancement = Some(read_triplets(&mut body, MAX_LOCAL_TRIPLETS)?),
                 TELETEXT_SETTINGS => batch.teletext_settings = Some(TeletextSettings::read(&mut body)?),
-                TELETEXT_OBJECTS => batch.teletext_objects = Some(read_objects(&mut body)?),
                 SPRITES => batch.sprites = Some(read_sprites(&mut body)?),
                 ANIMATE => batch.animate = Some(read_animate(&mut body)?),
                 REGIS => batch.regis = Some(body.rest().to_vec()),

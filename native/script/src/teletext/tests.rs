@@ -18,7 +18,8 @@ use protocol::script::batch::{Label, TeletextRow, TeletextSettings, TeletextSide
 use protocol::script::teletext::control_handle;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
-use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
+use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, TELETEXT_DEFINABLE_COLOURS};
+use super::sprites::limits::PAGE_SHARE_SPRITES;
 use super::{BOX_SHIFT, CONCEAL_SHIFT, FLASH_SHIFT, HOLD_SHIFT, MOSAIC_SHIFT, NONE, ON, SEPARATED};
 use crate::host::{Host, Payload, Reply};
 use crate::limits::TICKS_PER_SECOND;
@@ -82,6 +83,17 @@ fn bytes(host: &mut Host, op: Op, ints: &[i32], bytes: &[u8]) -> Reply {
 }
 
 /// `page.put` in the page's language: ink, paper, height and flags.
+/// `control(id, row, column, columns, options)`: the four whole numbers
+/// and the document of the id, label and classes.
+fn control(host: &mut Host, numbers: [i32; 4], document: &str) -> Reply {
+    text(host, Op::TT_CONTROL, &numbers, document)
+}
+
+/// One `nt.teletext.animation` operation as its document.
+fn animate(host: &mut Host, document: &str) -> Reply {
+    text(host, Op::TT_ANIMATE, &[], document)
+}
+
 fn put(host: &mut Host, row: i32, column: i32, words: &str, style: [i32; 4]) -> Reply {
     let [ink, paper, height, flags] = style;
     text(host, Op::TT_PUT, &[row, column, ink, paper, height, flags, NONE], words)
@@ -500,7 +512,7 @@ fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
     let Reply::Range(message) = &reply else { panic!() };
     assert!(message.contains("clauses 9.4 and 10.3.1"), "{message}");
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 0, 5, 0]);
+    let reply = control(&mut host, [9, 0, 5, 0], r#"{"id":"c"}"#);
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
     let reply = text(&mut host, Op::TT_ENHANCEMENT_PUT, &[8, 0], r#"{"text":"A"}"#);
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
@@ -516,62 +528,80 @@ fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
     // Clearing pays back: then the control fits.
     assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[9, 0, 5, 0]), Reply::Int(control_handle(9, 0).unwrap()));
+    assert_eq!(control(&mut host, [9, 0, 5, 0], r#"{"id":"c"}"#), Reply::Int(control_handle(9, 0).unwrap()));
     assert_eq!(budget(&mut host, "triplets"), 3);
 }
 
-/// Section 5.4 and the engine's decision E.127: a control is one control
-/// triplet for each of its rows; at most 32; its handle names its first
-/// cell; a forced look is an `ANIMATE` look operation on the number the
-/// engine gives the control, which is its place in the enhancement data,
-/// so a control declared before it renumbers it and the looks are told
-/// again by number.
+/// Sections 5.4 and 5.7 and the engine's decision E.127: a control,
+/// named by the script's id, is one control triplet for each of its rows;
+/// at most 32; its handle names its first cell; a forced look and a
+/// hiding are `ANIMATE` operations on the number the engine gives the
+/// control, which is its place in the enhancement data, so a control
+/// declared before it renumbers it and its state is told again by
+/// number; and the id given again redefines the control.
 #[test]
-fn controls_are_control_triplets_and_looks_follow_the_engines_numbering() {
+fn controls_by_id_are_control_triplets_and_looks_follow_the_engines_numbering() {
     let mut host = host();
     let forecast = control_handle(4, 1).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[4, 1, 19, 0]), Reply::Int(forecast));
-    assert_eq!(text(&mut host, Op::TT_LABEL, &[forecast], "Shipping forecast"), Reply::Undefined);
+    assert_eq!(control(&mut host, [4, 1, 19, 0], r#"{"id":"forecast","label":"Shipping forecast","class":"menu"}"#), Reply::Int(forecast));
     let first = batch(&mut host);
     assert_eq!(triplets(&first), vec![at_row(4), (1, MODE_CONTROL, 19), END]);
     assert_eq!(first.labels, Some(vec![Label { handle: forecast, label: "Shipping forecast".into() }]));
     assert_eq!(first.animate, None);
-    // A joined run is one more row of the same control, the same handle.
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[5, 1, 19, 1]), Reply::Int(forecast));
+    // A joined run is one more row of the control of the same id, the
+    // same handle.
+    assert_eq!(control(&mut host, [5, 1, 19, 1], r#"{"id":"forecast"}"#), Reply::Int(forecast));
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(4), (1, MODE_CONTROL, 19), at_row(5), (1, MODE_CONTROL, CONTROL_JOINED + 19), END]);
     assert_eq!(budget(&mut host, "controls"), 1);
 
     // A forced look: control 1 until another is declared above it.
-    assert_eq!(call(&mut host, Op::TT_ANIMATE, &[forecast, 7, 2, 0, 0, 0]), Reply::Undefined);
+    assert_eq!(animate(&mut host, r#"{"operation":"look","id":"forecast","look":"pressed"}"#), Reply::Undefined);
     let look = |number, look| Operation { target: Target::control(number), kind: OperationKind::Look(look) };
     assert_eq!(batch(&mut host).animate, Some(vec![look(1, 2)]));
     let tides = control_handle(2, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[2, 0, 40, 0]), Reply::Int(tides));
+    assert_eq!(control(&mut host, [2, 0, 40, 0], r#"{"id":"tides","class":"menu extra"}"#), Reply::Int(tides));
     assert_eq!(batch(&mut host).animate, Some(vec![look(1, 0), look(2, 2)]));
-    assert_eq!(call(&mut host, Op::TT_REMOVE, &[tides]), Reply::Undefined);
-    assert_eq!(batch(&mut host).animate, Some(vec![look(1, 2), look(2, 0)]));
+    // Hidden, a control is not drawn and not picked; shown, it is again.
+    assert_eq!(animate(&mut host, r#"{"operation":"hide","id":"tides"}"#), Reply::Undefined);
+    let hide = Operation { target: Target::control(1), kind: OperationKind::Hide };
+    assert_eq!(batch(&mut host).animate, Some(vec![hide]));
+    assert_eq!(text(&mut host, Op::TT_QUERY, &[0], r#"{"id":"tides"}"#), Reply::Text("null".into()));
+    assert_eq!(animate(&mut host, r#"{"operation":"reset","id":"tides"}"#), Reply::Undefined);
+    assert_eq!(batch(&mut host).animate, Some(vec![Operation { target: Target::control(1), kind: OperationKind::Show }]));
+    assert_eq!(text(&mut host, Op::TT_QUERY, &[0], r#"{"id":"tides"}"#), Reply::Text(r#"{"x":0,"y":2,"width":40,"height":1}"#.into()));
+    // Removed by class, both go: the count is two.
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], ".menu"), Reply::Int(2));
+    assert_eq!(batch(&mut host).animate, Some(vec![look(2, 0)]));
+    assert_eq!(control(&mut host, [4, 1, 19, 0], r#"{"id":"forecast"}"#), Reply::Int(forecast));
+    let _ = batch(&mut host);
 
     // What a control may not be.
-    let reply = call(&mut host, Op::TT_CONTROL, &[5, 10, 5, 0]);
+    let reply = control(&mut host, [4, 10, 5, 0], r#"{"id":"other"}"#);
     type_refused(&mut host, &reply);
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 1, 19, 1]);
+    let reply = control(&mut host, [9, 1, 19, 1], r#"{"id":"forecast"}"#);
     type_refused(&mut host, &reply);
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 30, 11, 0]);
+    let reply = control(&mut host, [5, 1, 19, 1], r#"{"id":"other"}"#);
+    type_refused(&mut host, &reply);
+    let reply = control(&mut host, [9, 30, 11, 0], r#"{"id":"other"}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = call(&mut host, Op::TT_CONTROL, &[9, 30, 0, 0]);
+    let reply = control(&mut host, [9, 30, 0, 0], r#"{"id":"other"}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = call(&mut host, Op::TT_ANIMATE, &[forecast, 7, 3, 0, 0, 0]);
-    refused(&mut host, &reply, "MAX_LOOK");
-    let reply = call(&mut host, Op::TT_ANIMATE, &[forecast, 15, 1, 0, 0, 0]);
-    type_refused(&mut host, &reply);
-    let reply = text(&mut host, Op::TT_LABEL, &[forecast], &"l".repeat(65));
+    let reply = control(&mut host, [9, 30, 1, 0], &format!(r#"{{"id":"other","label":"{}"}}"#, "l".repeat(65)));
     refused(&mut host, &reply, "MAX_LABEL_BYTES");
-    let reply = text(&mut host, Op::TT_LABEL, &[forecast], "two\nlines");
+    let reply = control(&mut host, [9, 30, 1, 0], r#"{"id":"other","label":"two\nlines"}"#);
     type_refused(&mut host, &reply);
-    // A stale, forged or foreign handle is a TypeError (section 10.1 rule 4).
-    for handle in [tides, 1, i32::MAX, i32::MIN, forecast + 1] {
-        let reply = call(&mut host, Op::TT_REMOVE, &[handle]);
+    let reply = control(&mut host, [9, 30, 1, 0], r#"{"id":"other","colour":1}"#);
+    type_refused(&mut host, &reply);
+    let reply = animate(&mut host, r#"{"operation":"look","id":"forecast","look":"alternative"}"#);
+    type_refused(&mut host, &reply);
+    let reply = animate(&mut host, r#"{"operation":"move","id":"forecast","row":1,"column":1}"#);
+    type_refused(&mut host, &reply);
+    // An id no control has is a TypeError (section 10.1 rule 4).
+    for id in ["tides", "nothing", "#forecast"] {
+        let reply = animate(&mut host, &format!(r#"{{"operation":"show","id":"{id}"}}"#));
         type_refused(&mut host, &reply);
+    }
+    for handle in [tides, 1, i32::MAX, i32::MIN, forecast + 1] {
         let reply = call(&mut host, Op::LISTEN, &[handle, EventKind::POINTER.number(), 1]);
         assert!(matches!(reply, Reply::Type(_)), "{handle}: {reply:?}");
     }
@@ -579,17 +609,23 @@ fn controls_are_control_triplets_and_looks_follow_the_engines_numbering() {
     // the control.
     assert_eq!(call(&mut host, Op::LISTEN, &[forecast, EventKind::POINTER.number(), 1]), Reply::Undefined);
     assert!(host.listens_to(ContextId::Page, forecast, EventKind::POINTER));
-    assert_eq!(call(&mut host, Op::TT_REMOVE, &[forecast]), Reply::Undefined);
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(1));
     assert!(!host.listens_to(ContextId::Page, forecast, EventKind::POINTER));
     assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(0));
 
-    // At most MAX_CONTROLS: one a cell along row 10, and one more refused.
-    for column in 0..i32::try_from(MAX_CONTROLS).unwrap() {
-        assert!(matches!(call(&mut host, Op::TT_CONTROL, &[10, column, 1, 0]), Reply::Int(_)));
+    // The page's controls share its places with its sprites (section
+    // 5.7): one a cell along row 10 until the share is full, and one
+    // more refused, as a sprite is.
+    for column in 0..i32::try_from(PAGE_SHARE_SPRITES).unwrap() {
+        assert!(matches!(control(&mut host, [10, column, 1, 0], &format!(r#"{{"id":"c{column}"}}"#)), Reply::Int(_)));
     }
     let _ = batch(&mut host);
-    let reply = call(&mut host, Op::TT_CONTROL, &[11, 0, 1, 0]);
-    refused(&mut host, &reply, "MAX_CONTROLS");
+    let reply = control(&mut host, [11, 0, 1, 0], r#"{"id":"one-more"}"#);
+    refused(&mut host, &reply, "MAX_SPRITES");
+    let reply =
+        text(&mut host, Op::TT_SPRITE, &[], r#"{"id":"s","sprite":{"frames":[{"source":"public","objectNumber":0}],"row":1,"column":1,"rows":1,"columns":1}}"#);
+    refused(&mut host, &reply, "MAX_SPRITES");
 }
 
 /// Section 3.3: a control made in a scope is removed when the scope ends.
@@ -598,16 +634,16 @@ fn a_scopes_controls_go_with_the_scope() {
     let mut host = host();
     let Reply::Int(scope) = call(&mut host, Op::SCOPE_BEGIN, &[]) else { panic!("no scope") };
     let inside = control_handle(3, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[3, 0, 4, 0]), Reply::Int(inside));
+    assert_eq!(control(&mut host, [3, 0, 4, 0], r#"{"id":"inside"}"#), Reply::Int(inside));
     assert_eq!(call(&mut host, Op::LISTEN, &[inside, EventKind::POINTER.number(), 1]), Reply::Undefined);
     assert_eq!(call(&mut host, Op::SCOPE_LEAVE, &[scope]), Reply::Undefined);
     let outside = control_handle(6, 0).unwrap();
-    assert_eq!(call(&mut host, Op::TT_CONTROL, &[6, 0, 4, 0]), Reply::Int(outside));
+    assert_eq!(control(&mut host, [6, 0, 4, 0], r#"{"id":"outside"}"#), Reply::Int(outside));
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(3), (0, MODE_CONTROL, 4), at_row(6), (0, MODE_CONTROL, 4), END]);
     assert_eq!(call(&mut host, Op::SCOPE_END, &[scope]), Reply::Undefined);
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(6), (0, MODE_CONTROL, 4), END]);
     assert!(!host.listens_to(ContextId::Page, inside, EventKind::POINTER));
-    assert!(matches!(call(&mut host, Op::TT_REMOVE, &[inside]), Reply::Type(_)));
+    assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "inside"), Reply::Int(0));
     assert_eq!(budget(&mut host, "triplets"), 3);
 }
 

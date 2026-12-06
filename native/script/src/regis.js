@@ -125,9 +125,13 @@
       host(OP.RG_OUTPUT_MAP_SET, at, json(color));
       map[at] = hlsOf(color);
     },
+    // A location a host-run animation is changing is what it last sent
+    // (section 6.3); otherwise what the script set, kept here.
     get(location) {
       const at = whole(location, undefined, "location");
       if (at < 0 || at >= RG_LIMITS.outputMapLocations) throw new RangeError("REGIS_COLOURS: an output-map location is 0 to 15 (VT 2.4, table 2-3)");
+      const animated = JSON.parse(host(OP.RG_OUTPUT_MAP_GET, at));
+      if (animated !== null) return animated;
       const [h, l, s] = map[at];
       return { h, l, s };
     },
