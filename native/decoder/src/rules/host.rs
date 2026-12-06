@@ -208,13 +208,14 @@ impl<const OBJECTS: usize, const RECORDS: usize> PageWorld<'_, '_, OBJECTS, RECO
     /// blocks the server sends.
     fn local_midi(&mut self, body: &[u8]) -> bool {
         let Ok((_, _, Command::LocalMidi { channel, status, data1, data2 })) = command::decode(TYPE_LOCAL_MIDI, body) else { return false };
-        if !self.parts.heard.is_local(channel) {
-            return false;
-        }
-        self.parts.heard.midi(channel, status, data1, data2);
+        // The device a rule reaches on the channel: its own local sound, or
+        // else the first a script started there (script-api.md section
+        // 3.5.2).
+        let Some(device) = self.parts.heard.first_device(channel) else { return false };
+        self.parts.heard.schedule(channel, device, 0, crate::voice_sink::Pending::Channel { status, data1, data2 });
         // After the sound's own start, when that waits to be sent.
         self.sounds_now();
-        self.urgent.push(FromDecoder::Audio(Audio::LocalMidi { channel, status, data1, data2 }));
+        self.urgent.push(FromDecoder::Audio(Audio::LocalMidi { channel, device, at: 0, status, data1, data2 }));
         true
     }
 

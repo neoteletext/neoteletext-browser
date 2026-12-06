@@ -166,7 +166,6 @@ pub struct Container {
     unstepped: Duration,
     /// Tick events that could not start, for each context's next one.
     missed: [u32; 2],
-    told_sound_allowed: bool,
     costs: Costs,
 }
 
@@ -272,7 +271,6 @@ impl Container {
             step_tick: None,
             unstepped: Duration::ZERO,
             missed: [0; 2],
-            told_sound_allowed: false,
             costs,
         })
     }
@@ -881,10 +879,6 @@ impl Container {
     }
 
     fn run_phases(&mut self, step: &Step, events: Vec<Input>, verdicts: &mut [u8]) -> Result<(), Stop> {
-        if self.machine.host_ref().sound_allowed() && !self.told_sound_allowed {
-            self.told_sound_allowed = true;
-            self.tell_both(EventKind::SOUND_ALLOWED, 1)?;
-        }
         if step.flags.resumed {
             self.machine.host().set_hidden(false);
             self.tell_both(EventKind::VISIBILITY, 0)?;
@@ -911,13 +905,12 @@ impl Container {
             self.run_tick(step)?;
         }
         if step.flags.pausing {
-            // Told before the pause, then every held note and playing
-            // sound is released (section 3.1's table, section 3.5).
+            // Told before the pause. A hidden tab keeps sounding (DEC-7746
+            // item 2, TODO-7757 step 2): its held note offs are sent now so
+            // that none hangs while its scripts are paused (TODO-7759).
             self.machine.host().set_hidden(true);
             self.tell_both(EventKind::VISIBILITY, 1)?;
-            for context in DISPATCH_ORDER {
-                self.machine.host().release_sound(context);
-            }
+            self.machine.host().sound_pausing();
         }
         Ok(())
     }
@@ -938,7 +931,7 @@ impl Container {
         }
         self.step_used = Duration::ZERO;
         self.step_tick = Some(step.tick);
-        self.machine.host().begin_step(step.tick, step.flags.sound_allowed);
+        self.machine.host().begin_step(step.tick);
         self.machine.host().regis_reports(step);
         let mut verdicts = vec![0_u8; step.events.len()];
         // A stop is noted where it happens; the step is answered either way.

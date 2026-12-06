@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use decoder::Engine;
 use libfuzzer_sys::fuzz_target;
 use neoteletext_core::types::SoundName;
+use protocol::audio::Audio;
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::SOUND_COMMAND_BUDGET;
 use protocol::script::batch::{SOUND_COMMANDS, SoundOperation, WatchItem, WatchTarget};
@@ -79,7 +80,7 @@ impl Bytes<'_> {
     }
 
     fn operation(&mut self) -> SoundOperation {
-        match self.byte() % 12 {
+        match self.byte() % 13 {
             0 => SoundOperation::Play {
                 context: self.context(),
                 channel: self.byte(),
@@ -89,9 +90,10 @@ impl Bytes<'_> {
                 fade_ms: self.u16(),
                 duck: self.byte(),
                 local: self.local(),
+                at: self.u16(),
             },
-            1 => SoundOperation::Stop { channel: self.byte(), fade_ms: self.u16() },
-            2 => SoundOperation::Gain { channel: self.byte(), gain: self.byte(), fade_ms: self.u16() },
+            1 => SoundOperation::Stop { channel: self.byte(), fade_ms: self.u16(), at: self.u16() },
+            2 => SoundOperation::Gain { channel: self.byte(), gain: self.byte(), fade_ms: self.u16(), at: self.u16() },
             3 | 4 => SoundOperation::LocalStart {
                 context: self.context(),
                 local: self.local(),
@@ -104,10 +106,12 @@ impl Bytes<'_> {
                 option: self.byte() % 4,
                 split: self.byte(),
                 setup: if self.byte() & 1 == 0 { Vec::new() } else { self.bytes() },
+                at: self.u16(),
             },
-            5..=7 => SoundOperation::Midi { local: self.local(), status: self.byte(), data1: self.byte(), data2: self.byte() },
-            8 => SoundOperation::SystemExclusive { local: self.local(), bytes: self.bytes() },
-            9 => SoundOperation::LocalStop { local: self.local(), fade_ms: self.u16() },
+            5..=7 => SoundOperation::Midi { local: self.local(), status: self.byte(), data1: self.byte(), data2: self.byte(), at: self.u16() },
+            8 => SoundOperation::SystemExclusive { local: self.local(), bytes: self.bytes(), at: self.u16() },
+            9 => SoundOperation::LocalStop { local: self.local(), fade_ms: self.u16(), at: self.u16() },
+            11 => SoundOperation::Clear { local: self.local() },
             10 => {
                 let context = self.context();
                 let items = (0..self.byte() % 40)
@@ -142,7 +146,10 @@ fn carried(operations: Vec<SoundOperation>) -> Option<Vec<SoundOperation>> {
     }
 }
 
-/// Holds what the decoder made to the trusted core's reader.
+/// Holds what the decoder made to the trusted core's reader, and gives how
+/// many of its operations act on a sound: the step's anchor, which goes
+/// before any timed operation whether or not that operation is then
+/// dropped, acts on none (script-api.md section 3.5.3).
 fn told(engine: &mut Engine) -> usize {
     let sounds = engine.take_sounds();
     for audio in &sounds {
@@ -151,7 +158,7 @@ fn told(engine: &mut Engine) -> usize {
         assert!(write_to_core(&mut written, &message).is_ok(), "the trusted core's reader refuses {audio:?}");
         assert_eq!(read_from_decoder(&mut written.as_slice()).ok().flatten().as_ref(), Some(&message));
     }
-    sounds.len()
+    sounds.iter().filter(|audio| !matches!(audio, Audio::Anchor)).count()
 }
 
 fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
@@ -178,7 +185,10 @@ fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
                     SoundOperation::LocalStart { local, .. } => {
                         started.insert(*local);
                     }
-                    SoundOperation::Midi { local, .. } | SoundOperation::SystemExclusive { local, .. } | SoundOperation::LocalStop { local, .. } => {
+                    SoundOperation::Midi { local, .. }
+                    | SoundOperation::SystemExclusive { local, .. }
+                    | SoundOperation::LocalStop { local, .. }
+                    | SoundOperation::Clear { local } => {
                         assert!(made == 0 || started.contains(local), "a message to local id {local}, which no start gave, sent {made}");
                     }
                     _ => {}

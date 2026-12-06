@@ -67,8 +67,8 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
         // What the sound helper refused of a local sound goes to the view's
         // decoder, for the script that sent it (script-api.md section
         // 3.5.9); the decoder tells only a script whose local sound it is.
-        Event::Sound(FromSound::LocalRefused { channel, audio_channel, what }) => {
-            core.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, what });
+        Event::Sound(FromSound::LocalRefused { channel, audio_channel, device, what }) => {
+            core.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, device, what });
         }
         Event::SoundEnded(reason) => {
             let broke = reason.is_some();

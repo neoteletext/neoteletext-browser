@@ -132,13 +132,6 @@ impl Screen {
         }
     }
 
-    /// The sound is rendered offline, where no device waits (script-api.md
-    /// section 3.5.11): no budget that stands for a device's time is
-    /// applied to the scripts' sound.
-    pub fn render_offline(&mut self) {
-        self.engine.script_sound_state().render_offline();
-    }
-
     /// What `context`'s manifest declared of sound.
     pub fn declare(&mut self, context: ContextId, declared: Declared) {
         if let Some(slot) = self.declared.get_mut(Self::slot(context)) {
@@ -352,11 +345,11 @@ impl Screen {
         self.engine.take_sounds()
     }
 
-    /// What the mixer refused of a script's local sound, for the scripts'
-    /// next step (section 3.5.9, event 25), as the sound helper reports
-    /// it to the decoder.
-    pub fn sound_refused(&mut self, channel: u8, what: protocol::script::Refusal) {
-        self.engine.script_sound_state().refused(channel, what);
+    /// What the mixer refused of a script's device, or what the render
+    /// budget's ladder did to it, for the scripts' next step (section
+    /// 3.5.10, event 25), as the sound helper reports it to the decoder.
+    pub fn sound_refused(&mut self, channel: u8, device: u16, what: protocol::script::Refusal) {
+        self.engine.script_device_refused(channel, device, what);
     }
 
     /// What a step tells the scripts of their sound: each context's

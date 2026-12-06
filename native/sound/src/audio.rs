@@ -40,21 +40,37 @@
 //! The settings' sound and volume (requirement 19.4) are each mixer's
 //! master: off silences every channel, and the volume scales them all.
 //!
-//! A page's local sounds (page-rules.md RULE-60, RULE-62) are rendered on
-//! the audio thread's word, as each mixer asks for its pulled voices'
-//! samples (`local.rs`), by instruments in the instrument process, confined
-//! as a decoder is, which hands back only blocks of samples (`link.rs`,
-//! DEC-7605); while one plays, the device runs,
-//! so that a note never waits for it to start. What a page's rules watch
+//! A page's local sounds (page-rules.md RULE-60, RULE-62, script-api.md
+//! section 3.5) are devices rendered on the audio thread's word, a step of
+//! 128 samples at a time ahead of each mixer's pulls (`local.rs`), by
+//! instruments in the instrument process, confined as a decoder is, which
+//! hands back only blocks of samples (`link.rs`, DEC-7605); while one
+//! plays, the device runs, so that a note never waits for it to start.
+//! What a view sends with a time offset waits in its schedule
+//! (`schedule.rs`) and takes effect at its own sample of the mix: a device's
+//! message at its offset in the device's block, a channel's start, stop
+//! and gain with the mixer's block split at it (script-api.md section
+//! 3.5.3, gap M2).
+//!
+//! The thread's time is the budget (DEC-7888): the time it waits on local
+//! sounds in each device buffer is measured on its own clock, in total and
+//! for each view, and held to `LOCAL_RENDER_SHARE` of the buffer; past it
+//! for two buffers running, the view furthest over its fair share steps
+//! down one step, and every view returns to full after a second under
+//! budget. Behind it, RULE-62's stop of the view most over its share after
+//! eight buffers running over their time, on the thread's total, with the
+//! device reporting an underrun among them (TODO-7757 step 3). What a page's rules watch
 //! (RULE-32, RULE-33) is metered after each buffer and told the trusted
 //! core once half a tick of frames was rendered: each watched
 //! audio channel's peak before the master volume and the mute, and a local
 //! sound's envelope and voice count. Neither a condition nor a rule is
 //! known here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use neoteletext_audio_mix::{Mixer, Start};
 use neoteletext_rules::table::WATCH_LEVEL;
@@ -63,9 +79,10 @@ use protocol::script::Refusal;
 
 use held::Held;
 use limiter::Limiter;
-use local::{LocalVoice, Locals, VOICES};
+use local::{Device, Locals, ROUNDS, VOICES};
 use names::{Name, Names};
 use resample::{BLOCK_SAMPLES, MIX_RATE_HZ, Resampler};
+use schedule::{Entry, MIX, Schedule, Visit, What};
 
 // A script's stream is fed holding, on average, the lead the mixer trims
 // a live sound's rate to keep buffered; otherwise the stream is played
@@ -82,12 +99,15 @@ mod local;
 mod local_tests;
 mod names;
 mod resample;
+mod schedule;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tests;
 
 pub use device::{Speaker, render};
-pub use link::{Deadlines, Link, MISSES_BEFORE_GIVING_UP};
-pub use local::{LOCAL_MIDI_QUEUE, LOCAL_OVERRUN_BUFFERS};
+pub use link::{Deadlines, LOCAL_RENDER_SHARE_PERCENT, Link, MISSES_BEFORE_GIVING_UP};
+pub use local::LOCAL_OVERRUN_BUFFERS;
 
 /// The reports of the audio thread that wait for the helper's loop: a few
 /// buffers' worth for every view; one that finds no room is dropped, and
@@ -111,6 +131,16 @@ const HALF_TICKS_PER_TICK: u32 = 2;
 const UNHEARD_PER_SECOND: u32 = 2;
 /// Microseconds in a second.
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
+/// Per cent of a whole.
+const PERCENT: u64 = 100;
+/// The buffers running over the render budget after which the view
+/// furthest over its fair share steps down (DEC-7888 item 4: "when the
+/// measured total passes the budget for 2 buffers running").
+const DEGRADE_AFTER_BUFFERS: u32 = 2;
+/// The microseconds under budget after which every view stepped down
+/// returns to full (DEC-7888 item 4: "returns after a second under
+/// budget").
+const RESTORE_AFTER_US: u64 = MICROSECONDS_PER_SECOND;
 
 /// What the audio thread tells the helper's loop, for the trusted core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +181,21 @@ pub enum Told {
         /// Microseconds.
         microseconds: u32,
     },
+    /// The render budget stepped one of the view's devices down, or the
+    /// view back to full (DEC-7888 item 4, script-api.md section 3.5.10's
+    /// `degraded`): told as event 25 with reason
+    /// [`Refusal::Voices`], [`Refusal::Ahead`], [`Refusal::Stopped`] or
+    /// [`Refusal::Restored`].
+    Degraded {
+        /// The view's channel.
+        channel: u32,
+        /// The device's audio channel.
+        voice: u8,
+        /// The device: 0, or a script's local id.
+        device: u16,
+        /// The step.
+        what: Refusal,
+    },
 }
 
 /// The most frames at the device's rate rendered at once: buffers larger
@@ -171,12 +216,13 @@ const OUTPUT_CHANNELS: usize = 1;
 const MAX_VOLUME: u8 = 100;
 const _: () = assert!(MAX_VOLUME == protocol::settings::MAX_VOLUME);
 
-/// One channel's mixer, the keys it knows the decoder's names by, and its
-/// local sounds.
+/// One channel's mixer, the keys it knows the decoder's names by, its
+/// local sounds and what it has scheduled.
 struct Channel {
     mixer: Mixer,
     names: Names,
     locals: Locals,
+    schedule: Schedule,
     /// The samples its mixer holds, against what the helper may hold
     /// (REQ-5524).
     held: Held,
@@ -200,6 +246,7 @@ impl Channel {
             mixer: Mixer::new(MIX_RATE_HZ),
             names: Names::default(),
             locals: Locals::default(),
+            schedule: Schedule::default(),
             held: Held::default(),
             heard: false,
             silent_frames: 0,
@@ -213,7 +260,12 @@ impl Channel {
     /// to, and where a local sound is held, something of it was heard
     /// lately (RULE-62).
     fn sounding(&self) -> bool {
-        self.mixer.active() && (!self.locals.any() || self.heard)
+        (self.mixer.active() || self.schedule.starting()) && (!self.locals.any() || self.heard)
+    }
+
+    /// Whether it is mixed: something plays, or is scheduled to.
+    fn busy(&self) -> bool {
+        self.mixer.active() || self.schedule.bytes() != 0
     }
 }
 
@@ -257,6 +309,25 @@ pub struct Mixers {
     /// or taps. A view with none has its local sounds refused, as one of a
     /// family with no instrument is.
     links: BTreeMap<u32, Arc<Link>>,
+    /// Each view's anchor (script-api.md section 3.5.13, gap M2): the
+    /// sample of the mix its step's timed operations are placed after,
+    /// kept apart from its mixer as a watch list is.
+    anchors: BTreeMap<u32, u64>,
+    /// The samples mixed since the mixers were made: the mix's clock.
+    mixed: u64,
+    /// The underruns the output device has reported, counted by its
+    /// trouble callback, and the count when last looked at.
+    underruns: Arc<AtomicU32>,
+    underruns_seen: u32,
+    /// Device buffers running whose local sounds' waits passed the render
+    /// budget, and microseconds of buffers under it since (DEC-7888).
+    over_budget: u32,
+    under_budget_us: u64,
+    /// Device buffers running that took longer to render than they last,
+    /// and the underruns the device reported among them (RULE-62,
+    /// TODO-7757 step 3).
+    overrun_run: u32,
+    underruns_in_run: u32,
     /// The timed test's mark (RULE-66): the number of the mix's sample that
     /// is a note's first not silent, until the device is handed it; and
     /// that it has been, until the mark is written.
@@ -285,6 +356,14 @@ impl Mixers {
             wake: None,
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
             links: BTreeMap::new(),
+            anchors: BTreeMap::new(),
+            mixed: 0,
+            underruns: Arc::new(AtomicU32::new(0)),
+            underruns_seen: 0,
+            over_budget: 0,
+            under_budget_us: 0,
+            overrun_run: 0,
+            underruns_in_run: 0,
             resampler: Resampler::new(rate_hz),
             #[cfg(feature = "timed-test")]
             note_at: None,
@@ -320,17 +399,23 @@ impl Mixers {
         self.limiter.lookahead()
     }
 
-    /// The views with a local sound open, paused or not (RULE-97: a paused
-    /// page's kept instrument counts as open).
+    /// The views with a local sound open (RULE-97).
     #[must_use]
     pub fn views_with_locals(&self) -> Vec<u32> {
-        self.channels.iter().filter(|(_, channel)| channel.locals.voices.iter().flatten().any(|voice| !voice.ended)).map(|(&number, _)| number).collect()
+        self.channels.iter().filter(|(_, channel)| channel.locals.open() != 0).map(|(&number, _)| number).collect()
     }
 
     /// The local sounds open in every view.
     #[must_use]
     pub fn locals_open(&self) -> usize {
-        self.channels.values().map(|channel| channel.locals.voices.iter().flatten().filter(|voice| !voice.ended).count()).sum()
+        self.channels.values().map(|channel| channel.locals.open()).sum()
+    }
+
+    /// Where the output device's trouble callback counts the underruns it
+    /// reports, for RULE-62's stop (TODO-7757 step 3).
+    #[must_use]
+    pub fn underruns(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.underruns)
     }
 
     /// Gives the audio thread where to tell what it metered and stopped.
@@ -345,7 +430,7 @@ impl Mixers {
     /// end of the last sound.
     #[must_use]
     pub fn device_wanted(&self) -> bool {
-        self.channels.values().any(|channel| channel.mixer.active()) || self.resampler.holds_sound() || self.limiter.holds_sound()
+        self.channels.values().any(Channel::busy) || self.resampler.holds_sound() || self.limiter.holds_sound()
     }
 
     /// Wakes the watcher when the channels went from silent to sounding or
@@ -470,11 +555,15 @@ impl Mixers {
         let frames = u64::try_from(out.len()).unwrap_or(u64::MAX);
         let fills_us = frames.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(u64::from(self.rate_hz)).unwrap_or(0);
         let mut sounding = false;
-        for channel in self.channels.values_mut().filter(|channel| channel.mixer.active()) {
+        for channel in self.channels.values_mut().filter(|channel| channel.busy()) {
             channel.buffer_us = 0;
+            channel.locals.waited_us = 0;
+            for device in channel.locals.strips.iter_mut().flat_map(|strip| strip.devices.iter_mut()) {
+                device.waited_us = 0;
+            }
             sounding = true;
         }
-        let Self { resampler, channels, told, .. } = self;
+        let Self { resampler, channels, told, mixed, .. } = self;
         // Nothing plays or is about to, and the lock is held, so nothing
         // starts before the buffer is filled: its blocks are silence, and
         // the tabs are not walked for each (a few hundred silent tabs cost
@@ -487,7 +576,8 @@ impl Mixers {
             #[cfg(feature = "timed-test")]
             let (mut first, note_at) = (resampler.next_block(), &mut self.note_at);
             resampler.fill(out, &mut |block| {
-                mix_block(channels, told.as_ref(), block);
+                mix_block(channels, told.as_ref(), *mixed, block);
+                *mixed = mixed.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
                 #[cfg(feature = "timed-test")]
                 {
                     for locals in channels.values_mut().map(|channel| &mut channel.locals) {
@@ -499,7 +589,10 @@ impl Mixers {
                 }
             });
         } else {
-            resampler.fill(out, &mut |block| block.fill(0));
+            resampler.fill(out, &mut |block| {
+                block.fill(0);
+                *mixed = mixed.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
+            });
         }
         // RULE-66: a note's first sample is handed to the device once the
         // device's samples have played past it and the limiter has let it
@@ -514,35 +607,203 @@ impl Mixers {
                 self.note_handed = true;
             }
         }
-        let mut overran = None;
-        for (&number, channel) in self.channels.iter_mut().filter(|(_, channel)| channel.mixer.active() && channel.locals.any()) {
-            // Local sounds are held to their buffers' time only where a
-            // device waits for each buffer (RULE-62, DEC-7681).
-            let overrun_stops = self.links.get(&number).is_some_and(|link| link.overrun_stops());
-            let Channel { mixer, locals, buffer_us, .. } = channel;
-            // A view whose instrument process failed is stopped and told
-            // as one that overran (DEC-7605), and its sounds end, so it is
-            // told once; one view a buffer, as only one is told.
-            let lost = overran.is_none() && locals.lost();
-            if (overrun_stops && locals.overran(*buffer_us, fills_us)) || lost {
-                // Stopped with all notes released, and reported (RULE-62).
-                for (voice, local) in locals.voices.iter_mut().enumerate() {
-                    if let Some(local) = local {
-                        local.release();
-                        local.ended |= lost;
-                        mixer.stop(voice, neoteletext_audio::MIN_FADE_MS);
-                    }
-                }
-                overran = Some(number);
-            }
+        if sounding {
+            self.budget(fills_us);
+            self.backstop(fills_us);
         }
-        if let Some(channel) = overran {
+        // A view whose instrument process failed is stopped and told as
+        // one that overran (DEC-7605), and its sounds end, so it is told
+        // once; one view a buffer.
+        let lost = self.channels.iter_mut().find(|(_, channel)| channel.locals.lost()).map(|(&number, channel)| {
+            channel.locals.stop_all();
+            number
+        });
+        if let Some(channel) = lost {
             self.tell_loop(Told::Overrun { channel });
         }
         self.limiter.process(out);
         self.report_watched(out.len());
         // A sound ends here, on the audio thread.
         self.note_activity();
+    }
+
+    /// The render budget (DEC-7888 items 1 and 4), after each device
+    /// buffer: the thread's waits on local sounds against
+    /// `LOCAL_RENDER_SHARE` of the buffer's time. Past it for
+    /// [`DEGRADE_AFTER_BUFFERS`] running, the view whose waits are furthest
+    /// over its fair share (the budget divided among the views waited on)
+    /// steps down; after [`RESTORE_AFTER_US`] under it, every view stepped
+    /// down returns to full. Only views held to their time take part
+    /// (DEC-7681: never the page runner's). On the audio thread.
+    fn budget(&mut self, fills_us: u64) {
+        let budget_us = fills_us.saturating_mul(LOCAL_RENDER_SHARE_PERCENT) / PERCENT;
+        let mut waited_us = 0_u64;
+        let mut views = 0_u64;
+        for channel in self.channels.values_mut().filter(|channel| channel.locals.any()) {
+            // REQ-6626: a view's waits are its time too.
+            channel.spent_us = channel.spent_us.saturating_add(channel.locals.waited_us);
+            channel.buffer_us = channel.buffer_us.saturating_add(channel.locals.waited_us);
+            if channel.locals.budgeted() {
+                waited_us = waited_us.saturating_add(channel.locals.waited_us);
+                views = views.saturating_add(1);
+            }
+        }
+        if views == 0 {
+            return;
+        }
+        if waited_us > budget_us {
+            self.over_budget = self.over_budget.saturating_add(1);
+            self.under_budget_us = 0;
+        } else {
+            self.over_budget = 0;
+            self.under_budget_us = self.under_budget_us.saturating_add(fills_us);
+        }
+        if self.under_budget_us >= RESTORE_AFTER_US {
+            self.under_budget_us = 0;
+            let Self { channels, told, .. } = self;
+            for (&channel, held) in channels.iter_mut().filter(|(_, held)| held.locals.step != 0) {
+                held.locals.step = 0;
+                for strip in &mut held.locals.strips {
+                    strip.ahead = false;
+                }
+                let (voice, device) = held.locals.stepped;
+                if let Some(sender) = told {
+                    let _ = sender.try_send(Told::Degraded { channel, voice, device, what: Refusal::Restored });
+                }
+            }
+        }
+        if self.over_budget < DEGRADE_AFTER_BUFFERS {
+            return;
+        }
+        self.over_budget = 0;
+        let fair_us = budget_us.checked_div(views).unwrap_or(0);
+        let furthest = self
+            .channels
+            .iter()
+            .filter(|(_, held)| held.locals.budgeted() && held.locals.open() != 0)
+            .max_by_key(|(_, held)| held.locals.waited_us.saturating_sub(fair_us))
+            .map(|(&channel, _)| channel);
+        let Some(channel) = furthest else { return };
+        let Some(held) = self.channels.get_mut(&channel) else { return };
+        let locals = &mut held.locals;
+        let told = match locals.step {
+            // (a) The most voices of its costliest device halved: the
+            // instruments have no such setting yet (gap M6), so the step is
+            // told and changes nothing.
+            0 => locals.costliest().map(|(voice, device)| {
+                locals.stepped = (voice, device);
+                (voice, device, Refusal::Voices)
+            }),
+            // (b) Its devices asked a step ahead, 2.67 milliseconds later
+            // (REQ-6535 as DEC-7888 amends it).
+            1 => {
+                for strip in &mut locals.strips {
+                    strip.ahead = true;
+                }
+                locals.costliest().map(|(voice, device)| (voice, device, Refusal::Ahead))
+            }
+            // (c) Its newest device stopped, its notes released.
+            _ => locals.newest().map(|(voice, device)| {
+                locals.stop_device(voice, device);
+                (voice, device, Refusal::Stopped)
+            }),
+        };
+        locals.step = locals.step.saturating_add(1);
+        if let Some((voice, device, what)) = told {
+            self.tell_loop(Told::Degraded { channel, voice, device, what });
+        }
+    }
+
+    /// RULE-62's stop, behind the budget (DEC-7888 item 5, TODO-7757 step
+    /// 3): when the thread took longer to render than the buffers last, for
+    /// [`LOCAL_OVERRUN_BUFFERS`] running, and the device reported an
+    /// underrun among them, the view with local sounds most over its share
+    /// of the buffer has them stopped and is told. A loaded machine whose
+    /// device never underran stops nothing. On the audio thread.
+    fn backstop(&mut self, fills_us: u64) {
+        let underruns = self.underruns.load(Ordering::Relaxed);
+        let underran = underruns.wrapping_sub(self.underruns_seen);
+        self.underruns_seen = underruns;
+        let total_us = self.channels.values().fold(0_u64, |total, channel| total.saturating_add(channel.buffer_us));
+        if total_us <= fills_us {
+            self.overrun_run = 0;
+            self.underruns_in_run = 0;
+            return;
+        }
+        self.overrun_run = self.overrun_run.saturating_add(1);
+        self.underruns_in_run = self.underruns_in_run.saturating_add(underran);
+        if self.overrun_run < LOCAL_OVERRUN_BUFFERS || self.underruns_in_run == 0 {
+            return;
+        }
+        self.overrun_run = 0;
+        self.underruns_in_run = 0;
+        let views = u64::try_from(self.channels.values().filter(|channel| channel.busy()).count()).unwrap_or(u64::MAX);
+        let share_us = fills_us.checked_div(views).unwrap_or(0);
+        let furthest = self
+            .channels
+            .iter()
+            .filter(|(_, held)| held.locals.budgeted() && held.locals.open() != 0)
+            .max_by_key(|(_, held)| held.buffer_us.saturating_sub(share_us))
+            .map(|(&channel, _)| channel);
+        let Some(channel) = furthest else { return };
+        if let Some(held) = self.channels.get_mut(&channel) {
+            held.locals.stop_all();
+            for voice in 0..VOICES {
+                held.mixer.stop(voice, neoteletext_audio::MIN_FADE_MS);
+            }
+        }
+        self.tell_loop(Told::Overrun { channel });
+    }
+}
+
+/// The view's devices rendered ahead of this block's pulls (`local.rs`):
+/// the blocks asked a step ahead gathered, then every block the step needs
+/// asked of every instrument process before any is waited for, then
+/// gathered (DEC-7888 item 3). `now` is the mix's sample the block begins
+/// at. On the audio thread.
+fn render_locals(channels: &mut BTreeMap<u32, Channel>, now: u64) {
+    for channel in channels.values_mut().filter(|channel| channel.busy() && channel.locals.any()) {
+        channel.locals.gather_ahead();
+    }
+    for _ in 0..ROUNDS {
+        let mut asked = false;
+        for channel in channels.values_mut().filter(|channel| channel.busy()) {
+            let Channel { locals, schedule, .. } = channel;
+            asked |= locals.ask(schedule, now);
+        }
+        if !asked {
+            break;
+        }
+        let asked_at = Instant::now();
+        for channel in channels.values_mut().filter(|channel| channel.busy()) {
+            channel.locals.gather(asked_at, now);
+        }
+    }
+}
+
+/// Applies an entry falling due in the mix at its sample: a start, stop
+/// or gain of the channel, a device's begin starting the channel's voice
+/// for its strip, and the end of a channel's last device stopping it.
+fn apply_due(mixer: &mut Mixer, locals: &mut Locals, entry: &Entry) {
+    let voice = usize::from(entry.voice);
+    match entry.what {
+        What::Start(start) => {
+            mixer.start(voice, start);
+            locals.voice_off(entry.voice);
+        }
+        What::Stop(fade_ms) => {
+            mixer.stop(voice, fade_ms);
+            locals.voice_off(entry.voice);
+        }
+        What::Gain { gain, fade_ms } => mixer.gain(voice, gain, fade_ms),
+        What::Begin(instance) => locals.begin_voice(entry.voice, instance, mixer),
+        What::End(fade_ms) => {
+            if locals.strip_closed(entry.voice) {
+                mixer.stop(voice, fade_ms);
+                locals.voice_off(entry.voice);
+            }
+        }
+        What::Midi(_) | What::Exclusive(_) | What::Spent => {}
     }
 }
 
@@ -552,15 +813,35 @@ impl Mixers {
 /// them). Each channel is timed (REQ-6626), and the cues whose samples
 /// the block holds are told (RULE-109). On the audio thread: it never
 /// allocates or waits, beyond a local sound's wait for its block.
-fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Told>>, block: &mut [i32]) {
+fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Told>>, now: u64, block: &mut [i32]) {
     block.fill(0);
+    render_locals(channels, now);
     let mut part = [0_i32; BLOCK_SAMPLES];
     let Some(part) = part.get_mut(..block.len()) else { return };
+    let length = part.len();
     let unheard_after = usize::try_from(MIX_RATE_HZ.checked_div(UNHEARD_PER_SECOND).unwrap_or(0)).unwrap_or(usize::MAX);
-    for (&number, channel) in channels.iter_mut().filter(|(_, channel)| channel.mixer.active()) {
-        let Channel { mixer, locals, heard, silent_frames, spent_us, buffer_us, .. } = channel;
-        let started = std::time::Instant::now();
-        mixer.render_pulling_unclamped(part, locals);
+    for (&number, channel) in channels.iter_mut().filter(|(_, channel)| channel.busy()) {
+        let Channel { mixer, locals, schedule, heard, silent_frames, spent_us, buffer_us, .. } = channel;
+        let started = Instant::now();
+        // What falls due in this block takes effect at its own sample: the
+        // block is mixed in pieces split there (script-api.md section
+        // 3.5.3).
+        let mut done = 0_usize;
+        let end = now.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        schedule.visit(end, MIX, |entry, _| {
+            let at = usize::try_from(entry.due.saturating_sub(now)).unwrap_or(length).min(length);
+            if at > done
+                && let Some(piece) = part.get_mut(done..at)
+            {
+                mixer.render_pulling_unclamped(piece, locals);
+                done = at;
+            }
+            apply_due(mixer, locals, entry);
+            Visit::Done
+        });
+        if let Some(piece) = part.get_mut(done..) {
+            mixer.render_pulling_unclamped(piece, locals);
+        }
         for (sum, &sample) in block.iter_mut().zip(part.iter()) {
             *sum = sum.saturating_add(sample);
         }
@@ -639,10 +920,10 @@ pub fn set_sound(mixers: &Mutex<Mixers>, sound: bool, volume: u8) {
 /// buffer is allocated before the lock is taken, and what it leaves to
 /// free is freed after the lock is let go (finding F-55). What of a local
 /// sound it refused, for the view to be told (script-api.md section
-/// 3.5.9): a start the instrument process did not make, on its audio
-/// channel, or the first message a full queue dropped since the queue
-/// last went with a block.
-pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, Refusal)> {
+/// 3.5.10): a start the instrument process did not make, on its audio
+/// channel and device, or the first message a full schedule dropped since
+/// it last took one.
+pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, u16, Refusal)> {
     // A definition beyond the channel's share is refused before its
     // buffer is allocated: only this thread changes what a channel holds.
     if let Audio::Define { sound, samples, .. } = audio
@@ -650,45 +931,59 @@ pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, 
     {
         return None;
     }
+    // A scheduled operation's room in the queue is grown here, outside the
+    // lock, and only moved in under it.
+    if scheduled(&audio) {
+        let wants = mixers.lock().unwrap_or_else(PoisonError::into_inner).channels.get(&channel).and_then(|held| held.schedule.wants_room());
+        if let Some(room) = wants {
+            let room = VecDeque::with_capacity(room);
+            let old = mixers.lock().unwrap_or_else(PoisonError::into_inner).channels.get_mut(&channel).map(|held| held.schedule.give_room(room));
+            drop(old);
+        }
+    }
     let mut refused = None;
     let operation = match audio {
-        // A local sound's instrument is made and given its setup in the
+        // A device's instrument is made and given its setup in the
         // instrument process before the lock is taken for it, with the
         // banks given for it, which only this thread writes.
-        Audio::Local { channel: voice, start } => {
+        Audio::Local { channel: voice, device, at, start } => {
             let (banks, link) = {
                 let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
                 (locked.take_banks(channel, voice), locked.links.get(&channel).cloned())
             };
-            let local = link.and_then(|link| LocalVoice::new((0, 0), &link, &start, banks));
-            if local.is_none() {
-                refused = Some((voice, Refusal::Start));
+            let made = link.and_then(|link| Device::new(device, &link, &start, banks));
+            if made.is_none() {
+                refused = Some((voice, device, Refusal::Start));
             }
-            Operation::Local { voice, start, ring: vec![0; Mixer::pulled_ring()], local }
+            Operation::Local { voice, at, start, ring: vec![0; Mixer::pulled_ring()], made }
         }
         // A script's system exclusive message (RULE-63's
-        // `LocalSystemExclusive`) goes to the instrument process at once,
-        // on this thread, never the audio thread's: the request a block
-        // carries is of fixed size and holds channel messages alone. It is
-        // thus applied before any channel message still waiting in the
-        // queue for the next block, at most one block (2.67 milliseconds)
-        // earlier than its place.
-        Audio::LocalSystemExclusive { channel: voice, bytes } => {
-            let target = mixers.lock().unwrap_or_else(PoisonError::into_inner).local_target(channel, voice);
-            if let Some((link, local)) = target {
-                link.system_exclusive(local, bytes);
-            }
-            return None;
-        }
+        // `LocalSystemExclusive`) is scheduled as any message is, its bytes
+        // boxed here, and placed in its device's block at its sample.
+        Audio::LocalSystemExclusive { channel: voice, device, at, bytes } => Operation::Exclusive { voice, device, at, bytes: bytes.into_boxed_slice() },
         other => Operation::prepare(other),
     };
     let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
-    let Leftover { mixer, buffer, local, refused: queue } = locked.apply(channel, operation);
+    let Leftover { mixer, buffer, devices, refused: queue } = locked.apply(channel, operation);
     drop(locked);
     drop(mixer);
     drop(buffer);
-    drop(local);
+    drop(devices);
     refused.or(queue)
+}
+
+/// Whether an operation waits in the view's schedule.
+const fn scheduled(audio: &Audio) -> bool {
+    matches!(
+        audio,
+        Audio::Start { .. }
+            | Audio::Stop { .. }
+            | Audio::Gain { .. }
+            | Audio::Local { .. }
+            | Audio::LocalMidi { .. }
+            | Audio::LocalSystemExclusive { .. }
+            | Audio::LocalEnd { .. }
+    )
 }
 
 /// A voice operation from the trusted core with the buffer it gives the
@@ -698,9 +993,11 @@ enum Operation {
     Define { sound: Sound, rate_hz: u32, samples: Vec<i16> },
     /// [`Audio::Stream`], with its ring.
     Stream { channel: u8, sound: Sound, rate_hz: u32, ring: Vec<i16> },
-    /// [`Audio::Local`], with its pulled sound's ring and its instrument,
-    /// made and set up; none for a family this build has no instrument of.
-    Local { voice: u8, start: protocol::audio::LocalStart, ring: Vec<i16>, local: Option<Box<LocalVoice>> },
+    /// [`Audio::Local`], with a pulled sound's ring and its device, made
+    /// and set up; none for a family this build has no instrument of.
+    Local { voice: u8, at: u16, start: protocol::audio::LocalStart, ring: Vec<i16>, made: Option<Box<Device>> },
+    /// [`Audio::LocalSystemExclusive`], its bytes boxed.
+    Exclusive { voice: u8, device: u16, at: u16, bytes: Box<[u8]> },
     /// Every other operation, which needs no buffer.
     Other(Audio),
 }
@@ -723,14 +1020,13 @@ impl Operation {
 struct Leftover {
     /// A channel's mixer, with every sound it held.
     mixer: Option<Channel>,
-    /// A ring the mixer refused, or a buffer for a name beyond the
-    /// channel's bound.
+    /// A ring the mixer refused or did not need, or a buffer for a name
+    /// beyond the channel's bound.
     buffer: Option<Vec<i16>>,
-    /// A local sound's instrument that another replaced, or that could
-    /// not be started.
-    local: Option<Box<LocalVoice>>,
-    /// A message a local sound's full queue dropped, on its audio channel.
-    refused: Option<(u8, Refusal)>,
+    /// Devices finished, or one that could not be started.
+    devices: Vec<Box<Device>>,
+    /// A message a full schedule dropped, on its audio channel and device.
+    refused: Option<(u8, u16, Refusal)>,
 }
 
 impl Mixers {
@@ -755,14 +1051,6 @@ impl Mixers {
         }
     }
 
-    /// The instrument process's link and number of the open local sound on
-    /// audio channel `voice` of `channel`, for a message sent outside a
-    /// block's request.
-    fn local_target(&self, channel: u32, voice: u8) -> Option<(Arc<Link>, u32)> {
-        let local = self.channels.get(&channel)?.locals.voices.get(usize::from(voice))?.as_ref()?;
-        (!local.ended).then(|| local.target())
-    }
-
     /// The banks given for the local sound about to start on audio channel
     /// `voice` of `channel`, taken: it allocates nothing.
     fn take_banks(&mut self, channel: u32, voice: u8) -> Vec<Vec<u8>> {
@@ -785,8 +1073,15 @@ impl Mixers {
                 self.links.remove(&channel);
                 self.muted.remove(&channel);
                 self.watches.remove(&channel);
+                self.anchors.remove(&channel);
                 self.note_activity();
-                return Leftover { mixer, buffer: None, local: None, refused: None };
+                return Leftover { mixer, ..Leftover::default() };
+            }
+            // A step's timed operations follow (gap M2): placed after the
+            // mix's next sample.
+            Operation::Other(Audio::Anchor) => {
+                self.anchors.insert(channel, self.mixed);
+                return Leftover::default();
             }
             // Kept apart from the mixer, so a mute given before the
             // channel's first sound holds when its mixer is made.
@@ -797,21 +1092,6 @@ impl Mixers {
                     self.muted.remove(&channel);
                 }
                 self.master(channel);
-                return Leftover::default();
-            }
-            // The page the view's local sounds belong to is paused, or
-            // open again (RULE-111 case 4): its notes released and its
-            // cue marks forgotten (RULE-109).
-            Operation::Other(Audio::Pause(paused)) => {
-                if let Some(held) = self.channels.get_mut(&channel) {
-                    held.locals.pause(paused);
-                    if paused {
-                        let keys: Vec<_> = held.names.keys().collect();
-                        for key in keys {
-                            held.mixer.forget_cues(key);
-                        }
-                    }
-                }
                 return Leftover::default();
             }
             // The view's watch list, replacing the one before (RULE-33
@@ -835,12 +1115,14 @@ impl Mixers {
                     self.meter(channel);
                 }
             }
-            Operation::Other(_) => {}
+            Operation::Exclusive { .. } | Operation::Other(_) => {}
         }
         let others = self.held_by_others(channel);
+        let now = self.mixed;
+        let anchor = self.anchors.get(&channel).copied();
         let leftover = match self.channels.get_mut(&channel) {
-            Some(held) => held.apply(operation, others),
-            None => Leftover::default(),
+            Some(held) => held.apply(operation, others, Clock { anchor, now }),
+            None => Leftover { buffer: operation.into_buffer(), ..Leftover::default() },
         };
         // A sound starts here, on the reader's thread, while the device
         // may be stopped.
@@ -849,21 +1131,104 @@ impl Mixers {
     }
 }
 
+/// Where a view's timed operations are placed: its anchor and the mix's
+/// next sample.
+#[derive(Clone, Copy)]
+struct Clock {
+    anchor: Option<u64>,
+    now: u64,
+}
+
+impl Clock {
+    /// The sample of the mix an operation with offset `at` takes effect at.
+    fn due(self, at: u16) -> u64 {
+        schedule::due(self.anchor, at, self.now)
+    }
+}
+
+impl Operation {
+    /// The buffer an operation on no channel leaves to be freed.
+    fn into_buffer(self) -> Option<Vec<i16>> {
+        match self {
+            Self::Define { samples, .. } => Some(samples),
+            Self::Stream { ring, .. } | Self::Local { ring, .. } => Some(ring),
+            Self::Exclusive { .. } | Self::Other(_) => None,
+        }
+    }
+}
+
 impl Channel {
-    /// Applies one voice operation to this channel's mixer.
+    /// Applies one voice operation to this channel's mixer, and frees what
+    /// the audio thread has finished with.
     #[must_use]
-    fn apply(&mut self, operation: Operation, others: usize) -> Leftover {
+    fn apply(&mut self, operation: Operation, others: usize, clock: Clock) -> Leftover {
         self.settle();
-        let leftover = self.apply_settled(operation, others);
+        let mut leftover = self.apply_settled(operation, others, clock);
         self.settle();
+        self.schedule.reclaim();
+        self.locals.sweep(&mut leftover.devices);
         leftover
+    }
+
+    /// Schedules `entry`: the refusal to tell the view of, once for each
+    /// time the schedule fills (script-api.md section 3.5.10, `"queue"`).
+    fn schedule(&mut self, entry: Entry, exclusive: Option<Box<[u8]>>) -> Option<(u8, u16, Refusal)> {
+        let (voice, device) = (entry.voice, entry.device);
+        match self.schedule.insert(entry, exclusive) {
+            Ok(()) => None,
+            Err(first) => first.then_some((voice, device, Refusal::Queue)),
+        }
+    }
+
+    /// A channel's start, stop or gain: applied as it arrives where it is
+    /// due at the next sample mixed and nothing of its audio channel waits
+    /// before it, so that a rule's or the server's takes effect as before
+    /// (a stream's start never waits for the device to open, which would
+    /// skip what it buffered meanwhile); otherwise scheduled. A stop drops
+    /// what the channel's devices scheduled after it.
+    fn channel_operation(&mut self, entry: Entry, clock: Clock) -> Option<(u8, u16, Refusal)> {
+        let voice = entry.voice;
+        let stop = matches!(entry.what, What::Stop(_));
+        if entry.due <= clock.now && !self.schedule.holds_for(voice, entry.due) {
+            let Self { mixer, locals, schedule, .. } = self;
+            locals.settle_now(voice, entry.what);
+            apply_due(mixer, locals, &entry);
+            if stop {
+                // Everything of the channel waiting is due after it.
+                schedule.remove(|waiting| waiting.voice == voice && (waiting.what.is_message() || matches!(waiting.what, What::Begin(_) | What::End(_))));
+            }
+            return None;
+        }
+        let refused = self.schedule(entry, None);
+        if stop && refused.is_none() {
+            self.drop_after_last(voice, None);
+        }
+        refused
+    }
+
+    /// Drops what `voice`'s devices (or device `device` alone) have
+    /// scheduled after the entry just scheduled: a stop or an end, so that
+    /// nothing sounds after it (script-api.md section 3.5.3). A device whose
+    /// begin is dropped never begins.
+    fn drop_after_last(&mut self, voice: u8, device: Option<u16>) {
+        let Some(key) = self.schedule.last_key() else { return };
+        let Self { schedule, locals, .. } = self;
+        schedule.remove(|entry| {
+            let ours = entry.voice == voice && device.is_none_or(|device| device == entry.device);
+            let dropped =
+                ours && Schedule::after(entry, key) && (entry.what.is_message() || (device.is_none() && matches!(entry.what, What::Begin(_) | What::End(_))));
+            if dropped && let What::Begin(instance) = entry.what {
+                locals.forget_instance(voice, instance);
+            }
+            dropped
+        });
     }
 
     /// With no voice playing, the mixer frees every buffer it let go of
     /// the next time it is given or told to forget one, before it keeps
     /// another: none is counted any more.
     fn settle(&mut self) {
-        if !self.mixer.active() {
+        if !self.mixer.active() && !self.schedule.starting() {
             self.held.settled();
         }
     }
@@ -871,7 +1236,11 @@ impl Channel {
     /// [`Channel::apply`], what the channel holds counted, while the other
     /// channels hold `others`.
     #[must_use]
-    fn apply_settled(&mut self, operation: Operation, others: usize) -> Leftover {
+    fn apply_settled(&mut self, operation: Operation, others: usize, clock: Clock) -> Leftover {
+        let operation = match self.apply_scheduled(operation, others, clock) {
+            Ok(leftover) => return leftover,
+            Err(operation) => operation,
+        };
         let Self { mixer, names, locals, held, .. } = self;
         let mut leftover = Leftover::default();
         match operation {
@@ -907,7 +1276,7 @@ impl Channel {
                 }
                 None => leftover.buffer = Some(ring),
             },
-            Operation::Local { voice, start, ring, local } => return self.start_local(voice, &start, ring, local, others),
+            Operation::Local { .. } | Operation::Exclusive { .. } => {}
             Operation::Other(audio) => match audio {
                 // One bank of the local sound about to start on an audio
                 // channel: the banks of a start come in index order.
@@ -917,9 +1286,6 @@ impl Channel {
                         banks.push(image);
                     }
                 }
-                // A rule's MIDI message, for the local sound's next block
-                // (RULE-62).
-                Audio::LocalMidi { channel: voice, status, data1, data2 } => leftover.refused = locals.queue(voice, [status, data1, data2]),
                 Audio::Samples { sound, first, pcm } => {
                     if let Some(key) = names.get(Name::Stored(sound)) {
                         mixer.samples(key, usize::try_from(first).unwrap_or(usize::MAX), &pcm);
@@ -941,27 +1307,6 @@ impl Channel {
                         held.let_go(key);
                     }
                 }
-                Audio::Start { channel: voice, sound, gain, fade_ms, looped, duck_percent, after_current } => {
-                    if let Some(key) = names.started(voice, sound) {
-                        held.started(key);
-                        // What replaces a local sound ends it, its notes
-                        // released as it ramps out.
-                        if let Some(local) = locals.voices.get_mut(usize::from(voice)).and_then(Option::as_mut).filter(|local| local.key != key) {
-                            local.release();
-                            local.ended = true;
-                        }
-                        mixer.start(usize::from(voice), Start { key, gain, fade_ms, looped, duck_percent, after_current });
-                    }
-                }
-                // A stop releases every note of a local sound (RULE-60).
-                Audio::Stop { channel: voice, fade_ms } => {
-                    if let Some(local) = locals.voices.get_mut(usize::from(voice)).and_then(Option::as_mut) {
-                        local.release();
-                        local.ended = true;
-                    }
-                    mixer.stop(usize::from(voice), fade_ms);
-                }
-                Audio::Gain { channel: voice, gain, fade_ms } => mixer.gain(usize::from(voice), gain, fade_ms),
                 // A cue mark of the sound streaming on an audio channel
                 // (RULE-109): a mark past the mixer's bound is dropped and
                 // counted by the mixer.
@@ -975,68 +1320,148 @@ impl Channel {
                         mixer.stream_samples(key, &pcm);
                     }
                 }
-                // Prepared with their buffers, or applied above.
+                // Prepared with their buffers, scheduled, or applied above.
                 Audio::Define { .. }
                 | Audio::Stream { .. }
                 | Audio::Mute(_)
                 | Audio::Reset
                 | Audio::Local { .. }
                 | Audio::LocalSystemExclusive { .. }
-                | Audio::Watch(_)
-                | Audio::Pause(_) => {}
+                | Audio::LocalMidi { .. }
+                | Audio::LocalEnd { .. }
+                | Audio::LocalClear { .. }
+                | Audio::Anchor
+                | Audio::Start { .. }
+                | Audio::Stop { .. }
+                | Audio::Gain { .. }
+                | Audio::Watch(_) => {}
             },
         }
         leftover
     }
 
-    /// A local sound starts (RULE-60): its pulled voice replaces what the
-    /// audio channel played, and the instrument it had.
-    #[must_use]
-    fn start_local(&mut self, voice: u8, start: &protocol::audio::LocalStart, ring: Vec<i16>, local: Option<Box<LocalVoice>>, others: usize) -> Leftover {
-        let Self { mixer, names, locals, held, .. } = self;
+    /// [`Channel::apply_settled`]'s part for what is scheduled: a device's
+    /// start and messages, and a channel's start, stop and gain, each
+    /// placed at its time (script-api.md section 3.5.3). The operation
+    /// back when it is none of those.
+    fn apply_scheduled(&mut self, operation: Operation, others: usize, clock: Clock) -> Result<Leftover, Operation> {
         let mut leftover = Leftover::default();
-        if !held.has_room(ring.len(), 0, others) {
-            return Leftover { mixer: None, buffer: Some(ring), local, refused: None };
+        match operation {
+            Operation::Local { voice, at, start, ring, made } => return Ok(self.start_local(voice, at, &start, ring, made, others, clock)),
+            Operation::Exclusive { voice, device, at, bytes } => {
+                // A placeholder slot: the schedule numbers it.
+                let entry = Entry::new(clock.due(at), voice, device, What::Exclusive(0));
+                leftover.refused = self.schedule(entry, Some(bytes));
+                return Ok(leftover);
+            }
+            Operation::Other(Audio::Start { channel: voice, sound, gain, fade_ms, looped, duck_percent, after_current, at }) => {
+                if let Some(key) = self.names.started(voice, sound) {
+                    self.held.started(key);
+                    let start = Start { key, gain, fade_ms, looped, duck_percent, after_current };
+                    leftover.refused = self.channel_operation(Entry::new(clock.due(at), voice, 0, What::Start(start)), clock);
+                }
+                return Ok(leftover);
+            }
+            // A stop releases every device of the channel (RULE-60) and
+            // drops what they scheduled after it.
+            Operation::Other(Audio::Stop { channel: voice, fade_ms, at }) => {
+                leftover.refused = self.channel_operation(Entry::new(clock.due(at), voice, 0, What::Stop(fade_ms)), clock);
+                return Ok(leftover);
+            }
+            Operation::Other(Audio::Gain { channel: voice, gain, fade_ms, at }) => {
+                leftover.refused = self.channel_operation(Entry::new(clock.due(at), voice, 0, What::Gain { gain, fade_ms }), clock);
+                return Ok(leftover);
+            }
+            // A rule's or a script's channel voice message (RULE-21,
+            // script-api.md section 10.2), for its device's block.
+            Operation::Other(Audio::LocalMidi { channel: voice, device, at, status, data1, data2 }) => {
+                leftover.refused = self.schedule(Entry::new(clock.due(at), voice, device, What::Midi([status, data1, data2])), None);
+                return Ok(leftover);
+            }
+            // One device ends; the channel's other devices play on.
+            Operation::Other(Audio::LocalEnd { channel: voice, device, fade_ms, at }) => {
+                leftover.refused = self.schedule(Entry::new(clock.due(at), voice, device, What::End(fade_ms)), None);
+                if leftover.refused.is_none() {
+                    self.drop_after_last(voice, Some(device));
+                }
+                return Ok(leftover);
+            }
+            // A device's messages not yet due are dropped, at once
+            // (operation 25).
+            Operation::Other(Audio::LocalClear { channel: voice, device }) => {
+                self.schedule.remove(|entry| entry.voice == voice && entry.device == device && entry.what.is_message());
+            }
+            other => return Err(other),
         }
-        let place = locals.voices.get_mut(usize::from(voice));
-        match (local, place, names.renew(Name::Stream(voice, start.sound))) {
-            (Some(mut local), Some(place), Some((key, old))) => {
-                if let Some(old) = old {
-                    mixer.forget(old);
-                    held.let_go(old);
-                }
-                let samples = ring.len();
-                match mixer.pulled_with(key, ring) {
-                    Ok(()) => {
-                        held.given(key, samples);
-                        held.started(key);
-                        local.key = key;
-                        leftover.local = place.replace(local);
-                        let begin =
-                            Start { key, gain: start.gain, fade_ms: start.fade_ms, looped: false, duck_percent: start.duck_percent, after_current: false };
-                        mixer.start(usize::from(voice), begin);
-                    }
-                    Err(ring) => {
-                        names.release(Name::Stream(voice, start.sound));
-                        leftover.buffer = Some(ring);
-                        leftover.local = Some(local);
-                    }
-                }
-            }
-            (local, _, renewed) => {
-                // The name was renewed for a start that cannot be made:
-                // the old sound under it is let go of, as a start would
-                // have, and the new key given back.
-                if let Some((_, old)) = renewed {
-                    names.release(Name::Stream(voice, start.sound));
-                    if let Some(old) = old {
-                        mixer.forget(old);
-                        held.let_go(old);
-                    }
-                }
+        Ok(leftover)
+    }
+
+    /// A device starts (RULE-60, script-api.md section 3.5.2), its begin
+    /// scheduled at its time. A device joining others open on its audio
+    /// channel sounds through their pulled sound; one starting the channel
+    /// afresh gets a pulled sound of its own, which its begin starts on the
+    /// channel's voice, replacing what played there.
+    #[allow(clippy::too_many_arguments, reason = "the operation's fields, its prepared buffers and the channel's bound and clock, taken apart under the lock")]
+    #[must_use]
+    fn start_local(
+        &mut self,
+        voice: u8,
+        at: u16,
+        start: &protocol::audio::LocalStart,
+        ring: Vec<i16>,
+        made: Option<Box<Device>>,
+        others: usize,
+        clock: Clock,
+    ) -> Leftover {
+        let mut leftover = Leftover::default();
+        let Some(mut device) = made else {
+            leftover.buffer = Some(ring);
+            return leftover;
+        };
+        let key = if let Some(key) = self.locals.joins(voice) {
+            leftover.buffer = Some(ring);
+            key
+        } else {
+            let Self { mixer, names, held, .. } = self;
+            if !held.has_room(ring.len(), 0, others) {
                 leftover.buffer = Some(ring);
-                leftover.local = local;
+                leftover.devices.push(device);
+                return leftover;
             }
+            let Some((key, old)) = names.renew(Name::Stream(voice, start.sound)) else {
+                leftover.buffer = Some(ring);
+                leftover.devices.push(device);
+                return leftover;
+            };
+            if let Some(old) = old {
+                mixer.forget(old);
+                held.let_go(old);
+            }
+            let samples = ring.len();
+            match mixer.pulled_with(key, ring) {
+                Ok(()) => {
+                    held.given(key, samples);
+                    held.started(key);
+                    key
+                }
+                Err(ring) => {
+                    names.release(Name::Stream(voice, start.sound));
+                    leftover.buffer = Some(ring);
+                    leftover.devices.push(device);
+                    return leftover;
+                }
+            }
+        };
+        self.locals.number(&mut device);
+        let id = device.id;
+        match self.locals.hold(voice, device, key) {
+            Ok(instance) => {
+                leftover.refused = self.schedule(Entry::new(clock.due(at), voice, id, What::Begin(instance)), None);
+                if leftover.refused.is_some() {
+                    self.locals.forget_instance(voice, instance);
+                }
+            }
+            Err(device) => leftover.devices.push(device),
         }
         leftover
     }

@@ -15,9 +15,8 @@
 //! surface changes there and in the script host's device layer, never in
 //! this core (DEC-7880).
 
-use neoteletext_audio::port::{LocalStart, SoundId, VoiceSink};
 use neoteletext_audio::record::{Control, Operation as ControlOperation};
-use neoteletext_audio::{CHANNELS, DUCK_PERCENT, MOST_LOCAL_SOUNDS};
+use neoteletext_audio::{CHANNELS, DUCK_PERCENT};
 use neoteletext_audio_instruments::midi::block::{Events, Read};
 use neoteletext_audio_instruments::midi::{ChannelMessage, Message};
 use neoteletext_audio_instruments::watch;
@@ -32,18 +31,14 @@ use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
 use protocol::script::{AudioValues, ContextId, Refusal, SoundReport};
 
 use super::Engine;
-use crate::voice_sink::Outbox;
+use crate::voice_sink::{OWN_DEVICE, Outbox, Pending};
 
-/// The effects' codec codes (effects.md EFX-1, the engine's DEC-7769 item
-/// 4): an effect is no instrument, so it is not counted against
-/// [`MOST_LOCAL_SOUNDS`] (EFX-9).
-const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
 /// The synth6581 family's code: its option byte is its clock (S6581-39).
 const SYNTH6581: u8 = neoteletext_audio::Codec::Synth6581.code();
 /// synth8's code: its option byte is its key mode (synth8.md).
 const SYNTH8: u8 = neoteletext_audio::Codec::Synth8.code();
 /// A watched value with nothing to read: none playing, another kind's
-/// sound, or a local id no longer live (section 3.5.7, as RULE-27 reads).
+/// sound, or a local id no longer live (section 3.5.8, as RULE-27 reads).
 const NOTHING: i32 = 0;
 /// What RULE-27 reads of the handle of a channel that plays nothing.
 const NO_HANDLE: i32 = -1;
@@ -51,11 +46,17 @@ const NO_HANDLE: i32 = -1;
 const CONTEXT_ORDER: [ContextId; 2] = [ContextId::Page, ContextId::Channel];
 const _: () = assert!(CONTEXT_ORDER.len() == protocol::script::batch::MAX_WATCH_LISTS);
 
-/// A local sound a script started, on the audio channel it plays on.
+/// A device a script started or played, as the decoder keys it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ScriptLocal {
+struct ScriptDevice {
     /// The script host's local id, unique in its container.
     id: u16,
+    /// The audio channel it plays on.
+    channel: u8,
+    /// The device on that channel: the local id of one the script started
+    /// (section 3.5.2, several on a channel), or [`OWN_DEVICE`] for a
+    /// sound file's local sound it played, which is the channel's own.
+    device: u16,
     /// The family's code and variant, by which each message is checked.
     code: u8,
     variant: u8,
@@ -64,14 +65,13 @@ struct ScriptLocal {
 /// The scripts' sound state the decoder keeps.
 #[derive(Debug, Default)]
 pub struct ScriptSound {
-    /// The local sound a script started on each audio channel, while it
-    /// is the one there.
-    on_channel: [Option<ScriptLocal>; CHANNELS as usize],
+    /// The devices scripts started or played that still play, in the
+    /// order made.
+    devices: Vec<ScriptDevice>,
     /// Whether a script last played on each audio channel, so that a
     /// refusal there is a script's to hear of.
     played: [bool; CHANNELS as usize],
-    /// Each context's watch list, at most `MAX_WATCHED` items, by
-    /// [`CONTEXT_ORDER`].
+    /// Each context's watch list, by [`CONTEXT_ORDER`].
     watches: [Vec<WatchItem>; 2],
     /// The open page's table's own watch request, as the rules last told
     /// it, which the scripts' metered slots follow in the list told.
@@ -85,16 +85,6 @@ pub struct ScriptSound {
     changed: bool,
     /// Refusals for the scripts' next step.
     refusals: Vec<SoundReport>,
-    /// No device waits for this decoder's sound: it is rendered offline
-    /// by the standalone runner (script-api.md section 3.5.11), so the
-    /// count of instruments that bounds the sound helper's audio thread
-    /// (`MOST_LOCAL_SOUNDS`) has nothing to protect and is not applied.
-    offline: bool,
-}
-
-/// Whether `code` is an effect's.
-fn is_effect(code: u8) -> bool {
-    EFFECT_CODES.contains(&code)
 }
 
 /// The index of `context` in [`CONTEXT_ORDER`].
@@ -130,14 +120,35 @@ fn setup_accepted(code: u8, variant: u8, setup: &[u8]) -> bool {
     })
 }
 
+/// When an operation takes effect after the step, in tenths of a
+/// millisecond (section 3.5.3): 0 for one that carries no time.
+fn at_of(operation: &SoundOperation) -> u16 {
+    match operation {
+        SoundOperation::Play { at, .. }
+        | SoundOperation::Stop { at, .. }
+        | SoundOperation::Gain { at, .. }
+        | SoundOperation::LocalStart { at, .. }
+        | SoundOperation::Midi { at, .. }
+        | SoundOperation::SystemExclusive { at, .. }
+        | SoundOperation::LocalStop { at, .. } => *at,
+        SoundOperation::Clear { .. }
+        | SoundOperation::Watch { .. }
+        | SoundOperation::Load { .. }
+        | SoundOperation::Release { .. }
+        | SoundOperation::StreamOpen { .. }
+        | SoundOperation::StreamControl { .. } => 0,
+    }
+}
+
 impl ScriptSound {
-    /// The audio channel of the live local sound `id`, and the sound.
-    fn find(&self, id: u16) -> Option<(u8, ScriptLocal)> {
-        (0_u8..).zip(&self.on_channel).find_map(|(channel, local)| local.filter(|local| local.id == id).map(|local| (channel, local)))
+    /// The live device of local id `id`.
+    fn find(&self, id: u16) -> Option<ScriptDevice> {
+        self.devices.iter().find(|device| device.id == id).copied()
     }
 
-    fn slot(&mut self, channel: u8) -> Option<&mut Option<ScriptLocal>> {
-        self.on_channel.get_mut(usize::from(channel))
+    /// The local id `id` is no longer a device.
+    fn forget_device(&mut self, id: u16) {
+        self.devices.retain(|device| device.id != id);
     }
 
     /// The scripts' refusals since the last step, at most `most`.
@@ -146,22 +157,10 @@ impl ScriptSound {
         self.refusals.drain(..taken).collect()
     }
 
-    /// Something of the view's sound on `channel` was refused after it
-    /// left (section 3.5.9): a script is told when its local sound, or
-    /// what it played, is there. A start refused ends the local sound.
-    pub fn refused(&mut self, channel: u8, what: Refusal) {
-        let local = self.on_channel.get(usize::from(channel)).copied().flatten();
-        let played = self.played.get(usize::from(channel)).copied().unwrap_or(false);
-        if local.is_none() && !played {
-            return;
-        }
-        if what == Refusal::Start
-            && let Some(slot) = self.slot(channel)
-        {
-            *slot = None;
-        }
-        // One report of each kind a channel waits for the step.
-        let report = SoundReport::Refused { channel, local: local.map_or(0, |local| local.id), what };
+    /// Tells the scripts' next step of a refusal, once for each kind of a
+    /// device (section 3.5.10).
+    fn report(&mut self, channel: u8, local: u16, what: Refusal) {
+        let report = SoundReport::Refused { channel, local, what };
         if !self.refusals.contains(&report) && self.refusals.len() < protocol::script::MAX_SOUND_REPORTS {
             self.refusals.push(report);
         }
@@ -170,17 +169,7 @@ impl ScriptSound {
     /// The scripts stopped: nothing of theirs is watched or kept.
     pub fn forget(&mut self) {
         let changed = self.watches.iter().any(|watch| !watch.is_empty());
-        *self = Self { table: self.table.take(), changed, offline: self.offline, ..Self::default() };
-    }
-
-    /// The sound is rendered offline, where no device waits for it
-    /// (script-api.md section 3.5.11): a script's instruments are not
-    /// counted against `MOST_LOCAL_SOUNDS`, a proxy for the time the
-    /// sound helper's audio thread has for each buffer (DEC-7888). What
-    /// binds the devices themselves still binds: the view's channels and
-    /// each family's own checks.
-    pub fn render_offline(&mut self) {
-        self.offline = true;
+        *self = Self { table: self.table.take(), changed, ..Self::default() };
     }
 
     /// The scripts' metered slots: each item whose value the sound helper
@@ -189,7 +178,7 @@ impl ScriptSound {
     fn metered_slots(&self, room: usize) -> Vec<WatchSlot> {
         let mut slots: Vec<WatchSlot> = Vec::new();
         for item in self.watches.iter().flatten() {
-            let Some(value) = self.value_of(item) else { continue };
+            let Some((value, _)) = self.value_of(item) else { continue };
             if let Some(slot) = TableSlot::of(&value).map(|slot| WatchSlot { channel: slot.channel, kind: slot.kind, part: slot.part })
                 && !slots.contains(&slot)
                 && slots.len() < room
@@ -200,20 +189,21 @@ impl ScriptSound {
         slots
     }
 
-    /// RULE-44's value an item names: of a channel as the script gave
-    /// it, of a live local sound on the channel it plays on, its family
-    /// and variant written here (the script host leaves them out, since a
-    /// local sound's kind is the decoder's to know).
-    fn value_of(&self, item: &WatchItem) -> Option<Value> {
-        let (channel, b) = match item.target {
-            WatchTarget::Channel(channel) => (channel, item.b),
+    /// RULE-44's value an item names, and the device it is read from:
+    /// of a channel as the script gave it, read from the device a rule
+    /// reads there (`None`); of a live device on the channel it plays on,
+    /// its family and variant written here (the script host leaves them
+    /// out, since a device's kind is the decoder's to know).
+    fn value_of(&self, item: &WatchItem) -> Option<(Value, Option<u16>)> {
+        let (channel, b, device) = match item.target {
+            WatchTarget::Channel(channel) => (channel, item.b, None),
             WatchTarget::Local(id) => {
-                let (channel, local) = self.find(id)?;
-                let b = if item.space == SPACE_SYNTH { u16::from(local.code) << u8::BITS | u16::from(local.variant) } else { item.b };
-                (channel, b)
+                let device = self.find(id)?;
+                let b = if item.space == SPACE_SYNTH { u16::from(device.code) << u8::BITS | u16::from(device.variant) } else { item.b };
+                (device.channel, b, Some(device.device))
             }
         };
-        Some(Value { space: item.space, a: channel, b, c: item.c, d: item.d })
+        Some((Value { space: item.space, a: channel, b, c: item.c, d: item.d }, device))
     }
 
     /// The newest metered value of `slot`, 0 before any.
@@ -223,41 +213,48 @@ impl ScriptSound {
 }
 
 impl Engine {
-    /// The live local sound `id` of a script, and its audio channel: a
-    /// sound that a rule, another play or a stop replaced is not.
-    fn script_local(&mut self, id: u16) -> Option<(u8, ScriptLocal)> {
-        let (channel, local) = self.script_audio.find(id)?;
-        let state = self.heard.state(channel);
-        if state.local && state.family == local.code && state.variant == local.variant {
-            return Some((channel, local));
+    /// The live device of local id `id`: one that a stop, a rule's or
+    /// another play, or the sound helper's refusal ended is not.
+    fn script_device(&mut self, id: u16) -> Option<ScriptDevice> {
+        let device = self.script_audio.find(id)?;
+        if self.heard.device_kind(device.channel, device.device) == Some((device.code, device.variant)) {
+            return Some(device);
         }
-        if let Some(slot) = self.script_audio.slot(channel) {
-            *slot = None;
-        }
+        self.script_audio.forget_device(id);
         None
     }
 
     /// Sends `audio`, when the trusted core's reader takes it: one it
     /// refused would end this decoder.
-    fn script_send(&mut self, audio: Audio) {
+    fn script_send(&mut self, audio: Audio) -> bool {
         let message = FromDecoder::Audio(audio);
         if protocol::decoder::write_to_core(&mut std::io::sink(), &message).is_ok()
             && let FromDecoder::Audio(audio) = message
         {
             self.sounds.push(audio);
+            return true;
         }
+        false
     }
 
     /// Carries out a batch's sound operations for the open page `page`
     /// (section 3.5): a play, a stop or a gain as a CONTROL record of the
-    /// channel's for its page is carried out; a local start, a message to
-    /// a local sound and its stop as a page's local sound's are; a watch
-    /// list kept for the steps. An operation the audio profile or the
-    /// family's interface would refuse is dropped.
+    /// channel's for its page is carried out, at its time; a device's
+    /// start, its messages, its clear and its end by its local id, beside
+    /// whatever else plays on its channel (section 3.5.2); a watch list
+    /// kept for the steps. An operation the audio profile or the family's
+    /// interface would refuse is dropped.
+    ///
+    /// When any operation carries a time, `Audio::Anchor` goes first: the
+    /// sound helper places each at the anchor plus its offset (section
+    /// 3.5.3), so that the step's offsets are measured from one point.
     ///
     /// `generation` gives the generation a handle's sound has: a script's
     /// own loaded sound's is the one the decoder gave it.
     pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation], generation: &dyn Fn(u8) -> u16) {
+        if operations.iter().any(|operation| at_of(operation) > 0) {
+            self.script_send(Audio::Anchor);
+        }
         for operation in operations {
             let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8, fade_ms: u16, flags: u8, duck: u8| Control {
                 channel,
@@ -273,53 +270,62 @@ impl Engine {
                 music: None,
             };
             match operation {
-                &SoundOperation::Play { channel, sound, gain, flags, fade_ms, duck, local, .. } => {
+                &SoundOperation::Play { channel, sound, gain, flags, fade_ms, duck, local, at, .. } => {
                     let flags = super::script::play_flags(flags);
                     let command = control(channel, ControlOperation::Play, sound, gain, fade_ms, flags, duck);
-                    self.audio.rule_command(&command, &mut Outbox::new(&mut self.sounds, &mut self.heard));
-                    // A sound file's local sound, started with its banks,
-                    // is the script's to send messages to.
-                    let state = self.heard.state(channel);
-                    let started = (local != 0 && state.local).then_some(ScriptLocal { id: local, code: state.family, variant: state.variant });
-                    if let Some(slot) = self.script_audio.slot(channel) {
-                        *slot = started;
+                    self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
+                    // What played on the channel's own sound before is
+                    // replaced; a sound file's local sound, started with its
+                    // banks, is the script's to send messages to.
+                    self.script_audio.devices.retain(|device| !(device.channel == channel && device.device == OWN_DEVICE));
+                    if let Some((code, variant)) = self.heard.device_kind(channel, OWN_DEVICE).filter(|_| local != 0) {
+                        self.script_audio.devices.push(ScriptDevice { id: local, channel, device: OWN_DEVICE, code, variant });
                     }
                     if let Some(played) = self.script_audio.played.get_mut(usize::from(channel)) {
                         *played = true;
                     }
                 }
-                &SoundOperation::Stop { channel, fade_ms } => {
-                    self.audio
-                        .rule_command(&control(channel, ControlOperation::Stop, 0, 0, fade_ms, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
-                    if let Some(slot) = self.script_audio.slot(channel) {
-                        *slot = None;
-                    }
+                &SoundOperation::Stop { channel, fade_ms, at } => {
+                    let command = control(channel, ControlOperation::Stop, 0, 0, fade_ms, 0, 0);
+                    self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
+                    // Every device on the channel ends (operation 31).
+                    self.script_audio.devices.retain(|device| device.channel != channel);
                 }
-                &SoundOperation::Gain { channel, gain, fade_ms } => {
-                    self.audio
-                        .rule_command(&control(channel, ControlOperation::Gain, 0, gain, fade_ms, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                &SoundOperation::Gain { channel, gain, fade_ms, at } => {
+                    let command = control(channel, ControlOperation::Gain, 0, gain, fade_ms, 0, 0);
+                    self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
                 }
-                SoundOperation::LocalStart { .. } => self.script_local_start(operation),
-                &SoundOperation::Midi { local, status, data1, data2 } => {
-                    let Some((channel, sound)) = self.script_local(local) else { continue };
+                SoundOperation::LocalStart { .. } => self.script_device_start(operation),
+                &SoundOperation::Midi { local, status, data1, data2, at } => {
+                    let Some(device) = self.script_device(local) else { continue };
                     let message = Message::Channel(ChannelMessage { status, data1, data2 });
-                    if watch::accepts(sound.code, sound.variant, &message) {
-                        self.heard.midi(channel, status, data1, data2);
-                        self.script_send(Audio::LocalMidi { channel, status, data1, data2 });
+                    if watch::accepts(device.code, device.variant, &message)
+                        && self.script_send(Audio::LocalMidi { channel: device.channel, device: device.device, at, status, data1, data2 })
+                    {
+                        self.heard.schedule(device.channel, device.device, at, Pending::Channel { status, data1, data2 });
                     }
                 }
-                SoundOperation::SystemExclusive { local, bytes } => {
-                    let Some((channel, sound)) = self.script_local(*local) else { continue };
-                    if watch::accepts(sound.code, sound.variant, &Message::SystemExclusive(bytes)) {
-                        self.heard.system_exclusive(channel, bytes);
-                        self.script_send(Audio::LocalSystemExclusive { channel, bytes: bytes.clone() });
+                SoundOperation::SystemExclusive { local, bytes, at } => {
+                    let Some(device) = self.script_device(*local) else { continue };
+                    if watch::accepts(device.code, device.variant, &Message::SystemExclusive(bytes))
+                        && self.script_send(Audio::LocalSystemExclusive { channel: device.channel, device: device.device, at: *at, bytes: bytes.clone() })
+                    {
+                        self.heard.schedule(device.channel, device.device, *at, Pending::Exclusive(bytes.clone()));
                     }
                 }
-                &SoundOperation::LocalStop { local, fade_ms } => {
-                    let Some((channel, _)) = self.script_local(local) else { continue };
-                    Outbox::new(&mut self.sounds, &mut self.heard).stop(channel, fade_ms);
-                    if let Some(slot) = self.script_audio.slot(channel) {
-                        *slot = None;
+                &SoundOperation::LocalStop { local, fade_ms, at } => {
+                    let Some(device) = self.script_device(local) else { continue };
+                    // The device ends at its time and the channel plays on
+                    // (operation 35); it is no longer the script's at once.
+                    if self.script_send(Audio::LocalEnd { channel: device.channel, device: device.device, fade_ms, at }) {
+                        self.heard.schedule(device.channel, device.device, at, Pending::End);
+                    }
+                    self.script_audio.forget_device(local);
+                }
+                &SoundOperation::Clear { local } => {
+                    let Some(device) = self.script_device(local) else { continue };
+                    if self.script_send(Audio::LocalClear { channel: device.channel, device: device.device }) {
+                        self.heard.clear(device.channel, Some(device.device));
                     }
                 }
                 SoundOperation::Watch { context, items } => {
@@ -333,37 +339,31 @@ impl Engine {
                 SoundOperation::Load { .. } | SoundOperation::Release { .. } | SoundOperation::StreamOpen { .. } | SoundOperation::StreamControl { .. } => {}
             }
         }
+        // A sampled sound started on a channel ended every device there.
+        let heard = &self.heard;
+        self.script_audio.devices.retain(|device| heard.device_kind(device.channel, device.device) == Some((device.code, device.variant)));
     }
 
-    /// A script's local start (section 3.5.2; N3): checked again against
+    /// A script's device start (section 3.5.2; N3): checked again against
     /// the family (its code and variant, its option, its setup block's
-    /// every message) and against the instruments that play at once
-    /// (`MOST_LOCAL_SOUNDS`, effects not counted, EFX-9), then started as
-    /// a page's local sound is, its tracker fed its setup (RULE-30). A
-    /// start refused here is told as one the instrument process refused.
-    fn script_local_start(&mut self, operation: &SoundOperation) {
-        let SoundOperation::LocalStart { local, channel, code, variant, gain, fade_ms, duck, option, split, setup, .. } = operation else { return };
+    /// every message), then started beside whatever plays on its channel,
+    /// keyed by its local id, its tracker fed its setup (RULE-30). There
+    /// is no count of devices (DEC-7904 item 14, `MOST_LOCAL_SOUNDS`
+    /// withdrawn). A start refused here is told as one the instrument
+    /// process refused.
+    fn script_device_start(&mut self, operation: &SoundOperation) {
+        let SoundOperation::LocalStart { local, channel, code, variant, gain, fade_ms, duck, option, split, setup, at, .. } = operation else { return };
         let (local, channel, code, variant) = (*local, *channel, *code, *variant);
-        let instruments = (0_u8..CHANNELS)
-            .filter(|other| *other != channel)
-            .filter(|other| {
-                let state = self.heard.state(*other);
-                state.local && !is_effect(state.family)
-            })
-            .count();
-        let made = watch::fields(code, variant).is_some()
-            && option_allowed(code, *option)
-            && setup_accepted(code, variant, setup)
-            && (is_effect(code) || self.script_audio.offline || instruments < MOST_LOCAL_SOUNDS);
+        let made = watch::fields(code, variant).is_some() && option_allowed(code, *option) && setup_accepted(code, variant, setup);
+        if let Some(played) = self.script_audio.played.get_mut(usize::from(channel)) {
+            *played = true;
+        }
         let Some(&duck_percent) = DUCK_PERCENT.get(usize::from(*duck)).filter(|_| made) else {
-            if let Some(slot) = self.script_audio.slot(channel) {
-                *slot = Some(ScriptLocal { id: local, code, variant });
-            }
-            self.script_audio.refused(channel, Refusal::Start);
+            self.script_audio.report(channel, local, Refusal::Start);
             return;
         };
-        let start = LocalStart {
-            sound: SoundId { handle: 0, generation: 0 },
+        let start = protocol::audio::LocalStart {
+            sound: protocol::audio::Sound { handle: 0, generation: 0 },
             family: code,
             variant,
             option: *option,
@@ -371,32 +371,49 @@ impl Engine {
             gain: *gain,
             fade_ms: *fade_ms,
             duck_percent,
-            setup,
+            setup: setup.clone(),
         };
-        let before = self.sounds.len();
-        Outbox::new(&mut self.sounds, &mut self.heard).local(channel, start);
-        if let Some(slot) = self.script_audio.slot(channel) {
-            *slot = Some(ScriptLocal { id: local, code, variant });
+        // A start the trusted core's reader would refuse is not sent: it
+        // is told as refused.
+        if !self.script_send(Audio::Local { channel, device: local, at: *at, start }) {
+            self.script_audio.report(channel, local, Refusal::Start);
+            return;
         }
-        if let Some(played) = self.script_audio.played.get_mut(usize::from(channel)) {
-            *played = true;
+        self.heard.device_started(channel, local, code, variant, setup);
+        self.script_audio.forget_device(local);
+        self.script_audio.devices.push(ScriptDevice { id: local, channel, device: local, code, variant });
+    }
+
+    /// Something of the view's sound was refused after it left, or the
+    /// render budget's ladder acted on it (section 3.5.10, event 25): a
+    /// script is told when the device is one of its own, or when it
+    /// played on the channel. A start refused and a device stopped by the
+    /// ladder end the device.
+    pub fn script_device_refused(&mut self, channel: u8, device: u16, what: Refusal) {
+        let own = self.script_audio.devices.iter().find(|held| held.channel == channel && held.device == device).copied();
+        let played = self.script_audio.played.get(usize::from(channel)).copied().unwrap_or(false);
+        if own.is_none() && !played {
+            return;
         }
-        // A start the trusted core's reader would refuse is not sent
-        // (`Outbox::local`): it is told as refused.
-        if self.sounds.len() == before {
-            self.script_audio.refused(channel, Refusal::Start);
+        if matches!(what, Refusal::Start | Refusal::Stopped)
+            && let Some(own) = own
+        {
+            self.script_audio.forget_device(own.id);
+            if own.device != OWN_DEVICE {
+                self.heard.schedule(channel, own.device, 0, Pending::End);
+            }
         }
+        self.script_audio.report(channel, own.map_or(0, |own| own.id), what);
     }
 
     /// The scripts stopped for good (section 3.5.1): every audio channel a
-    /// script played or started a local sound on is stopped, as a
-    /// context's end stops it, and nothing of theirs is watched or kept.
+    /// script played or started a device on is stopped, as a context's end
+    /// stops it, and nothing of theirs is watched or kept.
     pub fn script_sound_stopped(&mut self) {
         for channel in 0..CHANNELS {
-            let index = usize::from(channel);
-            let played = self.script_audio.played.get(index).copied().unwrap_or(false);
-            let local = self.script_audio.on_channel.get(index).copied().flatten().is_some();
-            if played || local {
+            let played = self.script_audio.played.get(usize::from(channel)).copied().unwrap_or(false);
+            let device = self.script_audio.devices.iter().any(|device| device.channel == channel);
+            if played || device {
                 self.script_control(channel, ControlOperation::Stop, 0, 0, 0, 0, None);
             }
         }
@@ -419,11 +436,17 @@ impl Engine {
 
     /// One watched value, as the page's rules would read it (RULE-27,
     /// RULE-28): the decoder's own state of the channel, the tracker of
-    /// the local sound, or the sound helper's newest metered report.
+    /// the device, or the sound helper's newest metered report.
+    ///
+    /// A metered value is the channel's: the sound helper meters by
+    /// channel, family and part, so two devices of one family on one
+    /// channel read the same meter.
     fn script_watched(&self, item: &WatchItem) -> i32 {
-        let Some(value) = self.script_audio.value_of(item) else { return NOTHING };
+        let Some((value, device)) = self.script_audio.value_of(item) else { return NOTHING };
         let channel = value.a;
         let sound = self.heard.read(channel);
+        let device = device.or_else(|| self.heard.first_device(channel));
+        let kind = device.and_then(|device| self.heard.device_kind(channel, device));
         let metered = || {
             TableSlot::of(&value).map_or(NOTHING, |slot| self.script_audio.metered_value(WatchSlot { channel: slot.channel, kind: slot.kind, part: slot.part }))
         };
@@ -437,9 +460,9 @@ impl Engine {
                 SOUND_LOCAL => i32::from(sound.playing && sound.local),
                 _ => NOTHING,
             },
-            SPACE_SYNTH if !sound.playing || sound.family != value.family() || sound.variant != value.variant() => NOTHING,
+            SPACE_SYNTH if !sound.playing || kind != Some((value.family(), value.variant())) => NOTHING,
             SPACE_SYNTH if matches!(value.class(), CLASS_ENVELOPE_STAGE | CLASS_ENVELOPE_LEVEL | CLASS_VOICES) => metered(),
-            SPACE_SYNTH => self.heard.synth(channel, value.part(), value.class(), value.d),
+            SPACE_SYNTH => device.map_or(NOTHING, |device| self.heard.device_synth(channel, device, value.part(), value.class(), value.d)),
             _ => NOTHING,
         }
     }

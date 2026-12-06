@@ -9,7 +9,7 @@ use common::{
 };
 use neoteletext_script::ops::{KeyBit, NavigateCause, PointerAction};
 use protocol::script::batch::SoundOperation;
-use protocol::script::{ContextId, EventKind, FailReason, FaultReport, SoundReport, Step, StepFlags};
+use protocol::script::{ContextId, EventKind, FailReason, FaultReport, Refusal, SoundReport, Step, StepFlags};
 
 /// Section 10.1: the prelude takes the host's functions and leaves no
 /// name of its own in the script's realm; section 3.3: `nt` is frozen and
@@ -543,7 +543,7 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,watchedValues,localSounds,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,meteredValues,scheduledBytes,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -629,58 +629,59 @@ fn navigation_is_heard_first_and_the_browsers_own_cannot_be_cancelled() {
     assert_checks(&log, 4);
 }
 
-/// Section 3.5 (version 3): the mixer's channels and a local sound's
-/// messages leave as the batch's typed operations; nothing sounds before
-/// the viewer has acted, a start asked before then waits for it, and an
-/// `allowed` event says so; a hidden tab's contexts are told, and every
-/// channel they played on stopped (section 3.1's table).
+/// The page of `sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden`.
+const SOUND_PAGE: &str = r#"
+equal("a sampled sound is no device", nt.sound.channels[3].play(2, { gain: 40 }), null);
+const keys = nt.sound.channels[1].start("synth7");
+keys.note(60, { velocity: 90, length: 20 });
+keys.note(62, { velocity: 90, length: 2500 });
+keys.noteOn(64, { velocity: 80, at: 12.5 });
+keys.noteOff(64, { at: 50 });
+keys.raw.control(7, 100);
+keys.program({ memory: "internal", number: 6 });
+keys.bend(-1);
+keys.afterTouch(70);
+const drums = nt.sound.channels[1].start("synth808");
+drums.hit("bass_drum", { accent: true });
+drums.hit(["closed_hi_hat", "snare_drum"], { at: 100 });
+equal("two devices share a channel", keys.live && drums.live, true);
+throws("kind", TypeError, "kind is one of synth6581, synth8580, synth7", () => nt.sound.channels[0].start("theremin"));
+throws("gain", RangeError, "MAX_GAIN: ", () => nt.sound.channels[0].gain(101));
+throws("horizon", RangeError, "SCHEDULE_HORIZON_MS: ", () => keys.noteOn(60, { at: 1000.5 }));
+throws("unannounced", TypeError, "the channel announced no such sound", () => nt.sound.channels[0].play(9));
+throws("bend", RangeError, "MAX_MIDI_BEND: ", () => keys.bend(1.5));
+throws("whole", TypeError, "a fade is a whole number", () => nt.sound.channels[0].stop({ fade: 1.5 }));
+throws("a message the family does not take", TypeError, "the family does not take", () => keys.raw.systemExclusive(new Uint8Array([0x41, 0x10, 0xf7])));
+throws("the packers wait for gap M4", TypeError, "nt.sound.patch.pack waits for the families' packers (gap M4", () => nt.sound.patch.pack("synth106", {}));
+equal("a setting described", keys.describe("algorithm").greatest, 31);
+equal("the drums by name", nt.sound.kinds.synth808.drums.slice(0, 3).join(), "bass_drum,rim_shot,snare_drum");
+equal("the budget used and left", nt.sound.budget.used > 0 && nt.sound.budget.left >= 0, true);
+nt.sound.addEventListener("refused", (e) => console.log("refused " + e.reason + " " + (e.device === drums) + " " + drums.live));
+nt.sound.addEventListener("degraded", (e) => console.log("degraded " + e.step + " " + (e.device === keys) + " " + keys.live));
+nt.sound.addEventListener("cue", (e) => console.log("cue " + e.channel + " " + e.cue));
+nt.sound.addEventListener("ended", (e) => console.log("ended " + e.channel));
+nt.addEventListener("visibilitychange", () => { console.log("hidden " + nt.hidden); if (!nt.hidden) done(); });
+nt.addEventListener("fault", (e) => console.log("fault " + e.code + " " + e.bound));
+"#;
+
+/// Section 3.5 (version 3 as DEC-7904 revises it): the mixer's channels
+/// and the devices' own words leave as the batch's typed operations, each
+/// at its time; two devices share a channel; a note's off within the
+/// horizon leaves with it and a longer one's is held; event 25 is
+/// `refused` or `degraded` with its device; and a hidden tab's contexts
+/// are told while their devices keep sounding, their held offs sent
+/// (DEC-7746 items 1 and 2: no press is needed, and nothing is stopped).
 #[test]
-fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
+fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
     let mut container = container();
     let mut open = opening(ContextId::Page);
-    open.flags.sound_allowed = false;
-    claim(&mut open, &[]);
-    container
-        .open_with(
-            open,
-            script(
-                r#"
-                equal("not yet allowed", nt.sound.allowed, false);
-                equal("nothing played before", nt.sound.channels[0].play(1), null);
-                const early = nt.sound.channels[2].start("synth106");
-                equal("a start waits", early.live, true);
-                nt.sound.addEventListener("allowed", () => {
-                  equal("allowed", nt.sound.allowed, true);
-                  nt.sound.channels[3].play(2, { gain: 40 });
-                  const keys = nt.sound.channels[1].start("synth7");
-                  keys.note(60, { velocity: 90, ticks: 2 });
-                  keys.noteOn(64, 80); keys.noteOff(64); keys.control(7, 100); keys.program(5); keys.bend(8192);
-                  throws("kind", TypeError, "kind is one of synth6581, synth8580, synth7", () => nt.sound.channels[0].start("theremin"));
-                  throws("gain", RangeError, "MAX_GAIN: ", () => nt.sound.channels[0].gain(101));
-                  throws("unannounced", TypeError, "the channel announced no such sound", () => nt.sound.channels[0].play(9));
-                  throws("bend", RangeError, "MAX_MIDI_BEND: ", () => keys.bend(16384));
-                  throws("whole", TypeError, "a fade is a whole number", () => nt.sound.channels[0].stop({ fade: 1.5 }));
-                  throws("a third instrument", RangeError, "MOST_LOCAL_SOUNDS: ", () => nt.sound.channels[0].start("synth303"));
-                  throws("a message the family does not take", TypeError, "the family does not take", () => keys.systemExclusive(new Uint8Array([0x41, 0x10, 0xf7])));
-                  equal("an effect is not counted", nt.sound.channels[0].start("hallreverb").kind, "hallreverb");
-                });
-                nt.sound.addEventListener("cue", (e) => console.log("cue " + e.channel + " " + e.cue));
-                nt.sound.addEventListener("ended", (e) => console.log("ended " + e.channel));
-                nt.addEventListener("visibilitychange", () => { console.log("hidden " + nt.hidden); if (!nt.hidden) done(); });
-                nt.addEventListener("fault", (e) => console.log("fault " + e.code + " " + e.bound));
-                "#,
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-    let quiet = container.step(&Step { sequence: 1, tick: 0, flags: StepFlags { tick: true, ..StepFlags::default() }, ..Step::default() }).unwrap();
-    assert_eq!(view(&quiet).sound, Vec::new());
-    assert_eq!(view(&quiet).log.iter().filter(|line| line.text.contains("sound does nothing until")).count(), 1);
-    let batch = container.step(&tick(2, 1)).unwrap();
-    let start = |local: u16, channel: u8, code: u8| SoundOperation::LocalStart {
+    open.flags = protocol::script::ContextFlags::default();
+    container.open_with(open, script(SOUND_PAGE).as_bytes()).unwrap();
+    let batch = container.step(&tick(1, 0)).unwrap();
+    let start = |local: u16, code: u8| SoundOperation::LocalStart {
         context: ContextId::Page,
         local,
-        channel,
+        channel: 1,
         code,
         variant: 0,
         gain: 100,
@@ -689,43 +690,56 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
         option: 0,
         split: 0,
         setup: Vec::new(),
+        at: 0,
     };
-    let midi = |status: u8, data1: u8, data2: u8| SoundOperation::Midi { local: 2, status, data1, data2 };
+    let midi = |local: u16, status: u8, data1: u8, data2: u8, at: u16| SoundOperation::Midi { local, status, data1, data2, at };
     assert_eq!(
         view(&batch).sound,
         vec![
-            // The start that waited for the viewer leaves first.
-            start(1, 2, 14),
-            SoundOperation::Play { context: ContextId::Page, channel: 3, sound: 2, gain: 40, flags: 0, fade_ms: 5, duck: 0, local: 0 },
-            start(2, 1, 13),
-            midi(0x90, 60, 90),
-            midi(0x90, 64, 80),
-            midi(0x80, 64, 64),
-            midi(0xB0, 7, 100),
-            midi(0xC0, 5, 0),
-            midi(0xE0, 0, 64),
-            // An effect beside two instruments (EFX-9).
-            start(3, 0, 23),
-        ]
+            SoundOperation::Play { context: ContextId::Page, channel: 3, sound: 2, gain: 40, flags: 0, fade_ms: 5, duck: 0, local: 0, at: 0 },
+            start(1, 13),
+            // 20 ms: the off leaves with the note, 200 tenths after it.
+            midi(1, 0x90, 60, 90, 0),
+            midi(1, 0x80, 60, 64, 200),
+            // 2.5 seconds: the off is held.
+            midi(1, 0x90, 62, 90, 0),
+            midi(1, 0x90, 64, 80, 125),
+            midi(1, 0x80, 64, 64, 500),
+            midi(1, 0xB0, 7, 100, 0),
+            midi(1, 0xC0, 5, 0, 0),
+            midi(1, 0xE0, 0, 0, 0),
+            midi(1, 0xD0, 70, 0, 0),
+            // The TR-808 on the same channel: an accent is velocity 127, a plain hit 64.
+            start(2, 21),
+            midi(2, 0x90, 36, 127, 0),
+            midi(2, 0x90, 42, 64, 1000),
+            midi(2, 0x90, 38, 64, 1000),
+        ],
+        "{:#?}",
+        lines(&batch)
     );
-    // The held note is released by the host on its tick.
-    assert_eq!(view(&batch).states[0].next_due, Some(3));
-    assert_eq!(container.step(&tick(3, 2)).unwrap().sound, None);
+    // The held off is released by the host in the first step whose
+    // horizon reaches it: 2.5 seconds less one, at 60 ticks a second.
+    assert_eq!(view(&batch).states[0].next_due, Some(90));
     let reports = Step {
-        sound: vec![SoundReport::Cue { voice: 3, cue: 9 }, SoundReport::Ended { voice: 3 }],
+        sound: vec![
+            SoundReport::Cue { voice: 3, cue: 9 },
+            SoundReport::Ended { voice: 3 },
+            SoundReport::Refused { channel: 1, local: 2, what: Refusal::Start },
+            SoundReport::Refused { channel: 1, local: 1, what: Refusal::Voices },
+        ],
         faults: vec![FaultReport { code: 4, bound: "MAX_OBJECTS".into() }],
-        ..tick(4, 3)
+        ..tick(2, 1)
     };
-    let released = container.step(&reports).unwrap();
-    assert_eq!(view(&released).sound, vec![midi(0x80, 60, 64)]);
-    assert_eq!(lines(&released), vec!["cue 3 9", "ended 3", "fault 4 MAX_OBJECTS"]);
-    // Hidden: told first, then everything it plays is stopped.
-    let hidden = container.step(&Step { flags: StepFlags { pausing: true, ..tick(5, 4).flags }, ..tick(5, 4) }).unwrap();
+    let told = container.step(&reports).unwrap();
+    assert_eq!(lines(&told), vec!["cue 3 9", "ended 3", "refused start true false", "degraded voices true true", "fault 4 MAX_OBJECTS"]);
+    // Hidden: told, and nothing is stopped; the held off leaves at once, at the horizon.
+    let hidden = container.step(&Step { flags: StepFlags { pausing: true, ..tick(3, 2).flags }, ..tick(3, 2) }).unwrap();
     assert_eq!(lines(&hidden), vec!["hidden true"]);
-    let stop = |channel: u8| SoundOperation::Stop { channel, fade_ms: 5 };
-    assert_eq!(view(&hidden).sound, vec![stop(0), stop(1), stop(2), stop(3)]);
-    let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(6, 5).flags }, ..tick(6, 5) }).unwrap();
-    assert_checks(&lines(&shown), 12);
+    assert_eq!(view(&hidden).sound, vec![midi(1, 0x80, 62, 64, protocol::script::batch::MOST_AT)]);
+    let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(4, 3).flags }, ..tick(4, 3) }).unwrap();
+    assert_checks(&lines(&batch), 0);
+    assert_checks(&lines(&shown), 13);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
 }
 

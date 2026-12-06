@@ -52,7 +52,7 @@ fn host() -> Host {
 }
 
 fn at(host: &mut Host, tick: u64) {
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
 }
 

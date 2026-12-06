@@ -13,6 +13,13 @@
 //! stored sound of samples that does not repeat has played its length.
 //! The sound helper does not say when a voice ends, so that end is timed
 //! here from the sound's length, on the clock the decoder's ticks carry.
+//!
+//! Beside the channel's own local sound (device 0), a channel holds the
+//! devices a page's script started on it (script-api.md section 3.5.2,
+//! DEC-7904 item 6), each by its local id with its own tracker. A message
+//! sent with a time offset (section 3.5.3, `at`) is given to its tracker
+//! when the decoder's clock reaches the message's time, so that a tracked
+//! value reads what the device has at that moment (section 3.5.8).
 
 use std::collections::BTreeMap;
 
@@ -20,10 +27,63 @@ use neoteletext_audio::port::{LocalStart, SoundFormat, SoundId, Start, VoiceSink
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
 use neoteletext_audio_instruments::watch::Watched;
-use protocol::audio::{Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, Sound};
+use protocol::audio::{AT_UNITS_PER_MS, Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, MIDI_KIND_MASK, MOST_SCHEDULED_BYTES, Sound};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
+/// The channel's own local sound among its devices (`Audio::Local`'s
+/// device 0): a rule's, or a sound file's played by a rule or a script.
+pub(crate) const OWN_DEVICE: u16 = 0;
+/// The note messages, which at one time take effect after the settings
+/// (section 3.5.3 ordering rule 2): note off, note on and key pressure
+/// (MIDI 1.0's status kinds 0x8n, 0x9n and 0xAn).
+const NOTE_KINDS: [u8; 3] = [0x80, 0x90, 0xA0];
+
+/// A device a script started on a channel, beside its own local sound.
+#[derive(Debug)]
+struct Device {
+    /// The script's local id, which the sound helper keys it by.
+    id: u16,
+    /// Its family and variant.
+    family: u8,
+    variant: u8,
+    /// Its tracker (RULE-30), fed its setup and every message given it.
+    tracker: Box<Watched>,
+}
+
+/// What a message given a tracker later is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pending {
+    /// A channel voice message.
+    Channel { status: u8, data1: u8, data2: u8 },
+    /// A system exclusive message, the bytes after its `0xF0`.
+    Exclusive(Vec<u8>),
+    /// The device ends.
+    End,
+}
+
+impl Pending {
+    /// Whether it is a note, which at one time comes after the settings.
+    fn is_note(&self) -> bool {
+        matches!(self, Self::Channel { status, .. } if NOTE_KINDS.contains(&(status & MIDI_KIND_MASK)))
+    }
+
+    /// The bytes it holds, as charged against `MOST_SCHEDULED_BYTES`.
+    fn bytes(&self) -> usize {
+        let heap = if let Self::Exclusive(bytes) = self { bytes.len() } else { 0 };
+        size_of::<Scheduled>().saturating_add(heap)
+    }
+}
+
+/// A message to a device whose time has not come.
+#[derive(Debug)]
+struct Scheduled {
+    /// When, in tenths of a millisecond on the clock of [`Heard::at`].
+    due: u64,
+    channel: u8,
+    device: u16,
+    what: Pending,
+}
 
 /// What plays on one audio channel, as the sink was last told.
 #[derive(Debug, Default)]
@@ -43,6 +103,25 @@ pub(crate) struct ChannelSound {
     /// The local sound's family, variant and tracker (RULE-30), while a
     /// local sound plays here.
     local: Option<(u8, u8, Box<Watched>)>,
+    /// The devices a script started here, in the order started.
+    devices: Vec<Device>,
+}
+
+impl ChannelSound {
+    /// The tracker and banks of `device`, 0 the channel's own.
+    fn tracker(&mut self, device: u16) -> Option<(&mut Watched, &[Vec<u8>])> {
+        if device == OWN_DEVICE {
+            let (_, _, tracker) = self.local.as_mut()?;
+            return Some((tracker, &self.banks));
+        }
+        let found = self.devices.iter_mut().find(|held| held.id == device)?;
+        Some((&mut found.tracker, &[]))
+    }
+
+    /// A channel on which nothing plays, its gain standing.
+    fn silent(gain: u8) -> Self {
+        Self { gain, ..Self::default() }
+    }
 }
 
 /// What a page's rules read of the four audio channels.
@@ -63,13 +142,28 @@ pub(crate) struct Heard {
     /// samples and starts are not sent either, and the receiver, which
     /// holds sounds of up to 65,535 blocks, is not told.
     refused: BTreeMap<u8, u16>,
+    /// Messages to the devices whose time has not come, in the order they
+    /// take effect: by time, then settings before notes, then as sent
+    /// (section 3.5.3).
+    scheduled: Vec<Scheduled>,
+    /// The bytes [`Self::scheduled`] holds, at most
+    /// `MOST_SCHEDULED_BYTES` (section 10.6).
+    scheduled_bytes: usize,
 }
 
 impl Default for Heard {
     /// Nothing plays, and what will is heard until the trusted core says
     /// otherwise.
     fn default() -> Self {
-        Self { channels: Default::default(), audible: true, now_ms: 0, lengths_ms: BTreeMap::new(), refused: BTreeMap::new() }
+        Self {
+            channels: Default::default(),
+            audible: true,
+            now_ms: 0,
+            lengths_ms: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            scheduled: Vec::new(),
+            scheduled_bytes: 0,
+        }
     }
 }
 
@@ -95,9 +189,133 @@ impl Heard {
         self.now_ms = now_ms;
         for heard in &mut self.channels {
             if heard.ends_at_ms.is_some_and(|end| end <= now_ms) {
-                *heard = ChannelSound { gain: heard.gain, ..ChannelSound::default() };
+                // The stored sound ended; the devices a script started
+                // beside it play on.
+                let devices = core::mem::take(&mut heard.devices);
+                *heard = ChannelSound { devices, ..ChannelSound::silent(heard.gain) };
             }
         }
+        let now = self.now_tenths();
+        let due = self.scheduled.partition_point(|scheduled| scheduled.due <= now);
+        for scheduled in self.scheduled.drain(..due).collect::<Vec<_>>() {
+            self.scheduled_bytes = self.scheduled_bytes.saturating_sub(scheduled.what.bytes());
+            self.apply(scheduled.channel, scheduled.device, &scheduled.what);
+        }
+    }
+
+    /// The decoder's clock in the time offsets' tenths of a millisecond.
+    fn now_tenths(&self) -> u64 {
+        self.now_ms.saturating_mul(u64::from(AT_UNITS_PER_MS))
+    }
+
+    /// Gives `what` to `device`'s tracker on `channel` now.
+    fn apply(&mut self, channel: u8, device: u16, what: &Pending) {
+        if *what == Pending::End {
+            // What was owed to the device after its end is no longer its
+            // to hear (section 3.5.2: an ended device takes nothing more).
+            self.clear(channel, Some(device));
+        }
+        let Some(heard) = self.channel(channel) else { return };
+        if *what == Pending::End {
+            if device == OWN_DEVICE {
+                let devices = core::mem::take(&mut heard.devices);
+                *heard = ChannelSound { devices, ..ChannelSound::silent(heard.gain) };
+            } else {
+                heard.devices.retain(|held| held.id != device);
+            }
+            return;
+        }
+        let Some((tracker, banks)) = heard.tracker(device) else { return };
+        let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
+        let banks = Banks::new(&images);
+        match what {
+            Pending::Channel { status, data1, data2 } => tracker.channel_message(*status, *data1, *data2, &banks),
+            Pending::Exclusive(bytes) => tracker.system_exclusive(bytes, &banks),
+            Pending::End => {}
+        }
+    }
+
+    /// Gives `what` to `device` on `channel` at `at` tenths of a
+    /// millisecond from now: at once at 0, else when the clock reaches it
+    /// (section 3.5.3). Past `MOST_SCHEDULED_BYTES` it is dropped, as the
+    /// sound helper drops it (section 10.6), and false is given.
+    pub(crate) fn schedule(&mut self, channel: u8, device: u16, at: u16, what: Pending) -> bool {
+        if at == 0 {
+            self.apply(channel, device, &what);
+            return true;
+        }
+        let bytes = what.bytes();
+        if self.scheduled_bytes.saturating_add(bytes) > MOST_SCHEDULED_BYTES {
+            return false;
+        }
+        let due = self.now_tenths().saturating_add(u64::from(at));
+        let note = what.is_note();
+        // After every message due earlier; at the same time, after every
+        // setting, and for a note after the notes sent before it too.
+        let place = self.scheduled.partition_point(|held| held.due < due || (held.due == due && (!held.what.is_note() || note)));
+        self.scheduled.insert(place, Scheduled { due, channel, device, what });
+        self.scheduled_bytes = self.scheduled_bytes.saturating_add(bytes);
+        true
+    }
+
+    /// Drops what `device` on `channel` has scheduled (section 3.5.3); a
+    /// device of `None` drops the whole channel's.
+    pub(crate) fn clear(&mut self, channel: u8, device: Option<u16>) {
+        let mut freed = 0_usize;
+        self.scheduled.retain(|held| {
+            let dropped = held.channel == channel && device.is_none_or(|device| device == held.device);
+            if dropped {
+                freed = freed.saturating_add(held.what.bytes());
+            }
+            !dropped
+        });
+        self.scheduled_bytes = self.scheduled_bytes.saturating_sub(freed);
+    }
+
+    /// A script started `id` of `family` and `variant` on `channel`
+    /// beside what plays there, its tracker fed its setup (RULE-30).
+    pub(crate) fn device_started(&mut self, channel: u8, id: u16, family: u8, variant: u8, setup: &[u8]) {
+        self.clear(channel, Some(id));
+        let Some(heard) = self.channel(channel) else { return };
+        heard.devices.retain(|held| held.id != id);
+        let none = Banks::new(&[]);
+        if let Some(mut tracker) = Watched::new(family, variant, &none) {
+            tracker.take_block(setup, &none);
+            heard.devices.push(Device { id, family, variant, tracker: Box::new(tracker) });
+        }
+    }
+
+    /// The family and variant of `device` on `channel`, while it plays: 0
+    /// its own local sound, else a script's device by its id.
+    pub(crate) fn device_kind(&self, channel: u8, device: u16) -> Option<(u8, u8)> {
+        let heard = self.channels.get(usize::from(channel))?;
+        if device == OWN_DEVICE {
+            return heard.local.as_ref().map(|(family, variant, _)| (*family, *variant));
+        }
+        heard.devices.iter().find(|held| held.id == device).map(|held| (held.family, held.variant))
+    }
+
+    /// The device a page's rules reach on `channel` (RULE-21; script-api.md
+    /// section 3.5.2: "only the first device started on a shared
+    /// channel"): its own local sound, or else the first a script started.
+    pub(crate) fn first_device(&self, channel: u8) -> Option<u16> {
+        let heard = self.channels.get(usize::from(channel))?;
+        if heard.local.is_some() {
+            return Some(OWN_DEVICE);
+        }
+        heard.devices.first().map(|held| held.id)
+    }
+
+    /// A tracked value of `device` on `channel` (RULE-28 classes 0 to 4, 8
+    /// and 9; RULE-30); 0 when it does not play there.
+    pub(crate) fn device_synth(&self, channel: u8, device: u16, part: u8, class: u8, index: u16) -> i32 {
+        let Some(heard) = self.channels.get(usize::from(channel)) else { return 0 };
+        if device == OWN_DEVICE {
+            let Some((_, _, tracker)) = &heard.local else { return 0 };
+            let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
+            return tracker.read(class, part, index, &Banks::new(&images));
+        }
+        heard.devices.iter().find(|held| held.id == device).map_or(0, |held| held.tracker.read(class, part, index, &Banks::new(&[])))
     }
 
     /// The sound on `channel` as a rule's condition reads it (RULE-27):
@@ -110,12 +328,16 @@ impl Heard {
     /// The sound on `channel` as the sink was told, heard or not: whether
     /// one was started and has not stopped or ended, its handle and gain,
     /// whether it is local, and a local sound's family and variant.
+    ///
+    /// A channel on which only a script's devices play reads as playing a
+    /// local sound, the first device's (section 3.5.2).
     pub(crate) fn state(&self, channel: u8) -> neoteletext_rules::evaluator::SoundState {
         let Some(heard) = self.channels.get(usize::from(channel)) else { return neoteletext_rules::evaluator::SoundState::default() };
-        let (family, variant) = heard.local.as_ref().map_or((0, 0), |(family, variant, _)| (*family, *variant));
+        let first = self.first_device(channel).and_then(|device| self.device_kind(channel, device));
+        let (family, variant) = first.unwrap_or((0, 0));
         neoteletext_rules::evaluator::SoundState {
-            playing: heard.playing,
-            local: heard.local.is_some(),
+            playing: heard.playing || !heard.devices.is_empty(),
+            local: first.is_some(),
             handle: heard.sound.map_or(0, |sound| sound.handle),
             gain: heard.gain,
             family,
@@ -123,39 +345,17 @@ impl Heard {
         }
     }
 
-    /// Whether a local sound plays on `channel` (RULE-21).
+    /// Whether a local sound plays on `channel` (RULE-21): its own, or a
+    /// device a script started.
     pub(crate) fn is_local(&self, channel: u8) -> bool {
-        self.channels.get(usize::from(channel)).is_some_and(|heard| heard.local.is_some())
+        self.first_device(channel).is_some()
     }
 
-    /// A tracked value of the local sound on `channel` (RULE-28 classes 0
-    /// to 4, 8 and 9; RULE-30); 0 when none plays there.
+    /// A tracked value of the device a rule reads on `channel` (RULE-28
+    /// classes 0 to 4, 8 and 9; RULE-30): [`Heard::first_device`]'s; 0
+    /// when none plays there.
     pub(crate) fn synth(&self, channel: u8, part: u8, class: u8, index: u16) -> i32 {
-        let Some(heard) = self.channels.get(usize::from(channel)) else { return 0 };
-        let Some((_, _, tracker)) = &heard.local else { return 0 };
-        let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
-        tracker.read(class, part, index, &Banks::new(&images))
-    }
-
-    /// A rule's `midi` action was given to the local sound on `channel`:
-    /// its tracker follows (RULE-30).
-    pub(crate) fn midi(&mut self, channel: u8, status: u8, data1: u8, data2: u8) {
-        let Some(heard) = self.channel(channel) else { return };
-        let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
-        if let Some((_, _, tracker)) = &mut heard.local {
-            tracker.channel_message(status, data1, data2, &Banks::new(&images));
-        }
-    }
-
-    /// A script's system exclusive message was given to the local sound
-    /// on `channel` (script-api.md section 3.5.4, RULE-63's
-    /// `LocalSystemExclusive`): its tracker follows (RULE-30).
-    pub(crate) fn system_exclusive(&mut self, channel: u8, bytes: &[u8]) {
-        let Some(heard) = self.channel(channel) else { return };
-        let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
-        if let Some((_, _, tracker)) = &mut heard.local {
-            tracker.system_exclusive(bytes, &Banks::new(&images));
-        }
+        self.first_device(channel).map_or(0, |device| self.device_synth(channel, device, part, class, index))
     }
 
     fn started(&mut self, channel: u8, start: &Start) {
@@ -171,8 +371,11 @@ impl Heard {
             // is its own.
             let begins_ms = if start.after_current && heard.playing { heard.ends_at_ms } else { Some(now_ms) };
             let ends_at_ms = begins_ms.zip(length_ms).map(|(begins, length)| begins.saturating_add(length));
-            *heard = ChannelSound { playing: true, ends_at_ms, sound: Some(start.sound), gain: start.gain, banks: Vec::new(), local: None };
+            // A sound started on the channel ends every device on it, as
+            // the sound helper ends them.
+            *heard = ChannelSound { playing: true, ends_at_ms, sound: Some(start.sound), gain: start.gain, ..ChannelSound::default() };
         }
+        self.clear(channel, None);
     }
 }
 
@@ -181,13 +384,23 @@ impl Heard {
 pub(crate) struct Outbox<'a> {
     sounds: &'a mut Vec<Audio>,
     heard: &'a mut Heard,
+    /// The time offset its starts, stops, gains and local starts carry
+    /// (script-api.md section 3.5.3): a script's `at`; 0 for the rules'
+    /// and the server's, which take effect at once.
+    at: u16,
 }
 
 impl<'a> Outbox<'a> {
     /// The sink that adds each operation's message to `sounds` and notes
     /// what plays in `heard`.
     pub(crate) fn new(sounds: &'a mut Vec<Audio>, heard: &'a mut Heard) -> Self {
-        Self { sounds, heard }
+        Self { sounds, heard, at: 0 }
+    }
+
+    /// The same, its messages taking effect `at` tenths of a millisecond
+    /// after the step's anchor (`Audio::Anchor`).
+    pub(crate) fn at(sounds: &'a mut Vec<Audio>, heard: &'a mut Heard, at: u16) -> Self {
+        Self { sounds, heard, at }
     }
 }
 
@@ -257,7 +470,8 @@ impl VoiceSink for Outbox<'_> {
             && heard.sound == Some(id)
             && heard.local.is_none()
         {
-            *heard = ChannelSound { gain: heard.gain, ..ChannelSound::default() };
+            let devices = core::mem::take(&mut heard.devices);
+            *heard = ChannelSound { devices, ..ChannelSound::silent(heard.gain) };
         }
         self.sounds.push(Audio::EndStream { channel, sound: sound(id) });
     }
@@ -283,21 +497,25 @@ impl VoiceSink for Outbox<'_> {
             looped: start.looped,
             duck_percent: start.duck_percent,
             after_current: start.after_current,
+            at: self.at,
         });
     }
 
+    /// A stop ends every device on the channel and drops what they
+    /// scheduled (script-api.md section 3.5.5, operation 31).
     fn stop(&mut self, channel: u8, fade_ms: u16) {
         if let Some(heard) = self.heard.channel(channel) {
-            *heard = ChannelSound { gain: heard.gain, ..ChannelSound::default() };
+            *heard = ChannelSound::silent(heard.gain);
         }
-        self.sounds.push(Audio::Stop { channel, fade_ms });
+        self.heard.clear(channel, None);
+        self.sounds.push(Audio::Stop { channel, fade_ms, at: self.at });
     }
 
     fn gain(&mut self, channel: u8, gain: u8, fade_ms: u16) {
         if let Some(heard) = self.heard.channel(channel) {
             heard.gain = gain;
         }
-        self.sounds.push(Audio::Gain { channel, gain, fade_ms });
+        self.sounds.push(Audio::Gain { channel, gain, fade_ms, at: self.at });
     }
 
     /// The sound helper holds a family's instrument and renders it as it
@@ -321,6 +539,8 @@ impl VoiceSink for Outbox<'_> {
     fn local(&mut self, channel: u8, start: LocalStart<'_>) {
         let audio = Audio::Local {
             channel,
+            device: OWN_DEVICE,
+            at: self.at,
             start: protocol::audio::LocalStart {
                 sound: sound(start.sound),
                 family: start.family,
@@ -346,8 +566,12 @@ impl VoiceSink for Outbox<'_> {
                 tracker.take_block(start.setup, &Banks::new(&images));
                 (start.family, start.variant, Box::new(tracker))
             });
-            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker };
+            // The channel's own local sound is replaced; the devices a
+            // script started beside it play on.
+            let devices = core::mem::take(&mut heard.devices);
+            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker, devices };
         }
+        self.heard.clear(channel, Some(OWN_DEVICE));
         self.sounds.push(audio);
     }
 }

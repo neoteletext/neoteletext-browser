@@ -56,18 +56,75 @@ const OP_LOCAL: u8 = 13;
 const OP_LOCAL_MIDI: u8 = 14;
 /// The trusted core's alone: the watch list of a view (RULE-33 item 2).
 const OP_WATCH: u8 = 15;
-// A cue mark of a sound playing (page-rules.md RULE-63, RULE-109), from a
-// decoder, and the pause of a view's local sounds (RULE-111 case 4), from
-// the trusted core alone: the next operation numbers free.
+/// A cue mark of a sound playing (page-rules.md RULE-63, RULE-109), from a
+/// decoder. Operation 17, the pause of a hidden view's local sounds, was
+/// withdrawn: a hidden tab keeps sounding (DEC-7746 item 2, TODO-7757
+/// step 2), and the number is not reused.
 const OP_CUE: u8 = 16;
-const OP_PAUSE: u8 = 17;
 /// One system exclusive message for a local sound (RULE-63's
 /// `LocalSystemExclusive`; script-api.md section 3.5.11, N2).
 const OP_LOCAL_SYSTEM_EXCLUSIVE: u8 = 18;
+/// One device of an audio channel ends, the channel and its other devices
+/// playing on (script-api.md section 3.5.2, several devices on one
+/// channel, DEC-7904 item 6).
+const OP_LOCAL_END: u8 = 19;
+/// A device's messages scheduled and not yet due are dropped (operation
+/// 25, `SOUND_CLEAR`, DEC-7904).
+const OP_LOCAL_CLEAR: u8 = 20;
+/// The decoder's alone: a step's timed operations follow, each placed at
+/// its `at` after the sound helper's audio time when this arrives
+/// (script-api.md section 3.5.13, gap M2: "the sound helper anchors each
+/// step's batch to its own audio time").
+const OP_ANCHOR: u8 = 21;
 /// The most bytes of a local sound's system exclusive message after its
-/// `0xF0`: the batch's bound, the engine's
-/// `midi::MOST_SYSTEM_EXCLUSIVE_BYTES`.
-pub const MAX_LOCAL_SYSTEM_EXCLUSIVE: usize = crate::script::batch::MOST_SYSTEM_EXCLUSIVE_BYTES;
+/// `0xF0`: the largest message any family's interface defines
+/// (script-api.md section 10.6, `MOST_MESSAGE_BYTES`, DEC-7904 item 13),
+/// synth7's 32-voice dump. Each family's own bound is its document's, and
+/// the family's `interface::accepts` holds it there.
+pub const MAX_LOCAL_SYSTEM_EXCLUSIVE: usize = MOST_MESSAGE_BYTES;
+/// synth7's 32-voice bulk dump as a file holds it, from its `0xF0` to its
+/// `0xF7` (synth7.md S7-41): six bytes of header, 32 packed voices of 128
+/// bytes, a checksum and the end. The largest message of any family
+/// (script-api.md section 10.6); the bytes after the `0xF0` are one fewer.
+pub const MOST_MESSAGE_BYTES: usize = DX7_BULK_HEADER_BYTES + DX7_BANK_VOICES * DX7_PACKED_VOICE_BYTES + DX7_BULK_TRAILER_BYTES;
+/// S7-41: `F0 43 0n 09 20 00`.
+const DX7_BULK_HEADER_BYTES: usize = 6;
+/// S7-41: the voices of a bank.
+const DX7_BANK_VOICES: usize = 32;
+/// S7-41: one voice packed.
+const DX7_PACKED_VOICE_BYTES: usize = 128;
+/// S7-41: the checksum and `F7`.
+const DX7_BULK_TRAILER_BYTES: usize = 2;
+const _: () = assert!(MOST_MESSAGE_BYTES == 4_104);
+/// Every other family's largest message (script-api.md section 10.6):
+/// the engine's `midi::MOST_SYSTEM_EXCLUSIVE_BYTES`.
+pub const MOST_OTHER_MESSAGE_BYTES: usize = 256;
+
+/// The scheduling horizon (script-api.md sections 3.5.3 and 10.6,
+/// `SCHEDULE_HORIZON_MS`, DEC-7904 item 14): a message takes effect at
+/// most one second after the step that sent it, so that it outlasts the
+/// script's worst stall and a hidden tab's throttled timers. Starred in
+/// the specification until the cost of the time-ordered queue on the
+/// real-time path is measured (gap M2).
+pub const SCHEDULE_HORIZON_MS: u16 = 1_000;
+/// The wire's resolution of a time offset: tenths of a millisecond
+/// (midi-architecture.md MIDI-5, MIDI-17).
+pub const AT_UNITS_PER_MS: u16 = 10;
+/// The largest time offset, in tenths of a millisecond.
+pub const MOST_AT: u16 = SCHEDULE_HORIZON_MS * AT_UNITS_PER_MS;
+/// The bytes of one view's messages scheduled and not yet due that the
+/// sound helper holds (script-api.md section 10.6, `MOST_SCHEDULED_BYTES`,
+/// DEC-7904 item 14), replacing the count `MAX_QUEUED_MIDI`. Past it the
+/// sound helper drops and counts, and the script is told by event 25.
+pub const MOST_SCHEDULED_BYTES: usize = 1_048_576;
+/// The horizon in ticks of the 60-tick clock.
+const HORIZON_TICKS: usize = SCHEDULE_HORIZON_MS as usize * 60 / 1_000;
+/// The bytes of the largest channel voice message: status and two data
+/// bytes.
+const LARGEST_CHANNEL_MESSAGE_BYTES: usize = 3;
+// Section 10.6: sized to hold at least a whole horizon of a page's sound
+// commands, so that a page within its rate never fills it.
+const _: () = assert!(MOST_SCHEDULED_BYTES >= crate::rules::SOUND_COMMAND_BUDGET as usize * HORIZON_TICKS * LARGEST_CHANNEL_MESSAGE_BYTES);
 
 /// The most bytes of a bank image a local sound is given: the audio
 /// profile's (`neoteletext_audio::MOST_BANK_BYTES`, MIDI-55).
@@ -78,14 +135,19 @@ pub const MAX_LOCAL_SETUP: usize = MOST_EVENT_BLOCK_BYTES;
 /// The most slots of a watch list (RULE-33, the rule table's
 /// `MAX_WATCHED`), and so the most bytes of a metered report.
 pub const MAX_WATCH_SLOTS: usize = MAX_WATCHED;
-/// The MIDI status bytes a rule's `midi` action carries (RULE-21): note
-/// off, note on, control change, program change and pitch bend, by their
-/// high four bits (MIDI 1.0 Detailed Specification, "Channel Voice
-/// Messages").
-const MIDI_STATUS_KINDS: [u8; 5] = [0x80, 0x90, 0xB0, 0xC0, 0xE0];
+/// The MIDI status bytes a rule's `midi` action and a script carry
+/// (RULE-21 as amended on 6 December 2026, DEC-7904 item 8): note off,
+/// note on, polyphonic key pressure, control change, program change,
+/// channel pressure and pitch bend, by their high four bits (MIDI 1.0
+/// Detailed Specification, "Channel Voice Messages"): every channel voice
+/// message.
+pub const MIDI_STATUS_KINDS: [u8; 7] = [0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0];
 /// The bits of a status byte that name its kind; the rest are its MIDI
 /// channel.
-const MIDI_KIND_MASK: u8 = 0xF0;
+pub const MIDI_KIND_MASK: u8 = 0xF0;
+/// Channel pressure's kind: its one data byte is the first, and the second
+/// is carried as 0 (script-api.md section 10.2, operation 33).
+const CHANNEL_PRESSURE: u8 = 0xD0;
 
 const FLAG_LOOP: u8 = 1;
 const FLAG_AFTER_CURRENT: u8 = 2;
@@ -182,13 +244,20 @@ pub enum Audio {
         duck_percent: u8,
         /// Wait for the channel's current sound to end.
         after_current: bool,
+        /// When it takes effect after the step's anchor ([`Audio::Anchor`]),
+        /// in tenths of a millisecond, 0 to [`MOST_AT`]; 0 for a rule's or
+        /// the server's, which take effect as they arrive.
+        at: u16,
     },
-    /// Ramp a channel to silence and stop it.
+    /// Ramp a channel to silence and stop it, every device on it with it,
+    /// dropping what they have scheduled.
     Stop {
         /// 0 to 3.
         channel: u8,
         /// 5 to 10 000 milliseconds.
         fade_ms: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
     },
     /// Ramp a channel to a new gain.
     Gain {
@@ -198,6 +267,8 @@ pub enum Audio {
         gain: u8,
         /// 5 to 10 000 milliseconds.
         fade_ms: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
     },
     /// A stream begins on an audio channel (the engine's REQ-AUD-014,
     /// INT-33 and INT-37): samples of the sound follow in order, with no
@@ -248,37 +319,78 @@ pub enum Audio {
     /// A local sound starts on an audio channel (RULE-63 operation 13):
     /// the sound helper makes the family's instrument with the banks given
     /// for that channel and sound since the last start, and applies the
-    /// setup.
+    /// setup. Device 0 is the channel's own local sound, the one a page's
+    /// rules and the server's records reach and a start replaces; any
+    /// other device is a script's, by its local id, summed with the rest
+    /// of the channel (script-api.md section 3.5.2, DEC-7904 item 6).
     Local {
         /// 0 to 3.
         channel: u8,
+        /// The device: 0, or a script's local id.
+        device: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
         /// The start.
         start: LocalStart,
     },
-    /// One MIDI channel voice message of a rule's `midi` action, for the
-    /// local sound on an audio channel (RULE-21, RULE-63 operation 14).
+    /// One MIDI channel voice message for a device of an audio channel:
+    /// a rule's `midi` action's (RULE-21, RULE-63 operation 14), always
+    /// to device 0 at 0, or a script's.
     LocalMidi {
         /// 0 to 3.
         channel: u8,
-        /// Note off, note on, control change, program change or pitch
-        /// bend, with the part's MIDI channel in its low four bits.
+        /// The device: 0, or a script's local id.
+        device: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
+        /// Any channel voice message ([`MIDI_STATUS_KINDS`]), with the
+        /// part's MIDI channel in its low four bits.
         status: u8,
         /// 0 to 127.
         data1: u8,
-        /// 0 to 127.
+        /// 0 to 127; 0 for channel pressure.
         data2: u8,
     },
-    /// One system exclusive message for the local sound on an audio
-    /// channel, from a script (RULE-63's `LocalSystemExclusive`; DEC-7871
-    /// item 4 chose a message of its own over a widened [`Audio::LocalMidi`],
+    /// One system exclusive message for a device of an audio channel,
+    /// from a script (RULE-63's `LocalSystemExclusive`; DEC-7871 item 4
+    /// chose a message of its own over a widened [`Audio::LocalMidi`],
     /// which stays a channel voice message, RULE-21).
     LocalSystemExclusive {
         /// 0 to 3.
         channel: u8,
+        /// The device: 0, or a script's local id.
+        device: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
         /// The bytes after the `0xF0`: one whole message by the engine's
         /// rule, at most [`MAX_LOCAL_SYSTEM_EXCLUSIVE`].
         bytes: Vec<u8>,
     },
+    /// One device of an audio channel ends, its notes released and what
+    /// it scheduled after `at` dropped; the channel's other devices play
+    /// on (script-api.md section 3.5.2).
+    LocalEnd {
+        /// 0 to 3.
+        channel: u8,
+        /// The device: 0, or a script's local id.
+        device: u16,
+        /// 5 to 10 000 milliseconds.
+        fade_ms: u16,
+        /// As [`Audio::Start`]'s.
+        at: u16,
+    },
+    /// A device's messages scheduled and not yet due are dropped, at once
+    /// (operation 25, `SOUND_CLEAR`).
+    LocalClear {
+        /// 0 to 3.
+        channel: u8,
+        /// The device: 0, or a script's local id.
+        device: u16,
+    },
+    /// A step's timed operations follow, each placed
+    /// at its `at` after the sound helper's audio time when this arrives,
+    /// until the next anchor (script-api.md section 3.5.13, gap M2).
+    Anchor,
     /// The watch list of the channel's view (RULE-33 item 2, RULE-63
     /// operation 15), replacing the one before: at most
     /// [`MAX_WATCH_SLOTS`] slots; empty for none. Only the trusted core
@@ -297,11 +409,6 @@ pub enum Audio {
         /// The cue's number, 0 to `MAX_CUE`.
         number: u8,
     },
-    /// The view's local sounds are silenced with every note released and
-    /// their instruments kept (true), or rendered again (false): the page
-    /// they belong to is paused (RULE-111 case 4). Only the trusted core
-    /// sends it.
-    Pause(bool),
     /// Forget every sound of the channel and stop its voices at once: its
     /// decoder ended. Only the trusted core sends it.
     Reset,
@@ -324,6 +431,7 @@ fn push_sound(payload: &mut Vec<u8>, sound: Sound) {
 
 /// The payload of `audio`, checked against the same bounds the reader
 /// applies, so a faulty sender is caught at once.
+#[expect(clippy::too_many_lines, reason = "one arm for each voice operation, beside its reader's")]
 pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Result<(), ProtocolError> {
     match audio {
         Audio::Define { sound, rate_hz, samples } => {
@@ -344,21 +452,24 @@ pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Resu
             payload.push(OP_FORGET);
             push_sound(payload, *sound);
         }
-        Audio::Start { channel, sound, gain, fade_ms, looped, duck_percent, after_current } => {
+        Audio::Start { channel, sound, gain, fade_ms, looped, duck_percent, after_current, at } => {
             payload.extend_from_slice(&[OP_START, *channel]);
             push_sound(payload, *sound);
             payload.push(*gain);
             payload.extend_from_slice(&fade_ms.to_be_bytes());
             payload.push(*duck_percent);
             payload.push(if *looped { FLAG_LOOP } else { 0 } | if *after_current { FLAG_AFTER_CURRENT } else { 0 });
+            payload.extend_from_slice(&at.to_be_bytes());
         }
-        Audio::Stop { channel, fade_ms } => {
+        Audio::Stop { channel, fade_ms, at } => {
             payload.extend_from_slice(&[OP_STOP, *channel]);
             payload.extend_from_slice(&fade_ms.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
         }
-        Audio::Gain { channel, gain, fade_ms } => {
+        Audio::Gain { channel, gain, fade_ms, at } => {
             payload.extend_from_slice(&[OP_GAIN, *channel, *gain]);
             payload.extend_from_slice(&fade_ms.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
         }
         Audio::Stream { channel, sound, rate_hz } => {
             payload.extend_from_slice(&[OP_STREAM, *channel]);
@@ -382,22 +493,42 @@ pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Resu
             payload.push(*index);
             payload.extend_from_slice(image);
         }
-        Audio::Local { channel, start } => {
+        Audio::Local { channel, device, at, start } => {
             payload.extend_from_slice(&[OP_LOCAL, *channel]);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
             push_sound(payload, start.sound);
             payload.extend_from_slice(&[start.family, start.variant, start.option, start.split, start.gain]);
             payload.extend_from_slice(&start.fade_ms.to_be_bytes());
             payload.push(start.duck_percent);
             payload.extend_from_slice(&start.setup);
         }
-        Audio::LocalMidi { channel, status, data1, data2 } => payload.extend_from_slice(&[OP_LOCAL_MIDI, *channel, *status, *data1, *data2]),
-        Audio::LocalSystemExclusive { channel, bytes } => {
+        Audio::LocalMidi { channel, device, at, status, data1, data2 } => {
+            payload.extend_from_slice(&[OP_LOCAL_MIDI, *channel]);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
+            payload.extend_from_slice(&[*status, *data1, *data2]);
+        }
+        Audio::LocalSystemExclusive { channel, device, at, bytes } => {
             if !crate::script::batch::whole_system_exclusive(bytes) {
                 return Err(ProtocolError::BadValue("local system exclusive"));
             }
             payload.extend_from_slice(&[OP_LOCAL_SYSTEM_EXCLUSIVE, *channel]);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
             payload.extend_from_slice(bytes);
         }
+        Audio::LocalEnd { channel, device, fade_ms, at } => {
+            payload.extend_from_slice(&[OP_LOCAL_END, *channel]);
+            payload.extend_from_slice(&device.to_be_bytes());
+            payload.extend_from_slice(&fade_ms.to_be_bytes());
+            payload.extend_from_slice(&at.to_be_bytes());
+        }
+        Audio::LocalClear { channel, device } => {
+            payload.extend_from_slice(&[OP_LOCAL_CLEAR, *channel]);
+            payload.extend_from_slice(&device.to_be_bytes());
+        }
+        Audio::Anchor => payload.push(OP_ANCHOR),
         Audio::Watch(slots) => {
             payload.push(OP_WATCH);
             crate::push_count_u8(payload, slots.len(), MAX_WATCH_SLOTS, "watch list")?;
@@ -411,7 +542,6 @@ pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Resu
             payload.extend_from_slice(&position.to_be_bytes());
             payload.push(*number);
         }
-        Audio::Pause(paused) => payload.extend_from_slice(&[OP_PAUSE, u8::from(*paused)]),
         Audio::Reset => payload.push(OP_RESET),
         Audio::Mute(muted) => payload.extend_from_slice(&[OP_MUTE, u8::from(*muted)]),
     }
@@ -460,10 +590,11 @@ pub(crate) fn read(fields: &mut Fields<'_>, sender: Sender) -> Result<Audio, Pro
             if flags & !ALL_FLAGS != 0 {
                 return Err(ProtocolError::BadValue("audio flags"));
             }
-            Audio::Start { channel, sound, gain, fade_ms, looped: flags & FLAG_LOOP != 0, duck_percent, after_current: flags & FLAG_AFTER_CURRENT != 0 }
+            let at = at(fields)?;
+            Audio::Start { channel, sound, gain, fade_ms, looped: flags & FLAG_LOOP != 0, duck_percent, after_current: flags & FLAG_AFTER_CURRENT != 0, at }
         }
-        OP_STOP => Audio::Stop { channel: channel(fields)?, fade_ms: fade(fields)? },
-        OP_GAIN => Audio::Gain { channel: channel(fields)?, gain: gain(fields)?, fade_ms: fade(fields)? },
+        OP_STOP => Audio::Stop { channel: channel(fields)?, fade_ms: fade(fields)?, at: at(fields)? },
+        OP_GAIN => Audio::Gain { channel: channel(fields)?, gain: gain(fields)?, fade_ms: fade(fields)?, at: at(fields)? },
         OP_STREAM => Audio::Stream { channel: channel(fields)?, sound: sound(fields)?, rate_hz: rate(fields)? },
         OP_STREAM_SAMPLES => {
             let channel = channel(fields)?;
@@ -479,13 +610,18 @@ pub(crate) fn read(fields: &mut Fields<'_>, sender: Sender) -> Result<Audio, Pro
         OP_LOCAL_BANK | OP_LOCAL | OP_LOCAL_MIDI => read_local(operation, fields)?,
         OP_LOCAL_SYSTEM_EXCLUSIVE => {
             let channel = channel(fields)?;
+            let device = fields.u16()?;
+            let at = at(fields)?;
             let length = fields.remaining();
             let bytes = fields.take(length)?;
             if !crate::script::batch::whole_system_exclusive(bytes) {
                 return Err(ProtocolError::BadValue("local system exclusive"));
             }
-            Audio::LocalSystemExclusive { channel, bytes: bytes.to_vec() }
+            Audio::LocalSystemExclusive { channel, device, at, bytes: bytes.to_vec() }
         }
+        OP_LOCAL_END => Audio::LocalEnd { channel: channel(fields)?, device: fields.u16()?, fade_ms: fade(fields)?, at: at(fields)? },
+        OP_LOCAL_CLEAR => Audio::LocalClear { channel: channel(fields)?, device: fields.u16()? },
+        OP_ANCHOR => Audio::Anchor,
         OP_WATCH if sender == Sender::Core => {
             let count = fields.count_u8(MAX_WATCH_SLOTS, "watch list")?;
             let mut slots = Vec::with_capacity(count);
@@ -504,7 +640,6 @@ pub(crate) fn read(fields: &mut Fields<'_>, sender: Sender) -> Result<Audio, Pro
             }
             Audio::Cue { channel, sound, position, number }
         }
-        OP_PAUSE if sender == Sender::Core => Audio::Pause(fields.flag("pause")?),
         OP_RESET if sender == Sender::Core => Audio::Reset,
         OP_MUTE if sender == Sender::Core => Audio::Mute(fields.flag("mute")?),
         _ => return Err(ProtocolError::BadValue("audio operation")),
@@ -533,6 +668,7 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
         }
         OP_LOCAL => {
             let channel = channel(fields)?;
+            let (device, at) = (fields.u16()?, at(fields)?);
             let sound = sound(fields)?;
             let (family, variant, option, split) = (fields.u8()?, fields.u8()?, fields.u8()?, fields.u8()?);
             check_instrument(family, variant, option, split)?;
@@ -548,14 +684,17 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
             }
             Audio::Local {
                 channel,
+                device,
+                at,
                 start: LocalStart { sound, family, variant, option, split, gain, fade_ms, duck_percent, setup: fields.take(length)?.to_vec() },
             }
         }
         _ => {
             let channel = channel(fields)?;
+            let (device, at) = (fields.u16()?, at(fields)?);
             let (status, data1, data2) = (fields.u8()?, fields.u8()?, fields.u8()?);
             check_midi(status, data1, data2)?;
-            Audio::LocalMidi { channel, status, data1, data2 }
+            Audio::LocalMidi { channel, device, at, status, data1, data2 }
         }
     })
 }
@@ -593,13 +732,27 @@ fn is_effect_code(code: u8) -> bool {
     EFFECT_CODECS.iter().any(|codec| codec.is_effect() && codec.code() == code)
 }
 
-/// A rule's MIDI message (RULE-21): note off, note on, control change,
-/// program change or pitch bend, each data byte 0 to 127.
-pub(crate) fn check_midi(status: u8, data1: u8, data2: u8) -> Result<(), ProtocolError> {
-    if !MIDI_STATUS_KINDS.contains(&(status & MIDI_KIND_MASK)) || data1 > MAX_MIDI_DATA || data2 > MAX_MIDI_DATA {
+/// A channel voice message as RULE-21 carries it: any of
+/// [`MIDI_STATUS_KINDS`], each data byte 0 to 127, and a channel
+/// pressure's second byte 0 (script-api.md section 10.2, operation 33).
+///
+/// # Errors
+/// When the message is none of those.
+pub fn check_midi(status: u8, data1: u8, data2: u8) -> Result<(), ProtocolError> {
+    let kind = status & MIDI_KIND_MASK;
+    if !MIDI_STATUS_KINDS.contains(&kind) || data1 > MAX_MIDI_DATA || data2 > MAX_MIDI_DATA || (kind == CHANNEL_PRESSURE && data2 != 0) {
         return Err(ProtocolError::BadValue("midi message"));
     }
     Ok(())
+}
+
+/// A time offset in tenths of a millisecond, 0 to [`MOST_AT`].
+fn at(fields: &mut Fields<'_>) -> Result<u16, ProtocolError> {
+    let at = fields.u16()?;
+    if at > MOST_AT {
+        return Err(ProtocolError::BadValue("time offset"));
+    }
+    Ok(at)
 }
 
 /// One slot of a watch list, each field within its range (RULE-33 item

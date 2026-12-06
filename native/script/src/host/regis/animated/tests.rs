@@ -45,7 +45,7 @@ fn page() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel), 100);
     host.open(opening(ContextId::Page), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     assert_eq!(call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a", "drawing": { "x": 10, "y": 20 } }"#), Reply::Int(1));
     let _ = host.take_batch(0, &[]);
     host
@@ -59,7 +59,7 @@ fn call(host: &mut Host, op: Op, ints: &[i32], document: &str) -> Reply {
 /// Runs the step at `tick` with nothing from the script: the animations,
 /// then the batch's ANIMATE operations and ReGIS.
 fn tick(host: &mut Host, tick: u64) -> (Vec<OperationKind>, String) {
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.animations_run();
     let batch = host.take_batch(1, &[]);
     let operations = batch.animate.unwrap_or_default().into_iter().map(|Operation { kind, .. }| kind).collect();
@@ -77,7 +77,7 @@ fn moved(x: i16, y: i16) -> OperationKind {
 #[test]
 fn animate_moves_each_tick_and_ends_completed() {
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     let Reply::Int(id) = call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 70 }], "timing": { "duration": 100 } }"#) else {
         panic!()
     };
@@ -101,7 +101,7 @@ fn animate_moves_each_tick_and_ends_completed() {
 #[test]
 fn shown_and_frame() {
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     call(
         &mut host,
         Op::RG_ANIMATION_START,
@@ -145,17 +145,17 @@ fn later_writers_end_it() {
     ];
     for (name, op, document) in writers {
         let mut host = page();
-        host.begin_step(1, true);
+        host.begin_step(1);
         let id = start(&mut host);
         tick(&mut host, 2);
-        host.begin_step(3, true);
+        host.begin_step(3);
         assert!(!matches!(call(&mut host, op, &[], document), Reply::Type(_) | Reply::Range(_)), "{name}");
         host.animations_run();
         assert_eq!(host.take_animation_ends(ContextId::Page)[0], (id, false), "{name}");
     }
     // Another property of the same drawing leaves it running.
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     start(&mut host);
     call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "y": 5 } }"#);
     call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "order", "id": "a", "layer": 1, "order": 0 }"#);
@@ -163,10 +163,10 @@ fn later_writers_end_it() {
     assert_eq!(host.take_animation_ends(ContextId::Page), Vec::new());
     // Cancelled: its end is told, and nothing more is sent.
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     let id = start(&mut host);
     tick(&mut host, 2);
-    host.begin_step(3, true);
+    host.begin_step(3);
     assert_eq!(call(&mut host, Op::ANIMATION_CANCEL, &[id], ""), Reply::Undefined);
     assert_eq!(tick(&mut host, 3).0, Vec::new());
     assert_eq!(host.take_animation_ends(ContextId::Page), vec![(id, false)]);
@@ -178,7 +178,7 @@ fn later_writers_end_it() {
 #[test]
 fn animate_color_writes_the_output_map() {
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert!(matches!(
         call(&mut host, Op::RG_ANIMATE_COLOR, &[2], r#"{ "keyframes": [{ "color": "R" }, { "color": "B" }], "timing": { "duration": 33.4 } }"#),
         Reply::Int(_)
@@ -190,7 +190,7 @@ fn animate_color_writes_the_output_map() {
     assert_eq!(tick(&mut host, 4).1, "", "a colour that did not change is not written again");
     assert_eq!(host.take_animation_ends(ContextId::Page).len(), 1);
     // outputMap.set of the location is a later writer.
-    host.begin_step(5, true);
+    host.begin_step(5);
     let Reply::Int(id) =
         call(&mut host, Op::RG_ANIMATE_COLOR, &[2], r#"{ "keyframes": [{ "color": { "l": 0 } }, { "color": { "l": 100 } }], "timing": { "duration": 1000 } }"#)
     else {
@@ -238,7 +238,7 @@ fn refusals_and_no_bound_on_animated_drawings() {
         // A step carries at most MAX_ANIMATE_OPERATIONS: commit as they fill one.
         if (number + 1) % crate::limits::regis::MAX_ANIMATE_OPERATIONS == 0 {
             let _ = host.take_batch(0, &[]);
-            host.begin_step(u64::try_from(number).unwrap(), true);
+            host.begin_step(u64::try_from(number).unwrap());
         }
     }
     let reply = call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 1 }], "timing": { "duration": 100 } }"#);
@@ -257,7 +257,7 @@ fn a_refused_commit_sends_again() {
     let mut host = page();
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "b" }"#);
     let _ = host.take_batch(0, &[]);
-    host.begin_step(1, true);
+    host.begin_step(1);
     call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 70 }, { "x": 70 }], "timing": { "duration": 1000 } }"#);
     // Sources that name each other: a commit the receiver refuses.
     call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "source": "b" } }"#);
@@ -274,11 +274,11 @@ fn a_refused_commit_sends_again() {
 fn the_queries_follow_an_animated_position() {
     let mut host = Host::new();
     host.open(opening(ContextId::Page), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a", "drawing": { "contents": { "regisText": "P[10,10]V[50,50]" } } }"#);
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "b", "drawing": { "class": "rock", "contents": { "regisText": "P[200,10]V[240,50]" } } }"#);
     let _ = host.take_batch(0, &[]);
-    host.begin_step(1, true);
+    host.begin_step(1);
     let bounds = |host: &mut Host| {
         let Reply::Text(bounds) = call(host, Op::RG_BOUNDS, &[], "a") else { panic!() };
         bounds
@@ -294,7 +294,7 @@ fn the_queries_follow_an_animated_position() {
     // is where its attributes say (the queries read the committed stream).
     call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "x": 5 } }"#);
     let _ = host.take_batch(1, &[]);
-    host.begin_step(2, true);
+    host.begin_step(2);
     assert!(bounds(&mut host).starts_with("{\"x\":15,\"y\":10,"), "{}", bounds(&mut host));
     // A host-run animation moves it with no script, and the queries
     // follow it.
@@ -314,7 +314,7 @@ fn the_queries_follow_an_animated_position() {
 #[test]
 fn the_output_map_follows_a_colour_animation() {
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(call(&mut host, Op::RG_OUTPUT_MAP_GET, &[2], ""), Reply::Text("null".into()), "no animation has written it");
     assert!(matches!(
         call(&mut host, Op::RG_ANIMATE_COLOR, &[2], r#"{ "keyframes": [{ "color": "R" }, { "color": "B" }], "timing": { "duration": 33.4 } }"#),
@@ -338,7 +338,7 @@ fn the_output_map_follows_a_colour_animation() {
 #[test]
 fn a_reset_leaves_as_the_operations_it_amounts_to() {
     let mut host = page();
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "move", "id": "a", "x": 70, "y": 20 }"#), Reply::Undefined);
     assert_eq!(
         call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "cycle", "id": "a", "first": 0, "last": 2, "periodTicks": 4, "once": false }"#),
@@ -349,7 +349,7 @@ fn a_reset_leaves_as_the_operations_it_amounts_to() {
         Reply::Int(_)
     ));
     let _ = host.take_batch(1, &[]);
-    host.begin_step(2, true);
+    host.begin_step(2);
     assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], r#"{ "operation": "reset", "id": "a" }"#), Reply::Undefined);
     let batch = host.take_batch(1, &[]);
     let operations: Vec<OperationKind> = batch.animate.unwrap_or_default().into_iter().map(|Operation { kind, .. }| kind).collect();

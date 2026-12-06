@@ -99,7 +99,7 @@ fuzz_target!(|data: &[u8]| {
     let mut input = Bytes(data);
     let mut host = Host::new();
     host.open(opening(), 100);
-    host.begin_step(0, true);
+    host.begin_step(0);
     let count = usize::from(input.byte()) % MAX_ITEMS;
     let items: Vec<String> = (0..count).map(|_| command(&mut input)).collect();
     let contents = format!("[{}]", items.join(","));

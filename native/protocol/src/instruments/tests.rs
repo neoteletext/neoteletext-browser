@@ -41,17 +41,19 @@ fn every_message_round_trips() {
         samples.fill(i16::try_from(channel).unwrap() - 1);
         samples[MAX_BLOCK_SAMPLES - 1] = i16::MIN;
     }
-    let render = ToInstruments::Render(Render {
-        local: 7,
-        sequence: 9,
-        release: true,
-        samples: MAX_BLOCK_SAMPLES,
-        midi: vec![NOTE_ON; MAX_QUEUED_MIDI],
-        taps: Box::new(taps),
+    // As much as a request carries: a tick's budget of channel messages
+    // across the block, then the largest system exclusive message.
+    let budget = usize::try_from(crate::rules::SOUND_COMMAND_BUDGET).unwrap();
+    let mut placed: Vec<Placed> = (0..budget)
+        .map(|index| Placed { offset: u8::try_from(index * (MAX_BLOCK_SAMPLES - 1) / budget).unwrap(), message: Message::Channel(NOTE_ON) })
+        .collect();
+    placed.push(Placed {
+        offset: u8::try_from(MAX_BLOCK_SAMPLES - 1).unwrap(),
+        message: Message::SystemExclusive([vec![0x7F; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat()),
     });
+    let render = ToInstruments::Render(Render { local: 7, sequence: 9, release: Some(5), samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(taps) });
     let effect = ToInstruments::Start(Start { local: 8, family: TAPE_ECHO, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() });
-    let system_exclusive = ToInstruments::SystemExclusive { local: 7, bytes: [vec![0x7F; crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat() };
-    for message in [start, render, effect, ToInstruments::End { local: 7 }, system_exclusive] {
+    for message in [start, render, effect, ToInstruments::End { local: 7 }] {
         assert_eq!(round_trip_to(&message), message);
     }
     let mut block = Block::silent(9, 3);
@@ -67,18 +69,23 @@ fn every_message_round_trips() {
 /// cannot drift apart.
 #[test]
 fn a_render_encoded_without_allocating_is_the_one_written() {
-    let midi = [NOTE_ON, [0x80, 60, 0]];
+    let placed = vec![
+        Placed { offset: 0, message: Message::Channel(NOTE_ON) },
+        Placed { offset: 10, message: Message::SystemExclusive(vec![0x43, 0x10, 0xF7]) },
+        Placed { offset: 99, message: Message::Channel([0x80, 60, 0]) },
+    ];
+    let mut bytes = Box::new(PlacedBytes::new());
+    for message in &placed {
+        bytes.push(message.offset, &message.message).unwrap();
+    }
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
     let mut taps = TapBlock { mask: 0b101, ..TapBlock::NONE };
     taps.samples[0][..100].fill(1000);
     taps.samples[2][..100].fill(-1000);
-    let written = encode_render(&mut fixed, 3, 4, false, 100, &midi, &taps).unwrap();
+    let written = encode_render(&mut fixed, 3, 4, Some(50), 100, &bytes, &taps).unwrap();
     let mut grown = Vec::new();
-    write_to_instruments(
-        &mut grown,
-        &ToInstruments::Render(Render { local: 3, sequence: 4, release: false, samples: 100, midi: midi.to_vec(), taps: Box::new(taps) }),
-    )
-    .unwrap();
+    write_to_instruments(&mut grown, &ToInstruments::Render(Render { local: 3, sequence: 4, release: Some(50), samples: 100, placed, taps: Box::new(taps) }))
+        .unwrap();
     assert_eq!(&fixed[..written], grown.as_slice());
 }
 
@@ -93,7 +100,7 @@ fn a_render_carries_only_the_taps_its_mask_names() {
         channel.fill(7);
     }
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
-    let written = encode_render(&mut fixed, 1, 1, false, SAMPLES, &[], &taps).unwrap();
+    let written = encode_render(&mut fixed, 1, 1, None, SAMPLES, &PlacedBytes::new(), &taps).unwrap();
     assert_eq!(written, HEADER_BYTES + RENDER_FIXED_PAYLOAD + SAMPLES * SAMPLE_BYTES, "one channel's samples");
     let Some(ToInstruments::Render(read)) = read_to_instruments(&mut &fixed[..written]).unwrap() else { panic!("a render") };
     assert_eq!(read.taps.mask, 0b010);
@@ -106,16 +113,18 @@ fn a_render_carries_only_the_taps_its_mask_names() {
 #[test]
 fn a_render_out_of_its_bounds_is_refused() {
     let mut fixed = [0_u8; MAX_RENDER_BYTES];
-    assert!(encode_render(&mut fixed, 1, 1, false, 0, &[], &TapBlock::NONE).is_err(), "no samples");
-    assert!(encode_render(&mut fixed, 1, 1, false, MAX_BLOCK_SAMPLES + 1, &[], &TapBlock::NONE).is_err(), "more than a block");
-    assert!(encode_render(&mut fixed, 1, 1, false, 1, &vec![NOTE_ON; MAX_QUEUED_MIDI + 1], &TapBlock::NONE).is_err(), "more than the queue");
-    assert!(encode_render(&mut fixed, 1, 1, false, 1, &[[0xF0, 0, 0]], &TapBlock::NONE).is_err(), "a system message RULE-21 does not allow");
-    assert!(encode_render(&mut fixed, 1, 1, false, 1, &[[0x90, 128, 0]], &TapBlock::NONE).is_err(), "a data byte above 127");
+    let none = PlacedBytes::new();
+    assert!(encode_render(&mut fixed, 1, 1, None, 0, &none, &TapBlock::NONE).is_err(), "no samples");
+    assert!(encode_render(&mut fixed, 1, 1, None, MAX_BLOCK_SAMPLES + 1, &none, &TapBlock::NONE).is_err(), "more than a block");
+    assert!(encode_render(&mut fixed, 1, 1, Some(1), 1, &none, &TapBlock::NONE).is_err(), "a release past the samples asked for");
+    let mut late = PlacedBytes::new();
+    late.push_channel(1, NOTE_ON).unwrap();
+    assert!(encode_render(&mut fixed, 1, 1, None, 1, &late, &TapBlock::NONE).is_err(), "a message past the samples asked for");
     let past = TapBlock { mask: TAP_MASK_ALL + 1, ..TapBlock::NONE };
-    assert!(encode_render(&mut fixed, 1, 1, false, 1, &[], &past).is_err(), "the highest channel, which no effect hears");
+    assert!(encode_render(&mut fixed, 1, 1, None, 1, &none, &past).is_err(), "the highest channel, which no effect hears");
     // Read: a mask naming the highest channel, written by hand after the
     // fixed fields before it.
-    let written = encode_render(&mut fixed, 1, 1, false, 1, &[], &TapBlock::NONE).unwrap();
+    let written = encode_render(&mut fixed, 1, 1, None, 1, &none, &TapBlock::NONE).unwrap();
     let mask_at = HEADER_BYTES + RENDER_FIXED_PAYLOAD - 1;
     fixed[mask_at] = TAP_MASK_ALL + 1;
     assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "a mask past the tap channels");
@@ -171,13 +180,49 @@ fn a_block_out_of_its_bounds_is_refused() {
 }
 
 /// RULE-63's `LocalSystemExclusive` (N2): only one whole message, at most
-/// the engine's bound after its 0xF0, crosses to the instrument process.
+/// the largest family's bound after its 0xF0 (`MOST_MESSAGE_BYTES`, gap
+/// M7), crosses to the instrument process.
 #[test]
-fn only_a_whole_system_exclusive_message_is_sent() {
-    let refused = |bytes: Vec<u8>| write_to_instruments(&mut Vec::new(), &ToInstruments::SystemExclusive { local: 1, bytes }).is_err();
-    assert!(!refused(vec![0x2D, 0x4E, 0xF7]));
-    assert!(refused(Vec::new()), "no message");
-    assert!(refused(vec![0x43]), "no end");
-    assert!(refused(vec![0x43, 0xF0, 0xF7]), "a status inside");
-    assert!(refused([vec![0; crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat()), "one past the bound");
+fn only_a_whole_system_exclusive_message_is_placed() {
+    let refused = |bytes: &[u8]| PlacedBytes::new().push_system_exclusive(0, bytes).is_err();
+    assert!(!refused(&[0x2D, 0x4E, 0xF7]));
+    assert!(!refused(&[vec![0; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat()), "synth7's 32-voice dump");
+    assert!(refused(&[]), "no message");
+    assert!(refused(&[0x43]), "no end");
+    assert!(refused(&[0x43, 0xF0, 0xF7]), "a status inside");
+    assert!(refused(&[vec![0; MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat()), "one past the bound");
+}
+
+/// Placed messages keep their time order (script-api.md section 3.5.3):
+/// an offset before the last, or past a block, is refused when gathered
+/// and when read; a channel message RULE-21 does not allow is refused;
+/// and a message that does not fit leaves what was gathered as it was.
+#[test]
+fn placed_messages_hold_their_order_and_bounds() {
+    let mut placed = Box::new(PlacedBytes::new());
+    placed.push_channel(10, NOTE_ON).unwrap();
+    assert!(placed.push_channel(9, NOTE_ON).is_err(), "before the last");
+    assert!(placed.push_channel(u8::try_from(MAX_BLOCK_SAMPLES).unwrap(), NOTE_ON).is_err(), "past a block");
+    assert!(placed.push_channel(10, [0xF8, 0, 0]).is_err(), "a system real-time message");
+    assert!(placed.push_channel(10, [0x90, 128, 0]).is_err(), "a data byte above 127");
+    assert!(placed.push_channel(10, [0xD0, 1, 2]).is_err(), "channel pressure with a second byte");
+    placed.push_channel(10, [0xA0, 60, 1]).unwrap();
+    placed.push_channel(10, [0xD0, 1, 0]).unwrap();
+    // Read: the second message's offset written below the first's.
+    let mut fixed = [0_u8; MAX_RENDER_BYTES];
+    let written = encode_render(&mut fixed, 1, 1, None, MAX_BLOCK_SAMPLES, &placed, &TapBlock::NONE).unwrap();
+    let Some(ToInstruments::Render(read)) = read_to_instruments(&mut &fixed[..written]).unwrap() else { panic!("a render") };
+    assert_eq!(read.placed.len(), 3);
+    let second_at = HEADER_BYTES + RENDER_FIXED_PAYLOAD + PLACED_CHANNEL_BYTES;
+    fixed[second_at] = 9;
+    assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "an offset before the last");
+    fixed[second_at] = u8::try_from(MAX_BLOCK_SAMPLES).unwrap();
+    assert!(read_to_instruments(&mut &fixed[..written]).is_err(), "an offset past the block");
+    // Full: the message that does not fit is refused whole.
+    let mut full = Box::new(PlacedBytes::new());
+    while full.push_channel(0, NOTE_ON).is_ok() {}
+    let before = full.as_bytes().len();
+    assert!(before > MAX_PLACED_BYTES - PLACED_CHANNEL_BYTES);
+    assert!(full.push_system_exclusive(0, &[0x43, 0xF7]).is_err());
+    assert_eq!(full.as_bytes().len(), before, "nothing of it kept");
 }

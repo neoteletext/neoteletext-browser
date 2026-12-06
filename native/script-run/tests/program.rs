@@ -265,7 +265,7 @@ fn the_hostile_scripts_each_end_as_a_run_or_a_stop() {
     assert!(scripts.len() >= 24, "the review's scripts are in {}", hostile.display());
     let mut stopped = Vec::new();
     for script in &scripts {
-        let output = runner(&[script.to_str().unwrap(), "--ticks", "90", "--strict-time", "--sound-allowed"]);
+        let output = runner(&[script.to_str().unwrap(), "--ticks", "90", "--strict-time"]);
         let name = script.file_name().unwrap().to_str().unwrap().to_owned();
         let code = output.status.code();
         assert!(matches!(code, Some(0 | 2)), "{name} ended with {code:?}: {}", said(&output));

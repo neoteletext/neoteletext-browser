@@ -101,7 +101,6 @@ fn opening(context: ContextId, renderer: Renderer, flags: u8) -> ContextOpen {
             text: flags & 8 != 0,
             network: false,
             from_disk: false,
-            sound_allowed: flags & 16 != 0,
             stream: flags & 32 != 0,
         },
         tick_divisor: 1,
@@ -170,7 +169,7 @@ fuzz_target!(|data: &[u8]| {
     let mut kept: Vec<i32> = Vec::new();
     let mut tick = 0_u64;
     let mut sequence = 0_u32;
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, None, 0);
     for _ in 0..MAX_COMMANDS {
         if input.0.is_empty() {
@@ -185,7 +184,7 @@ fuzz_target!(|data: &[u8]| {
                     panic!("the batch is not a message the link takes: {error:?}\n{batch:#?}");
                 }
                 tick += u64::from(input.byte() % 70);
-                host.begin_step(tick, input.byte() & 1 != 0);
+                host.begin_step(tick);
                 let context = if input.byte().is_multiple_of(4) { ContextId::Channel } else { ContextId::Page };
                 let kind = EventKind::from_number(i32::from(input.byte() % 24));
                 host.begin_callback(context, kind, input.int());

@@ -190,7 +190,6 @@ pub struct Outcome {
 
 /// A channel's scripts, as its decoder holds them.
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "independent states of the tab and the clock, each named where it is read")]
 pub struct Scripts {
     facts: ChannelFacts,
     /// When the facts were given, to count the epoch on from.
@@ -229,7 +228,6 @@ pub struct Scripts {
     /// Counts every change of the open page or its context: a batch
     /// asked under another draws nothing.
     epoch: u64,
-    sound_allowed: bool,
     sequence: u32,
     waiting: VecDeque<Waiting>,
     /// What the script host owes and since when, by which it is taken
@@ -301,7 +299,6 @@ impl Scripts {
             channel: None,
             page: None,
             epoch: 0,
-            sound_allowed: false,
             sequence: 0,
             waiting: VecDeque::new(),
             silence: Silence::default(),
@@ -385,10 +382,6 @@ impl Scripts {
                 self.wanted.remove(&page);
                 self.pages.remove(&page);
                 self.arrived.retain(|held| *held != page);
-            }
-            ScriptOrder::SoundAllowed => {
-                self.sound_allowed = true;
-                self.owed |= self.running();
             }
             ScriptOrder::Text { sequence, text } => {
                 let claimed = self.claimed(|manifest| manifest.text) && text.len() <= MAX_EVENT_PAYLOAD_BYTES;
@@ -598,13 +591,21 @@ impl Scripts {
     }
 
     /// Something of the view's sound on audio channel `channel` was
-    /// refused after it left (section 3.5.9, event 25): told in the next
-    /// step when it was a script's.
+    /// refused after it left, or the render budget's ladder acted on it
+    /// (section 3.5.10, event 25): told in the next step when the device,
+    /// 0 the channel's own or a script's local id, was a script's.
     ///
     /// # Errors
     /// When the decoder's output cannot be written.
-    pub fn sound_refused(&mut self, channel: u8, what: protocol::script::Refusal, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
-        engine.script_sound_state().refused(channel, what);
+    pub fn sound_refused(
+        &mut self,
+        channel: u8,
+        device: u16,
+        what: protocol::script::Refusal,
+        engine: &mut Engine,
+        out: &mut dyn Write,
+    ) -> Result<(), ProtocolError> {
+        engine.script_device_refused(channel, device, what);
         if self.reports.refused(engine) {
             self.owed = true;
             self.wake(engine, out)?;
@@ -793,7 +794,6 @@ impl Scripts {
                 // arrange; the decoder only says what the page is.
                 network: manifest.network,
                 from_disk: self.facts.from_disk,
-                sound_allowed: self.sound_allowed,
                 stream: manifest.stream,
             },
             tick_divisor: manifest.tick,
@@ -1182,7 +1182,7 @@ impl Scripts {
             sequence,
             tick,
             missed: core::mem::take(&mut self.missed),
-            flags: StepFlags { tick: ticking, resumed: core::mem::take(&mut self.resumed), sound_allowed: self.sound_allowed, ..flags },
+            flags: StepFlags { tick: ticking, resumed: core::mem::take(&mut self.resumed), ..flags },
             events: taken.iter().map(|queued| queued.event.clone()).collect(),
             painted: core::mem::take(&mut self.painted),
             cycle_ended: told.cycle_ended,

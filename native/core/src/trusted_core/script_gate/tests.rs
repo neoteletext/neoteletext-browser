@@ -221,13 +221,12 @@ fn only_a_key_the_manifest_names_and_a_script_may_have_is_given() {
     viewer.given();
     viewer.key(Action::Press, KeyCode::Character('a'), SHIFT, Some("A"));
     let given = viewer.given();
-    assert!(matches!(given.first(), Some(ToDecoder::Script(ScriptOrder::SoundAllowed))), "the viewer acted: {given:?}");
     let key = |action: KeyAction, mods: u8| RuleInput::Key { action, named: false, code: u32::from('a'), base: None, mods };
     assert!(
-        matches!(given.get(1), Some(ToDecoder::RuleInput { page, input, .. }) if *page == open_page() && *input == key(KeyAction::Press, SHIFT)),
+        matches!(given.first(), Some(ToDecoder::RuleInput { page, input, .. }) if *page == open_page() && *input == key(KeyAction::Press, SHIFT)),
         "{given:?}"
     );
-    assert_eq!(given.len(), 2);
+    assert_eq!(given.len(), 1, "the first press is the key's and nothing more (DEC-7746 item 1)");
     // Its repeat and its release follow it, whatever is held by then.
     viewer.key(Action::Repeat, KeyCode::Character('a'), 0, Some("a"));
     viewer.key(Action::Release, KeyCode::Character('a'), CONTROL, None);
@@ -503,22 +502,19 @@ fn the_contacts_of_a_touch_screen_are_pointers_of_their_own() {
     assert_eq!(touched(&mut viewer, TouchPhase::Began, 80), []);
 }
 
-/// Section 3.5 (DEC-7282 item 7): a script page makes no sound until the
-/// viewer has pressed a key or the pointer in its tab; the decoder is
-/// told once, at the first such press.
+/// Section 3.5.2 (DEC-7746 item 1, TODO-7757 step 1): a script page's
+/// sound plays at once, with no press of the viewer's first. The first
+/// press of the pointer is given to the scripts as the pointer's press and
+/// nothing more: there is no order that lets sound through.
 #[test]
-fn sound_is_allowed_once_the_viewer_has_pressed_a_key_or_the_pointer() {
-    let allowed = |given: &[ToDecoder]| given.iter().filter(|message| matches!(message, ToDecoder::Script(ScriptOrder::SoundAllowed))).count();
+fn the_first_press_of_the_pointer_is_only_a_press() {
     let mut viewer = Viewer::new();
     viewer.claims(&["a"], false, PointerClaim::Move, false);
-    assert_eq!(allowed(&viewer.given()), 0, "running and claiming is not the viewer acting");
-    viewer.input(Intent::Mouse { action: MouseAction::Move, button: 0, at: point(5, 5) });
-    assert_eq!(allowed(&viewer.given()), 0, "nor is the pointer moving");
+    viewer.given();
     viewer.input(Intent::Mouse { action: MouseAction::Press, button: 0, at: point(5, 5) });
-    assert_eq!(allowed(&viewer.given()), 1);
-    viewer.key(Action::Press, KeyCode::Character('a'), 0, Some("a"));
-    viewer.input(Intent::Mouse { action: MouseAction::Press, button: 0, at: point(5, 5) });
-    assert_eq!(allowed(&viewer.given()), 0, "told once");
+    let given = viewer.given();
+    assert!(!given.is_empty(), "the press is given");
+    assert!(given.iter().all(|message| matches!(message, ToDecoder::Script(ScriptOrder::Pointer(_)))), "{given:?}");
 }
 
 /// Section 3.3 (`nt.page.title`): a script's title is untrusted text,

@@ -1,14 +1,15 @@
 //! Version 3's sound operations through the script library's host (the
 //! script API's specification section 11.4, target 29; TODO-7831):
-//! arbitrary calls of operations 22 to 24 and 30 to 35 with arbitrary
+//! arbitrary calls of operations 22 to 28 and 30 to 35 with arbitrary
 //! whole numbers and payloads, from either context, interleaved with
-//! steps, sound becoming allowed, contexts closing and opening, refusals
-//! and watched values reported. Nothing panics; nothing leaves that the
+//! steps, pauses, contexts closing and opening, refusals and the render
+//! budget's ladder, and watched values reported. Nothing panics; nothing leaves that the
 //! family's own interface (`watch::accepts`) refuses; every setup block is
 //! one the engine's reader takes whole, within `MOST_BLOCK_BYTES`; no
 //! message names a local sound not started and still playing; no step
-//! sends more than `SOUND_COMMAND_BUDGET` commands or a watch list past
-//! `MAX_WATCHED`; and a refused call changes nothing.
+//! sends more than `SOUND_COMMAND_BUDGET` commands, a time past
+//! `MOST_AT`, or a watch list past `MAX_WATCH_ITEMS` or with more than
+//! `MAX_WATCHED` metered values; and a refused call changes nothing.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -19,9 +20,9 @@ use neoteletext_audio_instruments::midi::block::{Events, Read, check};
 use neoteletext_audio_instruments::midi::{ChannelMessage, Message};
 use neoteletext_audio_instruments::watch;
 use neoteletext_script::host::{Host, Payload, Reply};
-use neoteletext_script::limits::{MAX_WATCHED, SOUND_COMMAND_BUDGET};
+use neoteletext_script::limits::{MAX_WATCH_ITEMS, MAX_WATCHED, MOST_AT, SOUND_COMMAND_BUDGET};
 use neoteletext_script::ops::{EventKind, Op};
-use protocol::script::batch::SoundOperation;
+use protocol::script::batch::{SoundOperation, is_metered};
 use protocol::script::{ContextFlags, ContextId, ContextOpen, FromScriptHost, Level, Refusal, Renderer, SoundReport, write_to_decoder};
 
 /// The most commands one input gives.
@@ -34,8 +35,21 @@ const MAX_PAYLOAD: usize = 4096;
 /// note's ticks.
 const EDGES: [i32; 20] = [0, 1, -1, 3, 4, 5, 12, 19, 24, 25, 27, 28, 100, 101, 127, 128, 0x90, 0xF0, 10_000, i32::MIN];
 /// The sound operations of version 3, the only ones this target calls.
-const OPERATIONS: [Op; 9] =
-    [Op::SOUND_GAIN, Op::SYNTH_SYSEX, Op::SOUND_WATCH, Op::SOUND_PLAY, Op::SOUND_STOP, Op::SYNTH_START, Op::SYNTH_MIDI, Op::SYNTH_NOTE, Op::SYNTH_STOP];
+const OPERATIONS: [Op; 13] = [
+    Op::SOUND_GAIN,
+    Op::SYNTH_SYSEX,
+    Op::SOUND_WATCH,
+    Op::SOUND_CLEAR,
+    Op::PATCH_PACK,
+    Op::PATCH_UNPACK,
+    Op::SOUND_BUDGET,
+    Op::SOUND_PLAY,
+    Op::SOUND_STOP,
+    Op::SYNTH_START,
+    Op::SYNTH_MIDI,
+    Op::SYNTH_NOTE,
+    Op::SYNTH_STOP,
+];
 
 /// Reads the input a piece at a time; past its end every read is zero.
 struct Bytes<'a>(&'a [u8]);
@@ -64,7 +78,7 @@ impl Bytes<'_> {
     }
 }
 
-fn opening(context: ContextId, allowed: bool) -> ContextOpen {
+fn opening(context: ContextId) -> ContextOpen {
     ContextOpen {
         context,
         api: 3,
@@ -72,7 +86,7 @@ fn opening(context: ContextId, allowed: bool) -> ContextOpen {
         level: Level::TwoFive,
         page: 0x100,
         subcode: 0,
-        flags: ContextFlags { sound_allowed: allowed, ..ContextFlags::default() },
+        flags: ContextFlags::default(),
         tick_divisor: 1,
         language: "en".into(),
         channel_url: "https://example.test/chan/".into(),
@@ -107,25 +121,31 @@ impl Playing {
         for operation in operations {
             match operation {
                 SoundOperation::Play { channel, .. } | SoundOperation::Stop { channel, .. } => self.0.retain(|_, (on, _, _)| on != channel),
-                SoundOperation::LocalStart { local, channel, code, variant, setup, .. } => {
+                SoundOperation::LocalStart { local, channel, code, variant, setup, at, .. } => {
+                    assert!(*at <= MOST_AT, "a start {at} ahead");
                     assert!(setup.len() <= MOST_BLOCK_BYTES, "a setup block of {} bytes", setup.len());
                     assert!(check(setup).is_ok(), "a setup block the engine's reader refuses: {setup:?}");
                     for read in Events::new(setup) {
                         let Read::Event(event) = read else { panic!("a setup block holds what is no message: {read:?}") };
                         assert!(watch::accepts(*code, *variant, &event.message), "family {code} variant {variant} does not take {:?}", event.message);
                     }
-                    self.0.retain(|_, (on, _, _)| on != channel);
+                    // Any number of devices share a channel (DEC-7904 item 6).
                     assert!(*local != 0 && self.0.insert(*local, (*channel, *code, *variant)).is_none(), "local id {local} given twice");
                 }
                 SoundOperation::LocalStop { local, .. } => {
                     assert!(self.0.remove(local).is_some(), "a stop of local id {local}, which is not playing");
                 }
-                SoundOperation::Midi { local, status, data1, data2 } => {
+                SoundOperation::Midi { local, status, data1, data2, at } => {
+                    assert!(*at <= MOST_AT, "a message {at} ahead");
                     let message = Message::Channel(ChannelMessage { status: *status, data1: *data1, data2: *data2 });
                     self.accepted(*local, &message);
                 }
-                SoundOperation::SystemExclusive { local, bytes } => self.accepted(*local, &Message::SystemExclusive(bytes)),
-                SoundOperation::Watch { items, .. } => assert!(items.len() <= MAX_WATCHED),
+                SoundOperation::SystemExclusive { local, bytes, .. } => self.accepted(*local, &Message::SystemExclusive(bytes)),
+                SoundOperation::Clear { local } => assert!(self.0.contains_key(local), "a clear of local id {local}, which is not playing"),
+                SoundOperation::Watch { items, .. } => {
+                    assert!(items.len() <= MAX_WATCH_ITEMS);
+                    assert!(items.iter().filter(|item| is_metered(item)).count() <= MAX_WATCHED);
+                }
                 _ => {}
             }
         }
@@ -144,12 +164,11 @@ fn fingerprint(host: &mut Host) -> (usize, usize, String, String) {
 
 fuzz_target!(|data: &[u8]| {
     let mut input = Bytes(data);
-    let mut allowed = input.byte() & 1 != 0;
     let mut host = Host::new();
-    host.open(opening(ContextId::Channel, allowed), 10);
-    host.open(opening(ContextId::Page, allowed), 10);
+    host.open(opening(ContextId::Channel), 10);
+    host.open(opening(ContextId::Page), 10);
     let mut tick = 0_u64;
-    host.begin_step(tick, allowed);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     let mut playing = Playing::default();
     let mut sequence = 0_u32;
@@ -160,8 +179,11 @@ fuzz_target!(|data: &[u8]| {
         match input.byte() % 12 {
             0 => {
                 tick += u64::from(input.byte() % 70);
-                allowed |= input.byte() & 3 == 0;
-                host.begin_step(tick, allowed);
+                if input.byte() % 8 == 0 {
+                    // The tab is hidden: the held note offs leave.
+                    host.sound_pausing();
+                }
+                host.begin_step(tick);
                 host.begin_callback(context_of(input.byte()), Some(EventKind::TICK), 0);
             }
             1 => {
@@ -177,13 +199,15 @@ fuzz_target!(|data: &[u8]| {
             2 => {
                 let context = context_of(input.byte());
                 host.close(context);
-                host.open(opening(context, allowed), 10);
+                host.open(opening(context), 10);
                 host.begin_callback(context, Some(EventKind::TICK), 0);
             }
             3 => {
                 // The decoder's word that an instrument process refused a
-                // start, a queue or the budget (event 25).
-                let what = [Refusal::Start, Refusal::Queue, Refusal::Budget][usize::from(input.byte() % 3)];
+                // start, a queue or the budget, or a step of the render
+                // budget's ladder (event 25).
+                let what = [Refusal::Start, Refusal::Queue, Refusal::Budget, Refusal::Voices, Refusal::Ahead, Refusal::Stopped, Refusal::Restored]
+                    [usize::from(input.byte() % 7)];
                 let report = SoundReport::Refused { channel: input.byte() % 4, local: u16::from(input.byte() % 8), what };
                 let _ = host.sound_reported(&report);
             }

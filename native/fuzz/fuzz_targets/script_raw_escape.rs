@@ -86,7 +86,7 @@ fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
         return;
     }
     let mut stream = host.take_batch(0, &[]).regis.unwrap_or_default();
-    host.begin_step(1, true);
+    host.begin_step(1);
     let mut commands = Vec::new();
     if before & 1 != 0 {
         commands.push(format!(r#"{{ "write": {{ "foregroundIntensity": {} }} }}, {{ "vector": [["-7", "+9"]] }}"#, before % 16));
@@ -197,7 +197,7 @@ fuzz_target!(|data: &[u8]| {
     let renderer = if selector & 1 == 0 { Renderer::Regis } else { Renderer::Naplps };
     let mut host = Host::new();
     host.open(opening(renderer), 10);
-    host.begin_step(0, true);
+    host.begin_step(0);
     if renderer == Renderer::Regis {
         regis(&mut host, before, fragment);
     } else {

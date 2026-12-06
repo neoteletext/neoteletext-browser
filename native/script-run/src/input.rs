@@ -87,21 +87,6 @@ pub enum Item {
     Bounds(Bounds),
 }
 
-impl Item {
-    /// Whether it is the viewer pressing a key or the pointer: what lets
-    /// a tab's sound be heard from then on (section 3.5).
-    #[must_use]
-    pub fn is_press(&self) -> bool {
-        match self {
-            Self::Event(event) if event.kind == EventKind::KeyDown => true,
-            Self::Event(event) if event.kind == EventKind::Pointer => {
-                event.numbers.first().is_some_and(|first| first & POINTER_ACTION_MASK == PointerAction::DOWN.number())
-            }
-            _ => false,
-        }
-    }
-}
-
 /// How `render --keys` names the space bar.
 pub const SPACE_NAME: &str = "Space";
 

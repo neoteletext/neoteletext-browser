@@ -253,7 +253,7 @@ fn recursion_without_end_is_stopped_at_the_stack_limit() {
 fn sound_stops_are_held_to_the_sound_command_budget() {
     common::unless_starved(|| {
         let (container, batch, _) = after_its_callback(hostile!("soundstop"));
-        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS };
+        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS, at: 0 };
         assert_eq!(view(&batch).sound, vec![stop; SOUND_COMMAND_BUDGET]);
         let log = lines(&batch);
         assert!(log[0].starts_with("uncaught: RangeError: SOUND_COMMAND_BUDGET: "), "{log:?}");

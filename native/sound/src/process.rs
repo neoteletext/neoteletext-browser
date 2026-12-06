@@ -226,8 +226,8 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             if trace && !matches!(operation, protocol::audio::Audio::Samples { .. } | protocol::audio::Audio::StreamSamples { .. }) {
                 eprintln!("neoteletext-sound: channel {channel}: {operation:?}");
             }
-            if let Some((audio_channel, what)) = audio::apply(&speaker.mixers, channel, operation) {
-                tell(output, &FromSound::LocalRefused { channel, audio_channel, what })?;
+            if let Some((audio_channel, device, what)) = audio::apply(&speaker.mixers, channel, operation) {
+                tell(output, &FromSound::LocalRefused { channel, audio_channel, device, what })?;
             }
         }
         Wake::Core(Some(ToSound::Settings { sound, volume })) => audio::set_sound(&speaker.mixers, sound, volume),
@@ -262,6 +262,14 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             tell(output, &FromSound::CueHeard { channel, audio_channel: voice, number })?;
         }
         Wake::Told(audio::Told::Spent { channel, microseconds }) => tell(output, &FromSound::Spent { channel, microseconds })?,
+        // The render budget's step (DEC-7888 item 4): event 25's
+        // `degraded`.
+        Wake::Told(audio::Told::Degraded { channel, voice, device, what }) => {
+            if trace {
+                eprintln!("neoteletext-sound: channel {channel}: audio channel {voice} device {device}: the render budget's step {what:?}");
+            }
+            tell(output, &FromSound::LocalRefused { channel, audio_channel: voice, device, what })?;
+        }
         // Taken by the loop's buffer policy (RULE-97).
         Wake::Told(audio::Told::DeviceTrouble) => {}
     }

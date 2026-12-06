@@ -82,9 +82,12 @@ impl Speaker {
     /// A voice operation the decoder's engine gave: from the page's own
     /// records, or from a script's sound operation as the decoder
     /// carried it out (`Engine::script_sound`).
-    /// What of a local sound the mixer refused (section 3.5.9): its
-    /// audio channel and what.
-    pub fn voice(&mut self, audio: Audio) -> Option<(u8, protocol::script::Refusal)> {
+    /// What of a local sound the mixer refused (section 3.5.10): its
+    /// audio channel, its device and what. The runner's link waits as long
+    /// as a block takes and never overruns (`Deadlines::PATIENT`), so the
+    /// render budget never steps a run's sounds down: what is rendered
+    /// does not depend on the machine's load.
+    pub fn voice(&mut self, audio: Audio) -> Option<(u8, u16, protocol::script::Refusal)> {
         self.operations = self.operations.saturating_add(1);
         apply(&self.mixers, VIEW, audio)
     }

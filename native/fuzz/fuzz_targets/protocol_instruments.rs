@@ -8,11 +8,14 @@
 //! request carries an effect's taps of the channels below its own, and a
 //! block the effect's channel masks (TODO-7796 step 8): a mask read is
 //! within its channels, and an effect the bytes start renders from them.
+//! Its messages are placed at their samples in the block (gap M2): each
+//! offset within the block and none before the one placed before it, the
+//! release within the block, and the placed bytes within their bound.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use protocol::instruments::{
-    CHANNEL_MASK_ALL, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, MAX_QUEUED_MIDI, TAP_MASK_ALL, ToInstruments, read_from_instruments,
+    CHANNEL_MASK_ALL, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, MAX_PLACED_BYTES, Message, TAP_MASK_ALL, ToInstruments, read_from_instruments,
     read_to_instruments, write_from_instruments, write_to_instruments,
 };
 
@@ -20,7 +23,21 @@ fuzz_target!(|data: &[u8]| {
     let mut input = data;
     while let Ok(Some(message)) = read_to_instruments(&mut input) {
         if let ToInstruments::Render(render) = &message {
-            assert!((1..=MAX_BLOCK_SAMPLES).contains(&render.samples) && render.midi.len() <= MAX_QUEUED_MIDI);
+            assert!((1..=MAX_BLOCK_SAMPLES).contains(&render.samples));
+            assert!(render.release.is_none_or(|release| usize::from(release) < render.samples));
+            assert!(render.placed.windows(2).all(|pair| pair[0].offset <= pair[1].offset), "in order");
+            assert!(render.placed.iter().all(|placed| usize::from(placed.offset) < render.samples), "within the block");
+            // Four bytes a channel message; a system exclusive message its
+            // offset, status, length and bytes.
+            let bytes: usize = render
+                .placed
+                .iter()
+                .map(|placed| match &placed.message {
+                    Message::Channel(_) => 4,
+                    Message::SystemExclusive(bytes) => 4 + bytes.len(),
+                })
+                .sum();
+            assert!(bytes <= MAX_PLACED_BYTES);
             assert_eq!(render.taps.mask & !TAP_MASK_ALL, 0, "taps only of the channels an effect can hear");
         }
         let mut written = Vec::new();

@@ -9,7 +9,7 @@ const SOUND: Sound = Sound { handle: 2, generation: 1 };
 fn play(mixers: &Mutex<Mixers>, channel: u32, value: i16) {
     apply(mixers, channel, Audio::Define { sound: SOUND, rate_hz: 8_000, samples: 4000 });
     apply(mixers, channel, Audio::Samples { sound: SOUND, first: 0, pcm: vec![value; 4000] });
-    apply(mixers, channel, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false });
+    apply(mixers, channel, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
 }
 
 fn playing(value: i16) -> Mutex<Mixers> {
@@ -46,7 +46,7 @@ fn silent_channels_cost_the_audio_thread_nothing() {
     }
     let mut data = vec![0_i16; PIECE];
     let mut scratch = vec![0_i32; 2 * PIECE];
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     for _ in 0..usize::try_from(RATE).unwrap() / PIECE {
         render(&mixers, &mut data, 1, &mut scratch);
     }
@@ -69,7 +69,7 @@ fn a_reset_silences_its_channel_at_once() {
 fn a_stop_fades_the_channel_out() {
     let mixer = playing(8_000);
     render(&mixer, &mut vec![0_i16; 200], 1, &mut [0; 512]);
-    apply(&mixer, 1, Audio::Stop { channel: 0, fade_ms: 10 });
+    apply(&mixer, 1, Audio::Stop { channel: 0, fade_ms: 10, at: 0 });
     let mut data = vec![0_i16; 200];
     render(&mixer, &mut data, 1, &mut [0; 512]);
     assert!(data[0] > 7_000 && data[150] == 0, "{} then {}", data[0], data[150]);
@@ -100,7 +100,7 @@ fn the_settings_silence_and_scale_every_channel() {
     let play = |mixers: &Mutex<Mixers>, channel: u32, value: i16| {
         apply(mixers, channel, Audio::Define { sound: SOUND, rate_hz: 8_000, samples: SAMPLES });
         apply(mixers, channel, Audio::Samples { sound: SOUND, first: 0, pcm: vec![value; usize::try_from(SAMPLES).unwrap()] });
-        apply(mixers, channel, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false });
+        apply(mixers, channel, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
     };
     let mixers = Mutex::new(Mixers::new(8_000));
     play(&mixers, 1, 8_000);
@@ -130,7 +130,7 @@ fn the_settings_silence_and_scale_every_channel() {
 fn a_live_sound_plays_once_its_buffer_fills() {
     let mixers = Mutex::new(Mixers::new(8_000));
     apply(&mixers, 3, Audio::Stream { channel: 0, sound: SOUND, rate_hz: 8_000 });
-    apply(&mixers, 3, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false });
+    apply(&mixers, 3, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
     apply(&mixers, 3, Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] });
     let mut data = vec![0_i16; 400];
     render(&mixers, &mut data, 1, &mut [0; 512]);
@@ -214,7 +214,7 @@ fn a_tone_plays_through_the_default_output_device() {
         .collect();
     apply(&speaker.mixers, 1, Audio::Define { sound: SOUND, rate_hz: 16_000, samples: 16_000 });
     apply(&speaker.mixers, 1, Audio::Samples { sound: SOUND, first: 0, pcm: tone });
-    apply(&speaker.mixers, 1, Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 20, looped: false, duck_percent: 100, after_current: false });
+    apply(&speaker.mixers, 1, Audio::Start { channel: 0, sound: SOUND, gain: 50, fade_ms: 20, looped: false, duck_percent: 100, after_current: false, at: 0 });
     assert!(wakes.recv_timeout(std::time::Duration::from_millis(100)).is_ok(), "the start wakes the watcher");
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(speaker.mixers.lock().unwrap().sounding(), BTreeSet::from([1]), "the device is stopped: nothing was consumed");
@@ -236,9 +236,9 @@ fn an_operation_on_an_unknown_channel_makes_no_mixer() {
     for (channel, operation) in [
         Audio::Samples { sound: SOUND, first: 0, pcm: vec![1; 8] },
         Audio::Forget(SOUND),
-        Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 0, looped: true, duck_percent: 100, after_current: false },
-        Audio::Stop { channel: 0, fade_ms: 0 },
-        Audio::Gain { channel: 0, gain: 50, fade_ms: 0 },
+        Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 0, looped: true, duck_percent: 100, after_current: false, at: 0 },
+        Audio::Stop { channel: 0, fade_ms: 0, at: 0 },
+        Audio::Gain { channel: 0, gain: 50, fade_ms: 0, at: 0 },
         Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![1; 8] },
         Audio::Mute(true),
     ]
@@ -268,7 +268,7 @@ fn a_sound_plays_the_buffer_allocated_before_the_lock() {
     let mut mixers = Mixers::new(8_000);
     let leftover = mixers.apply(1, Operation::Define { sound: SOUND, rate_hz: 8_000, samples: vec![8_000; 4_000] });
     assert!(leftover.mixer.is_none() && leftover.buffer.is_none(), "the buffer was taken");
-    let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false };
+    let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
     let _ = mixers.apply(1, Operation::Other(start));
     let mut data = vec![0_i32; 400];
     mixers.render(&mut data);
@@ -302,7 +302,7 @@ fn a_refused_ring_is_handed_back_to_be_freed_outside_the_lock() {
     let wrong = Mixer::stream_ring(8_000) + 1;
     let leftover = mixers.apply(3, Operation::Stream { channel: 0, sound: SOUND, rate_hz: 8_000, ring: vec![0; wrong] });
     assert_eq!(leftover.buffer.map(|ring| ring.len()), Some(wrong));
-    let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false };
+    let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
     let _ = mixers.apply(3, Operation::Other(start));
     let _ = mixers.apply(3, Operation::Other(Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] }));
     assert_eq!(mixers.sounding(), BTreeSet::new(), "no live sound to play");
@@ -315,7 +315,7 @@ fn sounds(mixers: &Mutex<Mixers>, handle: u8, voice: u8) -> bool {
     const SETTLED: usize = 600;
     let sound = Sound { handle, generation: 1 };
     apply(mixers, 1, Audio::Samples { sound, first: 0, pcm: vec![8_000; FRAMES] });
-    apply(mixers, 1, Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false });
+    apply(mixers, 1, Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
     let mut data = vec![0_i16; FRAMES];
     render(mixers, &mut data, 1, &mut [0; FRAMES]);
     data[SETTLED..].iter().any(|&sample| sample != 0)
@@ -357,7 +357,7 @@ fn the_sound_helper_holds_no_more_than_its_bound_counting_what_voices_play_out()
     assert!(sounds(&mixers, 4, 2));
     // Every voice stopped and done: handle 0's room is free too.
     for voice in [1, 2] {
-        apply(&mixers, 1, Audio::Stop { channel: voice, fade_ms: 5 });
+        apply(&mixers, 1, Audio::Stop { channel: voice, fade_ms: 5, at: 0 });
     }
     render(&mixers, &mut [0_i16; 800], 1, &mut [0; 800]);
     define(1, 5);
@@ -375,7 +375,7 @@ fn the_sound_helper_holds_no_more_than_its_bound_counting_what_voices_play_out()
 
 /// A start of `SOUND` on audio channel `voice` at full gain.
 fn start_on(voice: u8, after_current: bool) -> Audio {
-    Audio::Start { channel: voice, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current }
+    Audio::Start { channel: voice, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current, at: 0 }
 }
 
 /// The engine's INT-37: a stream is named by its audio channel and its
@@ -415,7 +415,7 @@ fn a_stream_end_starts_the_queued_sound() {
     apply(&mixers, 1, Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] });
     apply(&mixers, 1, Audio::Define { sound: queued, rate_hz: 8_000, samples: 8_000 });
     apply(&mixers, 1, Audio::Samples { sound: queued, first: 0, pcm: vec![2_000; 8_000] });
-    apply(&mixers, 1, Audio::Start { channel: 0, sound: queued, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: true });
+    apply(&mixers, 1, Audio::Start { channel: 0, sound: queued, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: true, at: 0 });
     let mut data = vec![0_i16; 4_800];
     render(&mixers, &mut data, 1, &mut [0; 512]);
     assert!((5_800..=6_200).contains(&data[300]), "the stream: {}", data[300]);
@@ -466,7 +466,7 @@ fn loud_tabs(tabs: u32, peak: f64) -> Mutex<Mixers> {
             let sound = Sound { handle: voice.wrapping_add(1), generation: 1 };
             apply(&mixers, tab, Audio::Define { sound, rate_hz: 48_000, samples: 4_800 });
             apply(&mixers, tab, Audio::Samples { sound, first: 0, pcm: sine(peak) });
-            apply(&mixers, tab, Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
+            apply(&mixers, tab, Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false, at: 0 });
         }
     }
     mixers
@@ -522,7 +522,7 @@ fn the_cost_of_filling_a_device_buffer_is_printed() {
         let mut scratch = [0; 2 * BLOCK];
         let mut costs = Vec::with_capacity(BLOCKS);
         for _ in 0..BLOCKS {
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             render(&mixers, &mut data, 2, &mut scratch);
             costs.push(started.elapsed());
         }

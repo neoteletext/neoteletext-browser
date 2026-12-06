@@ -241,6 +241,27 @@ fn the_watch_list_goes_to_the_sound_helper_and_a_report_of_its_length_comes_back
     assert_eq!(sent_to_decoder(&mut test, channel, &decoder), []);
 }
 
+/// DEC-7746 item 2 (TODO-7757 step 2): a tab hidden behind another pauses
+/// its page's table (RULE-111 case 4) and nothing of its sound: the sound
+/// helper is told nothing of the hidden tab's channel.
+#[test]
+fn a_hidden_tabs_page_is_paused_and_its_sound_is_not() {
+    let (mut test, channel, decoder, _fetcher) = open_page("hidden");
+    let (sender, sound) = mpsc::channel();
+    let (helper, _output) = sleeping_helper(confine::Role::Sound);
+    test.core.sound = Some((helper, Outbox::new(Sink(sender))));
+    sent_to_decoder(&mut test, channel, &decoder);
+    sent_to_sound(&mut test, &sound);
+
+    test.core.session.open("https://other.invalid/").unwrap();
+    assert_ne!(test.core.active_channel(), Some(channel), "another tab is in front");
+    test.core.intent(ToCore::Opened(None)).unwrap();
+    let told = sent_to_decoder(&mut test, channel, &decoder);
+    assert!(told.contains(&ToDecoder::RulesPage(None)), "the hidden tab's page is paused: {told:?}");
+    let sent = sent_to_sound(&mut test, &sound);
+    assert!(!sent.iter().any(|message| matches!(message, ToSound::Audio { channel: told, .. } if *told == channel)), "{sent:?}");
+}
+
 /// RULE-47, RULE-52 item 6 (REQ-6534): a state query the fetcher received
 /// is passed to the decoder for the open page only, and the decoder's
 /// answer goes to the channel once.

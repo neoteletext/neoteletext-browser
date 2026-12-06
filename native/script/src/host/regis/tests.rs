@@ -47,7 +47,7 @@ fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel), 100);
     host.open(opening(ContextId::Page), 200);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host
 }
 
@@ -269,10 +269,10 @@ fn define_sends_nothing_when_unchanged() {
     let mut host = host();
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a", "drawing": { "contents": { "regisText": "P[1,1]V[2,2]" } } }"#);
     let _ = sent(&mut host);
-    host.begin_step(1, true);
+    host.begin_step(1);
     assert_eq!(call(&mut host, Op::RG_DEFINE, &[], r#"{ "id": "a", "contents": [{ "position": [[1, 1]] }, { "vector": [[2, 2]] }] }"#), Reply::Undefined);
     assert_eq!(sent(&mut host), "");
-    host.begin_step(2, true);
+    host.begin_step(2);
     call(&mut host, Op::RG_DEFINE, &[], r#"{ "id": "a", "contents": { "regisText": "P[1,1]V[3,3]" } }"#);
     assert_eq!(sent(&mut host), "D(B1)P[1,1]V[3,3]D(E)D(C)");
 }
@@ -329,7 +329,7 @@ fn ids_and_classes() {
     assert_eq!(call(&mut host, Op::RG_SET, &[], r#"{ "target": ".rock", "attributes": { "x": 5, "shown": false } }"#), Reply::Int(2));
     assert_eq!(call(&mut host, Op::RG_SET, &[], r#"{ "target": "c", "attributes": { "parent": "a" } }"#), Reply::Int(1));
     assert_eq!(sent(&mut host), "D(S1(X0))D(S2(X0))D(S3(X0))D(S1(X5,V0))D(S2(X5,V0))D(S3(P1))D(C)");
-    host.begin_step(1, true);
+    host.begin_step(1);
     // Removing a removes c, its child.
     assert_eq!(call(&mut host, Op::RG_REMOVE, &[], r#"".rock""#), Reply::Int(3));
     assert_eq!(sent(&mut host), "D(K1)D(K2)D(C)");
@@ -346,7 +346,7 @@ fn a_refused_commit_still_sends_the_base() {
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a" }"#);
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "b", "drawing": { "parent": "a" } }"#);
     let _ = sent(&mut host);
-    host.begin_step(1, true);
+    host.begin_step(1);
     // Sources that name each other: a cycle the host leaves to the
     // commit (regis-v2.md, "Failed commits", code 4).
     call(&mut host, Op::RG_SCREEN, &[], r#"[{ "screen": [{ "erase": true }] }]"#);
@@ -366,7 +366,7 @@ fn bounds_overlaps_and_hits() {
     call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "c", "drawing": { "class": "rock", "contents": { "regisText": "P[300,300]V[310,310]" } } }"#);
     assert_eq!(host.call(PAGE, Op::RG_BOUNDS.number(), &[], Payload::Text(b"a")), Reply::Text("null".into()), "nothing is committed yet");
     let _ = sent(&mut host);
-    host.begin_step(1, true);
+    host.begin_step(1);
     let Reply::Text(bounds) = host.call(PAGE, Op::RG_BOUNDS.number(), &[], Payload::Text(b"a")) else { panic!() };
     assert!(bounds.starts_with("{\"x\":10,\"y\":10,"), "{bounds}");
     assert_eq!(call(&mut host, Op::RG_OVERLAPS, &[], r#"{ "a": "a", "b": "b" }"#), Reply::Int(1));

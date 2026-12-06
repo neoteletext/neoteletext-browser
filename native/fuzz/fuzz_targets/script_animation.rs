@@ -163,7 +163,7 @@ fuzz_target!(|data: &[u8]| {
     let mut host = Host::new();
     host.open(opening(renderer), 100);
     let mut tick = 0_u64;
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     if renderer == Renderer::Naplps {
         let _ = call(&mut host, Op::NP_DEFINE_MACRO, &[], r#"{"id":"dot","instructions":[{"op":"point","to":[[0,0]]}]}"#);
@@ -225,7 +225,7 @@ fuzz_target!(|data: &[u8]| {
                         assert!(ended.insert(animation), "the end of animation {animation} was told twice");
                     }
                     tick += 1 + u64::from(input.byte() % 8);
-                    host.begin_step(tick, true);
+                    host.begin_step(tick);
                     host.animations_run();
                 }
                 host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);

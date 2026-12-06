@@ -40,7 +40,7 @@ macro_rules! numbered {
 
 numbered! {
     /// An operation a script asks of its host (section 10.2): the shared
-    /// core's, 1 to 21, and sound, 22 to 24 and 30 to 39 (version 3,
+    /// core's, 1 to 21, and sound, 22 to 28 and 30 to 39 (version 3,
     /// section 3.5).
     Op:
     /// A log line: a level 0 to 4 and its text.
@@ -85,29 +85,42 @@ numbered! {
     ZONE = 20,
     /// Tells the host a thing has, or no longer has, a listener for a kind of event.
     LISTEN = 21,
-    /// Ramps an audio channel's gain: channel, gain, fade (version 3).
+    /// Ramps an audio channel's gain: channel, gain, fade, at (version 3).
     SOUND_GAIN = 22,
-    /// A message of a form to a local sound: a system exclusive message, a
-    /// patch, register writes or an effect's setting (version 3).
+    /// Messages of a form to a device: a system exclusive message, a
+    /// patch, register writes, settings or a preset tone; local id, form,
+    /// MIDI channel, at (version 3).
     SYNTH_SYSEX = 23,
     /// A context's whole watch list, or with one index and no payload the
     /// value the last step gave it (version 3).
     SOUND_WATCH = 24,
+    /// Drops a device's messages scheduled and not yet due: local id
+    /// (version 3, DEC-7904).
+    SOUND_CLEAR = 25,
+    /// A family's patch bytes from settings: code, variant; the settings
+    /// as pairs of field number and value (version 3, DEC-7904).
+    PATCH_PACK = 26,
+    /// Settings from a family's patch bytes: code, variant; the bytes
+    /// (version 3, DEC-7904).
+    PATCH_UNPACK = 27,
+    /// The sound commands both contexts used in this step (version 3,
+    /// DEC-7904).
+    SOUND_BUDGET = 28,
     /// Plays a sound on an audio channel: channel, sound, gain, flags,
-    /// fade, duck; gives the local id of a local sound it starts, or 0.
+    /// fade, duck, at; gives the local id of a local sound it starts, or 0.
     SOUND_PLAY = 30,
-    /// Stops an audio channel: channel, fade.
+    /// Stops an audio channel and every device on it: channel, fade, at.
     SOUND_STOP = 31,
-    /// Starts a local sound of a kind on an audio channel, with its setup
+    /// Starts a device of a kind on an audio channel, with its setup
     /// list; gives its local id.
     SYNTH_START = 32,
-    /// MIDI channel messages for a local sound: the first in the ints,
-    /// any further as bytes, all sent or none.
+    /// MIDI channel messages for a device: the first in the ints, any
+    /// further as bytes, all at one `at`, all sent or none.
     SYNTH_MIDI = 33,
-    /// A note held for a number of ticks: local id, MIDI channel, key,
-    /// velocity, ticks.
+    /// A note and its off: local id, MIDI channel, key, velocity, length
+    /// in tenths of a millisecond, at.
     SYNTH_NOTE = 34,
-    /// A local sound's end: local id, fade.
+    /// A device's end: local id, fade, at.
     SYNTH_STOP = 35,
     /// Loads a sound file the manifest declared, by its name; gives the load's number (version 2).
     SOUND_LOAD = 36,
@@ -312,9 +325,9 @@ numbered! {
 }
 
 numbered! {
-    /// An event the host gives a context (section 10.3), 1 to 21, and
-    /// `SOUND_ALLOWED`, which section 3.5's `allowed` event needs and
-    /// section 10.3 does not number (this session's choice).
+    /// An event the host gives a context (section 10.3). Event 22, the
+    /// first press's `allowed`, is withdrawn (DEC-7746 item 1) and its
+    /// number not reused.
     EventKind:
     /// A presentation tick the manifest asked for: the tick and how many were missed.
     TICK = 1,
@@ -358,15 +371,14 @@ numbered! {
     FAULT = 20,
     /// A component's event.
     UI = 21,
-    /// The viewer has pressed a key or the pointer in this tab, so sound is allowed.
-    SOUND_ALLOWED = 22,
     /// What became of a load: its number, its result and its sounds' count; its sounds, or the bound passed (version 2).
     SOUND_LOADED = 23,
     /// A stream's state: its number and 256 times the state, its place, its length and what is held ahead; its label (version 2).
     STREAM_STATE = 24,
     /// Something of the context's sound was refused after it left: the
-    /// audio channel, the local id, and what (1 a start, 2 the queue, 3
-    /// the budget) (version 3).
+    /// audio channel, the local id, and what: 1 a start, 2 the queue, 3
+    /// the budget (refused), 4 voices halved, 5 rendered ahead, 6 stopped,
+    /// 7 restored (degraded; DEC-7888 as DEC-7904 item 7 adopts it).
     SOUND_REFUSED = 25,
     /// An answer's head: the request, the status, the response type and whether redirected; the address, status text and headers.
     FETCH_HEAD = 30,
@@ -447,9 +459,8 @@ mod tests {
     use super::*;
 
     /// The two crates number the events of section 10.3 alike: each kind
-    /// a step can carry has the number the script library gives it, and
-    /// the library's one further kind, `SOUND_ALLOWED`, is the first
-    /// number after them, which the message's reader refuses.
+    /// a step can carry has the number the script library gives it; the
+    /// host's own are not carried, and the withdrawn event 22 is neither.
     #[test]
     fn a_steps_event_kinds_are_the_librarys_numbers() {
         use protocol::script::EventKind as Carried;
@@ -461,17 +472,11 @@ mod tests {
         // The network's events are the host's own too: it makes them from the web client's answers.
         assert_eq!(
             own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
-            vec![
-                EventKind::SOUND_ALLOWED,
-                EventKind::SOUND_LOADED,
-                EventKind::STREAM_STATE,
-                EventKind::SOUND_REFUSED,
-                EventKind::ANIMATION_END,
-                EventKind::RG_COMMIT_FAILED
-            ]
+            vec![EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::SOUND_REFUSED, EventKind::ANIMATION_END, EventKind::RG_COMMIT_FAILED]
         );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
-        assert!(Carried::of(u8::try_from(EventKind::SOUND_ALLOWED.number()).unwrap()).is_err());
+        assert!(Carried::of(22).is_err(), "event 22 is withdrawn");
+        assert!(!EventKind::ALL.iter().any(|(_, kind)| kind.number() == 22), "event 22 is withdrawn");
     }
 
     /// The kinds a script may start are every family and effect the
@@ -492,6 +497,33 @@ mod tests {
         }
         let kinds: Vec<(u8, u8)> = crate::host::sound::KINDS.iter().map(|kind| (kind.code, kind.variant)).collect();
         assert_eq!(kinds, expected);
+    }
+
+    /// Each TR-808 drum's name is at a key the engine's key map plays as
+    /// that drum, and the sixteen names are sixteen drums (S808-3).
+    #[test]
+    fn drums_name_the_engines_keys() {
+        use neoteletext_audio_instruments::synth808::patch::{Drum, drum_of_key};
+        let expected = [
+            Drum::BassDrum,
+            Drum::RimShot,
+            Drum::Snare,
+            Drum::HandClap,
+            Drum::LowTom,
+            Drum::ClosedHat,
+            Drum::MidTom,
+            Drum::OpenHat,
+            Drum::HighTom,
+            Drum::Cymbal,
+            Drum::Cowbell,
+            Drum::HighConga,
+            Drum::MidConga,
+            Drum::LowConga,
+            Drum::Maracas,
+            Drum::Claves,
+        ];
+        let played: Vec<Option<Drum>> = DRUMS.iter().map(|(_, key)| drum_of_key(*key)).collect();
+        assert_eq!(played, expected.map(Some).to_vec());
     }
 }
 
@@ -519,8 +551,7 @@ numbered! {
     PAGE_TITLE = 9,
     /// Whether the tab is hidden.
     HIDDEN = 10,
-    /// Whether sound is allowed yet.
-    SOUND_ALLOWED = 11,
+    // 11 was whether sound was allowed yet, withdrawn (DEC-7746 item 1).
     /// The API version the script's manifest names.
     API = 12,
     /// The script's own address.
@@ -701,11 +732,12 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "CAUSE", &mut NavigateCause::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "HANDLE", &mut Handle::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     kinds(&mut out);
+    sid_addresses(&mut out);
     table(&mut out, "MIDI", &mut midi_numbers().into_iter());
     // The bounds the prelude itself needs: to round delays to ticks, to
     // cut a log line before it is sent, and to give the standard's errors
     // where a standard names one.
-    let bounds: [(&str, i64); 12] = [
+    let bounds: [(&str, i64); 18] = [
         ("TICKS_PER_SECOND", i64::try_from(limits::TICKS_PER_SECOND).unwrap_or(i64::MAX)),
         ("MAX_TIMER_TICKS", i64::from(limits::MAX_TIMER_TICKS)),
         ("MAX_LOG_CHARS", i64::try_from(limits::MAX_LOG_CHARS).unwrap_or(i64::MAX)),
@@ -718,6 +750,12 @@ pub fn prelude_of(parts: Parts) -> String {
         ("MIDI_CHANNELS", i64::from(limits::MIDI_CHANNELS)),
         ("MAX_MIDI_DATA", i64::from(limits::MAX_MIDI_DATA)),
         ("MAX_MIDI_BEND", i64::from(limits::MAX_MIDI_BEND)),
+        ("SOUND_COMMAND_BUDGET", i64::try_from(limits::SOUND_COMMAND_BUDGET).unwrap_or(i64::MAX)),
+        ("SCHEDULE_HORIZON_MS", i64::from(limits::SCHEDULE_HORIZON_MS)),
+        ("AT_UNITS_PER_MS", i64::from(limits::AT_UNITS_PER_MS)),
+        ("MOST_AT", i64::from(limits::MOST_AT)),
+        ("MOST_NOTE_LENGTH_MS", i64::try_from(limits::MOST_NOTE_LENGTH_MS).unwrap_or(i64::MAX)),
+        ("SID_REGISTERS", i64::try_from(neoteletext_audio_instruments::synth6581::interface::REGISTERS).unwrap_or(i64::MAX)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
     out.push_str(include_str!("prelude.js"));
@@ -769,6 +807,8 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
         ("CONTROL_CHANGE", status::CONTROL_CHANGE),
         ("PROGRAM_CHANGE", status::PROGRAM_CHANGE),
         ("PITCH_BEND", status::PITCH_BEND),
+        ("KEY_PRESSURE", status::KEY_PRESSURE),
+        ("CHANNEL_PRESSURE", status::CHANNEL_PRESSURE),
         ("BANK_SELECT", controller::BANK_SELECT),
         ("BANK_SELECT_FINE", controller::BANK_SELECT_FINE),
         ("DATA_ENTRY", controller::DATA_ENTRY),
@@ -786,13 +826,21 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
     .collect()
 }
 
-/// Writes `KINDS`, section 3.5.3's record of every kind a script may
+/// Writes `KINDS`, section 3.5.6's record of every kind a script may
 /// start, from the engine's tables: each kind's code, variant, family
-/// document and readable fields (RULE-29), frozen.
+/// document and readable fields (RULE-29), each field with its value on
+/// the family's default patch (MIDI-61, as the engine's tracker starts it)
+/// and whether it may be set after the start (TE-3); and the TR-808's
+/// drums by name with the first key of each (S808-3), frozen. A field's
+/// group, priority, unit and law are not published by the engine at its
+/// pinned commit (gap M3 of section 3.5.13, TODO-7908).
 fn kinds(out: &mut String) {
     use core::fmt::Write as _;
+    use neoteletext_audio_instruments::effects::interface as effect;
+    use neoteletext_audio_instruments::midi::Banks;
     use neoteletext_audio_instruments::watch;
     let quoted = |text: &str| format!("{text:?}");
+    let banks = Banks::none();
     out.push_str("const KINDS = Object.freeze({");
     for kind in &crate::host::sound::KINDS {
         let _ = write!(
@@ -804,20 +852,74 @@ fn kinds(out: &mut String) {
             kind.variant,
             quoted(kind.document)
         );
-        for field in watch::fields(kind.code, kind.variant).unwrap_or(&[]) {
+        let tracker = watch::Watched::new(kind.code, kind.variant, &banks);
+        let effect = crate::host::sound::is_effect(kind.code);
+        for (number, field) in (0_u16..).zip(watch::fields(kind.code, kind.variant).unwrap_or(&[])) {
             let values: Vec<String> = field.values.iter().map(|value| quoted(value)).collect();
+            let start = tracker.as_ref().and_then(|tracker| tracker.field(0, number, &banks)).unwrap_or(field.least);
+            let settable = !effect || effect::settings(kind.code).get(usize::from(number)).is_none_or(|setting| setting.settable_after_start());
             let _ = write!(
                 out,
-                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]) }}),",
-                quoted(field.name),
+                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]), start: {start}, settable: {settable} }}),",
+                quoted(api_name(kind.code, field.name)),
                 field.least,
                 field.greatest,
                 values.join(",")
             );
         }
+        out.push_str("]), drums: Object.freeze([");
+        if kind.code == neoteletext_audio_instruments::midi::family::SYNTH808 {
+            for (name, key) in DRUMS {
+                let _ = write!(out, "Object.freeze({{ name: {}, key: {key} }}),", quoted(name));
+            }
+        }
         out.push_str("]) }),");
     }
     out.push_str("});\n");
+}
+
+/// A field's name in the API: the engine's, but where page-rules.md
+/// appendix A renamed it ahead of the instruments' tables (6 December
+/// 2026, DEC-7904 item 1): synth303's ACCENT and synth808's ACCENT LEVEL
+/// knobs are `accent_level`, not `accent`, so that the knob's name does
+/// not collide with a step's or a hit's accent. TODO-7908 renames them in
+/// the tables, and this is then deleted.
+fn api_name(code: u8, name: &'static str) -> &'static str {
+    use neoteletext_audio_instruments::midi::family;
+    if matches!(code, family::SYNTH303 | family::SYNTH808) && name == "accent" { "accent_level" } else { name }
+}
+
+/// The TR-808's drums in the API's words, each with the first of its keys
+/// in S808-3 (section 3.5.7); `drums_name_the_engines_keys` holds each to
+/// the engine's own key map.
+const DRUMS: [(&str, u8); 16] = [
+    ("bass_drum", 36),
+    ("rim_shot", 37),
+    ("snare_drum", 38),
+    ("hand_clap", 39),
+    ("low_tom", 41),
+    ("closed_hi_hat", 42),
+    ("mid_tom", 45),
+    ("open_hi_hat", 46),
+    ("high_tom", 48),
+    ("cymbal", 49),
+    ("cowbell", 56),
+    ("high_conga", 62),
+    ("mid_conga", 63),
+    ("low_conga", 64),
+    ("maracas", 70),
+    ("claves", 75),
+];
+
+/// Writes `SID_ADDRESS`: the chip address each ASID register identifier
+/// writes (S6581-11), so that the SID's own words write the identifier
+/// the chip's register has.
+fn sid_addresses(out: &mut String) {
+    use neoteletext_audio_instruments::synth6581::interface::ADDRESS_OF_ID;
+    let addresses: Vec<String> = ADDRESS_OF_ID.iter().map(u8::to_string).collect();
+    out.push_str("const SID_ADDRESS = Object.freeze([");
+    out.push_str(&addresses.join(","));
+    out.push_str("]);\n");
 }
 
 /// Writes a table of numbers into the prelude: a frozen object of the

@@ -155,7 +155,7 @@ fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
             let mut host = Host::new();
             host.open(opening(renderer, page, sub), 10);
             let mut tick = 0_u64;
-            host.begin_step(tick, true);
+            host.begin_step(tick);
             host.begin_callback(ContextId::Page, None, 0);
             let mut handles: Vec<i32> = Vec::new();
             let mut sequence = 0_u32;
@@ -170,7 +170,7 @@ fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
                     apply(engine, at, &batch, sequence == 0, pixel);
                     sequence = sequence.saturating_add(1);
                     tick += u64::from(input.byte() % 8) + 1;
-                    host.begin_step(tick, true);
+                    host.begin_step(tick);
                     host.begin_callback(ContextId::Page, None, 0);
                     continue;
                 }

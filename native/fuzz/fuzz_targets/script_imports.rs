@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
             level: Level::TwoFive,
             page: 0x100,
             subcode: 0,
-            flags: ContextFlags { sound_allowed: true, ..ContextFlags::default() },
+            flags: ContextFlags { ..ContextFlags::default() },
             tick_divisor: 0,
             language: String::new(),
             channel_url: "https://example.test/chan/".into(),
@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
         },
         0,
     );
-    host.begin_step(0, true);
+    host.begin_step(0);
     let Ok(mut probe) = Probe::new(image, pages, host) else { panic!("the forwarding module did not start") };
     let size = i64::try_from(pages * PAGE_BYTES).unwrap_or(0);
     for call in script.chunks(CALL_BYTES).take(MAX_CALLS) {

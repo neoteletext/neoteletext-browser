@@ -132,7 +132,7 @@ impl Browser {
     /// Runs the decoder's loop, as `decoder::process::run` does for its
     /// scripts, until `done` or [`PATIENCE`]: it wakes for what is due
     /// and takes each message of the script host as it comes.
-    fn run_until(&mut self, done: impl Fn(&mut Self) -> bool) -> bool {
+    fn run_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) -> bool {
         let began = Instant::now();
         while began.elapsed() < PATIENCE {
             if done(self) {
@@ -377,59 +377,56 @@ fn a_change_of_page_and_a_hidden_tab_stop_no_script() {
     assert_eq!(browser.scripts.stopped(), None, "{:?}", browser.reports);
 }
 
-/// Section 3.5 (version 3), end to end through the real script host
-/// (TODO-7379 item 3, TODO-7831): a start asked before the viewer has
-/// acted waits, and nothing sounds; once the viewer has acted the start,
-/// a note and a chip's register writes reach the decoder's sound output
-/// as local sounds' starts, a MIDI message and an ASID register data
-/// message (RULE-63's `LocalSystemExclusive`), which the trusted core's
-/// reader takes.
+/// Section 3.5 (version 3 as DEC-7904 revises it), end to end through the
+/// real script host (TODO-7379 item 3, TODO-7831): with no press of the
+/// viewer's (DEC-7746 item 1), two devices' starts, a note at its time and
+/// a chip's register writes reach the decoder's sound output as the
+/// devices' starts, a MIDI message and an ASID register data message
+/// (RULE-63's `LocalSystemExclusive`), each with its device and its time,
+/// which the trusted core's reader takes.
 #[test]
-fn a_scripts_instruments_start_and_play_once_the_viewer_has_acted() {
+fn a_scripts_devices_start_and_play_with_no_press() {
     use protocol::audio::Audio;
     let page = PageSub::new(0x100, 0);
     let script = br#"/*! nt {"api":3,"tick":1} */
-        let told = false;
-        let keys = null;
-        let chip = null;
-        nt.addEventListener("tick", () => {
-            if (told) return;
-            if (keys === null) keys = nt.sound.channels[0].start("synth7", { gain: 100 });
-            if (chip === null) chip = nt.sound.channels[1].start("synth8580", { clock: "ntsc" });
-            keys.noteOn(60, 100);
-            chip.write({ 0: 0x44, 1: 0x1d, 21: 0x0f });
-            if (nt.sound.allowed) { told = true; console.log("played"); }
-        });
-        console.log("listening");"#;
+        const keys = nt.sound.channels[0].start("synth7", { gain: 100 });
+        const chip = nt.sound.channels[1].start("synth8580", { clock: "ntsc" });
+        keys.noteOn(60, { velocity: 100, at: 25 });
+        chip.raw.write({ 0: 0x44, 1: 0x1d, 21: 0x0f });
+        console.log("played");"#;
     let mut browser = drawn(|| {
         let mut browser = Browser::new(b"PN,10000\nSC,0000\nPS,8000\nOL,1,FILE ROW ONE\n");
         browser.open(page, "100.js", script);
-        browser.run_until(|browser| browser.logged().iter().any(|line| line == "listening") || browser.scripts.stopped().is_some());
+        browser.run_until(|browser| browser.logged().iter().any(|line| line == "played") || browser.scripts.stopped().is_some());
         browser
     });
     assert!(browser.scripts.stopped().is_none(), "{:?}", browser.reports);
-    // A few ticks with sound not allowed: nothing is sent to sound.
+    let mut sounds = Vec::new();
     let began = Instant::now();
-    browser.run_until(|_| began.elapsed() > Duration::from_millis(100));
-    assert!(browser.engine.take_sounds().is_empty(), "no sound before the viewer has acted");
-    browser.order(ScriptOrder::SoundAllowed);
-    assert!(browser.run_until(|browser| browser.logged().iter().any(|line| line == "played") || browser.scripts.stopped().is_some()), "{:?}", browser.reports);
-    assert!(browser.scripts.stopped().is_none(), "{:?}", browser.reports);
-    let sounds = browser.engine.take_sounds();
+    browser.run_until(|browser| {
+        sounds.extend(browser.engine.take_sounds());
+        sounds.iter().any(|sound| matches!(sound, Audio::LocalSystemExclusive { .. })) || began.elapsed() > Duration::from_secs(5)
+    });
     assert!(
-        sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 0, start } if start.gain == 100 && start.family == 13)),
+        sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 0, device: 1, start, .. } if start.gain == 100 && start.family == 13)),
         "the synthesizer's start: {sounds:?}"
     );
-    assert!(sounds.iter().any(|sound| matches!(sound, Audio::LocalMidi { channel: 0, status: 0x90, data1: 60, data2: 100 })), "its note: {sounds:?}");
+    // 25 ms ahead: 250 tenths of a millisecond (section 3.5.3).
+    assert!(
+        sounds.iter().any(|sound| matches!(sound, Audio::LocalMidi { channel: 0, device: 1, at: 250, status: 0x90, data1: 60, data2: 100 })),
+        "its note at its time: {sounds:?}"
+    );
     // synth8580 is the synth6581 family's variant 1, its NTSC clock the
     // option 1 (S6581-39).
     assert!(
-        sounds.iter().any(|sound| matches!(sound, Audio::Local { channel: 1, start } if (start.family, start.variant, start.option) == (12, 1, 1))),
+        sounds
+            .iter()
+            .any(|sound| matches!(sound, Audio::Local { channel: 1, device: 2, start, .. } if (start.family, start.variant, start.option) == (12, 1, 1))),
         "the chip's start: {sounds:?}"
     );
     // ASID's register data, command 0x4E, the IDs 0, 1 and 21 (S6581-10 to S6581-13).
     let register_data = sounds.iter().find_map(|sound| match sound {
-        Audio::LocalSystemExclusive { channel: 1, bytes } => Some(bytes.clone()),
+        Audio::LocalSystemExclusive { channel: 1, device: 2, bytes, .. } => Some(bytes.clone()),
         _ => None,
     });
     assert_eq!(register_data.as_deref().and_then(|bytes| bytes.get(..2)), Some(&[0x2D, 0x4E][..]), "the chip's register writes: {sounds:?}");

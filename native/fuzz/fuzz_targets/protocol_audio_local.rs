@@ -4,13 +4,16 @@
 //! read holds every bound, a decoder's is never a watch list or a pause,
 //! and it writes back to the bytes that read as it; the second form's cue
 //! points and the sound helper's cues heard and time spent hold theirs
-//! (RULE-109, RULE-111, REQ-6626).
+//! (RULE-109, RULE-111, REQ-6626). Every timed operation's offset is
+//! within the schedule's horizon (script-api.md section 3.5.3), and a
+//! device's refusal is never the budget's, which is a script's own.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS};
+use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS, MIDI_STATUS_KINDS, MOST_AT};
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
+use protocol::script::Refusal;
 use protocol::sound::{FromSound, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
 
 /// The audio channels of a view.
@@ -23,6 +26,11 @@ const FAMILIES: core::ops::RangeInclusive<u8> = 12..=24;
 const SYNTH7_BANKS: u8 = 19;
 /// The bank indexes of a sound (MIDI-57).
 const BANKS: u8 = 10;
+/// A fade's range in milliseconds (RULE-63).
+const FADES: core::ops::RangeInclusive<u16> = 5..=10_000;
+/// Channel pressure's kind, which has one data byte (MIDI 1.0 Detailed
+/// Specification, "Channel Voice Messages").
+const CHANNEL_PRESSURE: u8 = 0xD0;
 
 /// Holds one operation to the bounds of RULE-63.
 fn check(audio: &Audio, from_decoder: bool) {
@@ -31,28 +39,32 @@ fn check(audio: &Audio, from_decoder: bool) {
             assert!(*channel < CHANNELS && *index < BANKS);
             assert!(!image.is_empty() && image.len() <= MAX_BANK_IMAGE);
         }
-        Audio::Local { channel, start } => {
-            assert!(*channel < CHANNELS);
+        Audio::Local { channel, at, start, .. } => {
+            assert!(*channel < CHANNELS && *at <= MOST_AT);
             assert!(FAMILIES.contains(&start.family) && start.family != SYNTH7_BANKS);
             assert!(start.variant <= 2 && start.option <= 2 && start.split <= 127);
-            assert!(start.gain <= 100 && (5..=10_000).contains(&start.fade_ms));
+            assert!(start.gain <= 100 && FADES.contains(&start.fade_ms));
             assert!(start.setup.len() <= MAX_LOCAL_SETUP);
         }
-        // RULE-21: note off, note on, control change, program change or
-        // pitch bend, each data byte 0 to 127.
-        Audio::LocalMidi { channel, status, data1, data2 } => {
-            assert!(*channel < CHANNELS);
-            assert!(matches!(status & 0xF0, 0x80 | 0x90 | 0xB0 | 0xC0 | 0xE0));
+        // Script-api.md section 3.5.4: any channel voice message, each
+        // data byte 0 to 127, channel pressure with its one.
+        Audio::LocalMidi { channel, at, status, data1, data2, .. } => {
+            assert!(*channel < CHANNELS && *at <= MOST_AT);
+            assert!(MIDI_STATUS_KINDS.contains(&(status & 0xF0)));
             assert!(*data1 <= 127 && *data2 <= 127);
+            assert!(status & 0xF0 != CHANNEL_PRESSURE || *data2 == 0);
         }
         // RULE-63's `LocalSystemExclusive`: one whole message after its
         // `0xF0`, ending at its `0xF7`, within the bound.
-        Audio::LocalSystemExclusive { channel, bytes } => {
-            assert!(*channel < CHANNELS);
+        Audio::LocalSystemExclusive { channel, at, bytes, .. } => {
+            assert!(*channel < CHANNELS && *at <= MOST_AT);
             assert!(!bytes.is_empty() && bytes.len() <= MAX_LOCAL_SYSTEM_EXCLUSIVE);
             assert_eq!(bytes.iter().position(|&byte| byte >= 0x80), Some(bytes.len() - 1), "only the end is a status byte");
             assert_eq!(bytes.last(), Some(&0xF7));
         }
+        Audio::LocalEnd { channel, fade_ms, at, .. } => assert!(*channel < CHANNELS && FADES.contains(fade_ms) && *at <= MOST_AT),
+        Audio::LocalClear { channel, .. } => assert!(*channel < CHANNELS),
+        Audio::Start { channel, at, .. } | Audio::Stop { channel, at, .. } | Audio::Gain { channel, at, .. } => assert!(*channel < CHANNELS && *at <= MOST_AT),
         Audio::Watch(slots) => {
             assert!(!from_decoder, "only the trusted core gives a watch list");
             assert!(slots.len() <= MAX_WATCH_SLOTS);
@@ -62,7 +74,6 @@ fn check(audio: &Audio, from_decoder: bool) {
             }
         }
         Audio::Cue { channel, number, .. } => assert!(*channel < CHANNELS && *number <= MAX_CUE),
-        Audio::Pause(_) => assert!(!from_decoder, "only the trusted core pauses a view's local sounds"),
         _ => {}
     }
 }
@@ -93,6 +104,7 @@ fuzz_target!(|data: &[u8]| {
         match &message {
             FromSound::Metered { values, .. } => assert!(values.len() <= MAX_WATCH_SLOTS),
             FromSound::CueHeard { audio_channel, number, .. } => assert!(*audio_channel < CHANNELS && *number <= MAX_CUE),
+            FromSound::LocalRefused { audio_channel, what, .. } => assert!(*audio_channel < CHANNELS && *what != Refusal::Budget),
             _ => {}
         }
         let mut written = Vec::new();

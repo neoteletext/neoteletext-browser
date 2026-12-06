@@ -51,7 +51,7 @@ fn host() -> Host {
 }
 
 fn at(host: &mut Host, tick: u64) {
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
 }
 
@@ -63,7 +63,7 @@ fn call(host: &mut Host, op: Op, document: &str) -> Reply {
 /// operations, and whether it appended NAPLPS.
 fn tick(host: &mut Host, tick: u64) -> (Vec<OperationKind>, bool) {
     host.end_callback();
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.animations_run();
     let batch = host.take_batch(0, &[]);
     (batch.animate.unwrap_or_default().into_iter().map(|operation| operation.kind).collect(), batch.naplps.is_some())

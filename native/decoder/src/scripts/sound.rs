@@ -341,6 +341,7 @@ impl Keeper {
                 | SoundOperation::Gain { .. }
                 | SoundOperation::LocalStart { .. }
                 | SoundOperation::LocalStop { .. }
+                | SoundOperation::Clear { .. }
                 | SoundOperation::Midi { .. }
                 | SoundOperation::SystemExclusive { .. }
                 | SoundOperation::Watch { .. } => {}

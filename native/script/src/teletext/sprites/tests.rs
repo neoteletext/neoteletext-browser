@@ -49,7 +49,7 @@ fn opening(context: ContextId) -> ContextOpen {
 fn host() -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Page), 1);
-    host.begin_step(0, true);
+    host.begin_step(0);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     host
 }
@@ -58,7 +58,7 @@ fn host() -> Host {
 fn step(host: &mut Host, tick: u64) -> Batch {
     host.end_callback();
     let batch = host.take_batch(1, &[]);
-    host.begin_step(tick, true);
+    host.begin_step(tick);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     batch
 }
@@ -365,7 +365,7 @@ fn a_host_run_animation_moves_a_sprite_each_tick_with_no_script() {
     // batch.
     let mut seen = Vec::new();
     for at in 2..=7 {
-        host.begin_step(at, true);
+        host.begin_step(at);
         host.animations_run();
         let batch = host.take_batch(1, &[]);
         seen.push(batch.animate.unwrap_or_default().into_iter().map(|Operation { kind, .. }| kind).collect::<Vec<_>>());
@@ -390,7 +390,7 @@ fn a_host_run_animation_moves_a_sprite_each_tick_with_no_script() {
     );
 
     // A script's own write of the row ends an animation of the row.
-    host.begin_step(8, true);
+    host.begin_step(8);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     let started = call(&mut host, Op::TT_ANIMATION_START, &[], r#"{"id":"s","keyframes":[{"row":20}],"timing":{"duration":1000}}"#);
     assert!(matches!(started, Reply::Int(_)), "{started:?}");
@@ -402,7 +402,7 @@ fn a_host_run_animation_moves_a_sprite_each_tick_with_no_script() {
     assert_eq!(ends.len(), 1, "{ends:?}");
     // An animation of a sprite of no such id is a TypeError; a frame past
     // the sprite's last is a RangeError.
-    host.begin_step(9, true);
+    host.begin_step(9);
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     type_refused(&call(&mut host, Op::TT_ANIMATION_START, &[], r#"{"id":"nothing","keyframes":[{"row":2}],"timing":{"duration":100}}"#));
     refused(&call(&mut host, Op::TT_ANIMATION_START, &[], r#"{"id":"s","keyframes":[{"frame":4}],"timing":{"duration":100}}"#), "MAX_OBJECT_FRAMES");

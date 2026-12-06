@@ -267,7 +267,7 @@ mod tests {
     /// the batch's bound, the trusted core's budget a tick (section 3.5.1).
     #[test]
     fn navigations_are_held_and_sound_commands_are_not_counted_here() {
-        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS };
+        let stop = SoundOperation::Stop { channel: 0, fade_ms: neoteletext_audio::MIN_FADE_MS, at: 0 };
         let sounds = |count: usize| Batch { sound: Some(vec![stop.clone(); count]), ..Batch::new(0) };
         let mut rates = Rates::default();
         for tick in 0..SECOND_TICKS {

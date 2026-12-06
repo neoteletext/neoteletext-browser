@@ -14,9 +14,10 @@ fn every_operation() -> Vec<Audio> {
         Audio::Define { sound: SOUND, rate_hz: 22_050, samples: 44_100 },
         Audio::Samples { sound: SOUND, first: 1000, pcm: vec![-32_768, 0, 32_767] },
         Audio::Forget(SOUND),
-        Audio::Start { channel: 3, sound: SOUND, gain: 80, fade_ms: 5, looped: true, duck_percent: 25, after_current: true },
-        Audio::Stop { channel: 0, fade_ms: 10_000 },
-        Audio::Gain { channel: 1, gain: 0, fade_ms: 50 },
+        Audio::Start { channel: 3, sound: SOUND, gain: 80, fade_ms: 5, looped: true, duck_percent: 25, after_current: true, at: MOST_AT },
+        Audio::Stop { channel: 0, fade_ms: 10_000, at: 0 },
+        Audio::Gain { channel: 1, gain: 0, fade_ms: 50, at: 1 },
+        Audio::Anchor,
         Audio::Stream { channel: 2, sound: SOUND, rate_hz: 8_000 },
         Audio::StreamSamples { channel: 2, sound: SOUND, pcm: vec![1, -1] },
         Audio::EndStream { channel: 3, sound: SOUND },
@@ -81,12 +82,19 @@ fn every_bound_is_kept() {
     refused(Audio::Stream { channel: CHANNELS, sound: SOUND, rate_hz: 8_000 }, "audio channel");
     refused(Audio::StreamSamples { channel: CHANNELS, sound: SOUND, pcm: vec![0] }, "audio channel");
     refused(Audio::EndStream { channel: CHANNELS, sound: SOUND }, "audio channel");
-    let start = |channel, gain, fade_ms, duck_percent| Audio::Start { channel, sound: SOUND, gain, fade_ms, looped: false, duck_percent, after_current: false };
+    let start =
+        |channel, gain, fade_ms, duck_percent| Audio::Start { channel, sound: SOUND, gain, fade_ms, looped: false, duck_percent, after_current: false, at: 0 };
     refused(start(4, 100, 5, 100), "audio channel");
     refused(start(0, 101, 5, 100), "gain");
     refused(start(0, 100, 4, 100), "fade");
     refused(start(0, 100, 10_001, 100), "fade");
     refused(start(0, 100, 5, 50), "duck");
+    refused(
+        Audio::Start { channel: 0, sound: SOUND, gain: 1, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: MOST_AT + 1 },
+        "time offset",
+    );
+    refused(Audio::Stop { channel: 0, fade_ms: 5, at: MOST_AT + 1 }, "time offset");
+    refused(Audio::Gain { channel: 0, gain: 1, fade_ms: 5, at: MOST_AT + 1 }, "time offset");
     // An odd byte of samples, unknown flags and an unknown operation.
     for (bytes, why) in [
         (vec![67, 0, 0, 0, 9, OP_SAMPLES, 0, 0, 0, 0, 0, 0, 0, 1], "samples"),
@@ -106,17 +114,22 @@ fn local_operations() -> Vec<Audio> {
     vec![
         Audio::LocalBank { channel: 0, sound: SOUND, index: 9, image: vec![7; MAX_BANK_IMAGE] },
         Audio::LocalBank { channel: 3, sound: SOUND, index: 0, image: vec![1] },
-        Audio::Local { channel: 1, start: local_start() },
-        Audio::Local { channel: 1, start: LocalStart { family: 17, option: 2, split: 60, setup: vec![0; MAX_LOCAL_SETUP], ..local_start() } },
-        Audio::Local { channel: 1, start: LocalStart { setup: vec![], ..local_start() } },
-        Audio::LocalMidi { channel: 2, status: 0x90, data1: 60, data2: 127 },
-        Audio::LocalMidi { channel: 2, status: 0x8F, data1: 0, data2: 0 },
-        Audio::LocalMidi { channel: 2, status: 0xB3, data1: 7, data2: 100 },
-        Audio::LocalMidi { channel: 2, status: 0xC0, data1: 5, data2: 0 },
-        Audio::LocalMidi { channel: 2, status: 0xE1, data1: 0, data2: 64 },
-        Audio::Local { channel: 0, start: LocalStart { family: 12, variant: 1, option: 1, ..local_start() } },
-        Audio::LocalSystemExclusive { channel: 3, bytes: vec![0x2D, 0x4E, 0, 0, 0, 1, 0, 0, 0, 0, 0x44, 0xF7] },
-        Audio::LocalSystemExclusive { channel: 0, bytes: [vec![0x7F; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat() },
+        Audio::Local { channel: 1, device: 0, at: 0, start: local_start() },
+        Audio::Local { channel: 1, device: 0, at: 0, start: LocalStart { family: 17, option: 2, split: 60, setup: vec![0; MAX_LOCAL_SETUP], ..local_start() } },
+        Audio::Local { channel: 1, device: 0, at: 0, start: LocalStart { setup: vec![], ..local_start() } },
+        Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0x90, data1: 60, data2: 127 },
+        Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0x8F, data1: 0, data2: 0 },
+        Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0xB3, data1: 7, data2: 100 },
+        Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0xC0, data1: 5, data2: 0 },
+        Audio::LocalMidi { channel: 2, device: 0, at: 0, status: 0xE1, data1: 0, data2: 64 },
+        Audio::LocalMidi { channel: 2, device: u16::MAX, at: MOST_AT, status: 0xA1, data1: 60, data2: 127 },
+        Audio::LocalMidi { channel: 2, device: 7, at: 1, status: 0xDF, data1: 127, data2: 0 },
+        Audio::Local { channel: 2, device: 7, at: MOST_AT, start: local_start() },
+        Audio::LocalEnd { channel: 2, device: 7, fade_ms: 5, at: MOST_AT },
+        Audio::LocalClear { channel: 3, device: 0 },
+        Audio::Local { channel: 0, device: 0, at: 0, start: LocalStart { family: 12, variant: 1, option: 1, ..local_start() } },
+        Audio::LocalSystemExclusive { channel: 3, device: 0, at: 0, bytes: vec![0x2D, 0x4E, 0, 0, 0, 1, 0, 0, 0, 0, 0x44, 0xF7] },
+        Audio::LocalSystemExclusive { channel: 0, device: 0, at: 0, bytes: [vec![0x7F; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat() },
     ]
 }
 
@@ -163,7 +176,7 @@ fn local_operations_out_of_bounds_are_refused() {
     let local = |change: &dyn Fn(&mut LocalStart)| {
         let mut start = local_start();
         change(&mut start);
-        refused(Audio::Local { channel: 0, start })
+        refused(Audio::Local { channel: 0, device: 0, at: 0, start })
     };
     assert!(!local(&|_| {}));
     assert!(!local(&|start| start.family = 12), "the synth6581 family has a local sound since REQ-7837 (RULE-60)");
@@ -176,25 +189,37 @@ fn local_operations_out_of_bounds_are_refused() {
     assert!(local(&|start| start.fade_ms = 4));
     assert!(local(&|start| start.duck_percent = 33));
     assert!(local(&|start| start.setup = vec![0; MAX_LOCAL_SETUP + 1]));
-    assert!(refused(Audio::LocalMidi { channel: 4, status: 0x90, data1: 0, data2: 0 }));
-    for status in [0x00, 0x7F, 0xA0, 0xD0, 0xF0, 0xF8] {
-        assert!(refused(Audio::LocalMidi { channel: 0, status, data1: 0, data2: 0 }), "status {status:#x} is not a rule's (RULE-21)");
+    assert!(refused(Audio::LocalMidi { channel: 4, device: 0, at: 0, status: 0x90, data1: 0, data2: 0 }));
+    for status in [0x00, 0x7F, 0xF0, 0xF8] {
+        assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status, data1: 0, data2: 0 }), "status {status:#x} is no channel voice message");
     }
-    assert!(refused(Audio::LocalMidi { channel: 0, status: 0x90, data1: 128, data2: 0 }));
-    assert!(refused(Audio::LocalMidi { channel: 0, status: 0x90, data1: 0, data2: 128 }));
+    // Pressure is carried (DEC-7904 item 12): key pressure with its two
+    // data bytes, channel pressure with one, so its second is 0.
+    assert!(!refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xA0, data1: 60, data2: 127 }));
+    assert!(!refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xD0, data1: 127, data2: 0 }));
+    assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0xD0, data1: 127, data2: 1 }), "channel pressure has one data byte");
+    assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: MOST_AT + 1, status: 0x90, data1: 0, data2: 0 }), "at past its bound");
+    assert!(refused(Audio::LocalEnd { channel: 0, device: 1, fade_ms: 4, at: 0 }), "fade under its bound");
+    assert!(refused(Audio::LocalEnd { channel: 4, device: 1, fade_ms: 5, at: 0 }), "audio channel");
+    assert!(refused(Audio::LocalClear { channel: 4, device: 1 }), "audio channel");
+    assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0x90, data1: 128, data2: 0 }));
+    assert!(refused(Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0x90, data1: 0, data2: 128 }));
     // RULE-63's LocalSystemExclusive (N2): one whole message after its
     // 0xF0, as the engine's block reader takes one.
-    assert!(refused(Audio::LocalSystemExclusive { channel: 4, bytes: vec![0xF7] }));
-    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![] }), "no message");
-    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![0x43, 0x10] }), "no end");
-    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![0x43, 0x90, 0xF7] }), "a status inside");
-    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: [vec![0; MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat() }), "one past the bound");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 4, device: 0, at: 0, bytes: vec![0xF7] }));
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, device: 0, at: 0, bytes: vec![] }), "no message");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, device: 0, at: 0, bytes: vec![0x43, 0x10] }), "no end");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, device: 0, at: 0, bytes: vec![0x43, 0x90, 0xF7] }), "a status inside");
+    assert!(
+        refused(Audio::LocalSystemExclusive { channel: 0, device: 0, at: 0, bytes: [vec![0; MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat() }),
+        "one past the bound"
+    );
 }
 
 /// RULE-63, RULE-109, RULE-111 (REQ-6535): a cue mark round trips from a
 /// decoder at its bounds; the pause is the trusted core's alone.
 #[test]
-fn a_cue_round_trips_and_only_the_core_pauses() {
+fn a_cue_round_trips_and_nothing_pauses() {
     for (position, number) in [(0, 0), (u64::MAX, neoteletext_rules::limits::MAX_CUE)] {
         let cue = Audio::Cue { channel: 3, sound: SOUND, position, number };
         let mut payload = Vec::new();
@@ -203,11 +228,8 @@ fn a_cue_round_trips_and_only_the_core_pauses() {
     }
     assert!(decoder_writes(&mut Vec::new(), &FromDecoder::Audio(Audio::Cue { channel: 0, sound: SOUND, position: 0, number: 128 })).is_err());
     assert!(decoder_writes(&mut Vec::new(), &FromDecoder::Audio(Audio::Cue { channel: 4, sound: SOUND, position: 0, number: 0 })).is_err());
-    assert!(decoder_writes(&mut Vec::new(), &FromDecoder::Audio(Audio::Pause(true))).is_err());
-    for paused in [true, false] {
-        let mut payload = Vec::new();
-        push(&mut payload, &Audio::Pause(paused), Sender::Core).unwrap();
-        assert_eq!(read(&mut Fields::new(&payload), Sender::Core).unwrap(), Audio::Pause(paused));
-        assert!(read(&mut Fields::new(&payload), Sender::Decoder).is_err());
+    // Operation 17, the withdrawn pause, is read from no one.
+    for sender in [Sender::Core, Sender::Decoder] {
+        assert!(read(&mut Fields::new(&[17, 1]), sender).is_err());
     }
 }

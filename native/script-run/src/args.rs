@@ -18,7 +18,7 @@
 //!     [--network none|live|folder] [--network mock|replay|record FILE] [--serve DIR]
 //!     [--out DIR] [--png-every N] [--png-at TICK,...] [--wav FILE]
 //!     [--expect DIR] [--bless] [--report FILE] [--sounds DIR]
-//!     [--channel-url URL] [--query TEXT] [--sound-allowed] [--strict-time] [--watch] [--unconfined]
+//!     [--channel-url URL] [--query TEXT] [--strict-time] [--watch] [--unconfined]
 //! ```
 //!
 //! `CHANNEL_OR_FILE` is a channel's folder, a page file (`.tti`, `.t42`)
@@ -115,7 +115,7 @@ pub const USAGE: &str = "usage: neoteletext-script-run render WHERE [options] (n
 or: neoteletext-script-run run CHANNEL_OR_FILE [--page NNN[/SSSS]] \
 [--ticks N] [--pace] [--seed TEXT] [--input FILE] [--network none|live|folder | --network mock|replay|record FILE] [--serve DIR] \
 [--out DIR] [--png-every N] [--png-at TICK,...] [--wav FILE] [--expect DIR] [--bless] [--report FILE] [--sounds DIR] \
-[--channel-url URL] [--query TEXT] [--sound-allowed] [--strict-time] [--watch] [--unconfined]";
+[--channel-url URL] [--query TEXT] [--strict-time] [--watch] [--unconfined]";
 
 /// Where a run's network answers come from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,8 +225,6 @@ pub struct Options {
     /// as `nt.page.query` gives it (script-api.md section 3.3); empty for
     /// none.
     pub query: String,
-    /// Sound is allowed from the start, as if the viewer had pressed a key.
-    pub sound_allowed: bool,
     /// Hold the scripts to the browser's time limits on the wall clock.
     pub strict_time: bool,
     /// Run again whenever a file read for the run changes.
@@ -463,8 +461,8 @@ fn valued(options: &mut Options, flag: &str, value: &String, rest: &mut core::sl
 }
 
 /// What `render` adds to the command line's checks, and its defaults:
-/// the place of its page, its sound allowed from the start, the length a
-/// stop condition is held to, and a channel's folder as its network.
+/// the place of its page, the length a stop condition is held to, and a
+/// channel's folder as its network.
 fn render_checks(options: &mut Options, target: &str) -> Result<(), Failure> {
     place(options, target)?;
     if options.audio.is_none() && options.frames.is_none() && options.video.is_none() {
@@ -485,9 +483,6 @@ fn render_checks(options: &mut Options, target: &str) -> Result<(), Failure> {
     if !options.length_given {
         options.ticks = MAX_RENDER_TICKS;
     }
-    // The person asked for the page's sound: it is allowed from the start,
-    // as if they had pressed a key (section 3.5.10).
-    options.sound_allowed = true;
     // The page's requests for its channel's own files are answered from
     // the channel's files, wherever they are, so that its script runs
     // confined; the live network, which a confined script cannot reach,
@@ -554,7 +549,6 @@ pub fn parse(arguments: &[String]) -> Result<Options, Failure> {
         report: None,
         channel_url: DEFAULT_CHANNEL_URL.to_owned(),
         query: String::new(),
-        sound_allowed: false,
         strict_time: false,
         watch: false,
         unconfined: false,
@@ -565,7 +559,6 @@ pub fn parse(arguments: &[String]) -> Result<Options, Failure> {
             "--pace" => options.pace = true,
             "--bless" => options.bless = true,
             "--watch" => options.watch = true,
-            "--sound-allowed" => options.sound_allowed = true,
             "--strict-time" => options.strict_time = true,
             "--unconfined" => options.unconfined = true,
             "--until-silent" if command == Command::Render => options.stop = Stop::Silent,
