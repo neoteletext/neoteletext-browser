@@ -18,16 +18,18 @@ pub const SCRIPT_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// store of at most `MAX_STORE_PAGES` sub-pages, four ReGIS and four
 /// NAPLPS sub-pages each within its renderer's `MAX_HELD_BYTES`, 32 MiB
 /// of kept picture source a tab, sheets of 64 KiB, and the receiver's
-/// instruments; the figure leaves room over those. Chosen without the
-/// owner and not yet measured against the heaviest honest channel
-/// (TODO-7601 common step 3).
+/// instruments; the figure leaves room over those. Measured on macOS (6
+/// December 2026, `sandboxing.md` section 15): a full page store of 4,096
+/// sub-pages peaked at a footprint of 20.2 MiB; not yet measured on
+/// Linux (TODO-7601 common step 3).
 pub const DECODER_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
 /// The most memory the operating system lets a decoder started to convert
 /// a picture the viewer chose (`--picture`) hold: 1 GiB, the 512 MiB the
 /// image library may allocate to decode one picture
 /// (`neoteletext-picture`'s `MAX_DECODE_BYTES`) and as much again for the
-/// picture converted from it.
+/// picture converted from it. Measured on macOS (6 December 2026): a
+/// 73-megapixel JPEG converted peaked at a footprint of 436.5 MiB.
 pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 
 /// The most memory the operating system lets a partition's web client
@@ -35,8 +37,9 @@ pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 /// twice what the web client holds of request bodies at most
 /// (`fetcher`'s `MAX_HELD_BODY_BYTES`, about 256 MiB), which leaves the other
 /// half for its connections, its jar and the answers it is passing on.
-/// Chosen without the owner and not yet measured (TODO-7601 common step
-/// 2).
+/// Measured on macOS (6 December 2026): the Hackaday channel's pages
+/// fetching through it peaked at a footprint of 5.9 MiB; not yet
+/// measured on Linux (TODO-7601 common step 3).
 pub const WEB_CLIENT_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
 /// The argument that starts the fetcher program as a partition's web
