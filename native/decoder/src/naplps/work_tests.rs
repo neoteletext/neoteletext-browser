@@ -11,7 +11,7 @@
     reason = "a test reports a failure by panicking, and counts what it made"
 )]
 
-use naplps::limits::{MAX_COMPOSE_WORK, MAX_MACRO_BYTES, MAX_OBJECTS, RASTER_HEIGHT, RASTER_WIDTH, WORK_CAP, WORK_PER_BYTE};
+use naplps::limits::{MAX_COMPOSE_WORK, MAX_OBJECT_STATE_BYTES, RASTER_HEIGHT, RASTER_WIDTH, WORK_CAP, WORK_PER_BYTE, object_state_bytes};
 use naplps::{Object, ObjectKind};
 use neoteletext_core::types::{PageAddress, SubCode};
 use neoteletext_web::records::regis::RegisRecord;
@@ -99,19 +99,27 @@ fn the_sub_page_on_screen_is_not_forgotten_for_another() {
     assert!(pages.has(0x100), "the sub-page on screen is kept");
 }
 
+/// The bytes of the macro of Appendix B.2 in TODO-7599: 4,096, what one
+/// macro definition could hold when it was written (the renderer's
+/// withdrawn `MAX_MACRO_BYTES`).
+const DEAR_MACRO_BYTES: usize = 4096;
+/// Its objects: 64, the renderer's withdrawn `MAX_OBJECTS`, which its
+/// byte bound on objects holds (asserted where they are made).
+const DEAR_OBJECTS: u16 = 64;
+
 /// The sub-page of Appendix B.2 in TODO-7599: a macro of whole-screen
-/// fills, and `MAX_OBJECTS` objects over the whole raster that each draw
+/// fills, and [`DEAR_OBJECTS`] objects over the whole raster that each draw
 /// it, so that each composing reaches the renderer's `MAX_COMPOSE_WORK`
 /// (measured there at 50.5 milliseconds). The offset its stream's next
 /// byte has.
 fn dear_picture(pages: &mut NaplpsPages) -> u32 {
     let mut stream = vec![0x0e, 0x80, 0x20];
-    for _ in 0..MAX_MACRO_BYTES / 8 {
+    for _ in 0..DEAR_MACRO_BYTES / 8 {
         stream.extend(rectangle(0, 0, 255));
     }
     stream.push(0x85);
     pages.read(&record(0x100, 1, 0, &stream));
-    let objects = (1..=MAX_OBJECTS as u16)
+    let objects: Vec<Object> = (1..=DEAR_OBJECTS)
         .map(|number| Object {
             number,
             kind: ObjectKind::Macro,
@@ -133,6 +141,7 @@ fn dear_picture(pages: &mut NaplpsPages) -> u32 {
             label: String::new(),
         })
         .collect();
+    assert!(object_state_bytes(objects.iter()) <= MAX_OBJECT_STATE_BYTES, "the renderer holds them");
     pages.set_objects(0x100, 0, 1, Scope::Whole, None, objects);
     let _ = pages.take(0x100, Some(0));
     u32::try_from(stream.len()).unwrap()

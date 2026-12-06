@@ -424,15 +424,16 @@ fn a_cycle_changes_a_regis_drawings_frame_on_the_clock() {
     }
     assert_eq!(engine.animation_due_us(&[PAGE], due_at(start + 12)), Some(due_at(start + 18)), "woken for the next frame and no sooner");
 
-    // Sixteen cycle; the seventeenth does not.
+    // Seventeen cycle: the renderer withdrew its count of cycling drawings
+    // (TODO-7750), so every drawing the page holds may cycle.
     let seventeen: Vec<Operation> = (10..26).map(|number| on(number, cycle)).collect();
     engine.feed_whole(true, true, &animate(PAGE, &seventeen));
-    assert_eq!(engine.take_animation_counters(PAGE).skipped, 1, "drawing 5 and fifteen more cycle; the last of these does nothing");
-    assert!(!engine.animation_picture(PAGE).target(Target::object(25)).unwrap().cycling);
+    assert_eq!(engine.take_animation_counters(PAGE).skipped, 0, "drawing 5 and sixteen more cycle");
+    assert!(engine.animation_picture(PAGE).target(Target::object(25)).unwrap().cycling);
     assert!(engine.animation_picture(PAGE).target(Target::object(24)).unwrap().cycling);
 
     // `once` ends at the last frame, and the decoder then wakes for nothing of it.
-    engine.feed_whole(true, true, &animate(PAGE, &(10..25).map(|number| on(number, OperationKind::StopCycle)).collect::<Vec<_>>()));
+    engine.feed_whole(true, true, &animate(PAGE, &(10..26).map(|number| on(number, OperationKind::StopCycle)).collect::<Vec<_>>()));
     engine.feed_whole(true, true, &animate(PAGE, &[on(5, OperationKind::Cycle { first: 0, last: 1, period: 3, once: true })]));
     let start = engine.regis().next_tick(PAGE, None, 0).unwrap();
     engine.animation_step(&[PAGE], due_at(start + 3));

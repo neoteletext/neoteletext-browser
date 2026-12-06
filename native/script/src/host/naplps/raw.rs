@@ -17,7 +17,7 @@
 //! track, and the painter forgets the rest, writing it in full when it
 //! is next needed.
 
-use naplps::limits::{MAX_PDI_BYTES, MAX_PROCESSED_BYTES, MAX_VERTICES, WORK_CAP};
+use naplps::limits::{MAX_ALL_MACRO_BYTES, MAX_MACRO_DEPTH, MAX_PDI_BYTES, MAX_VERTICES, WORK_CAP};
 use naplps::{Act, CharSet, Event, Refusal, Validator};
 
 use super::Fault;
@@ -131,12 +131,13 @@ const fn bound_of(refusal: Refusal) -> &'static str {
         Refusal::PdiTooLong => "MAX_PDI_BYTES",
         Refusal::TooManyVertices => "MAX_VERTICES",
         Refusal::WorkLimit => "WORK_CAP",
-        _ => "MAX_PROCESSED_BYTES",
+        Refusal::MacroTooDeep => "MAX_MACRO_DEPTH",
+        _ => "MAX_ALL_MACRO_BYTES",
     }
 }
 
 // The bounds a refusal names are the renderer's own.
-const _: () = assert!(MAX_PDI_BYTES > 0 && MAX_VERTICES > 0 && MAX_PROCESSED_BYTES > 0 && WORK_CAP > 0);
+const _: () = assert!(MAX_PDI_BYTES > 0 && MAX_VERTICES > 0 && MAX_ALL_MACRO_BYTES > 0 && MAX_MACRO_DEPTH > 0 && WORK_CAP > 0);
 
 /// Checks `words` as a raw fragment's bytes, for the backdrop
 /// (`backdrop`) or a symbol or definition, whose macro calls
@@ -167,7 +168,6 @@ pub fn check(words: &[i32], backdrop: bool, definitions: &dyn Definitions) -> Re
     for event in events {
         match event {
             Event::Wait(tenths) => read.wait_tenths = read.wait_tenths.saturating_add(tenths),
-            Event::LimitReached => return Err(Fault::Range("MAX_PROCESSED_BYTES: the renderer stopped reading the fragment".to_owned())),
             Event::WorkLimitReached => return Err(Fault::Range("WORK_CAP: drawing the fragment costs more than a stream's whole work allowance".to_owned())),
             // BEL is refused as a control above.
             Event::Bell => {}

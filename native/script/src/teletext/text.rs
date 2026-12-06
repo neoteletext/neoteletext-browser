@@ -121,7 +121,7 @@ impl Languages {
     /// as the encoder left it, and the column triplets it needs.
     fn encode(&self, run: TextRun<'_>, own: bool, before: &[PlaneCell]) -> Result<([u8; COLUMNS], Vec<Triplet>, usize), Reply> {
         if run.text.chars().count() > MAX_TEXT_CHARS {
-            return Err(range("MAX_TEXT_CHARS", "a text is at most 1,024 characters"));
+            return Err(range("MAX_TEXT_CHARS", &format!("a text is at most {MAX_TEXT_CHARS} characters")));
         }
         let mut grid = [[SPACE; COLUMNS]; ROWS];
         // The codes before the run stay as the page has them, so that the
@@ -198,7 +198,7 @@ impl Languages {
     pub fn measure(&self, text: &str, language: i32) -> Result<usize, Reply> {
         let language = self.tag(language)?;
         if text.chars().count() > MAX_TEXT_CHARS {
-            return Err(range("MAX_TEXT_CHARS", "a text is at most 1,024 characters"));
+            return Err(range("MAX_TEXT_CHARS", &format!("a text is at most {MAX_TEXT_CHARS} characters")));
         }
         let runs = [TextRun { row: ANY_ROW, column: 0, text, language }];
         let page = PageText { language: Some(self.page.as_str()), designation: self.page_value, level: Level::NeoTeletext, runs: &runs };

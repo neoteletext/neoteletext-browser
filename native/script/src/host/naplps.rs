@@ -34,7 +34,7 @@ use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
 use self::limits::{
     FIRST_DEFINABLE_COLOUR, MAX_BLINK_TENTHS, MAX_BLINKS, MAX_COLOUR_NAME_BYTES, MAX_COLOUR_SETS_PER_SECOND, MAX_PAINTER_WORDS, MAX_TEXT_CHARS,
-    MIN_BLINK_CYCLE_TENTHS, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS, WAIT_BUDGET,
+    MIN_BLINK_CYCLE_TENTHS, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS,
 };
 use self::writer::Painter;
 use super::{Host, Ints, Payload, Reply, has_control, no_payload, range, text_of, type_error};
@@ -397,14 +397,19 @@ impl Naplps {
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         let second =
             self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > self.tick).fold(0_usize, |sum, (_, bytes)| sum.saturating_add(*bytes));
-        let entries: [(&str, u64, u64); 4] = [
-            ("blinks", count(self.blinks.len()), count(MAX_BLINKS)),
-            ("appendedBytesThisSecond", count(second), count(NAPLPS_MAX_BYTES_PER_SECOND)),
-            ("waitTicks", u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), u64::from(WAIT_BUDGET)),
-            ("colours", count(self.colours.iter().flatten().count()), count(DEFINABLE)),
+        // A figure with no bound of its own is reported with a null
+        // limit: WAITs play whole (the renderer withdrew its WAIT budget).
+        let entries: [(&str, u64, Option<u64>); 4] = [
+            ("blinks", count(self.blinks.len()), Some(count(MAX_BLINKS))),
+            ("appendedBytesThisSecond", count(second), Some(count(NAPLPS_MAX_BYTES_PER_SECOND))),
+            ("waitTicks", u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), None),
+            ("colours", count(self.colours.iter().flatten().count()), Some(count(DEFINABLE))),
         ];
         for (name, used, limit) in entries {
-            let _ = write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
+            let _ = match limit {
+                Some(limit) => write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}"),
+                None => write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":null}}"),
+            };
         }
     }
 }

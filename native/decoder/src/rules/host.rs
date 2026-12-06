@@ -248,8 +248,12 @@ impl<const OBJECTS: usize, const RECORDS: usize> World for PageWorld<'_, '_, OBJ
         // drawing it is inside: its parent, and so up to a top-level one
         // (RULE-12: a drawing is under the pointer when the pick record
         // names it or a drawing that has it as an ancestor). No more are
-        // followed than the evaluator keeps, which is the most ancestors
-        // a drawing can have.
+        // followed than the evaluator keeps, `MAX_POINTER_OBJECTS`, which
+        // the engine defines as the ReGIS renderer's nesting depth,
+        // `regis::limits::MAX_DRAWING_DEPTH` (1,000, derived from the
+        // stack; asserted equal below): the most ancestors a drawing can
+        // have. This walk goes with the rule tables at the cutover
+        // (DEC-7644).
         let mut drawing = self.drawing;
         for _ in 0..MAX_POINTER_OBJECTS {
             let listed = objects.get(..count).is_some_and(|listed| listed.contains(&drawing));
@@ -1087,3 +1091,6 @@ fn forget_watches<const OBJECTS: usize, const RECORDS: usize>(parts: &mut Parts<
         parts.audio.watch(channel, false);
     }
 }
+
+// The ancestor walk above follows as many drawings as ReGIS nests.
+const _: () = assert!(MAX_POINTER_OBJECTS == regis::limits::MAX_DRAWING_DEPTH);

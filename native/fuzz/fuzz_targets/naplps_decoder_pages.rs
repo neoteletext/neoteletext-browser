@@ -118,8 +118,9 @@ fuzz_target!(|data: &[u8]| {
             }
             7 => {
                 let (x, y) = (input.word(), input.word());
-                // MAX_POINTER_OBJECTS of the engine's rules (16).
-                let mut objects = [0_u16; 16];
+                // The engine's MAX_POINTER_OBJECTS, which the decoder
+                // asserts equal to the ReGIS renderer's nesting depth.
+                let mut objects = [0_u16; regis::limits::MAX_DRAWING_DEPTH];
                 let _ = pages.objects_at(PAGE, shown, x, y, &mut objects);
                 let _ = pages.target_state(PAGE, shown, input.word());
                 let _ = pages.title(PAGE);

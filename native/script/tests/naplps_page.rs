@@ -364,7 +364,7 @@ fn a_script_paints_through_nt_naplps() {
         throws("a number that is not whole", TypeError, "a painter's argument", () => n.backdrop.paint((p) => p.moveTo(1.5, 0)));
         throws("a number that is no number", TypeError, "a painter's argument", () => n.backdrop.paint((p) => p.moveTo({ valueOf() { return 1; } }, 0)));
         throws("points that are no pairs", TypeError, "a polyline is", () => n.backdrop.paint((p) => p.polyline([[1, 2, 3]])));
-        throws("too many points", RangeError, "MAX_POINTS", () => n.backdrop.paint((p) => p.polyline(new Array(1025).fill([1, 1]))));
+        throws("too many points", RangeError, "MAX_POINTS", () => n.backdrop.paint((p) => p.polyline(new Array(__MAX_POINTS__ + 1).fill([1, 1]))));
         throws("a line texture", TypeError, "no such line texture", () => n.backdrop.paint((p) => p.stroke("wavy")));
         throws("a fill style", TypeError, "no such fill style", () => n.backdrop.paint((p) => p.fillStyle("tartan")));
         throws("a texture that is none", TypeError, "a fill style is", () => n.backdrop.paint((p) => p.fillStyle({})));
@@ -375,7 +375,7 @@ fn a_script_paints_through_nt_naplps() {
         throws("a text size", TypeError, "no such text size", () => n.backdrop.paint((p) => p.text(1, 0, "a", { size: "huge" })));
         throws("a rotation", TypeError, "no such rotation", () => n.backdrop.paint((p) => p.textAt(0, 0, "a", { rotation: 45 })));
         throws("an image's pixels", TypeError, "an image's pixels", () => n.backdrop.paint((p) => p.image(0, 0, 1, 1, [1])));
-        throws("a wait too long", RangeError, "WAIT_BUDGET_TICKS", () => n.backdrop.paint((p) => p.wait(601)));
+        throws("a wait too long", RangeError, "MAX_WAIT_TENTHS", () => n.backdrop.paint((p) => p.wait(__MAX_WAIT_TENTHS__ + 1)));
         throws("a painting that is no function", TypeError, "a painting is", () => n.backdrop.paint(7));
         // A refused painting painted nothing: the calls before its fault are not kept.
         const before = nt.budget().appendedBytesThisSecond.used;
@@ -409,8 +409,8 @@ fn a_script_paints_through_nt_naplps() {
         throws("too soon", RangeError, "NAPLPS_REPAINT_TICKS", () => n.backdrop.repaint((p) => p.fillRect(0, 0, 1, 1)));
         const budget = nt.budget();
         equal("budget colours", JSON.stringify(budget.colours), '{"used":2,"limit":8}');
-        equal("budget blinks", JSON.stringify(budget.blinks), '{"used":1,"limit":32}');
-        equal("budget waits", JSON.stringify(budget.waitTicks), '{"used":6,"limit":3600}');
+        equal("budget blinks", JSON.stringify(budget.blinks), '{"used":1,"limit":__MAX_BLINKS__}');
+        equal("budget waits", JSON.stringify(budget.waitTicks), '{"used":6,"limit":null}');
         check("budget bytes", budget.appendedBytesThisSecond.used > 100 && budget.appendedBytesThisSecond.limit === 262144);
         n.backdrop.addEventListener("painted", (event) => { console.log("painted heard on the backdrop: " + (event.target === n.backdrop)); });
         setTimeout(() => {

@@ -57,12 +57,9 @@
 use std::collections::BTreeMap;
 
 use interface_core::canvas::{NAPLPS_DISPLAY_LINES, NAPLPS_TOP_LINE, PAGE_HEIGHT, PAGE_WIDTH, PictureLanguage};
-use naplps::limits::{
-    DISPLAY_FIRST_LINE, DISPLAY_LINES, MAX_ANIMATED_OBJECTS, MAX_ANIMATION_PIXELS_PER_TICK, MAX_CYCLING_OBJECTS, RASTER_HEIGHT, RASTER_WIDTH,
-    RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH,
-};
+use naplps::limits::{DISPLAY_FIRST_LINE, DISPLAY_LINES, RASTER_HEIGHT, RASTER_WIDTH, RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH};
 use naplps::{Animation, Canvas, Look, Object, Pace, Player, StrokeFont, Terminal};
-use neoteletext_rules::animate::{AnimationStore, Applied, Operation};
+use neoteletext_rules::animate::Operation;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
 use neoteletext_rules::limits::MAX_POINTER_OBJECTS;
 use neoteletext_rules::table::{Target, TargetKind};
@@ -193,7 +190,7 @@ struct Page {
     sent: Option<Sent>,
     /// The animation state of its objects (ANIM-6), with the cycles the
     /// renderer has no clock to run (ANIM-14).
-    animation: Box<AnimationStore<MAX_ANIMATED_OBJECTS>>,
+    animation: crate::animation::store::Store,
     /// The presentation tick it was last brought to.
     told: Option<u32>,
     /// The presentation tick its player was last given the time to: its
@@ -201,9 +198,6 @@ struct Page {
     /// speed. `None` while the player has nothing due, when no tick is
     /// counted: the ticks before bytes arrive are not theirs (REQ-7024).
     paced: Option<u32>,
-    /// The pixels repainted for its animation in the tick `told`
-    /// (ANIM-16).
-    painted: u64,
     /// Whether it is owed a repaint for its animation.
     motion: Motion,
     counters: Counters,
@@ -330,10 +324,9 @@ impl Page {
             records: 0,
             bytes: 0,
             sent: None,
-            animation: Box::new(AnimationStore::new()),
+            animation: crate::animation::store::Store::new(),
             told: None,
             paced: None,
-            painted: 0,
             motion: Motion::default(),
             counters: Counters::default(),
             viewer: RegisViewer::default(),
@@ -547,8 +540,9 @@ impl Page {
     fn animate(&mut self, operation: &Operation, tick: u32) -> bool {
         let number = operation.target.number;
         let own = (operation.target.kind == TargetKind::Object).then(|| self.object(number).map(|object| (object.x, object.y))).flatten();
-        let applied = own.is_some_and(|own| self.animation.apply(operation, own, tick, MAX_CYCLING_OBJECTS) == Applied::Done);
-        if applied {
+        let applied = own.is_some();
+        if let Some(own) = own {
+            self.animation.apply(operation, own, tick);
             self.give(number);
         } else {
             self.counters.skipped = self.counters.skipped.saturating_add(1);
@@ -571,9 +565,6 @@ impl Page {
     fn advance(&mut self, tick: u32) {
         self.blink(tick);
         let passed = self.paced.map_or(0, |paced| tick.saturating_sub(paced));
-        if self.told != Some(tick) {
-            self.painted = 0;
-        }
         self.told = Some(tick);
         if passed > 0 {
             // The colours as shown, which reduced motion keeps steady.
@@ -1320,10 +1311,7 @@ impl NaplpsPages {
     /// (REQ-6399), with the objects that can be picked as its pick record.
     ///
     /// The stream's picture and the shown objects are composed here, only
-    /// the damage repainted (ANIM-4). A repaint for animation that would
-    /// take the tick's pixels past the animation budget waits for the
-    /// next tick, its damage merged with what follows (ANIM-16): the
-    /// animation slows, and nothing else.
+    /// the damage repainted (ANIM-4).
     ///
     /// Every composing is paid for from the page's repaint meter (P11-3):
     /// while it has nothing in hand no composing is made, the damage of
@@ -1345,18 +1333,6 @@ impl NaplpsPages {
                 held.counters.slowed = held.counters.slowed.saturating_add(1);
             }
             return None;
-        }
-        // Only a repaint the animation state asked for is held to the
-        // budget: the stream's own drawing is shown as it arrives.
-        if held.motion.animated {
-            let pending = held.terminal.pending(&held.presented).map_or(0, |damage| damage.area());
-            if held.painted > 0 && held.painted.saturating_add(pending) > MAX_ANIMATION_PIXELS_PER_TICK {
-                if !core::mem::replace(&mut held.motion.slowed, true) {
-                    held.counters.slowed = held.counters.slowed.saturating_add(1);
-                }
-                return None;
-            }
-            held.painted = held.painted.saturating_add(pending);
         }
         held.changed = false;
         held.motion.animated = false;

@@ -16,6 +16,7 @@ use neoteletext_rules::table::Target;
 
 pub mod frames;
 pub mod picture;
+pub mod store;
 pub mod teletext;
 
 pub use picture::PagePicture;
@@ -24,9 +25,6 @@ pub use picture::PagePicture;
 // are one clock's, as the documents say; the decoder passes ticks between
 // the two without converting.
 const _: () = assert!(neoteletext_core::consts::PRESENTATION_TICKS_PER_SECOND == neoteletext_rules::limits::TICKS_PER_SECOND);
-// ANIM-16: every renderer lets the same number of a page's objects cycle.
-const _: () = assert!(regis::limits::MAX_CYCLING_OBJECTS == naplps::limits::MAX_CYCLING_OBJECTS);
-const _: () = assert!(regis::limits::MAX_CYCLING_OBJECTS == neoteletext_core::limits::MAX_CYCLING_OBJECTS);
 
 // DEC-7031 items 2 and 4: the ReGIS renderer watches as many drawings as
 // one rule table's `painted` triggers may name.
@@ -90,8 +88,7 @@ pub struct Counters {
     /// Repaints for animation that were held back for a later tick: each
     /// is one `RULES_FAULT` of fault 8, the animation slowed.
     pub slowed: u32,
-    /// Operations that did nothing: on a target that does not exist, on
-    /// one more object than may hold state, or a cycle more than may run.
+    /// Operations that did nothing: on a target that does not exist.
     pub skipped: u32,
 }
 

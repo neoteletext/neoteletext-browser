@@ -1,8 +1,8 @@
 {
   "page": {
     "scriptBytes": {"used": 3427, "limit": 1048576, "most": 3427},
-    "timers": {"used": 0, "limit": 32, "most": 0},
-    "listeners": {"used": 1, "limit": 256, "most": 1},
+    "timers": {"used": 0, "limit": null, "most": 0},
+    "listeners": {"used": 1, "limit": null, "most": 1},
     "requests": {"used": 0, "limit": 40, "most": 0},
     "sockets": {"used": 0, "limit": 8, "most": 0},
     "soundOperations": {"used": 0, "limit": 256, "most": 0},

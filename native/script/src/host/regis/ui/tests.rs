@@ -7,7 +7,7 @@
 use protocol::script::{ContextFlags, ContextId, ContextOpen, Level, Renderer, SEED_BYTES};
 
 use crate::host::{Host, Payload, Reply};
-use crate::limits::regis::{CHANNEL_SHARE_DRAWINGS, REGIS_MAX_DRAWINGS};
+use crate::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use crate::ops::{Op, Property};
 use crate::ui::Kind;
 
@@ -94,22 +94,28 @@ fn a_scripts_own_operations_do_not_reach_a_components_drawings() {
 fn a_component_the_page_has_no_room_for_changes_nothing() {
     let mut host = host();
     assert!(matches!(create(&mut host, Kind::Button, r#"{"text":"Go"}"#), Reply::Int(_)));
-    // The script takes all but ten of the page's drawings.
-    let share = REGIS_MAX_DRAWINGS - CHANNEL_SHARE_DRAWINGS;
-    while host.regis.drawings.len() < share - 10 {
-        assert!(matches!(drawing(&mut host, 0), Reply::Int(_)));
-    }
+    // The host's bytes are lowered to leave room for sixteen text
+    // components, as one costs, where a menu of ten rows needs about
+    // twenty: what bounds the page's drawings is its bytes (TODO-7754
+    // step 3).
+    let held = host.state_bytes();
+    assert!(matches!(create(&mut host, Kind::Text, r#"{"text":"room"}"#), Reply::Int(_)));
+    let each = host.state_bytes() - held;
+    host.set_limits_for_test(host.state_bytes() + 16 * each, MAX_BATCH_BYTES);
+    let base = host.regis.drawings.len();
     let before = (host.regis.drawings.clone(), host.regis.out.clone(), host.regis.contents, host.regis.ui.nodes.clone(), host.budget(ContextId::Page));
-    // A menu of ten rows wants twenty-seven drawings: the eleventh is
+    // A menu of ten rows wants twenty-seven drawings: one of them is
     // refused, by ReGIS's own bound, and the ten made are taken back.
     let items = (0..10).map(|n| format!(r#"{{"text":"item {n}"}}"#)).collect::<Vec<_>>().join(",");
     let Reply::Range(message) = create(&mut host, Kind::Menu, &format!(r#"{{"items":[{items}]}}"#)) else { panic!("the menu is refused") };
-    assert!(message.starts_with("REGIS_MAX_DRAWINGS: "), "{message}");
+    assert!(message.starts_with("MAX_HOST_STATE_BYTES: "), "{message}");
     let after = (host.regis.drawings.clone(), host.regis.out.clone(), host.regis.contents, host.regis.ui.nodes.clone(), host.budget(ContextId::Page));
     assert!(before == after, "a refused component changed the page's drawings, its staged operations or its budget");
     // A component that fits is still made.
-    assert!(matches!(create(&mut host, Kind::Text, r#"{"text":"fits"}"#), Reply::Int(_)));
-    assert_eq!(host.regis.drawings.len(), share - 9);
+    let fits = create(&mut host, Kind::Text, r#"{"text":"fits"}"#);
+    assert!(matches!(fits, Reply::Int(_)), "{fits:?}");
+    assert!(host.regis.drawings.len() > base);
+    host.set_limits_for_test(MAX_HOST_STATE_BYTES, MAX_BATCH_BYTES);
     host.regis_commit();
     assert!(host.regis.failures.iter().all(Option::is_none) && host.regis.ready.is_some());
 }

@@ -37,8 +37,10 @@ pub struct BudgetEntry {
     pub name: String,
     /// What is used at the run's end.
     pub used: i64,
-    /// The bound.
-    pub limit: i64,
+    /// The bound; `None` for a figure with no bound of its own, which
+    /// `nt.budget()` reports with a null limit (REQ-7743: it is held by
+    /// the host's bytes).
+    pub limit: Option<i64>,
     /// The most that was used at the end of any step.
     pub most: i64,
 }
@@ -58,7 +60,8 @@ impl Budget {
         let Ok(document) = json::parse(text.as_bytes(), MAX_BUDGET_VALUES) else { return };
         let Some(members) = document.members() else { return };
         for (name, entry) in members {
-            let (Some(used), Some(limit)) = (entry.member("used").and_then(Value::number), entry.member("limit").and_then(Value::number)) else { continue };
+            let Some(used) = entry.member("used").and_then(Value::number) else { continue };
+            let limit = entry.member("limit").and_then(Value::number);
             match self.entries.iter_mut().find(|held| held.name == *name) {
                 Some(held) => {
                     held.used = used;
@@ -82,7 +85,10 @@ impl Budget {
                 out.push(',');
             }
             first = false;
-            let _ = write!(out, "\n    {}: {{\"used\": {}, \"limit\": {}, \"most\": {}}}", quote(&entry.name), entry.used, entry.limit, entry.most);
+            let _ = match entry.limit {
+                Some(limit) => write!(out, "\n    {}: {{\"used\": {}, \"limit\": {limit}, \"most\": {}}}", quote(&entry.name), entry.used, entry.most),
+                None => write!(out, "\n    {}: {{\"used\": {}, \"limit\": null, \"most\": {}}}", quote(&entry.name), entry.used, entry.most),
+            };
         }
         out.push_str("\n  }");
         out
@@ -203,7 +209,8 @@ impl Report {
         for (context, budget) in &self.budgets {
             let _ = writeln!(out, "budget of the {context} context (used / limit, most):");
             for entry in &budget.entries {
-                let _ = writeln!(out, "  {:<22} {:>10} / {:<10} {:>10}", entry.name, entry.used, entry.limit, entry.most);
+                let limit = entry.limit.map_or_else(|| "none".to_owned(), |limit| limit.to_string());
+                let _ = writeln!(out, "  {:<22} {:>10} / {:<10} {:>10}", entry.name, entry.used, limit, entry.most);
             }
         }
         out

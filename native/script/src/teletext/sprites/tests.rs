@@ -378,7 +378,7 @@ fn a_stale_handle_and_a_value_out_of_range_change_nothing() {
         (code::ORDER, [2, 128, 0, 0], "SPRITE_ORDER"),
         (code::FRAME, [2, 0, 0, 0], "MAX_OBJECT_FRAMES"),
         (code::CYCLE, [0, 1, 0, 0], "MAX_CYCLE_PERIOD"),
-        (code::CYCLE, [0, 1, 3601, 0], "MAX_CYCLE_PERIOD"),
+        (code::CYCLE, [0, 1, i32::from(super::limits::MAX_CYCLE_PERIOD) + 1, 0], "MAX_CYCLE_PERIOD"),
         (code::CYCLE, [1, 0, 5, 0], "MAX_OBJECT_FRAMES"),
     ] {
         assert!(matches!(animate(&mut host, 1, operation, numbers), Reply::Range(text) if text.starts_with(&format!("{bound}: "))), "{bound}");

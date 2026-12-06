@@ -20,6 +20,7 @@ use naplps::limits::DISPLAY_FIRST_LINE;
 use naplps::{Event, Rounding, dot_steps, multi_value_operand};
 use naplps_drawn::{HEIGHT, Program, WIDTH, draw, lit, opening, paint, paint_as, pixel};
 use neoteletext_script::host::naplps::Fault;
+use neoteletext_script::host::naplps::limits::MAX_WAIT_TENTHS;
 use neoteletext_script::host::naplps::program::Paint;
 use neoteletext_script::host::naplps::writer::{NoDefinitions, Painter, Run, Target};
 
@@ -544,8 +545,11 @@ fn a_wait_is_played_by_the_receiver() {
     assert_eq!(waits(63), [63]);
     assert_eq!(waits(130), [130]);
     assert_eq!(waits(600), [600]);
+    // Past the withdrawn budget of 600 tenths: the renderer plays it whole.
+    assert_eq!(waits(601), [601]);
+    let past = MAX_WAIT_TENTHS + 1;
     assert!(
-        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::WAIT, &[601])), Err(Fault::Range(message)) if message.starts_with("WAIT_BUDGET_TICKS"))
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::WAIT, &[past])), Err(Fault::Range(message)) if message.starts_with("MAX_WAIT_TENTHS"))
     );
     assert!(matches!(paint_as(Target::Symbol, &Program::new().call(Paint::WAIT, &[1])), Err(Fault::Type(_))));
 }
@@ -681,6 +685,10 @@ fn a_faulty_program_is_refused_whole() {
     assert!(
         matches!(painter.run(big.as_slice(), "en", &NoDefinitions, &mut out, 100, "NAPLPS_MAX_BYTES_PER_CALLBACK"), Err(Fault::Range(message)) if message.starts_with("NAPLPS_MAX_BYTES_PER_CALLBACK"))
     );
+    // Past the withdrawn 1,024 points: a polyline of 2,000 is drawn.
+    let two_thousand = Program::new().points(Paint::POLYLINE, &vec![(1, 1); 2_000]);
+    let mut out = Vec::new();
+    assert!(Painter::backdrop().run(two_thousand.as_slice(), "en", &NoDefinitions, &mut out, usize::MAX, "NAPLPS_MAX_BYTES_PER_CALLBACK").is_ok());
 }
 
 /// The places a coordinate may name are all places a six-byte operand

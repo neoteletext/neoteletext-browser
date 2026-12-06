@@ -42,9 +42,9 @@ use regis::{Screen, Terminal};
 use super::super::{Reply, range, type_error};
 use crate::limits::MAX_LANGUAGE_BYTES;
 use crate::limits::regis::{
-    ITALIC_ANGLES, MAX_ARC_DEGREES, MAX_CELL_SIDE, MAX_COORDINATE, MAX_FILL_VERTICES, MAX_PATTERN_BITS, MAX_PATTERN_MULTIPLIER, MAX_PLANES, MAX_POINTS,
-    MAX_STANDARD_PATTERN, MAX_TEXT_CHARS, MAX_TEXT_HEIGHT, MAX_TEXT_SIZE, MAX_TILT, MIN_COORDINATE, OPTION_NOT_GIVEN, PIXEL_VECTOR_DIRECTIONS, REGIS_COLOURS,
-    REGIS_MAX_CONTENTS_BYTES, TILT_STEP,
+    ITALIC_ANGLES, MAX_ARC_DEGREES, MAX_CELL_SIDE, MAX_COORDINATE, MAX_DRAWING_CONTENT_BYTES, MAX_FILL_VERTICES, MAX_PATTERN_BITS, MAX_PATTERN_MULTIPLIER,
+    MAX_PLANES, MAX_POINTS, MAX_STANDARD_PATTERN, MAX_TEXT_CHARS, MAX_TEXT_HEIGHT, MAX_TEXT_SIZE, MAX_TILT, MIN_COORDINATE, OPTION_NOT_GIVEN,
+    PIXEL_VECTOR_DIRECTIONS, REGIS_COLOURS, TILT_STEP,
 };
 use crate::ops::RegisPaint;
 
@@ -268,7 +268,7 @@ fn unknown_position() -> Reply {
 /// The fault of the engine's picture text encoder as the API's error.
 fn text_fault(fault: &PictureTextError, text: &str) -> Reply {
     match fault {
-        PictureTextError::TooLong { .. } => range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"),
+        PictureTextError::TooLong { .. } => range("MAX_TEXT_CHARS", &format!("a string is at most {MAX_TEXT_CHARS} characters")),
         PictureTextError::Unshown { index } | PictureTextError::Forbidden { index } => {
             let character = text.chars().nth(*index).unwrap_or(char::REPLACEMENT_CHARACTER);
             Reply::Type(format!("no provided character set of the language shows the character U+{:04X} of the string, at {index}", u32::from(character)))
@@ -379,7 +379,7 @@ impl TextOptions {
 /// Latin English when the engine has no set for that, as a page's is.
 pub(in crate::host) fn written_text(text: &str, named: &str, own: &str) -> Result<(Vec<u8>, i32), Reply> {
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(range("MAX_TEXT_CHARS", "a string is at most 1,000 characters"));
+        return Err(range("MAX_TEXT_CHARS", &format!("a string is at most {MAX_TEXT_CHARS} characters")));
     }
     let known = |tag: &str| neoteletext_core::charset::language::language(tag).is_some();
     let language = if named.is_empty() {
@@ -481,7 +481,7 @@ impl<'a> Encoder<'a> {
     fn points(words: &mut Words<'_>) -> Result<Vec<(i32, i32)>, Reply> {
         let count = usize::try_from(words.next()?).ok().filter(|count| *count >= 1).ok_or_else(|| type_error("a list of points has at least one point"))?;
         if count > MAX_POINTS {
-            return Err(range("MAX_POINTS", "a list of points has at most 1,024 points"));
+            return Err(range("MAX_POINTS", &format!("a list of points has at most {MAX_POINTS} points")));
         }
         (0..count).map(|_| Ok((coordinate(words.next()?)?, coordinate(words.next()?)?))).collect()
     }
@@ -619,7 +619,7 @@ impl<'a> Encoder<'a> {
                 let count =
                     usize::try_from(words.next()?).ok().filter(|count| *count >= 1).ok_or_else(|| type_error("a pixel vector has at least one digit"))?;
                 if count > MAX_POINTS {
-                    return Err(range("MAX_POINTS", "a pixel vector has at most 1,024 digits"));
+                    return Err(range("MAX_POINTS", &format!("a pixel vector has at most {MAX_POINTS} digits")));
                 }
                 let digits = words.take(count)?;
                 if digits.0.iter().any(|digit| !(0..PIXEL_VECTOR_DIRECTIONS).contains(digit)) {
@@ -788,7 +788,7 @@ impl<'a> Encoder<'a> {
                 // by the renderer's own reader, then written after a `;`
                 // that puts the receiver's interpreter where the reader
                 // started, at command level with no command in force.
-                let text = words.string(REGIS_MAX_CONTENTS_BYTES, "REGIS_MAX_CONTENTS_BYTES")?;
+                let text = words.string(MAX_DRAWING_CONTENT_BYTES, "MAX_DRAWING_CONTENT_BYTES")?;
                 if self.setting.macrograph {
                     return Err(type_error("raw: a macrograph's body holds no raw ReGIS, since it runs wherever it is called"));
                 }
@@ -824,8 +824,11 @@ impl<'a> Encoder<'a> {
                 self.ask(start)?;
             }
         }
-        if self.out.len() > REGIS_MAX_CONTENTS_BYTES {
-            return Err(range("REGIS_MAX_CONTENTS_BYTES", "a drawing's contents are at most 65,536 bytes"));
+        if self.out.len() > MAX_DRAWING_CONTENT_BYTES {
+            return Err(range(
+                "MAX_DRAWING_CONTENT_BYTES",
+                &format!("a drawing's contents are at most {MAX_DRAWING_CONTENT_BYTES} bytes, the renderer's for all of them"),
+            ));
         }
         Ok(())
     }

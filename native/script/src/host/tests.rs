@@ -141,20 +141,37 @@ fn log_keeps_bounded_lines_and_counts_the_rest() {
     assert_eq!(host.take_batch(2, &[]).log, None);
 }
 
+/// Timers one context makes in the test of their bound: far past the
+/// withdrawn count of 32.
+const TIMERS: usize = 1_000;
+/// Scopes the test nests, and then leaves open: past the withdrawn depth
+/// of 8 and count of 64.
+const NESTED: usize = 100;
+/// Keys the shared store's test makes room for: past the withdrawn 64.
+const KEYS: usize = 1_000;
+
 #[test]
-fn timers_are_bounded_in_delay_and_number() {
+fn timers_are_bounded_in_delay_and_by_the_bytes_they_hold() {
     let mut host = host();
     refuses(&mut host, "MAX_TIMER_TICKS", |host| call(host, Op::TIMER, &[0, 0]));
     refuses(&mut host, "MAX_TIMER_TICKS", |host| call(host, Op::TIMER, &[-5, 0]));
     refuses(&mut host, "MAX_TIMER_TICKS", |host| call(host, Op::TIMER, &[MAX_TIMER_TICKS + 1, 0]));
     mistypes(&mut host, |host| call(host, Op::TIMER, &[1, 2]));
+    // Past the withdrawn count of 32: a context makes timers until the
+    // bytes the host holds reach MAX_HOST_STATE_BYTES, here lowered so
+    // that a thousand fit, and is refused there by that name.
+    let held = host.state_bytes();
+    host.set_limits_for_test(held + TIMERS * size_of::<Timer>(), MAX_BATCH_BYTES);
     let mut ids = Vec::new();
-    for _ in 0..MAX_TIMERS {
-        let Reply::Int(id) = call(&mut host, Op::TIMER, &[MAX_TIMER_TICKS, 1]) else { panic!("no timer") };
-        assert!(!ids.contains(&id));
+    while let Reply::Int(id) = call(&mut host, Op::TIMER, &[MAX_TIMER_TICKS, 1]) {
         ids.push(id);
     }
-    refuses(&mut host, "MAX_TIMERS", |host| call(host, Op::TIMER, &[1, 0]));
+    assert_eq!(ids.len(), TIMERS);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), TIMERS, "every timer has its own number");
+    refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| call(host, Op::TIMER, &[1, 0]));
+    host.set_limits_for_test(MAX_HOST_STATE_BYTES, MAX_BATCH_BYTES);
     // The channel context's table is its own.
     assert!(matches!(host.call(CHANNEL_CONTEXT, Op::TIMER.number(), &[1, 0], Payload::None), Reply::Int(_)));
     // Cancelling makes room; cancelling a number that names nothing is nothing.
@@ -278,11 +295,11 @@ fn scopes_nest_to_a_bound_and_end_with_their_timers() {
         Reply::Int(id) => id,
         other => panic!("{other:?}"),
     };
+    // Scopes nest past the withdrawn depth of 8, held by their bytes.
     let mut open = Vec::new();
-    for _ in 0..MAX_SCOPE_DEPTH {
+    for _ in 0..NESTED {
         open.push(begin(&mut host));
     }
-    refuses(&mut host, "MAX_SCOPE_DEPTH", |host| call(host, Op::SCOPE_BEGIN, &[]));
     // A timer made now belongs to the innermost scope.
     let Reply::Int(timer) = call(&mut host, Op::TIMER, &[1, 1]) else { panic!("no timer") };
     let innermost = *open.last().unwrap();
@@ -292,12 +309,12 @@ fn scopes_nest_to_a_bound_and_end_with_their_timers() {
     for scope in open.iter().rev() {
         assert_eq!(call(&mut host, Op::SCOPE_LEAVE, &[*scope]), Reply::Undefined);
     }
-    // Left scopes still exist until they are ended, up to the bound.
-    for _ in MAX_SCOPE_DEPTH..MAX_SCOPES {
+    // Left scopes still exist until they are ended, past the withdrawn
+    // count of 64.
+    for _ in 0..NESTED {
         let scope = begin(&mut host);
         assert_eq!(call(&mut host, Op::SCOPE_LEAVE, &[scope]), Reply::Undefined);
     }
-    refuses(&mut host, "MAX_SCOPES", |host| call(host, Op::SCOPE_BEGIN, &[]));
     host.begin_step(1, true);
     assert_eq!(host.due_timers(ContextId::Page), vec![timer]);
     assert_eq!(call(&mut host, Op::SCOPE_END, &[innermost]), Reply::Undefined);
@@ -310,9 +327,12 @@ fn scopes_nest_to_a_bound_and_end_with_their_timers() {
 fn the_shared_store_is_bounded_and_tells_the_other_context() {
     let mut host = host();
     let set = |host: &mut Host, key: &str, value: &str| call_text(host, Op::SHARED_SET, &[i32::try_from(key.len()).unwrap()], &format!("{key}{value}"));
-    refuses(&mut host, "MAX_SHARED_KEY_BYTES", |host| set(host, &"k".repeat(MAX_SHARED_KEY_BYTES + 1), "1"));
-    refuses(&mut host, "MAX_SHARED_VALUE_BYTES", |host| set(host, "k", &"1".repeat(MAX_SHARED_VALUE_BYTES + 1)));
-    refuses(&mut host, "MAX_SHARED_KEY_BYTES", |host| call_text(host, Op::SHARED_GET, &[], &"k".repeat(MAX_SHARED_KEY_BYTES + 1)));
+    // A key and a value longer than the withdrawn 64 and 16,384 bytes.
+    let (long_key, long_value) = ("k".repeat(1_000), "1".repeat(100_000));
+    assert_eq!(set(&mut host, &long_key, &long_value), Reply::Undefined);
+    assert_eq!(call_text(&mut host, Op::SHARED_GET, &[], &long_key), Reply::Text(long_value));
+    assert_eq!(call_text(&mut host, Op::SHARED_DELETE, &[], &long_key), Reply::Undefined);
+    host.take_shared_notice();
     // The key's length must fall between two characters of the payload.
     mistypes(&mut host, |host| call_text(host, Op::SHARED_SET, &[1], "é1"));
     mistypes(&mut host, |host| call_text(host, Op::SHARED_SET, &[9], "k1"));
@@ -324,27 +344,20 @@ fn the_shared_store_is_bounded_and_tells_the_other_context() {
     // The other context is told once of the key, however often it changed.
     assert_eq!(host.take_shared_notice(), Some((ContextId::Channel, "score".into())));
     assert_eq!(host.take_shared_notice(), None);
-    // As many bytes as the store may hold, then no more.
-    let big = "1".repeat(MAX_SHARED_VALUE_BYTES);
-    let mut filled = 0;
-    while matches!(set(&mut host, &format!("b{filled}"), &big), Reply::Undefined) {
-        filled += 1;
-        assert!(filled <= MAX_SHARED_BYTES / MAX_SHARED_VALUE_BYTES);
-    }
-    refuses(&mut host, "MAX_SHARED_BYTES", |host| set(host, "last", &big));
-    for index in 0..filled {
-        assert_eq!(call_text(&mut host, Op::SHARED_DELETE, &[], &format!("b{index}")), Reply::Undefined);
-    }
-    // As many keys as it may hold, then no more.
+    // As many keys and bytes as the host's bytes hold, then no more: past
+    // the withdrawn 64 keys and 65,536 bytes, the store is bounded by
+    // MAX_HOST_STATE_BYTES alone, here lowered for a quick test.
+    let held = host.state_bytes();
+    host.set_limits_for_test(held + 200 * KEYS, MAX_BATCH_BYTES);
     let mut made = 1;
     while matches!(set(&mut host, &format!("k{made}"), "0"), Reply::Undefined) {
         made += 1;
-        assert!(made <= MAX_SHARED_KEYS);
     }
-    assert_eq!(made, MAX_SHARED_KEYS);
-    refuses(&mut host, "MAX_SHARED_KEYS", |host| set(host, "one-more", "0"));
+    assert!(made > KEYS / 2, "{made} keys");
+    refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| set(host, "one-more", "0"));
+    host.set_limits_for_test(MAX_HOST_STATE_BYTES, MAX_BATCH_BYTES);
     let Reply::Text(keys) = call(&mut host, Op::SHARED_KEYS, &[]) else { panic!("no keys") };
-    assert_eq!(keys.matches("\",\"").count() + 1, MAX_SHARED_KEYS);
+    assert_eq!(keys.matches("\",\"").count() + 1, made);
     assert!(keys.starts_with("[\"score\","));
     // The store goes with the channel context.
     host.close(ContextId::Channel);
@@ -542,30 +555,36 @@ fn sound_does_nothing_until_the_viewer_has_acted() {
 }
 
 /// Section 10.1 rule 7 (the security review's finding S-06, TODO-7272):
-/// with every table of the shared core filled to its own bound, the bytes
-/// the host holds for the container and one step's output are within
-/// their named bounds.
+/// with the shared core's tables filled as far as the host's bytes allow
+/// (they have no count of their own, REQ-7743), the bytes the host holds
+/// for the container and one step's output are within their named
+/// bounds.
 #[test]
 fn with_every_table_full_the_host_holds_no_more_than_its_bounds() {
     let mut host = host();
     for context in [PAGE, CHANNEL_CONTEXT] {
-        for _ in 0..MAX_TIMERS {
-            host.call(context, Op::TIMER.number(), &[1, 1], Payload::None);
+        while matches!(host.call(context, Op::TIMER.number(), &[1, 1], Payload::None), Reply::Int(_)) {
+            if host.state_bytes() > MAX_HOST_STATE_BYTES / 4 {
+                break;
+            }
         }
         for kind in EventKind::ALL {
             host.call(context, Op::LISTEN.number(), &[0, kind.1.number(), 1], Payload::None);
             host.call(context, Op::LISTEN.number(), &[-1, kind.1.number(), 1], Payload::None);
         }
-        for _ in 0..MAX_SCOPES {
+        for _ in 0..1_000 {
             if let Reply::Int(scope) = host.call(context, Op::SCOPE_BEGIN.number(), &[], Payload::None) {
                 host.call(context, Op::SCOPE_LEAVE.number(), &[scope], Payload::None);
             }
         }
     }
-    let value = "1".repeat(MAX_SHARED_VALUE_BYTES);
-    for index in 0..MAX_SHARED_KEYS {
+    let value = "1".repeat(16_384);
+    for index in 0.. {
         let key = format!("{index:064}");
-        host.call(PAGE, Op::SHARED_SET.number(), &[64], Payload::Text(format!("{key}{value}").as_bytes()));
+        let set = host.call(PAGE, Op::SHARED_SET.number(), &[64], Payload::Text(format!("{key}{value}").as_bytes()));
+        if set != Reply::Undefined || host.state_bytes() > MAX_HOST_STATE_BYTES / 2 {
+            break;
+        }
     }
     let line = "\u{10FFFF}".repeat(MAX_LOG_CHARS);
     for _ in 0..MAX_LOG_LINES * 2 {
@@ -588,8 +607,8 @@ fn with_every_table_full_the_host_holds_no_more_than_its_bounds() {
             host.begin_step(tick + 1, true);
         }
     }
-    assert_eq!(host.pending_notes.len(), MAX_PENDING_NOTES);
-    assert!(host.state_bytes() > MAX_SHARED_BYTES, "the tables were not filled");
+    assert!(!host.pending_notes.is_empty());
+    assert!(host.state_bytes() > MAX_HOST_STATE_BYTES / 2, "the tables were not filled");
 }
 
 /// The same rule, at the bounds themselves: lowered so that the shared
@@ -613,7 +632,7 @@ fn a_call_past_the_host_state_or_batch_bound_is_refused_by_name() {
     while matches!(call(&mut host, Op::TIMER, &[1, 0]), Reply::Int(_)) {
         made += 1;
     }
-    assert!(made < MAX_TIMERS);
+    assert!(made * size_of::<Timer>() <= 100);
     // With not a byte of room left, nothing that holds anything is taken.
     let held = host.state_bytes();
     host.set_limits_for_test(held, MAX_BATCH_BYTES);
@@ -628,24 +647,29 @@ fn the_budget_report_names_every_entry_with_its_limit() {
     let mut host = host();
     call(&mut host, Op::TIMER, &[5, 0]);
     let Reply::Text(json) = call(&mut host, Op::BUDGET, &[]) else { panic!("no budget") };
+    // Each figure is its bound by name; timers and listeners have none of
+    // their own (REQ-7743), so their limit is null.
+    let requests = web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED;
+    let sockets = web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS;
+    let heap = QUICKJS_HEAP_BYTES.unsigned_abs();
     for entry in [
-        "\"scriptBytes\":{\"used\":200,\"limit\":1048576}",
-        "\"heapBytes\":{\"used\":0,\"limit\":50331648}",
-        "\"timers\":{\"used\":1,\"limit\":32}",
-        "\"listeners\":{\"used\":0,\"limit\":256}",
-        "\"requests\":{\"used\":0,\"limit\":40}",
-        "\"sockets\":{\"used\":0,\"limit\":8}",
-        "\"soundOperations\":{\"used\":0,\"limit\":256}",
-        "\"callbackPercent\":{\"used\":0,\"limit\":100}",
-        "\"callbackPercentMax\":{\"used\":0,\"limit\":100}",
-        "\"stepPercentMax\":{\"used\":0,\"limit\":100}",
-        "\"secondPercent\":{\"used\":0,\"limit\":100}",
-        "\"batchBytes\":{\"used\":0,\"limit\":262144}",
-        "\"failures\":{\"used\":0,\"limit\":16}",
+        format!("\"scriptBytes\":{{\"used\":200,\"limit\":{MAX_SCRIPT_BYTES}}}"),
+        format!("\"heapBytes\":{{\"used\":0,\"limit\":{heap}}}"),
+        "\"timers\":{\"used\":1,\"limit\":null}".to_owned(),
+        "\"listeners\":{\"used\":0,\"limit\":null}".to_owned(),
+        format!("\"requests\":{{\"used\":0,\"limit\":{requests}}}"),
+        format!("\"sockets\":{{\"used\":0,\"limit\":{sockets}}}"),
+        format!("\"soundOperations\":{{\"used\":0,\"limit\":{MAX_SOUND_OPERATIONS_PER_SECOND}}}"),
+        format!("\"callbackPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
+        format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
+        format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
+        format!("\"secondPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
+        format!("\"batchBytes\":{{\"used\":0,\"limit\":{MAX_BATCH_BYTES}}}"),
+        format!("\"failures\":{{\"used\":0,\"limit\":{MAX_CONSECUTIVE_FAILURES}}}"),
     ] {
-        assert!(json.contains(entry), "{entry} is not in {json}");
+        assert!(json.contains(&entry), "{entry} is not in {json}");
     }
-    assert!(json.contains(&format!("\"hostBytes\":{{\"used\":{},\"limit\":8388608}}", host.state_bytes())));
+    assert!(json.contains(&format!("\"hostBytes\":{{\"used\":{},\"limit\":{MAX_HOST_STATE_BYTES}}}", host.state_bytes())));
 }
 
 #[test]

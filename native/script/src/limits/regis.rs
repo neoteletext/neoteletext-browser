@@ -1,28 +1,25 @@
 //! The bounds of the ReGIS API (script-api.md sections 6 and 10.6; work
 //! package R1), each defined once, here, or taken by name from the
-//! renderer's own limits (`regis::limits`) and the link's. The host holds
-//! one page to far less than the renderer's own caps, so that one page
-//! cannot hold the renderer's whole memory; the assertions below hold
-//! each of the host's bounds inside the renderer's.
+//! renderer's own limits (`regis::limits`) and the link's. What a page's
+//! drawings hold is bounded by the renderer's own byte bounds, for both
+//! contexts together (REQ-7743: one bound per resource, measured as
+//! itself; TODO-7754 steps 3 and 6), and the renderer's state is charged
+//! to `MAX_HOST_STATE_BYTES` through its `held_bytes`.
 
 /// The entries of the ReGIS colour map (the VT340's sixteen; `S(M n(…))`,
 /// the manual's chapter 2, "Output Mapping").
 pub const REGIS_COLOURS: usize = 16;
-/// The most numbered drawings the two contexts of one page may hold
-/// together (the host's bound, section 10.6).
-pub const REGIS_MAX_DRAWINGS: usize = 2048;
-/// The drawings among them that only the channel context may hold, so
-/// that neither level can starve the other (section 3.1).
-pub const CHANNEL_SHARE_DRAWINGS: usize = 64;
-/// The most bytes of one drawing's contents, as the host's encoder writes
-/// them.
-pub const REGIS_MAX_CONTENTS_BYTES: usize = 65_536;
-/// The most bytes of contents all of a page's drawings hold together.
-pub const REGIS_MAX_TOTAL_CONTENTS_BYTES: usize = 1024 * 1024;
-/// The bytes of contents among them that only the channel context may
-/// hold: one drawing's worth (this work package's choice, as
-/// [`CHANNEL_SHARE_DRAWINGS`] is the specification's for the table).
-pub const CHANNEL_SHARE_CONTENTS_BYTES: usize = REGIS_MAX_CONTENTS_BYTES;
+/// The bytes of the renderer's drawing records, its bound on how many
+/// drawings the two contexts of a page hold together (DEC-6850, by name).
+pub const MAX_DRAWING_RECORD_BYTES: usize = regis::limits::MAX_DRAWING_RECORD_BYTES;
+/// The bytes one drawing's record costs the renderer, with its extras.
+pub const DRAWING_HELD_BYTES: usize = regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES;
+/// The most drawings the renderer's record bytes hold: derived from
+/// [`MAX_DRAWING_RECORD_BYTES`], not a count of the host's own.
+pub const MOST_DRAWINGS: usize = MAX_DRAWING_RECORD_BYTES / DRAWING_HELD_BYTES;
+/// The bytes of contents all of a page's drawings hold together, and so
+/// the most one drawing holds (the renderer's bound, by name).
+pub const MAX_DRAWING_CONTENT_BYTES: usize = regis::limits::MAX_DRAWING_CONTENT_BYTES;
 /// The first and the last drawing number the host gives out
 /// (`regis-v2.md`, "The D command": 1 to 65,535).
 pub const FIRST_DRAWING_NUMBER: u16 = 1;
@@ -51,8 +48,11 @@ pub const OVERLAY_LAYER: i32 = LAYERS - 1;
 pub const MIN_COORDINATE: i32 = regis::limits::MIN_COORDINATE;
 /// See [`MIN_COORDINATE`].
 pub const MAX_COORDINATE: i32 = regis::limits::MAX_COORDINATE;
-/// The most entries of a frame list (the renderer's, by name).
-pub const MAX_OBJECT_FRAMES: usize = regis::limits::MAX_OBJECT_FRAMES;
+/// The most entries of a frame list: the frames the rule table's
+/// animation operations can name, 0 to its `MAX_FRAME` (the engine's, by
+/// name). The renderer holds lists of up to `MAX_FRAME_ENTRIES`; a longer
+/// list here would hold entries no operation can show.
+pub const MAX_OBJECT_FRAMES: usize = neoteletext_rules::limits::MAX_FRAME as usize + 1;
 /// The highest frame an animation operation names (the rule table's).
 pub const MAX_FRAME: i32 = neoteletext_rules::limits::MAX_FRAME as i32;
 /// The longest period of a cycle, in ticks (the rule table's).
@@ -60,10 +60,6 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 /// The highest forced look: 0 none, 1 hover, 2 pressed, 3 alternative
 /// (the rule table's).
 pub const MAX_LOOK: i32 = neoteletext_rules::limits::MAX_LOOK as i32;
-/// The most drawings that hold animation state at once (the renderer's).
-pub const MAX_ANIMATED_DRAWINGS: usize = regis::limits::MAX_ANIMATED_DRAWINGS;
-/// The most drawings cycling their frames at once (the renderer's).
-pub const MAX_CYCLING_OBJECTS: usize = regis::limits::MAX_CYCLING_OBJECTS;
 /// The most animation operations one step's batch carries (the link's).
 pub const MAX_ANIMATE_OPERATIONS: usize = neoteletext_rules::limits::MAX_ANIMATE_OPERATIONS;
 /// The most drawings whose painting is watched (the link's bound, which
@@ -76,13 +72,12 @@ pub const MAX_WHEEL_THINGS: usize = protocol::script::batch::MAX_WHEEL_THINGS;
 /// The most whole numbers of one painter program (section 10.6): as many
 /// as one host call's payload holds.
 pub const MAX_PAINTER_WORDS: usize = 65_536;
-/// The most points of one `polyline` or `polygon` (section 10.6).
-pub const MAX_POINTS: usize = 1024;
+/// The most points of one `polyline` or `polygon`: the library's one bound.
+pub use super::MAX_POINTS;
 /// The most vertices one `fill` may trace (the renderer's, by name).
 pub const MAX_FILL_VERTICES: usize = regis::limits::MAX_FILL_VERTICES;
-/// The most characters of one string a painter draws: the most the
-/// engine's picture text encoder takes in one run (renderer parity PAR-3).
-pub const MAX_TEXT_CHARS: usize = neoteletext_formats::picture_text::MAX_PART_CHARACTERS;
+/// The most characters of one string a painter draws: the library's one bound.
+pub use super::MAX_TEXT_CHARS;
 /// The largest standard character size (the manual's chapter 7, table
 /// 7-3: sizes 0 to 16).
 pub const MAX_TEXT_SIZE: i32 = 16;
@@ -119,12 +114,6 @@ pub const MAX_ARC_DEGREES: i32 = 360;
 pub const MACROGRAPHS: usize = regis::limits::MACROGRAPHS;
 /// The bytes all macrographs hold together (the renderer's cap, by name).
 pub const MAX_MACROGRAPH_BYTES: usize = regis::limits::MAX_MACROGRAPH_BYTES;
-/// The macrographs among the 26, and the bytes among theirs, that only
-/// the channel context may hold (work package R2's choice, as
-/// `CHANNEL_SHARE_DRAWINGS` is the specification's for the drawings).
-pub const CHANNEL_SHARE_MACROGRAPHS: usize = 2;
-/// See [`CHANNEL_SHARE_MACROGRAPHS`].
-pub const CHANNEL_SHARE_MACROGRAPH_BYTES: usize = 2048;
 /// What a painter program gives for an option of `text` that was not
 /// given (work package R2's choice: no whole number an option takes).
 pub const OPTION_NOT_GIVEN: i32 = i32::MIN;
@@ -144,24 +133,20 @@ pub const MAX_PERCENT: i32 = 100;
 /// The greatest colour a `#rrggbb` form gives: 24 bits.
 pub const MAX_RGB24: i32 = 0x00FF_FFFF;
 
-const _: () = assert!(CHANNEL_SHARE_MACROGRAPHS < MACROGRAPHS && CHANNEL_SHARE_MACROGRAPH_BYTES < MAX_MACROGRAPH_BYTES);
-const _: () = assert!(CHANNEL_SHARE_DRAWINGS < REGIS_MAX_DRAWINGS && CHANNEL_SHARE_CONTENTS_BYTES < REGIS_MAX_TOTAL_CONTENTS_BYTES);
 // Every drawing has a number, twice over: a number freed in a step is
-// not given out again in that step, so each context's range holds its
-// drawings before the step and after it.
-const _: () = assert!(2 * REGIS_MAX_DRAWINGS < (LAST_PAGE_DRAWING_NUMBER - FIRST_DRAWING_NUMBER) as usize);
-const _: () = assert!(2 * CHANNEL_SHARE_DRAWINGS < (LAST_DRAWING_NUMBER - LAST_PAGE_DRAWING_NUMBER) as usize);
-// What the host lets a page hold, the renderer holds: its caps on the
-// drawings' records (DEC-6850), on their contents and on one batch are
-// never reached, so those three commit errors cannot happen.
-const _: () =
-    assert!(REGIS_MAX_DRAWINGS * (regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES) <= regis::limits::MAX_DRAWING_RECORD_BYTES);
-const _: () = assert!(REGIS_MAX_TOTAL_CONTENTS_BYTES <= regis::limits::MAX_DRAWING_CONTENT_BYTES);
+// not given out again in that step, so each context's range holds all
+// the drawings either context may hold, before the step and after it.
+const _: () = assert!(2 * MOST_DRAWINGS < (LAST_PAGE_DRAWING_NUMBER - FIRST_DRAWING_NUMBER) as usize);
+const _: () = assert!(2 * MOST_DRAWINGS < (LAST_DRAWING_NUMBER - LAST_PAGE_DRAWING_NUMBER) as usize);
+// The host refuses by the renderer's own record and content bounds and
+// stages no more than the renderer takes in one batch, so those three
+// commit errors are not reached through the host's calls.
+const _: () = assert!(MOST_DRAWINGS * DRAWING_HELD_BYTES <= MAX_DRAWING_RECORD_BYTES);
 const _: () = assert!(super::MAX_BATCH_BYTES <= regis::limits::MAX_STAGED_BYTES);
 // A painter program is one host call's payload, four bytes a number.
 const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= super::MAX_HOST_BYTES);
 // The link's bounds are the renderer's.
 const _: () = assert!(MAX_WATCHED_PAINTINGS == regis::limits::MAX_WATCHED_PAINTINGS);
-const _: () = assert!(super::MAX_LABEL_BYTES == regis::limits::MAX_LABEL_BYTES);
-const _: () = assert!(super::MAX_STEP_CYCLE_ENDS == MAX_CYCLING_OBJECTS);
-const _: () = assert!(MAX_OBJECT_FRAMES == neoteletext_rules::limits::MAX_FRAME as usize + 1);
+// A label the link carries is one the renderer takes (its string bound).
+const _: () = assert!(super::MAX_LABEL_BYTES <= regis::limits::MAX_STRING_BYTES);
+const _: () = assert!(MAX_OBJECT_FRAMES <= regis::limits::MAX_FRAME_ENTRIES);

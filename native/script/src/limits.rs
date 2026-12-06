@@ -100,14 +100,31 @@ pub const CONTEXTS: usize = protocol::script::CONTEXTS;
 /// The presentation clock (neoteletext-common's ANIM-1): 60 ticks a
 /// second, the rule table's constant by name.
 pub const TICKS_PER_SECOND: u64 = neoteletext_rules::limits::TICKS_PER_SECOND as u64;
+
+/// The most points of one list of points a painter draws (a polyline, a
+/// polygon, a ReGIS pixel vector or raw fragment), in every renderer: the
+/// most vertices either picture renderer traces in one fill, so that any
+/// list of points may be filled (TODO-7754 step 4; it replaced 1,024).
+pub const MAX_POINTS: usize = ::regis::limits::MAX_FILL_VERTICES;
+const _: () = assert!(MAX_POINTS == ::naplps::limits::MAX_VERTICES);
+/// The most characters of one text a script gives, in every renderer: the
+/// engine's bound on a run of picture text (renderer parity PAR-3), by
+/// name, defined once (TODO-7754 step 4; teletext's was 1,024).
+pub const MAX_TEXT_CHARS: usize = neoteletext_formats::picture_text::MAX_PART_CHARACTERS;
 /// The largest tick divisor a manifest may ask for.
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
 pub const MAX_TICK_DIVISOR: u8 = protocol::script::MAX_TICK_DIVISOR;
-/// The most timers a context may have.
-pub const MAX_TIMERS: usize = 32;
-/// The longest a timer may be set to: one hour of ticks.
-pub const MAX_TIMER_TICKS: i32 = 216_000;
-const _: () = assert!(MAX_TIMER_TICKS as u64 == 60 * 60 * TICKS_PER_SECOND);
+/// The longest a timer may be set to, in ticks: the longest delay HTML
+/// gives `setTimeout`, whose timeout is a Web IDL `long` of milliseconds
+/// converted by `ToInt32` (HTML, "timer initialization steps", step 4;
+/// Web IDL section 3.2.4.6), `2^31 - 1` ms, taken up to whole ticks
+/// (REQ-7743 item 4). It replaced one hour, a departure from HTML. How
+/// many timers a context holds is bounded by `MAX_HOST_STATE_BYTES`, each
+/// charged its size (REQ-7743 item 2), not by a count.
+pub const MAX_TIMER_TICKS: i32 = 128_849_019;
+/// Web IDL `long`'s greatest value, the longest timeout in milliseconds.
+const LONGEST_TIMEOUT_MS: u64 = i32::MAX as u64;
+const _: () = assert!(MAX_TIMER_TICKS as u64 == (LONGEST_TIMEOUT_MS * TICKS_PER_SECOND).div_ceil(1000));
 
 /// The most events waiting for a context (the rule table's bound).
 pub const MAX_QUEUED_EVENTS: usize = neoteletext_rules::limits::MAX_QUEUED_EVENTS;
@@ -132,20 +149,6 @@ pub const MAX_EVENT_PAYLOAD_BYTES: usize = protocol::script::MAX_EVENT_PAYLOAD_B
 /// The longest committed text one `text` event carries.
 pub const MAX_TEXT_EVENT_BYTES: usize = 4096;
 const _: () = assert!(MAX_TEXT_EVENT_BYTES <= MAX_EVENT_PAYLOAD_BYTES);
-
-/// The deepest scopes nest.
-pub const MAX_SCOPE_DEPTH: usize = 8;
-/// The most scopes a context may hold open.
-pub const MAX_SCOPES: usize = 64;
-
-/// The most keys of the shared store.
-pub const MAX_SHARED_KEYS: usize = 64;
-/// The longest key of the shared store, in bytes.
-pub const MAX_SHARED_KEY_BYTES: usize = 64;
-/// The longest value of the shared store, as JSON text.
-pub const MAX_SHARED_VALUE_BYTES: usize = 16_384;
-/// The most bytes of the shared store's keys and values together.
-pub const MAX_SHARED_BYTES: usize = 65_536;
 
 /// The most log lines kept between two steps, and the longest of each in
 /// characters; more are counted and dropped.
@@ -244,8 +247,6 @@ pub const MIN_BLINK_CYCLE_TENTHS: u32 = TENTHS_PER_SECOND.div_ceil(MAX_FLASHES_P
 /// The most random bytes one call gives: the Web Cryptography standard's
 /// quota for `getRandomValues`.
 pub const MAX_RANDOM_BYTES: usize = 65_536;
-/// The most things a context may mark as having a listener (operation LISTEN).
-pub const MAX_LISTENS: usize = 256;
 /// The most kinds of event a thing may be listened to for.
 pub const MAX_LISTEN_KINDS: i32 = 64;
 

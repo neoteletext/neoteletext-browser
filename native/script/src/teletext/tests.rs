@@ -246,7 +246,7 @@ fn the_page_planes_bounds_are_named_and_change_nothing() {
         let reply = put(&mut host, 1, 5, "x", [ink, paper, 0, 0]);
         refused(&mut host, &reply, "COLOURS");
     }
-    let reply = put(&mut host, 1, 0, &"x".repeat(1025), PLAIN);
+    let reply = put(&mut host, 1, 0, &"x".repeat(super::limits::MAX_TEXT_CHARS + 1), PLAIN);
     refused(&mut host, &reply, "MAX_TEXT_CHARS");
     // Double height takes the row below, which must be a row of the plane.
     let reply = put(&mut host, 23, 5, "x", [NONE, NONE, 2, 0]);

@@ -1,8 +1,8 @@
 {
   "page": {
     "scriptBytes": {"used": 3692, "limit": 1048576, "most": 3692},
-    "timers": {"used": 0, "limit": 32, "most": 0},
-    "listeners": {"used": 1, "limit": 256, "most": 1},
+    "timers": {"used": 0, "limit": null, "most": 0},
+    "listeners": {"used": 1, "limit": null, "most": 1},
     "requests": {"used": 0, "limit": 40, "most": 0},
     "sockets": {"used": 0, "limit": 8, "most": 0},
     "soundOperations": {"used": 0, "limit": 256, "most": 0},
@@ -13,9 +13,9 @@
     "drcs": {"used": 0, "limit": 96, "most": 0},
     "textures": {"used": 0, "limit": 4, "most": 0},
     "actors": {"used": 16, "limit": 56, "most": 17},
-    "blinks": {"used": 0, "limit": 32, "most": 0},
+    "blinks": {"used": 0, "limit": 256, "most": 0},
     "appendedBytesThisSecond": {"used": 761, "limit": 262144, "most": 2601},
-    "waitTicks": {"used": 0, "limit": 3600, "most": 0},
+    "waitTicks": {"used": 0, "limit": null, "most": 0},
     "colours": {"used": 1, "limit": 8, "most": 1},
     "components": {"used": 13, "limit": 64, "most": 13},
     "uiNodes": {"used": 11, "limit": 16384, "most": 11}

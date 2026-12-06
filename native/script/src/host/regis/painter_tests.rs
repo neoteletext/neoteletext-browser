@@ -10,7 +10,7 @@ use regis::{Picture, Screen, Terminal};
 
 use super::*;
 use crate::limits::MAX_BATCH_BYTES;
-use crate::limits::regis::{MAX_FILL_VERTICES, MAX_POINTS, MAX_TEXT_CHARS, REGIS_MAX_CONTENTS_BYTES};
+use crate::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MAX_FILL_VERTICES, MAX_POINTS, MAX_TEXT_CHARS};
 use crate::ops::RegisPaint as P;
 use crate::random::SEED_BYTES;
 
@@ -492,9 +492,8 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     let mut receiver = Receiver::new();
     assert!(receiver.take(&batch));
     assert_eq!([receiver.pixel(105, 105), receiver.pixel(125, 105), receiver.pixel(115, 105), receiver.pixel(131, 105)], [2, 2, 0, 0]);
-    let share = MAX_MACROGRAPH_BYTES - CHANNEL_SHARE_MACROGRAPH_BYTES;
     assert!(host.budget(ContextId::Page).contains(&format!(
-        "\"macrographBytes\":{{\"used\":{},\"limit\":{share}}}",
+        "\"macrographBytes\":{{\"used\":{},\"limit\":{MAX_MACROGRAPH_BYTES}}}",
         "W(I2)F(V[+10,+0]V[+0,+10]V[-10,+0]V[+0,-10])".len() + "P[+20,+0]@A".len()
     )));
     // Redefined, with nothing else staged: the step still commits, and
@@ -568,26 +567,26 @@ fn macrographs_are_the_receivers_and_held_to_their_bounds() {
     assert_eq!(call_ints(&mut host, PAGE, Op::RG_DEFINE, &[drawing], &[P::DOT.number()]), Reply::Undefined);
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &[P::MOVE_BY.number(), 30, 0])), second);
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &[P::MOVE_TO.number(), 5, 5])), first);
-    // The bounds: 24 macrographs for the page and 2 for the channel
-    // context; the bytes of each context's share.
+    // The bounds: the renderer's 26 macrographs and their bytes, for both
+    // contexts together (the channel's share of 2 is withdrawn).
     host.begin_step(3, true);
-    for _ in 2..MACROGRAPHS - CHANNEL_SHARE_MACROGRAPHS {
+    for _ in 2..MACROGRAPHS - 2 {
         handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]));
     }
-    assert_range(&call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]), "MACROGRAPHS");
     let theirs = handle(call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]));
     handle(call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]));
-    assert_range(&call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]), "CHANNEL_SHARE_MACROGRAPHS");
-    // About 34 bytes a rectangle: 500 of them pass the page's share, and
-    // 100 the channel context's.
+    assert_range(&call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]), "MACROGRAPHS");
+    assert_range(&call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[0], &[P::DOT.number()]), "MACROGRAPHS");
+    // About 34 bytes a rectangle: 500 of them pass MAX_MACROGRAPH_BYTES
+    // from either context.
     let many = |count: usize| (0..count).flat_map(|_| [P::RECT.number(), 100, 100, 50, 50]).collect::<Vec<i32>>();
     let before = host.budget(ContextId::Page);
     assert_range(&call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &many(500)), "MAX_MACROGRAPH_BYTES");
-    assert_range(&call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[theirs], &many(100)), "MAX_MACROGRAPH_BYTES");
+    assert_range(&call_ints(&mut host, CHANNEL, Op::RG_MACROGRAPH, &[theirs], &many(500)), "MAX_MACROGRAPH_BYTES");
     assert_eq!(host.budget(ContextId::Page), before, "a refused definition changes nothing");
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[first], &many(250))), first);
     assert_eq!(handle(call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &many(150))), second);
-    assert_range(&call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &many(200)), "MAX_MACROGRAPH_BYTES");
+    assert_range(&call_ints(&mut host, PAGE, Op::RG_MACROGRAPH, &[second], &many(250)), "MAX_MACROGRAPH_BYTES");
     let batch = host.take_batch(4, &[]);
     assert!(batch.regis.as_ref().is_some_and(|bytes| bytes.len() <= MAX_BATCH_BYTES));
     assert!(receiver.take(&batch), "the receiver holds every macrograph the host counted");
@@ -707,12 +706,13 @@ fn a_program_is_refused_whole_and_bounded() {
     assert!(matches!(refused(&[P::CALL.number()]), Reply::Type(_)));
     assert!(matches!(refused(&[&[P::TEXT.number()][..], &[NONE; 10], &[0, 5, 65]].concat()), Reply::Type(_)), "a string shorter than its length");
     assert!(matches!(refused(&[&[P::TEXT.number()][..], &[NONE; 10], &[0, -1]].concat()), Reply::Type(_)));
+    // Past the withdrawn 65,536 bytes of one drawing.
     let long: Vec<i32> = (0..80).flat_map(|_| [vec![P::MOVE_TO.number(), 0, 0], plain(&"W".repeat(MAX_TEXT_CHARS))].concat()).collect();
-    assert_range(&refused(&long), "REGIS_MAX_CONTENTS_BYTES");
+    assert!(contents(&long).len() > 70_000);
     let dots = i32::try_from(MAX_FILL_VERTICES + 1).unwrap();
     let fill: Vec<i32> = [P::FILL.number(), dots].into_iter().chain((0..dots).map(|_| P::DOT.number())).collect();
     assert_range(&refused(&fill), "MAX_FILL_VERTICES");
-    assert!(contents(&[P::MOVE_TO.number(), 0, 0]).len() <= REGIS_MAX_CONTENTS_BYTES);
+    assert!(contents(&[P::MOVE_TO.number(), 0, 0]).len() <= MAX_DRAWING_CONTENT_BYTES);
 }
 
 /// The raw escape (section 6.3, "Raw ReGIS"; REQ-7711).

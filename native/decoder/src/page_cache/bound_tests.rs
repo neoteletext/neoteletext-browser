@@ -109,9 +109,18 @@ fn an_object_of_a_whole_record_is_replaced_in_it_and_no_more_than_the_renderer_h
         matches!(held.as_slice(), [Held::Objects { scope: Scope::Whole, title: Some(title), objects, .. }] if title == "Map" && objects.len() == 2 && objects[1].x == 77),
         "{held:?}"
     );
-    for number in 3..=u16::try_from(naplps::limits::MAX_OBJECTS).unwrap() + 10 {
+    // The renderer holds objects up to MAX_OBJECT_STATE_BYTES as it
+    // measures them; records of one object past it are not kept.
+    for number in 3..=1_000 {
         sources.record(&one(number, 0), 0);
     }
-    let count: usize = objects_of(&mut sources).iter().map(|record| if let Held::Objects { objects, .. } = record { objects.len() } else { 0 }).sum();
-    assert_eq!(count, naplps::limits::MAX_OBJECTS, "no more objects than the renderer holds");
+    let kept: Vec<naplps::Object> =
+        objects_of(&mut sources).into_iter().flat_map(|record| if let Held::Objects { objects, .. } = record { objects } else { Vec::new() }).collect();
+    assert!(kept.len() > 2, "objects were kept");
+    assert!(naplps::limits::object_state_bytes(kept.iter()) <= naplps::limits::MAX_OBJECT_STATE_BYTES, "no more than the renderer holds");
+    let more = naplps::Object { number: 1_001, ..kept[0].clone() };
+    assert!(
+        naplps::limits::object_state_bytes(kept.iter().chain(core::iter::once(&more))) > naplps::limits::MAX_OBJECT_STATE_BYTES,
+        "the store was filled to the renderer's bound"
+    );
 }
