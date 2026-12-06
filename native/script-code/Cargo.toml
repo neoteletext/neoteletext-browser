@@ -19,9 +19,11 @@ wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime
 [build-dependencies]
 # Apache-2.0 WITH LLVM-exception: the same release with Cranelift, at build
 # time only, to compile the module into the image this crate embeds
-# (DEC-7699 item 1). A build dependency's features never reach the
-# program's own tree (Cargo's resolver 2 and later).
-wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "std"] }
+# (DEC-7699 item 1), and with its runtime to run the module once to make
+# the snapshot after the prelude (TODO-7704 step 3). A build dependency's
+# features never reach the program's own tree (Cargo's resolver 2 and
+# later).
+wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
 # The module's SHA-256, checked against the recorded one before it is
 # compiled (TODO-7277).
 ring.workspace = true

@@ -354,7 +354,8 @@ class TextEncoderStream {
 
 // URL (URL standard) -----------------------------------------------------------
 
-const SCRIPT_URL = host(OP.INFO, INFO.SCRIPT_URL);
+// The script's own address, read on first use (TODO-7704 step 3).
+const scriptUrl = once(() => host(OP.INFO, INFO.SCRIPT_URL));
 
 function utf8Bytes(text) {
   let bytes = 0;

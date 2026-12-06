@@ -22,8 +22,27 @@ delete globalThis.SharedArrayBuffer;
 delete globalThis.Atomics;
 
 const TICKS_PER_SECOND = BOUND.TICKS_PER_SECOND;
-const LEVEL = host(OP.INFO, INFO.LEVEL);
-const isPage = LEVEL === 2;
+
+// What the context is and where it is, read from the host on first use
+// and never at the top level, so that the prelude's run holds nothing of
+// one page and the script host can start a context from a snapshot taken
+// after it (DEC-7699 item 8, TODO-7704 step 3). Each answer is the same
+// for the context's whole life.
+function once(read) {
+  let known = false;
+  let value;
+  return function () {
+    if (!known) {
+      value = read();
+      known = true;
+    }
+    return value;
+  };
+}
+const isPage = once(() => host(OP.INFO, INFO.LEVEL) === 2);
+// The renderer of the page context's own page; the channel context's
+// changes with the page shown, and is read each time (pageNow).
+const ownRenderer = once(() => host(OP.INFO, INFO.PAGE_RENDERER));
 
 function domException(message, name) {
   return new DOMException(message, name);
@@ -392,10 +411,12 @@ define("setTimeout", function setTimeout(callback, delay, ...args) { return setT
 define("setInterval", function setInterval(callback, delay, ...args) { return setTimer(callback, delay, args, true); });
 define("clearTimeout", function clearTimeout(id) { clearTimer(id); });
 define("clearInterval", function clearInterval(id) { clearTimer(id); });
+const timeOrigin = once(() => Number(host(OP.INFO, INFO.ORIGIN)));
 define("performance", Object.freeze({
   // It advances once a tick (departure D13).
   now() { return performanceNow(); },
-  timeOrigin: Number(host(OP.INFO, INFO.ORIGIN)),
+  // An accessor, as the web's Performance has it.
+  get timeOrigin() { return timeOrigin(); },
 }));
 
 function inspect(value) {
@@ -541,10 +562,10 @@ function pageNow() {
 }
 // The page context's page never changes; the channel context's is the
 // page shown now, read when it is asked for.
-const ownPage = isPage ? pageNow() : null;
+const ownPage = once(pageNow);
 
-const channel = Object.freeze({ url: host(OP.INFO, INFO.CHANNEL_URL), title: host(OP.INFO, INFO.CHANNEL_TITLE) });
-const VERSION = host(OP.INFO, INFO.VERSION);
+const channel = once(() => Object.freeze({ url: host(OP.INFO, INFO.CHANNEL_URL), title: host(OP.INFO, INFO.CHANNEL_TITLE) }));
+const version = once(() => host(OP.INFO, INFO.VERSION));
 
 const keys = Object.freeze({
   down(name) { return host(OP.KEY_STATE, 0, String(name)) === 1; },
@@ -602,12 +623,29 @@ const synth = Object.freeze({
   stop(part) { host(OP.SYNTH_STOP, whole(part, undefined, "part")); },
 });
 
+// The renderer of the page shown: the context's own page's for the page
+// context, which never changes, and whichever is shown now for the
+// channel context.
+function renderer() {
+  return isPage() ? ownRenderer() : host(OP.INFO, INFO.PAGE_RENDERER);
+}
+// A page context has the API of its own page's renderer and no other; a
+// channel context has teletext's and ReGIS's for whatever page is shown,
+// where the host refuses its calls while that page is not of their
+// renderer (section 3.1: renderer state belongs to the page).
+function teletextNow() {
+  return !isPage() || ownRenderer() === "teletext" ? teletextApi : undefined;
+}
+function regisNow() {
+  return !isPage() || ownRenderer() === "regis" ? core.regis : undefined;
+}
+
 class Nt extends EventTarget {
-  get version() { return VERSION; }
-  get level() { return isPage ? "page" : "channel"; }
+  get version() { return version(); }
+  get level() { return isPage() ? "page" : "channel"; }
   get hidden() { return host(OP.INFO, INFO.HIDDEN) === 1; }
-  get channel() { return channel; }
-  get page() { return isPage ? ownPage : pageNow(); }
+  get channel() { return channel(); }
+  get page() { return isPage() ? ownPage() : pageNow(); }
   get keys() { return keys; }
   get pointer() {
     const [x, y, buttons, inside, handle] = host(OP.POINTER_STATE).split(",").map(Number);
@@ -617,9 +655,9 @@ class Nt extends EventTarget {
   get sound() { return sound; }
   get synth() { return synth; }
   get naplps() { return naplpsNow(); }
-  get teletext() { return teletextApi; }
-  get ui() { return uiApi; }
-  get regis() { return core.regis; }
+  get teletext() { return teletextNow(); }
+  get ui() { return isPage() ? uiApi : undefined; }
+  get regis() { return regisNow(); }
   now() { return host(OP.NOW); }
   navigate(target) {
     if (typeof target !== "string") throw new TypeError("a navigation's target is a string");
@@ -728,7 +766,7 @@ function dispatch(kind, a, b, c, d, payload) {
       });
       // Section 4.2: on a teletext page the pointer's place is a cell,
       // which the event also names as its row and column.
-      if (host(OP.INFO, INFO.PAGE_RENDERER) === "teletext") {
+      if (renderer() === "teletext") {
         Object.defineProperty(event, "row", { value: c, enumerable: true });
         Object.defineProperty(event, "column", { value: b, enumerable: true });
       }
@@ -817,7 +855,7 @@ function dispatch(kind, a, b, c, d, payload) {
   }
   // The channel context is given the page's input with the same fields
   // and a target of null (section 4.5): things are the page context's.
-  if (!isPage && (kind === EV.KEY_DOWN || kind === EV.KEY_UP || kind === EV.TEXT || kind === EV.POINTER || kind === EV.WHEEL)) eventInternals.untarget(event);
+  if (!isPage() && (kind === EV.KEY_DOWN || kind === EV.KEY_UP || kind === EV.TEXT || kind === EV.POINTER || kind === EV.WHEEL)) eventInternals.untarget(event);
   // A focused component hears a key first, then nt.
   if (ui && ui.target && kind !== EV.POINTER) { target = ui.target; bubbles = true; }
   fire(target, trusted(event), bubbles);

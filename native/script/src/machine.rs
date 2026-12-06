@@ -113,6 +113,9 @@ const SCRATCH_BYTES: usize = {
 };
 /// The longest name a script is run under, in bytes.
 const MAX_SCRIPT_NAME_BYTES: usize = 256;
+/// The bytes of a WebAssembly memory page (the WebAssembly Core
+/// Specification 2.0, section 4.2.8): a memory grows by whole pages.
+const WASM_PAGE_BYTES: usize = 64 * 1024;
 
 /// Why a container was stopped for good.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,6 +519,8 @@ struct Exports {
     run: TypedFunc<(i32, i32, i32), i32>,
     event: TypedFunc<EventArguments, i32>,
     error: TypedFunc<(i32, i32), i32>,
+    context_adopt: TypedFunc<(i32, i64), i32>,
+    spare_drop: TypedFunc<(), i32>,
 }
 
 /// `nt_event`'s arguments: the context, the kind, four whole numbers, the
@@ -562,8 +567,11 @@ pub struct Machine {
     /// acts if an entry runs on past it.
     watchdog: Watchdog,
     /// How long making the container took: instantiating the module and
-    /// starting the C library and QuickJS.
+    /// starting the C library and QuickJS, or restoring the snapshot.
     pub start_time: Duration,
+    /// Whether the snapshot's context, its prelude run, waits for the
+    /// container's first context ([`Self::adopt_context`]).
+    spare: bool,
 }
 
 /// The stop a failed call into the module means.
@@ -643,10 +651,21 @@ impl Machine {
             run: instance.get_typed_func(&mut store, "nt_run").map_err(container)?,
             event: instance.get_typed_func(&mut store, "nt_event").map_err(container)?,
             error: instance.get_typed_func(&mut store, "nt_error").map_err(container)?,
+            context_adopt: instance.get_typed_func(&mut store, "nt_context_adopt").map_err(container)?,
+            spare_drop: instance.get_typed_func(&mut store, "nt_spare_drop").map_err(container)?,
         };
-        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO };
+        let resume = instance.get_typed_func::<(i32, i32, i32), i32>(&mut store, "nt_resume").map_err(container)?;
+        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, spare: false };
         let as_container = |stop: Stop| Stop::Container(stop.to_string());
-        machine.enter(&initialise, (), deadline).map_err(as_container)?;
+        // From the snapshot when the build made one: the C library and
+        // QuickJS already started, and a context with the prelude run set
+        // aside for the first context (TODO-7704 step 3).
+        let snapshot = neoteletext_script_code::snapshot();
+        if let Some(snapshot) = &snapshot {
+            machine.restore(snapshot)?;
+        } else {
+            machine.enter(&initialise, (), deadline).map_err(as_container)?;
+        }
         // The module and this host were compiled with the same bounds.
         for (question, expected, name) in SHIM_LIMITS {
             let answer = machine.enter(&limit, question, deadline).map_err(as_container)?;
@@ -654,10 +673,13 @@ impl Machine {
                 return Err(Stop::Container(format!("the module was built with {name} as {answer}, not {expected}")));
             }
         }
-        let started = machine.enter(&init, (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes)), deadline).map_err(as_container)?;
+        let limits = (QUICKJS_HEAP_BYTES, QUICKJS_STACK_BYTES, i32::from(zone_minutes));
+        let started = if snapshot.is_some() { machine.enter(&resume, limits, deadline) } else { machine.enter(&init, limits, deadline) };
+        let started = started.map_err(as_container)?;
         if started != 0 {
             return Err(Stop::Container(format!("QuickJS did not start ({started})")));
         }
+        machine.spare = snapshot.is_some();
         let address = machine.enter(&heap, (), deadline).map_err(as_container)?;
         machine.store.data_mut().heap_address = usize::try_from(address).ok();
         let scratch = i32::try_from(SCRATCH_BYTES).map_err(|_| Stop::Container("the scratch space is too large".into()))?;
@@ -668,6 +690,67 @@ impl Machine {
         }
         machine.start_time = began.elapsed();
         Ok(machine)
+    }
+
+    /// Writes the snapshot over the fresh instance's memory, grown to the
+    /// snapshot's size: the memory as the prelude left it at build time.
+    fn restore(&mut self, snapshot: &neoteletext_script_code::Snapshot<'_>) -> Result<(), Stop> {
+        let failed = |what: &str| Stop::Container(format!("the snapshot could not be restored: {what}"));
+        let have = self.memory.data_size(&self.store);
+        let pages = snapshot.memory_bytes.saturating_sub(have).div_ceil(WASM_PAGE_BYTES);
+        if pages > 0 {
+            let pages = u64::try_from(pages).map_err(|_| failed("its memory is too large"))?;
+            self.memory.grow(&mut self.store, pages).map_err(|error| failed(&format!("{error:#}")))?;
+        }
+        let data = self.memory.data_mut(&mut self.store);
+        for (offset, bytes) in snapshot.runs() {
+            let place = offset.checked_add(bytes.len()).and_then(|end| data.get_mut(offset..end)).ok_or_else(|| failed("a run lies outside the memory"))?;
+            place.copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    /// Whether the snapshot's context waits for the container's first
+    /// context: it has the prelude with every part run, and nothing else.
+    #[must_use]
+    pub const fn has_spare(&self) -> bool {
+        self.spare
+    }
+
+    /// Makes the snapshot's context context `context`, its `Math.random`
+    /// seeded again with `seed` before any of the page's code runs, so
+    /// that no two containers draw the snapshot's numbers (finding S-13;
+    /// TODO-7704 step 3). A snapshot starts only a container's first
+    /// context: there is one context in it, taken here once.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped or there is no
+    /// such context.
+    pub fn adopt_context(&mut self, context: ContextId, seed: i64, deadline: Option<Instant>) -> Result<(), Stop> {
+        if !self.spare {
+            return Err(Stop::Container("no context waits in the snapshot".into()));
+        }
+        self.spare = false;
+        let made = self.enter(&self.exports.context_adopt.clone(), (context.number(), seed), deadline)?;
+        if made == 0 {
+            return Ok(());
+        }
+        let stop = Stop::Trap(format!("the module refused the snapshot's context ({made})"));
+        self.stopped = Some(stop.clone());
+        Err(stop)
+    }
+
+    /// Frees the snapshot's context, for a container whose first context
+    /// is opened with other parts of the prelude.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped.
+    pub fn drop_spare(&mut self, deadline: Option<Instant>) -> Result<(), Stop> {
+        if self.spare {
+            self.spare = false;
+            self.enter(&self.exports.spare_drop.clone(), (), deadline)?;
+        }
+        Ok(())
     }
 
     /// Calls `function` with `parameters` under `deadline`, with an epoch
@@ -1119,6 +1202,54 @@ mod tests {
         let (ran, stopped) = worker.join().unwrap();
         assert_eq!(ran, Ok(false));
         assert_eq!(stopped, None);
+    }
+
+    /// A container made by `engine`, its page context opened with `seed`
+    /// from the snapshot or by running the prelude, and what its
+    /// `Math.random` drew first.
+    fn draws(engine: &Engine, seed: i64, from_snapshot: bool) -> String {
+        let mut machine = Machine::new(engine, Host::new(), 0, None).unwrap();
+        assert!(machine.has_spare(), "the build made no snapshot after the prelude");
+        if from_snapshot {
+            machine.adopt_context(ContextId::Page, seed, soon()).unwrap();
+        } else {
+            machine.drop_spare(soon()).unwrap();
+            machine.open_context(ContextId::Page, seed, soon()).unwrap();
+        }
+        let entry = machine.eval(ContextId::Page, b"throw [Math.random(), Math.random(), Math.random()].join()", "draw", true, soon()).unwrap();
+        entry.error.unwrap()
+    }
+
+    /// TODO-7704 step 3 (b); the security review's finding S-13: every
+    /// container restored from the one snapshot starts with the image's
+    /// `Math.random` state, so the host seeds each again before any page
+    /// code runs. Two containers from one image draw different numbers,
+    /// the same seed draws the same, and a context from the snapshot draws
+    /// exactly what a context made afresh with its seed draws: the image's
+    /// own seed is gone.
+    #[test]
+    fn two_containers_from_one_snapshot_draw_different_numbers() {
+        let engine = Engine::new().unwrap();
+        let (first, second) = (draws(&engine, 11, true), draws(&engine, 12, true));
+        assert!(first.starts_with("a string was thrown: 0."), "{first}");
+        assert_ne!(first, second, "two containers from one snapshot drew the same numbers");
+        assert_eq!(first, draws(&engine, 11, true));
+        assert_eq!(first, draws(&engine, 11, false), "a context from the snapshot draws other numbers than one made with its seed");
+    }
+
+    /// TODO-7704 step 3: the build made the snapshot, and a container's
+    /// first context starts from it with the prelude already run, and
+    /// only its first: the snapshot holds one context.
+    #[test]
+    fn the_snapshot_was_made_from_the_prelude() {
+        assert!(neoteletext_script_code::snapshot().is_some(), "the build left the snapshot empty: write the prelude's bytecode again");
+        let mut machine = machine();
+        assert!(machine.has_spare());
+        machine.adopt_context(ContextId::Channel, 1, soon()).unwrap();
+        let entry = machine.eval(ContextId::Channel, b"throw typeof nt + typeof fetch + typeof Math.random", "check", true, soon()).unwrap();
+        assert_eq!(entry.error.as_deref(), Some("a string was thrown: objectfunctionfunction"));
+        assert!(!machine.has_spare());
+        assert!(machine.adopt_context(ContextId::Page, 2, soon()).is_err(), "a second context was started from the snapshot");
     }
 
     /// TODO-7704 step 1: the prelude's bytecode the program holds is what

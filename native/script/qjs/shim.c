@@ -51,6 +51,7 @@
 #define MAX_KEPT_REJECTIONS 8
 
 int32_t nt_copy_check_bytes(void);
+int32_t nt_context_close(int32_t number);
 
 /* The host's one call: the context it comes from, the operation, its whole
  * numbers, its payload and what the payload is, and where to put the
@@ -91,10 +92,20 @@ static JSValue rejection_functions[CONTEXTS];
  * taken before any script ran: native code that reads an error's stack
  * from where QuickJS keeps it and runs nothing of the page's. */
 static JSValue stack_getters[CONTEXTS];
-/* The seed QuickJS's next context takes for Math.random and its hash
- * seed, and whether one waits to be taken (gettimeofday below). */
+/* The seed QuickJS's next context takes for its hash seed, and whether
+ * one waits to be taken (gettimeofday below). */
 static int64_t pending_seed;
 static bool seed_waiting;
+/* Each context's state for Math.random, which is the shim's own
+ * (js_random below) so that the host can seed it again. */
+static uint64_t random_states[CONTEXTS];
+/* A context made, its prelude run, and set aside unnumbered: what a
+ * snapshot of the module's memory holds, for a container's first context
+ * to start from (nt_context_set_aside, nt_context_adopt). */
+static JSContext *spare_context;
+static JSValue spare_dispatch;
+static JSValue spare_rejection;
+static JSValue spare_stack_getter;
 /* Minutes east of UTC the page's local time is (operation ZONE). */
 static int32_t zone_minutes;
 /* Rejections nobody has handled yet, as their promises, each with the
@@ -166,7 +177,7 @@ static size_t counted_usable_size(const void *pointer) { return malloc_usable_si
 static const JSMallocFunctions counted_allocator = { counted_calloc, counted_malloc, counted_free, counted_realloc, counted_usable_size };
 
 /*
- * QuickJS seeds a new context's Math.random and its property hash from the
+ * QuickJS seeds a new context's Math.random and its Map hash from the
  * time of day in microseconds (quickjs-ng 0.18.0 quickjs.c, JS_NewContextRaw).
  * The time a page is given is coarse and guessable, so every context
  * started in one second had one Math.random sequence (the security
@@ -493,6 +504,46 @@ static void rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst
     rejected_count++;
 }
 
+/* QuickJS's generator for Math.random (quickjs-ng 0.18.0 quickjs.c,
+ * xorshift64star and js_math_random), over a state of the shim's: QuickJS
+ * keeps its own inside the context, where nothing outside quickjs.c can
+ * set it again, and a context started from a snapshot must not draw the
+ * snapshot's numbers (the security review's finding S-13; TODO-7704
+ * step 3). */
+static uint64_t xorshift64star(uint64_t *state) {
+    uint64_t x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    return x * 0x2545F4914F6CDD1DULL;
+}
+
+/* Sets context `number`'s Math.random state from `seed` as QuickJS's
+ * JS_NewContextRaw does: the seed, never zero, then one draw taken for the
+ * hash seed, so that a seed gives the numbers it gave before. */
+static void seed_random(int32_t number, int64_t seed) {
+    uint64_t state = (uint64_t)seed;
+    if (state == 0) state = 1;
+    (void)xorshift64star(&state);
+    random_states[number - 1] = state;
+}
+
+/* `Math.random()`: 1.0 <= u < 2.0 from the top 52 bits, less one. */
+static JSValue js_random(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
+    (void)this_value;
+    (void)argc;
+    (void)argv;
+    int32_t number = (int32_t)(intptr_t)JS_GetContextOpaque(ctx);
+    if (!context_of(number)) return JS_ThrowTypeError(ctx, "no context");
+    union {
+        uint64_t bits;
+        double value;
+    } u;
+    u.bits = ((uint64_t)0x3ff << 52) | (xorshift64star(&random_states[number - 1]) >> 12);
+    return JS_NewFloat64(ctx, u.value - 1.0);
+}
+
 /* A limit this module was compiled with, for the host to compare with its
  * own; -1 for a question it does not know. */
 NT_EXPORT("nt_limit")
@@ -531,6 +582,22 @@ int32_t nt_init(int32_t memory_limit, int32_t stack_limit, int32_t zone) {
         rejection_functions[index] = JS_UNDEFINED;
         stack_getters[index] = JS_UNDEFINED;
     }
+    spare_context = NULL;
+    spare_dispatch = JS_UNDEFINED;
+    spare_rejection = JS_UNDEFINED;
+    spare_stack_getter = JS_UNDEFINED;
+    return 0;
+}
+
+/* Gives a runtime restored from a snapshot the limits nt_init would have:
+ * `memory_limit` bytes for its heap, `stack_limit` bytes of stack, local
+ * time `zone` minutes east of UTC. 0 when there is a runtime. */
+NT_EXPORT("nt_resume")
+int32_t nt_resume(int32_t memory_limit, int32_t stack_limit, int32_t zone) {
+    if (!runtime) return -1;
+    heap_limit = memory_limit > 0 ? (size_t)memory_limit : 0;
+    JS_SetMaxStackSize(runtime, (size_t)stack_limit);
+    zone_minutes = zone;
     return 0;
 }
 
@@ -581,7 +648,80 @@ int32_t nt_context_open(int32_t number, int64_t seed) {
     JS_SetPropertyStr(ctx, global, "__host", JS_NewCFunction(ctx, js_host, "__host", 1));
     JS_SetPropertyStr(ctx, global, "__setDispatch", JS_NewCFunction(ctx, js_set_dispatch, "__setDispatch", 1));
     JS_SetPropertyStr(ctx, global, "__setRejection", JS_NewCFunction(ctx, js_set_rejection, "__setRejection", 1));
+    /* Math.random as QuickJS defines it (writable, configurable, not
+     * enumerable, length 0), drawing from the shim's state. */
+    seed_random(number, seed);
+    JSValue math = JS_GetPropertyStr(ctx, global, "Math");
+    int defined = JS_IsObject(math) ? JS_DefinePropertyValueStr(ctx, math, "random", JS_NewCFunction(ctx, js_random, "random", 0), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) : -1;
+    JS_FreeValue(ctx, math);
     JS_FreeValue(ctx, global);
+    if (defined < 0) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        nt_context_close(number);
+        return -5;
+    }
+    return 0;
+}
+
+/* Sets context `number` aside, unnumbered, with everything the shim holds
+ * for it: the context a snapshot of the memory is taken with, made by
+ * nt_context_open and the prelude's run and no page's code. A context set
+ * aside makes no host call and is given no event. 0 when set aside. */
+NT_EXPORT("nt_context_set_aside")
+int32_t nt_context_set_aside(int32_t number) {
+    JSContext *ctx = context_of(number);
+    if (!ctx || spare_context || rejected_count) return -1;
+    spare_context = ctx;
+    spare_dispatch = dispatch_functions[number - 1];
+    spare_rejection = rejection_functions[number - 1];
+    spare_stack_getter = stack_getters[number - 1];
+    JS_SetContextOpaque(ctx, NULL);
+    contexts[number - 1] = NULL;
+    dispatch_functions[number - 1] = JS_UNDEFINED;
+    rejection_functions[number - 1] = JS_UNDEFINED;
+    stack_getters[number - 1] = JS_UNDEFINED;
+    return 0;
+}
+
+/* Makes the context set aside context `number` (1 the channel's, 2 the
+ * page's), its Math.random seeded again with `seed` before any of the
+ * page's code runs, so that no two containers started from one snapshot
+ * draw the same numbers (finding S-13; TODO-7704 step 3). 0 when made;
+ * -2 when there is none set aside. */
+NT_EXPORT("nt_context_adopt")
+int32_t nt_context_adopt(int32_t number, int64_t seed) {
+    if (number < CONTEXT_CHANNEL || number > CONTEXT_PAGE) return -1;
+    if (!spare_context) return -2;
+    if (contexts[number - 1]) return -3;
+    JSContext *ctx = spare_context;
+    spare_context = NULL;
+    JS_SetContextOpaque(ctx, (void *)(intptr_t)number);
+    contexts[number - 1] = ctx;
+    dispatch_functions[number - 1] = spare_dispatch;
+    rejection_functions[number - 1] = spare_rejection;
+    stack_getters[number - 1] = spare_stack_getter;
+    spare_dispatch = JS_UNDEFINED;
+    spare_rejection = JS_UNDEFINED;
+    spare_stack_getter = JS_UNDEFINED;
+    seed_random(number, seed);
+    return 0;
+}
+
+/* Frees the context set aside, for a container whose first context is
+ * opened otherwise. 0 when freed or when there was none. */
+NT_EXPORT("nt_spare_drop")
+int32_t nt_spare_drop(void) {
+    if (!spare_context) return 0;
+    JSContext *ctx = spare_context;
+    spare_context = NULL;
+    JS_FreeValue(ctx, spare_dispatch);
+    JS_FreeValue(ctx, spare_rejection);
+    JS_FreeValue(ctx, spare_stack_getter);
+    spare_dispatch = JS_UNDEFINED;
+    spare_rejection = JS_UNDEFINED;
+    spare_stack_getter = JS_UNDEFINED;
+    JS_FreeContext(ctx);
+    JS_RunGC(runtime);
     return 0;
 }
 

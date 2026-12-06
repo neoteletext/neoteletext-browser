@@ -707,7 +707,7 @@ pub fn prelude_of(parts: Parts) -> String {
         table(&mut out, "NP_BOUND", &mut crate::host::naplps::prelude_bounds().into_iter());
         out.push_str(include_str!("host/naplps/prelude.js"));
     } else {
-        out.push_str("\nconst naplpsApi = undefined;\n");
+        out.push_str("\nfunction naplpsNow() { return undefined; }\n");
     }
     if parts.teletext {
         table(&mut out, "TT", &mut crate::teletext::prelude_numbers().iter().copied());

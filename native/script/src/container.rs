@@ -377,13 +377,23 @@ impl Container {
         let name = if open.script_url.is_empty() { UNNAMED_SCRIPT.to_owned() } else { open.script_url.clone() };
         let seed = math_seed(&open.seed);
         let result = (|| {
-            self.machine.open_context(context, seed, deadline)?;
+            // The container's first context starts from the snapshot, its
+            // prelude already run, when it has every part (TODO-7704 step
+            // 3); any other runs the prelude's bytecode.
+            let adopted = parts == Parts::ALL && self.machine.has_spare();
+            if adopted {
+                self.machine.adopt_context(context, seed, deadline)?;
+            } else {
+                self.machine.drop_spare(deadline)?;
+                self.machine.open_context(context, seed, deadline)?;
+            }
             self.machine.host().open(open, source.len());
             self.machine.host().begin_callback(context, None, 0);
-            let ran = self.machine.run(context, &prelude, deadline);
-            let ran = ran?;
-            if ran.threw {
-                return Err(Stop::Container(format!("the prelude failed: {}", ran.error.unwrap_or_default())));
+            if !adopted {
+                let ran = self.machine.run(context, &prelude, deadline)?;
+                if ran.threw {
+                    return Err(Stop::Container(format!("the prelude failed: {}", ran.error.unwrap_or_default())));
+                }
             }
             self.machine.eval(context, source, &name, true, deadline)
         })();

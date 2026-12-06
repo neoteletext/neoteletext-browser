@@ -142,6 +142,7 @@ let uiApi;
 
   const api = { keys(kind) { if (!Object.prototype.hasOwnProperty.call(KINDS, kind)) throw new TypeError("no such kind of component"); return JSON.parse(host(OP.UI_KEYS, KINDS[kind])); } };
   for (const name of Object.keys(KINDS)) api[name] = make(name);
-  // Components are the page context's: they are drawn on the page.
-  if (isPage) uiApi = Object.freeze(api);
+  // Components are the page context's: they are drawn on the page, and
+  // only the page context is given them (Nt's ui).
+  uiApi = Object.freeze(api);
 }

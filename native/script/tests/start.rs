@@ -45,6 +45,51 @@ fn opening_takes(source: &str, parts: Parts) -> Duration {
         .unwrap()
 }
 
+/// The least time, of several runs, that opening a page context with an
+/// empty script and the parts named takes beside an open channel context,
+/// which took the container's snapshot: the prelude's bytecode is run.
+fn beside_a_channel_takes(parts: Parts) -> Duration {
+    (0..RUNS)
+        .map(|_| {
+            let mut container = container();
+            container.open(opening(ContextId::Channel), b";").unwrap();
+            let mut open = opening(ContextId::Page);
+            open.source_bytes = 1;
+            common::engine().prelude(parts).unwrap();
+            timed(|| container.open_with_parts(open, b";", parts).unwrap()).1.running
+        })
+        .min()
+        .unwrap()
+}
+
+/// TODO-7704 steps 2 and 3: a container's first context from the snapshot
+/// against one that runs the prelude, and what leaving the web's parts out
+/// of a context without `network: true` would save the contexts that run
+/// it, the page contexts opened beside a channel context.
+#[test]
+#[ignore = "a measurement that prints its numbers and asserts nothing; run by hand on a quiet machine"]
+fn what_the_snapshot_and_the_web_parts_cost_a_start() {
+    let (made, opened): (Vec<Duration>, Vec<Duration>) = (0..RUNS)
+        .map(|_| {
+            let (mut container, made) = timed(container);
+            let mut open = opening(ContextId::Page);
+            open.source_bytes = 1;
+            (made.running, timed(|| container.open(open, b";").unwrap()).1.running)
+        })
+        .unzip();
+    println!(
+        "a container is made in {:?} with the snapshot restored, and its first context opens from it in {:?}",
+        made.iter().min().unwrap(),
+        opened.iter().min().unwrap()
+    );
+    let all = beside_a_channel_takes(Parts::ALL);
+    let without_web = beside_a_channel_takes(Parts { web: false, ..Parts::ALL });
+    println!(
+        "a page context beside a channel context runs the prelude: {all:?} with every part, {without_web:?} without the web's: {:?} saved",
+        all.saturating_sub(without_web)
+    );
+}
+
 #[test]
 #[ignore = "a measurement that prints its numbers and asserts nothing; run by hand on a quiet machine"]
 fn where_a_contexts_start_goes() {
