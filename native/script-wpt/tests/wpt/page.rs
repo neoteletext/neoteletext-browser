@@ -107,7 +107,7 @@ pub fn run_case(root: &Path, case: &Case) -> FileResult {
     let options = args::parse(&arguments).unwrap_or_else(|failure| panic!("the runner's arguments: {}", failure.message));
     let name = case.path.rsplit('/').next().unwrap_or_default().replace(".any.js", ".any.worker.js");
     let blobs: Vec<Blob> = vec![(files::PAGE_SCRIPT.to_owned(), page.into_bytes()), (files::PAGE_SCRIPT_NAME.to_owned(), name.into_bytes())];
-    let outcome = match run::run(&options, &blobs, Box::new(Server::new(root))) {
+    let outcome = match run::run(&options, &blobs, Box::new(Server::new(root)), &mut script_run::channel_files::NoFiles) {
         Ok(outcome) => outcome,
         Err(failure) => return FileResult { harness: "REFUSED".into(), detail: failure.message, tests: Vec::new() },
     };

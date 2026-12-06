@@ -28,18 +28,35 @@
 //! that tick, part painted where the browser's would be.
 
 use decoder::scripts::rates::{Rates, output_bytes};
+use decoder::scripts::sound::Keeper;
 use decoder::{Engine, ScriptPage};
 use neoteletext_core::config::PresentationLevel;
 use neoteletext_core::consts::{CELL_HEIGHT, CELL_WIDTH, PAGE_WIDTH};
 use neoteletext_core::limits::SUBCODE_ANY;
+use neoteletext_core::types::SoundName;
 use neoteletext_image::palette::Rgba;
 use neoteletext_image::raster::{Raster, png};
 use protocol::decoder::View;
 use protocol::regis::RegisPicture;
 use protocol::script::batch::Batch;
-use protocol::script::{Level, Renderer};
+use protocol::script::{ContextId, Level, Renderer};
 
-use crate::limits::MICROSECONDS_PER_TICK;
+use crate::channel_files::ChannelFiles;
+use crate::limits::{MAX_SOUND_ROUNDS, MICROSECONDS_PER_TICK};
+use crate::sound_service::{Served, SoundService};
+
+/// Microseconds in a millisecond, for the engine's audio clock.
+const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
+
+/// What a context's manifest declared of sound: the files it may load
+/// and whether it may stream (section 3.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// The sound files it may load.
+    pub sounds: Vec<SoundName>,
+    /// Whether it may play a stream.
+    pub stream: bool,
+}
 
 /// The page and sub-page a run has open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +80,9 @@ struct Shown {
     palette: Vec<[u8; 3]>,
 }
 
-/// The page of a run, in the decoder's engine.
+/// The page of a run, in the decoder's engine, with the decoder's keeper
+/// of the scripts' sound files and stream (`decoder::scripts::sound`),
+/// answered by [`SoundService`] as the trusted core and the fetcher would.
 pub struct Screen {
     engine: Engine,
     place: Place,
@@ -82,16 +101,113 @@ pub struct Screen {
     /// The bytes of output every batch carried, as the decoder counts
     /// them against its rate.
     pub output_bytes: u64,
+    /// The decoder's own keeper of the scripts' sound files and stream.
+    keeper: Keeper,
+    /// What answers the keeper, as the trusted core and the fetcher do.
+    service: SoundService,
+    /// What each context's manifest declared of sound: the channel's,
+    /// then the page's.
+    declared: [Declared; 2],
 }
 
 impl Screen {
     /// A screen showing `place`, with nothing fed.
     #[must_use]
-    pub fn new(place: Place) -> Self {
+    pub fn new(place: Place, channel_url: &str) -> Self {
         let mut engine = Engine::new();
         engine.open_page(Some(place.page));
         engine.set_sound_heard(true);
-        Self { engine, place, renderer: Renderer::Teletext, designation: None, designated: false, rates: Rates::default(), picture: None, output_bytes: 0 }
+        Self {
+            engine,
+            place,
+            renderer: Renderer::Teletext,
+            designation: None,
+            designated: false,
+            rates: Rates::default(),
+            picture: None,
+            output_bytes: 0,
+            keeper: Keeper::default(),
+            service: SoundService::new(channel_url),
+            declared: [Declared::default(), Declared::default()],
+        }
+    }
+
+    /// The sound is rendered offline, where no device waits (script-api.md
+    /// section 3.5.11): no budget that stands for a device's time is
+    /// applied to the scripts' sound.
+    pub fn render_offline(&mut self) {
+        self.engine.script_sound_state().render_offline();
+    }
+
+    /// What `context`'s manifest declared of sound.
+    pub fn declare(&mut self, context: ContextId, declared: Declared) {
+        if let Some(slot) = self.declared.get_mut(Self::slot(context)) {
+            *slot = declared;
+        }
+    }
+
+    const fn slot(context: ContextId) -> usize {
+        match context {
+            ContextId::Channel => 0,
+            ContextId::Page => 1,
+        }
+    }
+
+    /// Answers what the keeper asked, and what that leads it to ask, until
+    /// it asks nothing more and no stream has room for more: everything
+    /// within the step, so that a run is the same every time.
+    ///
+    /// # Errors
+    /// When the keeper cannot write an ask, or keeps asking past
+    /// [`MAX_SOUND_ROUNDS`].
+    fn serve(&mut self, mut written: Vec<u8>, files: &mut dyn ChannelFiles) -> Result<(), String> {
+        for _ in 0..MAX_SOUND_ROUNDS {
+            let mut answers = Vec::new();
+            for ask in SoundService::asks(&written) {
+                answers.extend(self.service.answer(ask, files));
+            }
+            answers.extend(self.service.pump(files));
+            if answers.is_empty() {
+                return Ok(());
+            }
+            written.clear();
+            for answer in answers {
+                self.keeper.answered(answer, &mut self.engine, &mut written).map_err(|error| format!("the sound keeper: {error}"))?;
+            }
+        }
+        Err(format!("MAX_SOUND_ROUNDS: the sound keeper asked more than {MAX_SOUND_ROUNDS} times in one step"))
+    }
+
+    /// The scripts' sound at the tick, as the decoder's loop brings it:
+    /// the receiver's live sounds are brought to the time, and the stream
+    /// is fed and answered.
+    ///
+    /// # Errors
+    /// As [`Self::serve`].
+    pub fn sound_tick(&mut self, files: &mut dyn ChannelFiles) -> Result<(), String> {
+        let now_ms = self.engine.now_us().checked_div(MICROSECONDS_PER_MILLISECOND).unwrap_or(0);
+        self.engine.tick_audio(now_ms);
+        let mut written = Vec::new();
+        self.keeper.feed(&mut self.engine, &mut written).map_err(|error| format!("the sound keeper: {error}"))?;
+        self.serve(written, files)
+    }
+
+    /// What was served of the scripts' sound files since the last call.
+    pub fn take_served(&mut self) -> Served {
+        self.service.take_served()
+    }
+
+    /// Whether the scripts' stream is playing, waiting for more of its
+    /// file or ending: what `--until-silent` waits for besides the
+    /// mixer's silence.
+    #[must_use]
+    pub fn stream_busy(&self) -> bool {
+        self.keeper.due_us(self.engine.now_us()).is_some()
+    }
+
+    /// The scripts have stopped: the keeper lets their sound go.
+    pub fn scripts_stopped(&mut self) {
+        self.keeper.scripts_stopped();
     }
 
     /// The page and sub-page shown.
@@ -177,7 +293,7 @@ impl Screen {
     /// # Errors
     /// What the decoder fails a script host for: a rate passed, or a
     /// batch it refuses whole.
-    pub fn apply(&mut self, tick: u64, batch: &Batch, draws: bool) -> Result<(), String> {
+    pub fn apply(&mut self, tick: u64, batch: &Batch, draws: bool, files: &mut dyn ChannelFiles) -> Result<(), String> {
         self.rates.count(tick, batch).map_err(|passed| format!("{}: the scripts passed a rate the decoder holds", passed.0))?;
         self.output_bytes = self.output_bytes.saturating_add(u64::try_from(output_bytes(batch)).unwrap_or(u64::MAX));
         if draws {
@@ -191,8 +307,20 @@ impl Screen {
                 self.engine.script_watch(at, painted);
             }
         }
+        // The decoder's own order (`decoder::scripts`): the keeper takes
+        // the loads, releases and stream operations first, then the engine
+        // the rest, each loaded sound at the generation the keeper gave it.
         if let Some(operations) = &batch.sound {
-            self.engine.script_sound(self.place.page, operations, &|_| 1);
+            let manifests = &self.declared;
+            let is_declared = |context: ContextId, name: &SoundName| manifests.get(Self::slot(context)).is_some_and(|manifest| manifest.sounds.contains(name));
+            let may_stream = |context: ContextId| manifests.get(Self::slot(context)).is_some_and(|manifest| manifest.stream);
+            let mut written = Vec::new();
+            self.keeper
+                .operations(operations, &is_declared, &may_stream, self.place.page, &mut self.engine, &mut written)
+                .map_err(|error| format!("the sound keeper: {error}"))?;
+            let keeper = &self.keeper;
+            self.engine.script_sound(self.place.page, operations, &|handle| keeper.generation_of(handle));
+            self.serve(written, files)?;
         }
         Ok(())
     }
@@ -237,11 +365,11 @@ impl Screen {
     /// meter, so a metered value (a level, an envelope's stage or level,
     /// the voices sounding) reads 0 here.
     pub fn step_sound(&mut self, room: usize) -> (Vec<protocol::script::AudioValues>, Vec<protocol::script::SoundReport>) {
-        let values = [protocol::script::ContextId::Page, protocol::script::ContextId::Channel]
-            .into_iter()
-            .filter_map(|context| self.engine.script_audio_values(context))
-            .collect();
-        (values, self.engine.script_sound_state().take_refusals(room))
+        let values = [ContextId::Page, ContextId::Channel].into_iter().filter_map(|context| self.engine.script_audio_values(context)).collect();
+        let mut reports = self.engine.script_sound_state().take_refusals(room);
+        // The keeper's reports: loads ended and the stream's state.
+        reports.extend(self.keeper.take_reports(room.saturating_sub(reports.len())));
+        (values, reports)
     }
 
     /// Lays a picture the decoder sends, whole or a part, over the one

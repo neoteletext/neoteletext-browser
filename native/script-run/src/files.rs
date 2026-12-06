@@ -245,3 +245,53 @@ pub fn gather(options: &Options, arguments: &[String]) -> Result<(Vec<Blob>, Vec
     }
     Ok((blobs, paths))
 }
+
+/// A channel's files on this computer, by their names in its folder: the
+/// folder itself, then each further folder the command line names
+/// (`--sounds`) for files that go in the channel's folder when it is
+/// served but are kept apart, as a channel's stream files often are. Read
+/// by the process that is not confined, for the worker, which asks by
+/// name ([`crate::channel_files`]).
+#[derive(Clone, Debug, Default)]
+pub struct Disk {
+    folders: Vec<PathBuf>,
+}
+
+impl Disk {
+    /// The files of `folders`, the first holding a name answering for it.
+    #[must_use]
+    pub const fn new(folders: Vec<PathBuf>) -> Self {
+        Self { folders }
+    }
+
+    /// The folders a run's options name: the channel's folder, or the
+    /// folder of a page file opened from disk, then `--sounds`.
+    #[must_use]
+    pub fn of(options: &Options) -> Self {
+        let target = options.target.as_path();
+        let mut folders = Vec::new();
+        if target.is_dir() {
+            folders.push(target.to_path_buf());
+        } else if has_extension(target, "tti") || has_extension(target, "t42") {
+            folders.push(target.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf));
+        }
+        folders.extend(options.sounds.iter().cloned());
+        Self::new(folders)
+    }
+}
+
+impl crate::channel_files::ChannelFiles for Disk {
+    fn read(&mut self, name: &str, from: u64, most: usize) -> Option<crate::channel_files::Piece> {
+        use std::io::{Seek, SeekFrom};
+        if !crate::channel_files::is_file_name(name) {
+            return None;
+        }
+        let path = self.folders.iter().map(|folder| folder.join(name)).find(|path| path.is_file())?;
+        let mut file = std::fs::File::open(&path).ok()?;
+        let total = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(from.min(total))).ok()?;
+        let mut bytes = Vec::new();
+        file.take(u64::try_from(most).unwrap_or(u64::MAX)).read_to_end(&mut bytes).ok()?;
+        Some(crate::channel_files::Piece { bytes, total })
+    }
+}

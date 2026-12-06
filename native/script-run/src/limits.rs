@@ -19,6 +19,34 @@ pub const DEFAULT_TICKS: u64 = TICKS_PER_SECOND;
 /// The most ticks of one run: ten minutes of the page's clock, which
 /// bounds the sound file and the time a gate can be made to spend.
 pub const MAX_TICKS: u64 = 10 * 60 * TICKS_PER_SECOND;
+/// The most ticks `render` steps: four hours, the longest stream a page
+/// may play (`MAX_STREAM_SECONDS`, section 3.5.6), so that a stream is
+/// never cut short; also what `--until-silent` stops at without
+/// `--length`.
+pub const MAX_RENDER_TICKS: u64 = protocol::script::sound::MAX_STREAM_SECONDS as u64 * TICKS_PER_SECOND;
+/// The pictures a second `render --frames` takes when `--frame-rate` is
+/// not given: every other tick, a rate every video player plays.
+pub const DEFAULT_FRAME_RATE: u64 = 30;
+const _: () = assert!(TICKS_PER_SECOND.is_multiple_of(DEFAULT_FRAME_RATE));
+/// The ticks between two keys `--keys` presses: half a second, a person's
+/// pace, so that a page has drawn what the first key asked for before
+/// the next.
+pub const KEY_SPACING_TICKS: u64 = TICKS_PER_SECOND / 2;
+/// How long `--keys` holds each key down: a tenth of a second, a quick
+/// press by a person's finger.
+pub const KEY_HOLD_TICKS: u64 = TICKS_PER_SECOND / 10;
+const _: () = assert!(KEY_HOLD_TICKS < KEY_SPACING_TICKS);
+/// The most keys `--keys` presses.
+pub const MAX_KEYS: usize = 256;
+/// The level below which `--until-silent` hears silence: -60 dB below
+/// full scale, a thousandth of the loudest sample, below any sound a page
+/// means to be heard and above an instrument's fading tail.
+pub const SILENCE_PEAK: u16 = i16::MAX.unsigned_abs() / 1_000;
+/// How long the page must stay below [`SILENCE_PEAK`] for `--until-silent`
+/// to stop: three seconds, longer than the gap between one sound of a
+/// page and the next that its scripts start.
+pub const SILENCE_HOLD_TICKS: u64 = 3 * TICKS_PER_SECOND;
+
 /// The most snapshots of one run.
 pub const MAX_SNAPSHOTS: usize = 600;
 
@@ -104,6 +132,23 @@ pub const DEFAULT_PAGE: u16 = 0x100;
 
 /// How often `--watch` looks at the files' modification times.
 pub const WATCH_INTERVAL: core::time::Duration = core::time::Duration::from_millis(250);
+
+/// The most bytes of a file's name a run asks for while it runs: a name
+/// of its channel's folder, at most a few parts deep.
+pub const MAX_ASKED_NAME_BYTES: usize = 1024;
+/// The most bytes of one piece of a file asked for while a run runs: the
+/// largest piece a sound file is given in, so one ask serves one piece.
+pub const MAX_FILE_PIECE_BYTES: usize = protocol::script::sound::MAX_SOUND_PIECE_BYTES;
+const _: () = assert!(protocol::script::sound::MAX_STREAM_PIECE_BYTES <= MAX_FILE_PIECE_BYTES);
+/// The most bytes of rendered sound passed in one message: one second.
+pub const MAX_SOUND_CHUNK_BYTES: usize = SAMPLE_RATE_HZ as usize * BYTES_PER_SAMPLE;
+/// The most rounds of asks and answers between the decoder's sound keeper
+/// and the runner in one step. A round answers every ask; the keeper
+/// grants room for at most `STREAM_BUFFER_BYTES` of its stream, a few
+/// pieces, and asks for at most `MAX_SOUND_LOADS_IN_FLIGHT` files, so a
+/// step takes a handful of rounds, and a keeper that never stops asking
+/// is a fault to report rather than a loop to run for ever.
+pub const MAX_SOUND_ROUNDS: usize = 1024;
 
 /// The version of the kept results' form, in `expect.json`: raised by
 /// any change to what the runner writes for the same run (the files'

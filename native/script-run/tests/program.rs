@@ -1,7 +1,8 @@
 //! The program `neoteletext-script-run` (script-api.md section 16): its
 //! exit statuses, the kept run it is compared with in the gates, a
-//! channel's folder run with one command, `--watch`, and the confined
-//! worker.
+//! channel's folder run with one command, `--watch`, the confined
+//! worker, and `render`: a page's sound, pictures and video kept for a
+//! person (TODO-7650 step B6).
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
@@ -353,4 +354,91 @@ fn the_naplps_page_matches_its_kept_run() {
 fn the_naplps_game_matches_its_kept_run() {
     let all = kept_run(&library_script("naplps_page/gull.js"), "naplps-gull", &["--page", "301", "--ticks", "300", "--png-at", "0,150,299"]);
     assert!(all.contains("runner note title Gull: "), "{all}");
+}
+
+/// The audio examples and the sound files beside them.
+fn audio_examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages/audio-examples")
+}
+
+/// Runs `render` in its own process, confined as a person runs it.
+fn render(arguments: &[&str]) -> Output {
+    Command::new(PROGRAM).arg("render").args(arguments).output().unwrap()
+}
+
+/// The samples a FLAC file's STREAMINFO says it holds, after checking
+/// its marker, its rate, mono and 16 bits (RFC 9639 section 8.2).
+fn flac_samples(bytes: &[u8]) -> u64 {
+    assert_eq!(&bytes[..4], b"fLaC");
+    let packed = u64::from_be_bytes(bytes[18..26].try_into().unwrap());
+    assert_eq!((packed >> 44, (packed >> 41) & 0b111, (packed >> 36) & 0b1_1111), (48_000, 0, 15));
+    packed & 0xF_FFFF_FFFF
+}
+
+/// `render` keeps a page's sound as FLAC or WAV, its sound files and
+/// stream read from a folder named by `--sounds`, and its pictures at
+/// the rate asked; `--until-silent` stops once the sound has ended and
+/// three seconds of silence have passed; and a run asked to keep nothing,
+/// or to stop at the end of input it was not given, is refused.
+#[test]
+fn render_keeps_a_pages_sound_and_pictures() {
+    let folder = scratch("render");
+    let examples = audio_examples();
+    let page = examples.join("a14.js");
+    let (flac, wav, frames) = (folder.join("a14.flac"), folder.join("a14.wav"), folder.join("frames"));
+    let common = [page.to_str().unwrap(), "--sounds", examples.to_str().unwrap()];
+    let output =
+        render(&[&common[..], &["--length", "2s", "--audio", flac.to_str().unwrap(), "--frames", frames.to_str().unwrap(), "--frame-rate", "10"]].concat());
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert!(said(&output).contains("runner note stream radio.ttau opened at byte 0"), "{}", said(&output));
+    assert_eq!(flac_samples(&std::fs::read(&flac).unwrap()), 2 * 48_000);
+    let pictures: Vec<String> = std::fs::read_dir(&frames).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(pictures.len(), 20, "{pictures:?}");
+    assert!(pictures.contains(&"frame-000019.png".to_owned()));
+    let output = render(&[&common[..], &["--until-silent", "--audio", wav.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert!(said(&output).contains("stopped: the page fell silent"), "{}", said(&output));
+    let wav = std::fs::read(&wav).unwrap();
+    let samples = u32::from_le_bytes(wav[40..44].try_into().unwrap()) / 2;
+    assert_eq!(usize::try_from(samples).unwrap() * 2 + 44, wav.len());
+    // The stream sounds from tick 1 for 1.76 seconds, then three seconds of
+    // silence: the render ends between 4.5 and 5.5 seconds.
+    assert!((216_000..264_000).contains(&samples), "{samples} samples");
+    for refused in
+        [&[page.to_str().unwrap()][..], &[page.to_str().unwrap(), "--audio", "out.mp3"], &[page.to_str().unwrap(), "--until-end", "--audio", "out.wav"]]
+    {
+        let output = render(refused);
+        assert_eq!(output.status.code(), Some(4), "{refused:?}: {}", said(&output));
+    }
+    let help = Command::new(PROGRAM).args(["render", "--help"]).output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(said(&help).contains("--until-silent") && said(&help).contains("ffmpeg"), "{}", said(&help));
+}
+
+/// `render` shows a channel's folder: its page by number in the folder's
+/// path, its scripts' fetches of the channel's own files answered from
+/// the folder (`--network folder`), and a page with no script, which
+/// `run` refused before (TODO-7650 step B6), shown and heard as the
+/// decoder shows it.
+#[test]
+fn render_shows_a_channels_folder() {
+    let folder = scratch("render-folder");
+    let channel = folder.join("harbour");
+    std::fs::create_dir_all(&channel).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(channel.join(name), text).unwrap();
+    write("channel.ttx", r#"{"name": "Harbour", "initial_page": "100", "scripts": {"pages": {"101": "tides.js"}}}"#);
+    write("100.tti", "PN,10000\r\nSC,0000\r\nOL,4,PLAIN\r\n");
+    write("101.tti", "PN,10100\r\nSC,0000\r\nOL,4,TIDES\r\n");
+    write("tides.json", r#"{"height": 3}"#);
+    write(
+        "tides.js",
+        r#"/*! nt {"api": 1, "network": true} */ fetch(nt.channel.url + "tides.json").then((answer) => answer.json()).then((tides) => console.log("tide", tides.height));"#,
+    );
+    let audio = folder.join("tides.wav");
+    let output = render(&[channel.join("101").to_str().unwrap(), "--length", "1s", "--audio", audio.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert!(said(&output).contains("page log tide 3"), "{}", said(&output));
+    let output = render(&[channel.to_str().unwrap(), "--length", "1s", "--audio", audio.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert_eq!(std::fs::read(&audio).unwrap().len(), 44 + 48_000 * 2);
 }

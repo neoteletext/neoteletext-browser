@@ -165,7 +165,8 @@ impl Drop for Live {
 
 /// The media type a served file is given, by its extension: what a
 /// channel's files are, and a script's must be (section 12.2).
-fn media_type(path: &Path) -> &'static str {
+#[must_use]
+pub fn media_type(path: &Path) -> &'static str {
     match path.extension().and_then(|extension| extension.to_str()).unwrap_or_default() {
         "js" => "text/javascript",
         "json" | "ttx" => "application/json",
@@ -173,6 +174,7 @@ fn media_type(path: &Path) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "png" => "image/png",
         "wav" => "audio/wav",
+        "ttau" => "application/x-teletext-audio",
         _ => "application/octet-stream",
     }
 }

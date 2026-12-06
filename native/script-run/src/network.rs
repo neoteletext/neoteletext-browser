@@ -11,7 +11,10 @@
 //!   from a file, each placed on a tick; no socket is opened and no clock
 //!   is read, so a run is the same every time;
 //! - [`Recorder`], `--network record FILE`: another network's answers
-//!   passed through, and written as a file a replay reads.
+//!   passed through, and written as a file a replay reads;
+//! - [`Folder`], `--network folder`: a channel's own files answer its
+//!   scripts' fetches of them, as its server would, and nothing else is
+//!   reached; no socket is opened, so a run is the same every time.
 //!
 //! # The file
 //!
@@ -64,6 +67,7 @@
 
 use protocol::web::{ErrorKind, FromWebClient, Head, Reason, RequestKind, ResponseType, Start, ToWebClient, write_answer};
 
+use crate::channel_files::{ChannelFiles, read_whole};
 use crate::limits::{MAX_NETWORK_ENTRIES, MAX_NETWORK_FILE_BYTES, MAX_NETWORK_LINE_BYTES, MAX_NETWORK_STEPS, MAX_TICKS};
 
 /// What a network has done in a run, for the report.
@@ -100,6 +104,10 @@ pub trait Network {
     fn recording(&self) -> Option<Vec<u8>> {
         None
     }
+    /// Answers what was asked in the step just taken that the channel's
+    /// own files answer: what [`Folder`] does. The other modes have
+    /// nothing to read.
+    fn serve(&mut self, _files: &mut dyn ChannelFiles) {}
 }
 
 /// `--network none`: every request fails as a network error, in the next
@@ -653,5 +661,99 @@ impl Network for Recorder {
     fn recording(&self) -> Option<Vec<u8>> {
         let entries: Vec<Entry> = self.made.iter().map(|(_, _, entry)| entry.clone()).collect();
         Some(write(&entries))
+    }
+}
+
+/// `--network folder`: the channel's own folder on this computer answers
+/// its scripts' fetches of its own files (a GET or a HEAD of an address
+/// inside the channel's), as a static server would, in the step after
+/// they were asked; every other request fails as `--network none`'s do.
+/// What `render` uses for a channel's folder, so that a page that fetches
+/// its data from its channel runs with no server.
+#[derive(Debug)]
+pub struct Folder {
+    channel_url: String,
+    asked: Vec<Start>,
+    ready: Vec<FromWebClient>,
+    counts: Counts,
+}
+
+impl Folder {
+    /// The folder of the channel at `channel_url`.
+    #[must_use]
+    pub fn new(channel_url: &str) -> Self {
+        Self { channel_url: channel_url.to_owned(), asked: Vec::new(), ready: Vec::new(), counts: Counts::default() }
+    }
+
+    /// The name in the channel's folder of the file at `url`: an address
+    /// inside the channel's, without its query or fragment.
+    fn name_of<'url>(&self, url: &'url str) -> Option<&'url str> {
+        let path = url.strip_prefix(self.channel_url.as_str())?.split(['?', '#']).next()?;
+        crate::channel_files::is_file_name(path).then_some(path)
+    }
+
+    fn answer(&self, start: &Start, files: &mut dyn ChannelFiles) -> Vec<FromWebClient> {
+        let id = start.id;
+        let failed = vec![FromWebClient::Failed { id, error: ErrorKind::Network, reason: Reason::Connection }];
+        if start.kind != RequestKind::Fetch || !matches!(start.method.as_str(), "GET" | "HEAD") {
+            return failed;
+        }
+        let Some(name) = self.name_of(&start.url) else { return failed };
+        let found = read_whole(files, name, MAX_NETWORK_FILE_BYTES);
+        let (status, status_text) = if found.is_some() { (200, "OK") } else { (404, "Not Found") };
+        let media = crate::live::media_type(std::path::Path::new(name));
+        let head = Head {
+            id,
+            response_type: ResponseType::Basic,
+            status,
+            status_text: status_text.to_owned(),
+            url: start.url.clone(),
+            redirected: false,
+            headers: found.as_ref().map(|_| vec![(String::from("content-type"), media.as_bytes().to_vec())]).unwrap_or_default(),
+        };
+        let mut answers = vec![FromWebClient::Head(Box::new(head))];
+        if start.method == "GET" {
+            for chunk in found.iter().flat_map(|bytes| bytes.chunks(protocol::web::MAX_CHUNK_BYTES)) {
+                answers.push(FromWebClient::Body { id, bytes: chunk.to_vec() });
+            }
+        }
+        answers.push(FromWebClient::End(id));
+        answers
+    }
+}
+
+impl Network for Folder {
+    fn request(&mut self, _tick: u64, message: ToWebClient) {
+        match message {
+            ToWebClient::Start(start) => {
+                self.counts.requests = self.counts.requests.saturating_add(1);
+                self.asked.push(*start);
+            }
+            ToWebClient::Abort(id) => {
+                self.asked.retain(|start| start.id != id);
+                self.ready.retain(|answer| id_of(answer) != Some(id));
+            }
+            _ => {}
+        }
+    }
+
+    fn serve(&mut self, files: &mut dyn ChannelFiles) {
+        for start in core::mem::take(&mut self.asked) {
+            let answers = self.answer(&start, files);
+            if matches!(answers.first(), Some(FromWebClient::Failed { .. })) {
+                self.counts.unanswered = self.counts.unanswered.saturating_add(1);
+            }
+            self.ready.extend(answers);
+        }
+    }
+
+    fn answers(&mut self, _tick: u64) -> Vec<FromWebClient> {
+        let answers = core::mem::take(&mut self.ready);
+        self.counts.answers = self.counts.answers.saturating_add(u64::try_from(answers.len()).unwrap_or(u64::MAX));
+        answers
+    }
+
+    fn counts(&self) -> Counts {
+        self.counts
     }
 }

@@ -7,13 +7,15 @@ mod common;
 use common::png_size;
 use protocol::script::Renderer;
 use protocol::script::batch::{Batch, NaplpsAppend, TeletextRow};
+use script_run::channel_files::NoFiles;
+use script_run::limits::DEFAULT_CHANNEL_URL;
 use script_run::screen::{Place, Screen};
 
 const PLACE: Place = Place { page: 0x100, subcode: 0 };
 
 /// A JavaScript page, opened in `renderer`.
 fn blank(renderer: Renderer) -> Screen {
-    let mut screen = Screen::new(PLACE);
+    let mut screen = Screen::new(PLACE, DEFAULT_CHANNEL_URL);
     screen.settle_subpage();
     screen.open(renderer, "en");
     screen
@@ -37,7 +39,7 @@ fn a_javascript_page_is_drawn_in_its_renderer() {
         assert_eq!(screen.held_renderer(), Some(Renderer::Teletext));
         assert_eq!(png_size(&screen.snapshot().unwrap()), (480, 500));
         screen.set_tick(1);
-        screen.apply(1, &batch, true).unwrap();
+        screen.apply(1, &batch, true, &mut NoFiles).unwrap();
         screen.paint();
         assert_eq!(screen.held_renderer(), Some(renderer));
         assert_eq!(png_size(&screen.snapshot().unwrap()), size, "{renderer:?}");
@@ -56,7 +58,7 @@ fn a_batch_is_applied_by_the_decoder() {
         let mut screen = blank(Renderer::Teletext);
         let before = screen.snapshot().unwrap();
         screen.set_tick(1);
-        screen.apply(1, batch, true).unwrap();
+        screen.apply(1, batch, true, &mut NoFiles).unwrap();
         screen.paint();
         (before, screen.snapshot().unwrap(), screen.output_bytes)
     };
@@ -66,11 +68,11 @@ fn a_batch_is_applied_by_the_decoder() {
     assert_eq!(drawn(&rows).1, after, "the same batch, the same picture");
     // A close's batch draws nothing.
     let mut closing = blank(Renderer::Teletext);
-    closing.apply(1, &rows, false).unwrap();
+    closing.apply(1, &rows, false, &mut NoFiles).unwrap();
     closing.paint();
     assert_eq!(closing.snapshot().unwrap(), before);
     let mut teletext = blank(Renderer::Teletext);
-    let refused = teletext.apply(1, &Batch { regis: Some(b"S(E)".to_vec()), ..Batch::default() }, true).unwrap_err();
+    let refused = teletext.apply(1, &Batch { regis: Some(b"S(E)".to_vec()), ..Batch::default() }, true, &mut NoFiles).unwrap_err();
     assert!(refused.contains("another renderer"), "{refused}");
 }
 
@@ -78,7 +80,7 @@ fn a_batch_is_applied_by_the_decoder() {
 /// browser draws it, and its `JS` line is what the decoder says it is.
 #[test]
 fn a_page_file_is_shown_before_any_script() {
-    let mut with_text = Screen::new(Place { page: 0x100, subcode: 0x3F7F });
+    let mut with_text = Screen::new(Place { page: 0x100, subcode: 0x3F7F }, DEFAULT_CHANNEL_URL);
     with_text.page_file(b"PN,10000\r\nSC,0000\r\nJS,page.js\r\nOL,5,HELLO FROM A PAGE FILE\r\n");
     with_text.settle_subpage();
     assert_eq!(with_text.place().subcode, 0, "the sub-page the file holds");

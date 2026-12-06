@@ -6,8 +6,9 @@
 
 use crate::args::{self, NetworkMode, Options};
 use crate::blobs::{Blob, find};
+use crate::channel_files::Outside;
 use crate::live::Live;
-use crate::network::{Network, Recorder, Refusing, Table};
+use crate::network::{Folder, Network, Recorder, Refusing, Table};
 use crate::run::{MESSAGE, STATUS, run};
 use crate::{Failure, Status, files};
 
@@ -28,6 +29,7 @@ pub fn network_for(options: &Options, given: &[Blob]) -> Result<Box<dyn Network>
             Ok(Box::new(Table::new(entries, matches!(options.network, NetworkMode::Replay(_)))))
         }
         NetworkMode::Live => Ok(Box::new(live()?)),
+        NetworkMode::Folder => Ok(Box::new(Folder::new(&options.channel_url))),
         NetworkMode::Record(_) => Ok(Box::new(Recorder::new(Box::new(live()?)))),
     }
 }
@@ -43,9 +45,11 @@ fn answer(result: Result<Vec<Blob>, Failure>, status: Status) -> Vec<Blob> {
     }
 }
 
-/// Runs on files already read: what the worker does.
+/// Runs on files already read: what the worker does. `outside` gives the
+/// channel's files the run asks for as it runs, and keeps what `render`
+/// renders.
 #[must_use]
-pub fn run_given(given: &[Blob]) -> Vec<Blob> {
+pub fn run_given(given: &[Blob], outside: &mut dyn Outside) -> Vec<Blob> {
     let made = (|| {
         let arguments = find(given, files::ARGUMENTS)
             .and_then(|bytes| core::str::from_utf8(bytes).ok())
@@ -58,7 +62,7 @@ pub fn run_given(given: &[Blob]) -> Vec<Blob> {
             options.channel_url = crate::live::serve(folder)?;
         }
         let network = network_for(&options, given)?;
-        run(&options, given, network)
+        run(&options, given, network, outside)
     })();
     match made {
         Ok(outcome) => {

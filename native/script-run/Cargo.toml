@@ -40,6 +40,10 @@ neoteletext-web.workspace = true
 neoteletext-image = { workspace = true, features = ["alloc"] }
 # SHA-256, for the seed and for each kept file's digest.
 ring.workspace = true
+# `render --audio FILE.flac`: a render's sound as FLAC. Apache-2.0. The
+# owner approved it by name for this use (neoteletext-common's DEC-7891).
+# Without its default features: no logging, no threads, no serde.
+flacenc = { version = "=0.5.1", default-features = false }
 
 [lints]
 workspace = true

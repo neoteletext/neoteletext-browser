@@ -5,6 +5,7 @@
 
 use script_run::Status;
 use script_run::blobs::{Blob, find};
+use script_run::channel_files::Held;
 use script_run::files;
 use script_run::run::{MESSAGE, STATUS};
 use script_run::worker::run_given;
@@ -28,6 +29,8 @@ pub struct Given<'a> {
     pub network: Option<&'a str>,
     /// A page file, as TTI.
     pub page_file: Option<&'a str>,
+    /// The channel's other files, by name: its sound files and streams.
+    pub files: &'a [(&'a str, &'a [u8])],
 }
 
 /// The files of a run of `given`, as the unconfined process would gather
@@ -48,7 +51,8 @@ pub fn run(given: &Given<'_>) -> Vec<Blob> {
             blobs.push((name.to_owned(), text.as_bytes().to_vec()));
         }
     }
-    run_given(&blobs)
+    let mut held = Held(given.files.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect());
+    run_given(&blobs, &mut held)
 }
 
 /// A run's status.
