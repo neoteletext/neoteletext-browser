@@ -391,10 +391,7 @@ impl Container {
                 // of its page's code runs, as if its prelude never made
                 // them (DEC-7863).
                 if parts == Parts::LOCAL {
-                    let withdrawn = self.machine.eval(context, crate::web::network_withdrawal().as_bytes(), "nt:withdrawal", true, deadline)?;
-                    if withdrawn.threw {
-                        return Err(Stop::Container(format!("the network's globals were not withdrawn: {}", withdrawn.error.unwrap_or_default())));
-                    }
+                    self.machine.delete_globals(context, &crate::web::NETWORK_GLOBALS, deadline)?;
                 }
             } else {
                 self.machine.drop_spare(deadline)?;

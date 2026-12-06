@@ -38,7 +38,7 @@ const NETWORK_PARTS: [&str; 3] = [include_str!("web/streams.js"), include_str!("
 /// The globals the network's part defines, and so the globals a context
 /// without the network lacks (script-api.md section 9.1, DEC-7863). A
 /// context started from the snapshot, which holds every part, has them
-/// deleted before any of its page's code runs; the crate's test
+/// deleted before any of its page's code runs (`Machine::delete_globals`); the crate's test
 /// `a_context_without_the_network_has_none_of_its_globals` holds this list
 /// to what the two preludes define.
 pub const NETWORK_GLOBALS: [&str; 26] = [
@@ -69,17 +69,6 @@ pub const NETWORK_GLOBALS: [&str; 26] = [
     "MessageEvent",
     "CloseEvent",
 ];
-
-/// The script that takes the network's globals off a context started from
-/// the snapshot: the host's own, run before any of the page's code.
-#[must_use]
-pub fn network_withdrawal() -> String {
-    let mut script = String::new();
-    for name in NETWORK_GLOBALS {
-        let _ = write!(script, "delete globalThis.{name};");
-    }
-    script
-}
 
 /// Writes the web APIs' part of the prelude after the shared core's,
 /// inside the prelude's one function: the tables the two halves must agree

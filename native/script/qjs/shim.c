@@ -711,6 +711,43 @@ int32_t nt_context_adopt(int32_t number, int64_t seed) {
     return 0;
 }
 
+/* Deletes from context `number`'s global object each of the names in
+ * `names`, `length` bytes of names each ended by a NUL: the host's own
+ * list, for a context that must not have what the snapshot's prelude
+ * defined (the network's globals of a context without network: true;
+ * DEC-7863, TODO-7704). As `delete globalThis[name]` would, without a
+ * script to compile. 0 when every one is gone; -1 for no such context,
+ * -2 for a list not ended by a NUL or a name QuickJS cannot hold, -3 when
+ * a deletion threw, -4 when a name could not be deleted. */
+NT_EXPORT("nt_globals_delete")
+int32_t nt_globals_delete(int32_t number, const char *names, int32_t length) {
+    JSContext *ctx = context_of(number);
+    if (!ctx) return -1;
+    if (!names || length <= 0 || names[length - 1] != '\0') return -2;
+    JSValue global = JS_GetGlobalObject(ctx);
+    int32_t result = 0;
+    for (int32_t at = 0; at < length && result == 0;) {
+        size_t name_length = strlen(names + at);
+        JSAtom atom = JS_NewAtomLen(ctx, names + at, name_length);
+        if (atom == JS_ATOM_NULL) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            result = -2;
+            break;
+        }
+        int deleted = JS_DeleteProperty(ctx, global, atom, 0);
+        JS_FreeAtom(ctx, atom);
+        if (deleted < 0) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            result = -3;
+        } else if (deleted == 0) {
+            result = -4;
+        }
+        at += (int32_t)name_length + 1;
+    }
+    JS_FreeValue(ctx, global);
+    return result;
+}
+
 /* Frees the context set aside, for a container whose first context is
  * opened otherwise. 0 when freed or when there was none. */
 NT_EXPORT("nt_spare_drop")

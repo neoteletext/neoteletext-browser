@@ -577,6 +577,8 @@ struct Exports {
     error: TypedFunc<(i32, i32), i32>,
     context_adopt: TypedFunc<(i32, i64), i32>,
     spare_drop: TypedFunc<(), i32>,
+    /// `nt_globals_delete(context, names, length)`.
+    globals_delete: TypedFunc<(i32, i32, i32), i32>,
 }
 
 /// `nt_event`'s arguments: the context, the kind, four whole numbers, the
@@ -712,6 +714,7 @@ impl Machine {
             error: instance.get_typed_func(&mut store, "nt_error").map_err(container)?,
             context_adopt: instance.get_typed_func(&mut store, "nt_context_adopt").map_err(container)?,
             spare_drop: instance.get_typed_func(&mut store, "nt_spare_drop").map_err(container)?,
+            globals_delete: instance.get_typed_func(&mut store, "nt_globals_delete").map_err(container)?,
         };
         let resume = instance.get_typed_func::<(i32, i32, i32), i32>(&mut store, "nt_resume").map_err(container)?;
         let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, spare: false, shared: false };
@@ -813,6 +816,31 @@ impl Machine {
             return Ok(());
         }
         let stop = Stop::Trap(format!("the module refused the snapshot's context ({made})"));
+        self.stopped = Some(stop.clone());
+        Err(stop)
+    }
+
+    /// Deletes `names` from context `context`'s global object, as
+    /// `delete globalThis[name]` would, with no script compiled: the
+    /// network's globals of a context from the snapshot without the
+    /// network (DEC-7863, TODO-7704). The names are the host's own, held
+    /// in the host's scratch space.
+    ///
+    /// # Errors
+    /// The stop, when the container is or becomes stopped, or a name
+    /// could not be deleted, which is a fault of the build.
+    pub fn delete_globals(&mut self, context: ContextId, names: &[&str], deadline: Option<Instant>) -> Result<(), Stop> {
+        let list: Vec<u8> = names.iter().flat_map(|name| name.bytes().chain([0])).collect();
+        if list.len() > SCRATCH_BYTES || names.iter().any(|name| name.is_empty() || name.contains('\0')) {
+            return Err(Stop::Container("the globals to delete do not fit the host's scratch space".into()));
+        }
+        let length = i32::try_from(list.len()).map_err(|_| Stop::Container("too many globals to delete".into()))?;
+        self.put(self.scratch, &list)?;
+        let deleted = self.enter(&self.exports.globals_delete.clone(), (context.number(), self.scratch, length), deadline)?;
+        if deleted == 0 {
+            return Ok(());
+        }
+        let stop = Stop::Container(format!("the module could not delete the globals ({deleted})"));
         self.stopped = Some(stop.clone());
         Err(stop)
     }
@@ -1284,6 +1312,21 @@ mod tests {
     /// A container made by `engine`, its page context opened with `seed`
     /// from the snapshot or by running the prelude, and what its
     /// `Math.random` drew first.
+    /// DEC-7863, TODO-7704: the host deletes the network's globals from a
+    /// context from the snapshot itself, by the module's
+    /// `nt_globals_delete`, with no script compiled: every name given is
+    /// gone and the rest stay; a name that cannot be deleted (`NaN` is not
+    /// configurable) stops the container rather than leave it there.
+    #[test]
+    fn the_host_deletes_globals_without_a_script() {
+        let mut machine = machine();
+        machine.adopt_context(ContextId::Page, 1, soon()).unwrap();
+        machine.delete_globals(ContextId::Page, &["fetch", "WebSocket"], soon()).unwrap();
+        let entry = machine.eval(ContextId::Page, b"throw [typeof fetch, typeof WebSocket, typeof TextDecoder].join()", "left", true, soon()).unwrap();
+        assert_eq!(entry.error.as_deref(), Some("a string was thrown: undefined,undefined,function"));
+        assert!(matches!(machine.delete_globals(ContextId::Page, &["NaN"], soon()), Err(Stop::Container(_))));
+    }
+
     fn draws(engine: &Engine, seed: i64, from_snapshot: bool) -> String {
         let mut machine = Machine::new(engine, Host::new(), 0, None).unwrap();
         assert!(machine.has_spare(), "the build made no snapshot after the prelude");
