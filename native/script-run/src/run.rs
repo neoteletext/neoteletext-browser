@@ -234,9 +234,16 @@ fn scripts<'a>(subject: &Subject, place: Place, in_page_file: Option<&str>, blob
 }
 
 /// A page's address, as the decoder says it: its channel's with its
-/// number, and its sub-code when it has sub-pages.
-fn page_url(channel_url: &str, place: Place) -> String {
-    if place.subcode == 0 { format!("{channel_url}{:03X}", place.page) } else { format!("{channel_url}{:03X}/{:04X}", place.page, place.subcode) }
+/// number, its sub-code when it has sub-pages, and the run's query.
+fn page_url(options: &Options, place: Place) -> String {
+    let channel_url = &options.channel_url;
+    let mut url =
+        if place.subcode == 0 { format!("{channel_url}{:03X}", place.page) } else { format!("{channel_url}{:03X}/{:04X}", place.page, place.subcode) };
+    if !options.query.is_empty() {
+        url.push('?');
+        url.push_str(&options.query);
+    }
+    url
 }
 
 /// A context's opening, from its manifest and the run, as the decoder
@@ -272,7 +279,7 @@ fn opening(
         tick_divisor: manifest.tick,
         language: manifest.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
         channel_url: options.channel_url.clone(),
-        page_url: page_url(&options.channel_url, place),
+        page_url: page_url(options, place),
         script_url: format!("{}{script_name}", options.channel_url),
         channel_title: subject.channel.as_ref().map(|channel| channel.title.clone()).unwrap_or_default(),
         seed: seed(&options.seed, context),
@@ -523,7 +530,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>) -> 
     let mut first_event = channel_source.map(|_| Event {
         kind: EventKind::PageShow,
         numbers: [i32::from(place.page), i32::from(place.subcode), i32::from(renderer.code()), 0],
-        payload: page_url(&options.channel_url, place).into_bytes(),
+        payload: page_url(options, place).into_bytes(),
     });
     let snapshot_ticks = options.snapshot_ticks();
     let mut files: Vec<Blob> = Vec::new();

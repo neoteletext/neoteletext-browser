@@ -39,6 +39,7 @@ const ORDER_WHEEL: u8 = 6;
 const ORDER_POINTER: u8 = 7;
 const ORDER_NAVIGATING: u8 = 8;
 const ORDER_TAB_SHOWN: u8 = 9;
+const ORDER_PAGE_QUERY: u8 = 10;
 
 // The forms of [`ScriptReport`].
 const REPORT_CLAIMS: u8 = 1;
@@ -178,6 +179,12 @@ pub enum ScriptOrder {
         /// address, at most [`MAX_URL_BYTES`].
         target: String,
     },
+    /// The query of the address the page about to open was opened at,
+    /// without its `?`, or empty for none (section 3.3's `nt.page.query`;
+    /// the browser's REQ-1693 item 6): told before the page
+    /// (`ToDecoder::RulesPage`), visible ASCII of at most
+    /// [`MAX_URL_BYTES`], as an address is.
+    PageQuery(String),
 }
 
 /// The most pointers followed at once on a script's page (section 4.4,
@@ -542,8 +549,18 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             payload.extend_from_slice(&[ORDER_NAVIGATING, cause.code()]);
             push_bytes(payload, target.as_bytes())?;
         }
+        ScriptOrder::PageQuery(query) => {
+            check_query(query)?;
+            payload.push(ORDER_PAGE_QUERY);
+            push_bytes(payload, query.as_bytes())?;
+        }
     }
     Ok(())
+}
+
+/// A page's query: visible ASCII, as an address's is, or nothing.
+fn check_query(query: &str) -> Result<(), ProtocolError> {
+    if query.is_empty() { Ok(()) } else { check_address(query, "page query") }
 }
 
 pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, ProtocolError> {
@@ -583,6 +600,11 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
             let (cause, target) = (NavigationCause::of(fields.u8()?)?, fields.string(MAX_URL_BYTES, "navigation target")?);
             check_plain(&target, MAX_URL_BYTES, "navigation target")?;
             ScriptOrder::Navigating { cause, target }
+        }
+        ORDER_PAGE_QUERY => {
+            let query = fields.string(MAX_URL_BYTES, "page query")?;
+            check_query(&query)?;
+            ScriptOrder::PageQuery(query)
         }
         _ => return Err(ProtocolError::BadValue("script order")),
     })
@@ -738,6 +760,8 @@ mod tests {
             ScriptOrder::TabShown(true),
             ScriptOrder::Navigating { cause: NavigationCause::Browser, target: "100/0002".into() },
             ScriptOrder::Navigating { cause: NavigationCause::Link, target: "https://example.test/harbour/200.tti".into() },
+            ScriptOrder::PageQuery("language=ru".into()),
+            ScriptOrder::PageQuery(String::new()),
         ]
     }
 
@@ -832,7 +856,10 @@ mod tests {
         // section 4.2: a navigation's target is plain text.
         let pointers = [ScriptOrder::Pointer(pointer(0)), ScriptOrder::Pointer(pointer(MAX_POINTERS + 1))];
         let navigating = ScriptOrder::Navigating { cause: NavigationCause::Browser, target: "1\u{7}00".into() };
-        for order in pointers.into_iter().chain([navigating]) {
+        // Section 3.3: a page's query is visible ASCII within an address's bound.
+        let queries =
+            [ScriptOrder::PageQuery("a=1 b".into()), ScriptOrder::PageQuery("q=\u{e9}".into()), ScriptOrder::PageQuery("q".repeat(MAX_URL_BYTES + 1))];
+        for order in pointers.into_iter().chain([navigating]).chain(queries) {
             assert!(write_to_decoder(&mut Vec::new(), &ToDecoder::Script(order.clone())).is_err(), "{order:?}");
         }
         for order in [source(0, 0, 1, "a.js"), source(past, 0, 1, "a.js"), source(4, 2, 3, "a.js"), source(4, 0, 0, "a.js"), source(4, 0, 4, "../a.js")] {

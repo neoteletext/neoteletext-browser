@@ -530,10 +530,15 @@ function pageNow() {
   const number = host(OP.INFO, INFO.PAGE_NUMBER);
   if (number === undefined) return null;
   const subpage = host(OP.INFO, INFO.PAGE_SUBPAGE);
+  const url = host(OP.INFO, INFO.PAGE_URL);
+  // The query of the address the page was opened at, without its `?`,
+  // which the decoder puts on the page's address (TODO-7851).
+  const mark = url.indexOf("?");
   const page = {
     number,
     subpage: subpage === undefined ? null : subpage,
-    url: host(OP.INFO, INFO.PAGE_URL),
+    url,
+    query: mark < 0 ? "" : url.slice(mark + 1),
     renderer: host(OP.INFO, INFO.PAGE_RENDERER),
   };
   Object.defineProperty(page, "title", {

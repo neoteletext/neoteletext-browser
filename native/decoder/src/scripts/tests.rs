@@ -106,7 +106,24 @@ fn key(name: char, action: KeyAction) -> RuleInput {
     RuleInput::Key { action, named: false, code: u32::from(name), base: None, mods: 1 }
 }
 
-/// Section 3.1's table, "the tab opens the channel", and section 4.6: the
+/// Section 3.3 (TODO-7851): the query the trusted core tells before a
+/// page is on the address its page context opens with, and on no other
+/// page's.
+#[test]
+fn the_open_pages_address_carries_its_query() {
+    let mut fixture = Fixture::new();
+    fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+    fixture.order(source(ContextId::Page, 0x100, "100.js", PAGE));
+    fixture.order(ScriptOrder::PageQuery("language=ru".into()));
+    fixture.show(Some(0x100));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    let (_, link) = written(&mut fixture.out);
+    let open = link.iter().find_map(|message| if let ToScriptHost::ContextOpen(open) = message { Some(&**open) } else { None }).unwrap();
+    assert_eq!(open.page_url, "https://example.test/harbour/100?language=ru");
+    assert_eq!(fixture.scripts.page_url(at(0x101)), "https://example.test/harbour/101", "another page's address has none");
+}
+
+/// Section 3.1's table, "the tab opens the channel", and section 4.6: the/// Section 3.1's table, "the tab opens the channel", and section 4.6: the
 /// channel context is opened first and the page's after it, each with
 /// what its manifest claims and what the trusted core said of the
 /// channel; the claims of the two together are reported after the

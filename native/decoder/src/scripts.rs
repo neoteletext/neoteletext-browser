@@ -213,6 +213,9 @@ pub struct Scripts {
     api_max: Option<u16>,
     /// The page and sub-code shown, of the active tab.
     open: Option<PageSub>,
+    /// The query of the address the open page was opened at, as the
+    /// trusted core told it before the page (section 3.3): empty for none.
+    query: String,
     /// The page the channel context was last told is shown.
     shown: Option<PageSub>,
     /// The tab is not the active one: no step is asked (section 13 item
@@ -288,6 +291,7 @@ impl Scripts {
             link: HostLink::new(),
             api_max: None,
             open: None,
+            query: String::new(),
             shown: None,
             paused: false,
             resumed: false,
@@ -416,6 +420,7 @@ impl Scripts {
                 let event = Event { kind: EventKind::Navigate, numbers: [i32::from(cause.code()), 0, 0, 0], payload: target.into_bytes() };
                 self.enqueue(true, event, None, false, out)?;
             }
+            ScriptOrder::PageQuery(query) => self.query = query,
         }
         self.settle(engine, out)
     }
@@ -679,12 +684,21 @@ impl Scripts {
     /// number as the channel's file names spell it (section 3.3;
     /// REQ-508), with its sub-code when it has one. The decoder is not
     /// told which file gave the page, so the address has no extension.
+    ///
+    /// The open page's address carries the query it was opened at, which
+    /// its scripts read as `nt.page.query`; one that would take the
+    /// address past its bound is left off rather than cut.
     fn page_url(&self, page: PageSub) -> String {
-        if page.sub == 0 {
+        let mut url = if page.sub == 0 {
             format!("{}{:03X}", self.facts.channel_url, page.page)
         } else {
             format!("{}{:03X}/{:04X}", self.facts.channel_url, page.page, page.sub)
+        };
+        if self.open == Some(page) && !self.query.is_empty() && url.len().saturating_add(1).saturating_add(self.query.len()) <= protocol::web::MAX_URL_BYTES {
+            url.push('?');
+            url.push_str(&self.query);
         }
+        url
     }
 
     /// The page a batch draws on now: the page context's, or with none

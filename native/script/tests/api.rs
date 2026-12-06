@@ -437,6 +437,30 @@ fn a_scope_ends_with_its_listeners_and_timers() {
     assert_checks(&all_lines(&run(&mut container, 0, 12)), 7);
 }
 
+/// Section 3.3 (TODO-7851): a page is given the query of the address it
+/// was opened at, which the decoder puts on its address, as
+/// `nt.page.query`; with none it is empty.
+#[test]
+fn a_page_is_given_the_query_it_was_opened_at() {
+    let source = script(
+        r#"
+        equal("query", nt.page.query, globalThis.WANT);
+        equal("the address carries it", nt.page.url, "https://example.test/chan/899" + (WANT ? "?" + WANT : ""));
+        equal("read as the URL standard reads one", new URLSearchParams(nt.page.query).get("language"), WANT ? "ru" : null);
+        check("frozen", Object.isFrozen(nt.page));
+        done();
+        "#,
+    );
+    for want in ["language=ru&x=%41", ""] {
+        let mut container = container();
+        let mut open = opening(ContextId::Page);
+        open.page = 0x899;
+        open.page_url = format!("https://example.test/chan/899{}", if want.is_empty() { String::new() } else { format!("?{want}") });
+        container.open_with(open, format!("globalThis.WANT = {want:?};\n{source}").as_bytes()).expect("the page opens");
+        assert_checks(&all_lines(&run(&mut container, 0, 1)), 4);
+    }
+}
+
 /// Section 3.3 (TODO-7833): a scope made inside another is a thing made
 /// during it, so ending the outer one ends every scope inside it, the
 /// deepest first, with their timers and listeners.
