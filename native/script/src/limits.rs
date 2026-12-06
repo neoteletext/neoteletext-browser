@@ -260,7 +260,7 @@ pub const MAX_STEP_PAINTED: usize = protocol::script::MAX_WATCHED_PAINTINGS;
 pub const MAX_STEP_CYCLE_ENDS: usize = protocol::script::MAX_CYCLE_ENDS;
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
-pub const MAX_STEP_SOUND_REPORTS: usize = protocol::script::MAX_STEP_SOUND_REPORTS;
+pub const MAX_SOUND_REPORTS: usize = protocol::script::MAX_SOUND_REPORTS;
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
 pub const MAX_STEP_FAULTS: usize = protocol::script::MAX_STEP_FAULTS;

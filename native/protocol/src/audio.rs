@@ -17,6 +17,18 @@ mod tests;
 
 /// The longest sound the browser plays: two minutes at the highest rate.
 pub const MAX_SOUND_SAMPLES: u32 = 48_000 * 120;
+
+/// The most samples of sound the sound helper holds for one channel: 32 MB
+/// of 16-bit PCM (REQ-5524). The trusted core's ledger charges every sound
+/// and stream a channel's decoder names against it (`core`'s `hearing.rs`);
+/// the sound helper counts again what its mixer holds, with the sounds let
+/// go of that a voice still plays out, which the core cannot see
+/// (TODO-7650 B5).
+pub const MAX_HELD_SAMPLES: u64 = 16 * 1024 * 1024;
+/// The most it holds for every channel together: two channels' worth
+/// (REQ-5524).
+pub const MAX_TOTAL_HELD_SAMPLES: u64 = 2 * MAX_HELD_SAMPLES;
+const _: () = assert!(MAX_SOUND_SAMPLES as u64 <= MAX_HELD_SAMPLES, "the longest sound fits in a channel's share");
 /// The most samples in one message: 64 KB of 16-bit samples.
 pub const MAX_MESSAGE_SAMPLES: usize = 32 * 1024;
 

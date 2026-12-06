@@ -20,7 +20,7 @@ use neoteletext_audio::port::{LocalStart, SoundFormat, SoundId, Start, VoiceSink
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
 use neoteletext_audio_instruments::watch::Watched;
-use protocol::audio::{Audio, MAX_MESSAGE_SAMPLES, Sound};
+use protocol::audio::{Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, Sound};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
@@ -58,19 +58,29 @@ pub(crate) struct Heard {
     /// holds, by handle with its generation: one for each of the 256
     /// handles at most.
     lengths_ms: BTreeMap<u8, (u16, u64)>,
+    /// The stored sounds refused because the browser does not play one so
+    /// long ([`MAX_SOUND_SAMPLES`]), by handle with its generation: their
+    /// samples and starts are not sent either, and the receiver, which
+    /// holds sounds of up to 65,535 blocks, is not told.
+    refused: BTreeMap<u8, u16>,
 }
 
 impl Default for Heard {
     /// Nothing plays, and what will is heard until the trusted core says
     /// otherwise.
     fn default() -> Self {
-        Self { channels: Default::default(), audible: true, now_ms: 0, lengths_ms: BTreeMap::new() }
+        Self { channels: Default::default(), audible: true, now_ms: 0, lengths_ms: BTreeMap::new(), refused: BTreeMap::new() }
     }
 }
 
 impl Heard {
     fn channel(&mut self, channel: u8) -> Option<&mut ChannelSound> {
         self.channels.get_mut(usize::from(channel))
+    }
+
+    /// Whether `id` is a stored sound refused for its length.
+    fn is_refused(&self, id: SoundId) -> bool {
+        self.refused.get(&id.handle) == Some(&id.generation)
     }
 
     /// The trusted core said whether the view's sound reaches the viewer.
@@ -176,6 +186,19 @@ fn sound(id: SoundId) -> Sound {
 
 impl VoiceSink for Outbox<'_> {
     fn define(&mut self, id: SoundId, format: SoundFormat) {
+        // The receiver holds a stored sound of up to 65,535 blocks (21.8
+        // minutes of Opus); the browser plays one of at most
+        // MAX_SOUND_SAMPLES, which bounds what one definition makes the
+        // sound helper allocate. A longer one is refused here, with what
+        // follows of it: a definition the trusted core's reader refuses
+        // fails its writing, and that ended this decoder (TODO-7650 B5).
+        // Long sound is streamed (DEC-7649 item 2).
+        if format.samples > MAX_SOUND_SAMPLES {
+            self.heard.refused.insert(id.handle, id.generation);
+            self.heard.lengths_ms.remove(&id.handle);
+            return;
+        }
+        self.heard.refused.remove(&id.handle);
         // Rounded up: a sound is never taken to have ended before it has.
         let length_ms = u64::from(format.samples).saturating_mul(MILLISECONDS_PER_SECOND).div_ceil(u64::from(format.rate_hz.max(1)));
         self.heard.lengths_ms.insert(id.handle, (id.generation, length_ms));
@@ -183,6 +206,9 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn samples(&mut self, id: SoundId, first: u32, pcm: &[i16]) {
+        if self.heard.is_refused(id) {
+            return;
+        }
         let mut start = first;
         for piece in pcm.chunks(MAX_MESSAGE_SAMPLES) {
             self.sounds.push(Audio::Samples { sound: sound(id), first: start, pcm: piece.to_vec() });
@@ -191,6 +217,10 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn forget(&mut self, id: SoundId) {
+        if self.heard.is_refused(id) {
+            self.heard.refused.remove(&id.handle);
+            return;
+        }
         // A voice already playing it plays to its end, so the end noted
         // for a channel stands.
         if self.heard.lengths_ms.get(&id.handle).is_some_and(|(generation, _)| *generation == id.generation) {
@@ -228,6 +258,11 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn start(&mut self, channel: u8, start: Start) {
+        // A refused sound plays nothing, and what the channel played plays
+        // on, as for a sound the sound helper never held.
+        if self.heard.is_refused(start.sound) {
+            return;
+        }
         self.heard.started(channel, &start);
         self.sounds.push(Audio::Start {
             channel,

@@ -19,8 +19,8 @@ use std::time::Instant;
 use neoteletext_script::{Engine, InProcess, LinkError, ScriptLink, Settings, TimeLimits, Watchdog};
 use protocol::script::batch::Batch;
 use protocol::script::{
-    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_STEP_SOUND_REPORTS,
-    MAX_TRACKED_DRAWINGS, MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
+    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_TRACKED_DRAWINGS,
+    MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
 };
 
 use crate::args::Options;
@@ -268,6 +268,7 @@ fn opening(
             network: manifest.network,
             from_disk: subject.from_disk,
             sound_allowed: options.sound_allowed,
+            stream: manifest.stream,
         },
         tick_divisor: manifest.tick,
         language: manifest.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
@@ -281,6 +282,7 @@ fn opening(
         keys: manifest.keys.clone(),
         // The decoder names no sounds in an opening.
         sounds: Vec::new(),
+        sound_files: manifest.sounds.clone(),
         source_bytes: u32::try_from(source.len()).unwrap_or(u32::MAX),
     }
 }
@@ -308,7 +310,7 @@ fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>,
             }
             Item::Painted(handle) => (step.painted.len() < MAX_WATCHED_PAINTINGS).then(|| step.painted.push(*handle)),
             Item::CycleEnded(handle) => (step.cycle_ended.len() < MAX_CYCLE_ENDS).then(|| step.cycle_ended.push(*handle)),
-            Item::Sound(report) => (step.sound.len() < MAX_STEP_SOUND_REPORTS).then(|| step.sound.push(*report)),
+            Item::Sound(report) => (step.sound.len() < MAX_SOUND_REPORTS).then(|| step.sound.push(report.clone())),
             Item::Fault(fault) => (step.faults.len() < MAX_STEP_FAULTS).then(|| step.faults.push(fault.clone())),
             Item::Bounds(bounds) => (step.bounds.len() < MAX_TRACKED_DRAWINGS).then(|| step.bounds.push(*bounds)),
         };

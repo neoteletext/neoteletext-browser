@@ -566,13 +566,206 @@ const shared = Object.freeze({
   keys() { return JSON.parse(host(OP.SHARED_KEYS)); },
 });
 
+// Version 2: sound files and streams (section 3.5). A load's and a
+// stream's numbers are the host's; events 23 and 24 answer them.
+const PLAY_LOOP = 1;
+const PLAY_AFTER = 2;
+const STREAM_PAUSED = 1;
+const LOAD_RESULT = { LOADED: 0, FAILED: 1, REFUSED: 2, BOUND: 3, CANCELLED: 4 };
+const STREAM_STATE = { METADATA: 1, PLAYING: 2, WAITING: 3, PAUSED: 4, SEEKED: 5, PROGRESS: 6, ENDED: 7, FAILED: 8, STOPPED: 9 };
+const STREAM_CONTROL = { PLAY: 1, PAUSE: 2, SEEK: 3, STOP: 4, GAIN: 5 };
+const STATE_SCALE = 256;
+const loading = new Map(); // load -> { name, resolve, reject, promise }
+const loadedFiles = new Map(); // name -> SoundFile
+const streamsOpen = new Map(); // stream -> SoundStream
+
+class SoundFile {
+  #load;
+  #byLabel;
+  constructor(name, load, sounds) {
+    this.#load = load;
+    this.#byLabel = new Map(sounds.map((one) => [one.label, one.handle]));
+    Object.defineProperty(this, "name", { value: name, enumerable: true });
+    Object.defineProperty(this, "sounds", { value: Object.freeze(sounds.map((one) => Object.freeze(one))), enumerable: true });
+    Object.freeze(this);
+  }
+  handle(label) { return this.#byLabel.get(String(label)); }
+  release() {
+    if (loadedFiles.get(this.name) !== this) return;
+    loadedFiles.delete(this.name);
+    host(OP.SOUND_RELEASE, this.#load);
+  }
+}
+
+class SoundStream extends EventTarget {
+  #id;
+  #closed = false;
+  #gain;
+  #seekTo = null;
+  #state = { label: "", duration: NaN, currentTime: 0, buffered: 0, paused: true, ended: false };
+  constructor(id, name, gain, paused) {
+    super();
+    this.#id = id;
+    this.#gain = gain;
+    this.#state.paused = paused;
+    Object.defineProperty(this, "name", { value: name, enumerable: true });
+  }
+  get label() { return this.#state.label; }
+  get duration() { return this.#state.duration; }
+  get currentTime() { return this.#state.currentTime; }
+  get buffered() { return this.#state.buffered; }
+  get paused() { return this.#state.paused; }
+  get ended() { return this.#state.ended; }
+  get gain() { return this.#gain; }
+  set gain(value) {
+    const gain = whole(value, undefined, "gain");
+    this.#open();
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.GAIN, gain);
+    this.#gain = gain;
+  }
+  #open() {
+    if (this.#closed) throw domException("the stream was stopped or failed", "InvalidStateError");
+  }
+  play() {
+    this.#open();
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.PLAY, 0);
+    this.#state.paused = false;
+    this.#state.ended = false;
+  }
+  pause() {
+    this.#open();
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.PAUSE, 0);
+    this.#state.paused = true;
+  }
+  seek(milliseconds) {
+    this.#open();
+    let place = Math.max(0, whole(milliseconds, undefined, "a place"));
+    if (!Number.isNaN(this.#state.duration)) place = Math.min(place, this.#state.duration);
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.SEEK, place);
+    this.#state.currentTime = place;
+    this.#state.ended = false;
+  }
+  stop() {
+    if (this.#closed) return;
+    this.#closed = true;
+    streamsOpen.delete(this.#id);
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.STOP, 0);
+  }
+  // The decoder's report of the stream (event 24).
+  static reported(stream, state, position, duration, buffered, label) {
+    const held = stream.#state;
+    held.currentTime = position;
+    held.buffered = buffered;
+    if (duration >= 0) held.duration = duration;
+    let type = null;
+    switch (state) {
+      case STREAM_STATE.METADATA: held.label = label || ""; type = "loadedmetadata"; break;
+      case STREAM_STATE.PLAYING: held.paused = false; held.ended = false; type = "playing"; break;
+      case STREAM_STATE.WAITING: type = "waiting"; break;
+      case STREAM_STATE.PAUSED: held.paused = true; type = "pause"; break;
+      case STREAM_STATE.SEEKED: held.paused = false; type = "seeked"; break;
+      case STREAM_STATE.PROGRESS: type = "timeupdate"; break;
+      case STREAM_STATE.ENDED: held.ended = true; held.paused = true; type = "ended"; break;
+      case STREAM_STATE.FAILED: stream.#closed = true; streamsOpen.delete(stream.#id); type = "error"; break;
+      case STREAM_STATE.STOPPED: stream.#closed = true; streamsOpen.delete(stream.#id); break;
+      default: break;
+    }
+    return type;
+  }
+}
+
+// Well-formed UTF-8, as the decoder writes a label, as text: the core
+// has no TextDecoder of its own (that is the web part's).
+function utf8Text(bytes) {
+  let text = "";
+  for (let at = 0; at < bytes.length;) {
+    const first = bytes[at];
+    const extra = first >= 0xf0 ? 3 : first >= 0xe0 ? 2 : first >= 0xc0 ? 1 : 0;
+    let point = extra === 0 ? first : first & (0x3f >> extra);
+    for (let more = 1; more <= extra; more += 1) point = (point << 6) | (bytes[at + more] & 0x3f);
+    text += String.fromCodePoint(point);
+    at += extra + 1;
+  }
+  return text;
+}
+
+function soundLoaded(load, result, count, payload) {
+  const pending = loading.get(load);
+  if (!pending) return 0;
+  loading.delete(load);
+  if (result === LOAD_RESULT.LOADED) {
+    const bytes = payload ? new Uint8Array(payload) : new Uint8Array(0);
+    const sounds = [];
+    let at = 0;
+    for (let index = 0; index < count && at + 6 <= bytes.length; index += 1) {
+      const handle = bytes[at];
+      const duration = ((bytes[at + 1] << 24) | (bytes[at + 2] << 16) | (bytes[at + 3] << 8) | bytes[at + 4]) >>> 0;
+      const length = bytes[at + 5];
+      const label = utf8Text(bytes.subarray(at + 6, at + 6 + length));
+      at += 6 + length;
+      sounds.push({ handle, label, duration });
+    }
+    const file = new SoundFile(pending.name, load, sounds);
+    loadedFiles.set(pending.name, file);
+    pending.resolve(file);
+  } else if (result === LOAD_RESULT.BOUND) {
+    pending.reject(new RangeError((payload || "a bound") + ": the sound file was not loaded"));
+  } else if (result === LOAD_RESULT.CANCELLED) {
+    pending.reject(domException("the load was released, or its context ended", "AbortError"));
+  } else {
+    pending.reject(new TypeError("the sound file " + pending.name + " could not be loaded"));
+  }
+  return DISPATCH.HANDLED;
+}
+
+function streamState(first, position, duration, buffered, label) {
+  const stream = streamsOpen.get(first % STATE_SCALE);
+  if (!stream) return 0;
+  const type = SoundStream.reported(stream, Math.floor(first / STATE_SCALE), position, duration, buffered, label);
+  if (type === null) return 0;
+  dispatching = { handled: false, threw: false };
+  fire(stream, trusted(new Event(type)), false);
+  return (dispatching.handled ? DISPATCH.HANDLED : 0) | (dispatching.threw ? DISPATCH.THREW : 0);
+}
+
 class NtSound extends EventTarget {
   get allowed() { return host(OP.INFO, INFO.SOUND_ALLOWED) === 1; }
   play(sound, options) {
     const o = options || {};
-    host(OP.SOUND_PLAY, whole(sound, undefined, "a sound"), whole(o.voice, 0, "voice"), whole(o.gain, BOUND.MAX_GAIN, "gain"));
+    const handle = whole(sound, undefined, "a sound");
+    const voice = whole(o.voice, 0, "voice");
+    const gain = whole(o.gain, BOUND.MAX_GAIN, "gain");
+    const flags = (o.loop ? PLAY_LOOP : 0) | (o.after ? PLAY_AFTER : 0);
+    if (flags === 0) host(OP.SOUND_PLAY, handle, voice, gain);
+    else host(OP.SOUND_PLAY, handle, voice, gain, flags);
   }
   stop(voice) { host(OP.SOUND_STOP, whole(voice, 0, "voice")); }
+  load(name) {
+    const text = String(name);
+    const held = loadedFiles.get(text);
+    if (held) return Promise.resolve(held);
+    for (const pending of loading.values()) if (pending.name === text) return pending.promise;
+    let load;
+    try {
+      load = host(OP.SOUND_LOAD, text);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const pending = { name: text };
+    pending.promise = new Promise((resolve, reject) => { pending.resolve = resolve; pending.reject = reject; });
+    loading.set(load, pending);
+    return pending.promise;
+  }
+  stream(voice, name, options) {
+    const o = options || {};
+    const text = String(name);
+    const gain = whole(o.gain, BOUND.MAX_GAIN, "gain");
+    const paused = !!o.paused;
+    const id = host(OP.STREAM_OPEN, whole(voice, undefined, "voice"), Math.max(0, whole(o.from, 0, "from")), gain, paused ? STREAM_PAUSED : 0, text);
+    const stream = new SoundStream(id, text, gain, paused);
+    streamsOpen.set(id, stream);
+    return stream;
+  }
 }
 const sound = new NtSound();
 handleOf.set(sound, HANDLE.SOUND);
@@ -806,6 +999,10 @@ function dispatch(kind, a, b, c, d, payload) {
       target = sound;
       event = new Event("allowed");
       break;
+    case EV.SOUND_LOADED:
+      return soundLoaded(a, b, c, payload);
+    case EV.STREAM_STATE:
+      return streamState(a, b, c, d, payload);
     case EV.FAULT:
       event = withFields(new Event("fault"), { code: a, bound: payload || "" });
       break;

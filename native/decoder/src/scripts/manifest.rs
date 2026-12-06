@@ -12,7 +12,9 @@
 //! is taken from the script but what this returns.
 
 use neoteletext_core::charset::language::language;
+use neoteletext_core::types::SoundName;
 use protocol::decoder::script::PointerClaim;
+use protocol::script::sound::MAX_SOUND_FILES;
 use protocol::script::{MAX_KEY_ASKS, MAX_KEY_NAME_BYTES, MAX_TICK_DIVISOR, Renderer, is_language_tag};
 
 use super::limits::{FIRST_API, MAX_MANIFEST_BYTES};
@@ -29,6 +31,7 @@ const MAX_NUMBER_DIGITS: usize = 9;
 
 /// What a script claims, as its manifest says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "the manifest's independent members, each the specification's own flag")]
 pub struct Manifest {
     /// The API version the script was written for, at least
     /// [`FIRST_API`]; the script host says the highest it has.
@@ -50,6 +53,11 @@ pub struct Manifest {
     pub language: Option<String>,
     /// The script uses the network.
     pub network: bool,
+    /// The sound files `nt.sound.load` may load (version 2), each once,
+    /// in the manifest's order.
+    pub sounds: Vec<SoundName>,
+    /// The script may stream sound files (version 2).
+    pub stream: bool,
 }
 
 /// Why a script is refused for its manifest.
@@ -71,6 +79,9 @@ pub enum ManifestError {
     Range(&'static str),
     /// The member `api` is absent.
     NoApi,
+    /// A member of a later version than the manifest's `api` names
+    /// (DEC-7208 item 3): version 1 has no `sounds` and no `stream`.
+    Later(&'static str),
 }
 
 impl core::fmt::Display for ManifestError {
@@ -84,6 +95,7 @@ impl core::fmt::Display for ManifestError {
             Self::Type(member) => write!(formatter, "the manifest's member {member} is of the wrong type"),
             Self::Range(member) => write!(formatter, "the manifest's member {member} is outside its range"),
             Self::NoApi => write!(formatter, "the manifest does not say which version of the API the script was written for"),
+            Self::Later(member) => write!(formatter, "the manifest's member {member} is not in the version of the API its api names"),
         }
     }
 }
@@ -265,7 +277,11 @@ impl Cursor<'_> {
 }
 
 /// The members, by the names the specification gives them.
-const MEMBERS: [&str; 9] = ["api", "renderer", "keys", "text", "pointer", "wheel", "tick", "language", "network"];
+const MEMBERS: [&str; 11] = ["api", "renderer", "keys", "text", "pointer", "wheel", "tick", "language", "network", "sounds", "stream"];
+/// The members version 2 added (DEC-7649).
+const VERSION_2_MEMBERS: [&str; 2] = ["sounds", "stream"];
+/// The version that has them.
+const SOUND_FILES_API: u16 = 2;
 
 /// What has been read of a manifest's members.
 #[derive(Default)]
@@ -279,6 +295,8 @@ struct Members {
     tick: Option<u8>,
     language: Option<String>,
     network: Option<bool>,
+    sounds: Option<Vec<SoundName>>,
+    stream: Option<bool>,
 }
 
 fn flag(value: &Value, member: &'static str) -> Result<bool, ManifestError> {
@@ -358,6 +376,23 @@ impl Members {
                 }
                 keep(&mut self.language, tag, name)
             }
+            "sounds" => {
+                let Value::Texts(names) = value else { return Err(ManifestError::Type(name)) };
+                // Section 12.2's grammar, each once, at most MAX_SOUND_FILES.
+                if names.len() > MAX_SOUND_FILES {
+                    return Err(range);
+                }
+                let mut sounds: Vec<SoundName> = Vec::with_capacity(names.len());
+                for text in names {
+                    let sound = SoundName::parse(text.as_bytes()).ok_or(ManifestError::Range(name))?;
+                    if sounds.contains(&sound) {
+                        return Err(ManifestError::Range(name));
+                    }
+                    sounds.push(sound);
+                }
+                keep(&mut self.sounds, sounds, name)
+            }
+            "stream" => keep(&mut self.stream, flag(&value, name)?, name),
             _ => keep(&mut self.network, flag(&value, name)?, name),
         }
     }
@@ -405,8 +440,15 @@ pub fn read(source: &[u8]) -> Result<Manifest, ManifestError> {
     if !cursor.rest.is_empty() {
         return Err(ManifestError::Syntax("something follows the object"));
     }
+    let api = members.api.ok_or(ManifestError::NoApi)?;
+    if api < SOUND_FILES_API {
+        let named = [members.sounds.is_some(), members.stream.is_some()];
+        if let Some((member, _)) = VERSION_2_MEMBERS.iter().zip(named).find(|(_, named)| *named) {
+            return Err(ManifestError::Later(member));
+        }
+    }
     Ok(Manifest {
-        api: members.api.ok_or(ManifestError::NoApi)?,
+        api,
         renderer: members.renderer,
         keys: members.keys.unwrap_or_default(),
         text: members.text.unwrap_or(false),
@@ -415,6 +457,8 @@ pub fn read(source: &[u8]) -> Result<Manifest, ManifestError> {
         tick: members.tick.unwrap_or(0),
         language: members.language,
         network: members.network.unwrap_or(false),
+        sounds: members.sounds.unwrap_or_default(),
+        stream: members.stream.unwrap_or(false),
     })
 }
 
@@ -445,11 +489,25 @@ mod tests {
                 tick: 60,
                 language: Some("de".into()),
                 network: true,
+                sounds: vec![],
+                stream: false,
             }
         );
         assert_eq!(
             manifest(r#"{"api":3}"#).unwrap(),
-            Manifest { api: 3, renderer: None, keys: vec![], text: false, pointer: PointerClaim::None, wheel: false, tick: 0, language: None, network: false }
+            Manifest {
+                api: 3,
+                renderer: None,
+                keys: vec![],
+                text: false,
+                pointer: PointerClaim::None,
+                wheel: false,
+                tick: 0,
+                language: None,
+                network: false,
+                sounds: vec![],
+                stream: false
+            }
         );
         assert_eq!(manifest(r#"{"api":1,"pointer":"press","keys":[]}"#).unwrap().pointer, PointerClaim::Press);
         // The comment's close is the first one: what follows is the script.

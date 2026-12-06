@@ -73,6 +73,11 @@ struct WebClient {
     generation: u64,
     /// The script hosts it serves, each a tab of its own.
     tabs: Tabs,
+    /// The channels whose scripts' streams it fetches, each by a tab of
+    /// its own that no script host writes to: the trusted core's own
+    /// requests (DEC-7649 item 2), numbered from the same count as the
+    /// script hosts' tabs so that no two tabs share a number.
+    sound_tabs: std::collections::BTreeMap<u32, u32>,
     /// It has said it is confined.
     heard: bool,
 }
@@ -136,7 +141,7 @@ fn start_client(broker: &Arc<Broker>, partition: Partition, generation: u64, eve
     let output = child.stdout.take().ok_or("the web client has no output")?;
     let input = Outbox::new(child.stdin.take().ok_or("the web client has no input")?);
     relay(output, relay_from_client, events, move |frame| Event::WebClientSaid(generation, frame), move |end| Event::WebClientEnded(generation, end));
-    Ok(WebClient { partition, child, input, token, generation, tabs: Tabs::default(), heard: false })
+    Ok(WebClient { partition, child, input, token, generation, tabs: Tabs::default(), sound_tabs: std::collections::BTreeMap::new(), heard: false })
 }
 
 /// The address space a web channel at `address` was loaded from, as far
@@ -192,6 +197,20 @@ impl Core {
     /// caller ends the script host.
     pub(super) fn relay_request(&mut self, channel: u32, request: Relayed) -> Result<(), String> {
         if self.scripts.web.place(channel).is_none() {
+            let serving = self.web_client_for(channel)?;
+            let client = self.scripts.web.clients.get_mut(serving).ok_or("no web client")?;
+            client.tabs.open(channel);
+        }
+        let (client, tab) = self.scripts.web.place(channel).ok_or("no web client")?;
+        let out = request_for_client(tab, &client.token, request)?;
+        // A web client that has stopped reading ends as its reader finds.
+        let _ = client.input.write_all(&out).and_then(|()| client.input.flush());
+        Ok(())
+    }
+
+    /// The web client of `channel`'s partition, started when there is none.
+    fn web_client_for(&mut self, channel: u32) -> Result<usize, String> {
+        {
             let partition = self.partition_of(channel).ok_or("the channel has no network for its scripts")?;
             let serving = self.scripts.web.clients.iter().position(|client| client.partition == partition);
             let serving = if let Some(serving) = serving {
@@ -206,28 +225,63 @@ impl Core {
                 self.scripts.web.clients.push(client);
                 self.scripts.web.clients.len().saturating_sub(1)
             };
-            let client = self.scripts.web.clients.get_mut(serving).ok_or("no web client")?;
-            client.tabs.open(channel);
+            Ok(serving)
         }
-        let (client, tab) = self.scripts.web.place(channel).ok_or("no web client")?;
-        let out = request_for_client(tab, &client.token, request)?;
-        // A web client that has stopped reading ends as its reader finds.
-        let _ = client.input.write_all(&out).and_then(|()| client.input.flush());
+    }
+
+    /// Writes the trusted core's own request `message` for `channel`'s
+    /// scripts' stream to the partition's web client, in the channel's
+    /// sound tab, which is opened when there is none.
+    ///
+    /// # Errors
+    /// When no web client can serve the channel.
+    pub(super) fn sound_request(&mut self, channel: u32, message: &ToWebClient) -> Result<(), String> {
+        let found = self.scripts.web.clients.iter().position(|client| client.sound_tabs.values().any(|served| *served == channel));
+        let serving = if let Some(serving) = found {
+            serving
+        } else {
+            let serving = self.web_client_for(channel)?;
+            let client = self.scripts.web.clients.get_mut(serving).ok_or("no web client")?;
+            let tab = client.tabs.open(channel);
+            client.tabs.close(tab);
+            client.sound_tabs.insert(tab, channel);
+            serving
+        };
+        let client = self.scripts.web.clients.get_mut(serving).ok_or("no web client")?;
+        let tab = client.sound_tabs.iter().find(|(_, served)| **served == channel).map(|(tab, _)| *tab).ok_or("no sound tab")?;
+        write_to_client(&mut client.input, tab, &client.token, message).map_err(|error| format!("the stream's request was refused: {error}"))?;
+        let _ = client.input.flush();
         Ok(())
     }
 
     /// `channel`'s script host has gone: its tab in its web client
     /// closes, and a web client with no tab left is ended.
     pub(super) fn web_tab_closes(&mut self, channel: u32) {
+        self.sound_tab_closes(channel);
         let Some((client, tab)) = self.scripts.web.place(channel) else { return };
         let _ =
             write_to_client(&mut client.input, tab, &client.token, &ToWebClient::TabCloses).map_err(std::io::Error::other).and_then(|()| client.input.flush());
         client.tabs.close(tab);
-        if !client.tabs.is_empty() {
-            return;
+        self.web_client_idle();
+    }
+
+    /// `channel`'s scripts' stream tab closes, with its requests.
+    fn sound_tab_closes(&mut self, channel: u32) {
+        for client in &mut self.scripts.web.clients {
+            let tabs: Vec<u32> = client.sound_tabs.iter().filter(|(_, served)| **served == channel).map(|(tab, _)| *tab).collect();
+            for tab in tabs {
+                let _ = write_to_client(&mut client.input, tab, &client.token, &ToWebClient::TabCloses)
+                    .map_err(std::io::Error::other)
+                    .and_then(|()| client.input.flush());
+                client.sound_tabs.remove(&tab);
+            }
         }
-        let generation = client.generation;
-        let Some(at) = self.scripts.web.clients.iter().position(|client| client.generation == generation) else { return };
+        self.web_client_idle();
+    }
+
+    /// Ends a web client that serves no tab any more.
+    fn web_client_idle(&mut self) {
+        let Some(at) = self.scripts.web.clients.iter().position(|client| client.tabs.is_empty() && client.sound_tabs.is_empty()) else { return };
         let mut client = self.scripts.web.clients.swap_remove(at);
         drop(client.input);
         drop(client.child.stdin.take());
@@ -252,6 +306,14 @@ impl Core {
                 // A record of a tab the client was never given is dropped.
                 let Some(channel) = client.tabs.channel(tab) else { return };
                 self.local_access_told(channel, &record);
+            }
+            FromClientFrame::Answer { tab, frame } if client.sound_tabs.contains_key(&tab) => {
+                let channel = client.sound_tabs.get(&tab).copied().unwrap_or_default();
+                // An answer the reader refuses is dropped: the request
+                // then never ends, and the decoder's stream waits.
+                if let Ok(Some(answer)) = protocol::web::read_answer(&mut frame.as_slice()) {
+                    self.stream_answered(channel, answer);
+                }
             }
             FromClientFrame::Answer { tab, frame } => {
                 // An answer for a tab that has closed has no one to hear it.
@@ -283,6 +345,9 @@ impl Core {
         }
         for channel in client.tabs.channels().collect::<Vec<_>>() {
             self.stop_scripts(channel, FailReason::Link, &why);
+        }
+        for channel in client.sound_tabs.values().copied().collect::<Vec<_>>() {
+            self.streams_failed(channel);
         }
     }
 }

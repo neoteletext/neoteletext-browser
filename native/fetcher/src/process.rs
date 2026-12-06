@@ -28,6 +28,7 @@ use neoteletext_web::subpages::{self, PartNumber};
 #[cfg(all(test, feature = "interaction"))]
 use protocol::fetcher::read_to_fetcher;
 use protocol::fetcher::{Entry, FromFetcher, Origin, RefusedFile, ToFetcher, redirect_in_bounds, write_to_core};
+use protocol::script::sound::{FetchFailure, SoundAnswer, SoundAsk, SoundPiece};
 use protocol::subpages::SubPageRows;
 
 #[cfg(feature = "links")]
@@ -519,6 +520,11 @@ fn scripts_told(event: &Event<'_>) -> Option<Vec<FromFetcher>> {
             let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
             vec![FromFetcher::ScriptFailed { level: script_level(level), page: script_page(page, subcode), name }]
         }
+        Event::Sound { load, name, bytes } => sound_pieces(load, name, bytes),
+        Event::SoundFailed { load, name, failure } => {
+            eprintln!("neoteletext-fetcher: the sound file {name:?} failed ({failure:?})");
+            vec![FromFetcher::Sound(SoundAnswer::Failed { load, reason: fetch_failure(failure) })]
+        }
         Event::ScriptsIgnored(why) => vec![FromFetcher::Notice(
             match why {
                 neoteletext_web::agent::ScriptsIgnored::LiveChannel => "the channel is live, so the scripts its channel.ttx names are not run",
@@ -567,6 +573,44 @@ fn script_pieces(level: neoteletext_web::scripts::ScriptLevel, page: PageAddress
         offset = offset.saturating_add(u32::try_from(piece.len()).unwrap_or(u32::MAX));
     }
     pieces
+}
+
+/// A fetched sound file as the messages that carry it to the trusted
+/// core, unread (script-api.md section 12.5 item 4): pieces in order from
+/// its first byte. An empty file, or one longer than a sound file may be,
+/// which the agent does not give, is answered as failed.
+fn sound_pieces(load: u16, name: &str, bytes: &[u8]) -> Vec<FromFetcher> {
+    let total = u32::try_from(bytes.len()).ok().filter(|total| *total != 0 && bytes.len() <= protocol::script::sound::MAX_SOUND_FILE_BYTES);
+    let Some(total) = total else {
+        eprintln!("neoteletext-fetcher: the sound file {name:?} is empty or too long");
+        return vec![FromFetcher::Sound(SoundAnswer::Failed { load, reason: FetchFailure::TooLarge })];
+    };
+    let mut offset = 0_u32;
+    let mut pieces = Vec::new();
+    for piece in bytes.chunks(protocol::script::sound::MAX_SOUND_PIECE_BYTES) {
+        pieces.push(FromFetcher::Sound(SoundAnswer::Piece(SoundPiece { load, total, offset, bytes: piece.to_vec() })));
+        offset = offset.saturating_add(u32::try_from(piece.len()).unwrap_or(u32::MAX));
+    }
+    pieces
+}
+
+/// Why a sound file failed, as far as the developer's log is told.
+const fn fetch_failure(failure: Failure) -> FetchFailure {
+    match failure {
+        Failure::Status(_) => FetchFailure::Status,
+        Failure::MediaType(_) | Failure::Content => FetchFailure::MediaType,
+        Failure::RequestTooLarge | Failure::QueueFull => FetchFailure::TooLarge,
+        Failure::SoundName
+        | Failure::SoundOutsideChannel
+        | Failure::ScriptName
+        | Failure::ScriptOutsideChannel
+        | Failure::RedirectToOtherChannel
+        | Failure::Blocked
+        | Failure::Downgrade
+        | Failure::ChannelAddress(_)
+        | Failure::Address(_) => FetchFailure::Refused,
+        _ => FetchFailure::Network,
+    }
 }
 
 /// What a part of a page's list of sub-pages asks of the loop (REQ-1888).
@@ -1140,6 +1184,13 @@ fn fetch(agent: &mut Agent<'_>, clock: &dyn Fn() -> Instant, asked: &ToFetcher, 
         }
         return;
     }
+    // A sound file a script loads, by its name alone, through the same
+    // agent and the same rule as a script (script-api.md section 12.5 item
+    // 4). A stream is the scripts' web client's (`crate::streams`).
+    if let ToFetcher::Sound(SoundAsk::Wanted { load, name }) = asked {
+        agent.handle(clock(), Input::FetchSound { load: *load, name: name.as_str() }, &mut |out| collect(out, actions));
+        return;
+    }
     let input = match *asked {
         ToFetcher::FetchContents => Some(Input::FetchContents),
         ToFetcher::FetchPage { page } => PageAddress::from_mpp(page).map(|page| Input::FetchPage { page, subcode: None }),
@@ -1222,7 +1273,8 @@ impl Commands {
             | ToFetcher::FetchPage { .. }
             | ToFetcher::FetchSubPages { .. }
             | ToFetcher::FetchSubPage { .. }
-            | ToFetcher::FetchScript { .. }) => self.wakes.send(Wake::Fetch(asked)).is_ok(),
+            | ToFetcher::FetchScript { .. }
+            | ToFetcher::Sound(_)) => self.wakes.send(Wake::Fetch(asked)).is_ok(),
             ToFetcher::TabOpens | ToFetcher::TabLeaves => false,
         }
     }

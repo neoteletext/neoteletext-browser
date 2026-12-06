@@ -55,7 +55,7 @@ const HEADER_DISPLAY_COLUMN: usize = COLUMNS - HEADER_DISPLAY_BYTES;
 const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
 /// A sound a script plays is at the fade the audio profile allows at
 /// least, in milliseconds (EN 300 708 Table 19 has no shorter).
-const SCRIPT_FADE_MS: u16 = 5;
+pub(super) const SCRIPT_FADE_MS: u16 = 5;
 
 /// The level the other audio channels keep while a script's synthesizer
 /// plays: all of it, the first step of the audio profile's table (EN 300
@@ -454,28 +454,37 @@ impl Engine {
     /// a CONTROL record of the channel for its page is carried out, and
     /// a synthesizer's messages as a local sound's are. An operation the
     /// audio profile would refuse is dropped.
-    pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation]) {
+    ///
+    /// `generation` gives the generation a handle's sound has: a script's
+    /// own loaded sound's is the one the decoder gave it.
+    pub fn script_sound(&mut self, page: u16, operations: &[SoundOperation], generation: &dyn Fn(u8) -> u16) {
         for operation in operations {
-            let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8| Control {
+            let control = |channel: u8, operation: ControlOperation, handle: u8, gain: u8, flags: u8| Control {
                 channel,
                 sequence: 0,
                 operation,
                 handle,
-                generation: 1,
+                generation: generation(handle),
                 gain,
                 fade_ms: SCRIPT_FADE_MS,
-                flags: 0,
+                flags,
                 duck: 0,
                 page: Some(page),
                 music: None,
             };
             let voice = match *operation {
-                SoundOperation::Play { voice, sound, gain } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Play, sound, gain), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                SoundOperation::Play { voice, sound, gain, flags } => {
+                    let flags = play_flags(flags);
+                    self.audio.rule_command(&control(voice, ControlOperation::Play, sound, gain, flags), &mut Outbox::new(&mut self.sounds, &mut self.heard));
                     continue;
                 }
                 SoundOperation::Stop { voice } | SoundOperation::SynthStop { part: voice } => {
-                    self.audio.rule_command(&control(voice, ControlOperation::Stop, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                    self.audio.rule_command(&control(voice, ControlOperation::Stop, 0, 0, 0), &mut Outbox::new(&mut self.sounds, &mut self.heard));
+                    continue;
+                }
+                // Loads and streams are the scripts' sound keeper's
+                // (`crate::scripts::sound`), which reads them before this.
+                SoundOperation::Load { .. } | SoundOperation::Release { .. } | SoundOperation::StreamOpen { .. } | SoundOperation::StreamControl { .. } => {
                     continue;
                 }
                 SoundOperation::SynthStart { part, family, variant, gain } => Audio::Local {
@@ -579,4 +588,12 @@ impl Engine {
             }
         }
     }
+}
+
+/// A script's play flags (version 2: `loop` and `after`) as the audio
+/// profile's CONTROL flags.
+const fn play_flags(flags: u8) -> u8 {
+    use neoteletext_audio::record::{FLAG_AFTER_CURRENT, FLAG_LOOP};
+    use protocol::script::sound::{PLAY_AFTER, PLAY_LOOP};
+    (if flags & PLAY_LOOP != 0 { FLAG_LOOP } else { 0 }) | (if flags & PLAY_AFTER != 0 { FLAG_AFTER_CURRENT } else { 0 })
 }

@@ -40,6 +40,7 @@ mod render;
 mod rules;
 pub mod script;
 pub mod script_reports;
+pub mod script_sound;
 #[cfg(test)]
 mod script_tests;
 #[cfg(test)]
@@ -51,7 +52,7 @@ mod snapshot_tests;
 mod sprite_pixel_tests;
 mod storage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod wire_vectors_tests;
 

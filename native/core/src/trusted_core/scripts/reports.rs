@@ -103,6 +103,7 @@ impl Core {
             #[cfg(not(all(feature = "interaction", feature = "links")))]
             ScriptReport::Navigate { .. } => {}
             ScriptReport::Wanted { page, name } => self.script_wanted(channel, page, &name),
+            ScriptReport::Sound(ask) => self.script_sound(channel, ask),
         }
         Ok(())
     }
@@ -185,6 +186,7 @@ impl Core {
                 self.refusal_stands(channel, page.page);
                 self.script_failed(channel, level, page, &name);
             }
+            protocol::fetcher::FromFetcher::Sound(answer) => self.script_sound_answered(channel, answer),
             _ => {}
         }
     }
@@ -248,6 +250,7 @@ impl Core {
         let open: Vec<u32> = self.session.all_tabs().map(|tab| tab.channel.id).collect();
         self.scripts.kept.retain(|kept, _| open.contains(kept));
         self.scripts.told.retain(|told, _| open.contains(told));
+        self.scripts.sound_rates.retain(|counted, _| open.contains(counted));
         let pieces: Vec<SourcePiece> = self.scripts.kept.get(&channel).into_iter().flatten().flat_map(|held| held.pieces.iter().cloned()).collect();
         let Some(facts) = self.script_facts(channel).filter(|_| !pieces.is_empty()) else { return Vec::new() };
         self.scripts.told.insert(channel, decoder);

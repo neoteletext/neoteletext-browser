@@ -105,3 +105,9 @@ pub(super) const KIND_PUSH_VERSION: u8 = 232;
 pub(super) const KIND_SCRIPT: u8 = 196;
 pub(super) const KIND_SCRIPT_FAILED: u8 = 197;
 pub(super) const KIND_FETCH_SCRIPT: u8 = 198;
+// A channel's sound files and stream files for its scripts (the script
+// API's specification version 2, section 12.5 items 4 and 5; DEC-7649), in
+// two numbers no pipe used on 6 December 2026: the fetcher's answer, and
+// the trusted core's request on a decoder's behalf.
+pub(super) const KIND_SOUND: u8 = 168;
+pub(super) const KIND_FETCH_SOUND: u8 = 169;

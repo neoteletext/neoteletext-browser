@@ -715,7 +715,7 @@ fn the_specifications_page_example_runs_and_matches_its_kept_pictures() {
         if !painted.is_empty() {
             assert_eq!(
                 view(&batch).sound,
-                vec![protocol::script::batch::SoundOperation::Play { voice: 0, sound: 1, gain: 100 }],
+                vec![protocol::script::batch::SoundOperation::Play { voice: 0, sound: 1, gain: 100, flags: 0 }],
                 "the caption's painted plays sound 1"
             );
             painted_at = Some(at);

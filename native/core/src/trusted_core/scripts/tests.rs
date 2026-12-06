@@ -188,6 +188,7 @@ fn opening(source: &[u8]) -> ContextOpen {
         zone_minutes: 0,
         keys: Vec::new(),
         sounds: Vec::new(),
+        sound_files: Vec::new(),
         source_bytes: u32::try_from(source.len()).unwrap(),
     }
 }
@@ -235,7 +236,8 @@ fn a_script_runs_in_a_confined_process_the_broker_started_and_is_relayed_to_its_
     assert!(hosts[0].arguments.is_empty() && !hosts[0].local_network && hosts[0].udp_port.is_none(), "{:?}", hosts[0]);
     #[cfg(target_os = "linux")]
     assert_eq!(hosts[0].report, "confines itself at its start");
-    assert_eq!(link.receive(test.decoder_reads().unwrap()), Received::Ready { api_max: 1 });
+    // The real script host's version: neoteletext-script's API_VERSION, 2 since sound files and streams (DEC-7649).
+    assert_eq!(link.receive(test.decoder_reads().unwrap()), Received::Ready { api_max: 2 });
     let batch = match link.receive(test.decoder_reads().unwrap()) {
         Received::Batch { asked: Asked::Step(1), batch } => batch,
         other => panic!("{other:?}"),

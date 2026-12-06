@@ -27,7 +27,7 @@ fn the_realm_holds_nt_and_none_of_the_hosts_own_names() {
           check("no binding " + name, !reached);
         }
         check("nt is frozen", Object.isFrozen(nt) && Object.isFrozen(Object.getPrototypeOf(nt)));
-        equal("version", nt.version, 1);
+        equal("version", nt.version, 2);
         equal("level", nt.level, "page");
         equal("channel", nt.channel.url, "https://example.test/chan/");
         equal("channel title", nt.channel.title, "Example");
@@ -602,7 +602,7 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     assert_eq!(
         view(&batch).sound,
         vec![
-            SoundOperation::Play { voice: 3, sound: 2, gain: 40 },
+            SoundOperation::Play { voice: 3, sound: 2, gain: 40, flags: 0 },
             SoundOperation::SynthStart { part: 1, family: 13, variant: 2, gain: 100 },
             SoundOperation::Midi { part: 1, status: 0x90, data1: 60, data2: 90 },
             SoundOperation::Midi { part: 1, status: 0x90, data1: 64, data2: 80 },
@@ -630,4 +630,54 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(6, 5).flags }, ..tick(6, 5) }).unwrap();
     assert_checks(&lines(&shown), 7);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
+}
+
+/// Version 2's sections 3.5 and 10.3: a load's and a stream's events
+/// answer the prelude's own objects, so they reach the context that holds
+/// the load or the stream with no listener on `nt` for them, and only it.
+#[test]
+fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
+    use neoteletext_core::types::SoundName;
+    use protocol::script::sound::{LoadOutcome, LoadedSound, StreamReport, StreamState};
+    let mut container = container();
+    let mut channel = opening(ContextId::Channel);
+    channel.api = 2;
+    channel.flags.stream = true;
+    container
+        .open_with(
+            channel,
+            br#"const s = nt.sound.stream(3, "story.ttau");
+                for (const type of ["loadedmetadata", "playing", "timeupdate"])
+                  s.addEventListener(type, () => console.log("channel " + type + " " + s.label + " " + s.currentTime + "/" + s.duration));"#,
+        )
+        .unwrap();
+    let mut page = opening(ContextId::Page);
+    page.api = 2;
+    page.sound_files = vec![SoundName::parse(b"tune.ttau").unwrap()];
+    container
+        .open_with(
+            page,
+            br#"nt.sound.load("tune.ttau").then((file) => console.log("page loaded " + file.sounds.map((sound) => sound.label + " " + sound.duration)));"#,
+        )
+        .unwrap();
+    container.step(&tick(1, 0)).unwrap();
+    let report = |state, position_ms, label: &str| {
+        SoundReport::Stream(StreamReport { stream: 1, state, position_ms, duration_ms: Some(329_220), buffered_ms: 600, label: label.into() })
+    };
+    let reports = Step {
+        sound: vec![
+            report(StreamState::Metadata, 0, "story"),
+            report(StreamState::Playing, 0, ""),
+            report(StreamState::Progress, 300, ""),
+            SoundReport::Loaded { load: 1, outcome: LoadOutcome::Loaded(vec![LoadedSound { handle: 192, duration_ms: 1500, label: "tune".into() }]) },
+        ],
+        ..tick(2, 1)
+    };
+    let told = container.step(&reports).unwrap();
+    let mut heard = lines(&told);
+    heard.extend(all_lines(&run(&mut container, 2, 4)));
+    assert_eq!(
+        heard,
+        vec!["channel loadedmetadata story 0/329220", "channel playing story 0/329220", "channel timeupdate story 300/329220", "page loaded tune 1500"]
+    );
 }

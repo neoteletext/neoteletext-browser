@@ -10,7 +10,7 @@ use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::AUDIO_CHANNELS;
 use neoteletext_rules::table::TargetKind;
 use protocol::script::batch::{Batch, MAX_WHEEL_THINGS, SoundOperation};
-use protocol::script::{Bounds, FaultReport, MAX_CYCLE_ENDS, MAX_STEP_FAULTS, MAX_STEP_SOUND_REPORTS, MAX_TRACKED_DRAWINGS, SoundReport};
+use protocol::script::{Bounds, FaultReport, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_FAULTS, MAX_TRACKED_DRAWINGS, SoundReport};
 
 use super::limits::{FAULT_ANIMATION_SKIPPED, FAULT_ANIMATION_SLOWED};
 use crate::Engine;
@@ -143,7 +143,13 @@ impl Reports {
             match *operation {
                 SoundOperation::Play { voice, .. } => self.set_voice(voice, Voice::Asked),
                 SoundOperation::Stop { voice } => self.set_voice(voice, Voice::Idle),
-                SoundOperation::SynthStart { .. } | SoundOperation::SynthStop { .. } | SoundOperation::Midi { .. } => {}
+                SoundOperation::SynthStart { .. }
+                | SoundOperation::SynthStop { .. }
+                | SoundOperation::Midi { .. }
+                | SoundOperation::Load { .. }
+                | SoundOperation::Release { .. }
+                | SoundOperation::StreamOpen { .. }
+                | SoundOperation::StreamControl { .. } => {}
             }
         }
     }
@@ -158,7 +164,7 @@ impl Reports {
     /// Only a sound a script started is a script's to hear of.
     pub(super) fn cue(&mut self, voice: u8, cue: u8) -> bool {
         let scripts = self.voices.get(usize::from(voice)).is_some_and(|held| *held != Voice::Idle);
-        if scripts && self.sound.len() < MAX_STEP_SOUND_REPORTS {
+        if scripts && self.sound.len() < MAX_SOUND_REPORTS {
             self.sound.push(SoundReport::Cue { voice, cue: i32::from(cue) });
         }
         scripts
@@ -207,7 +213,7 @@ impl Reports {
                 (Voice::Asked, true) => *held = Voice::Playing,
                 (Voice::Playing, false) => {
                     *held = Voice::Idle;
-                    if self.sound.len() < MAX_STEP_SOUND_REPORTS {
+                    if self.sound.len() < MAX_SOUND_REPORTS {
                         self.sound.push(SoundReport::Ended { voice });
                         found = true;
                     }
