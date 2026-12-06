@@ -7,7 +7,7 @@
 
 use super::*;
 use protocol::decoder::script::SourcePiece;
-use protocol::script::batch::{ContextState, TeletextRow, Verdict};
+use protocol::script::batch::{ContextState, TeletextRow, TeletextSettings, Verdict};
 use protocol::script::relay::{DecoderOutput, HostInput, START_HUNG_AFTER, STEP_DEADLINE, STEP_HUNG_AFTER, read_decoder_output, read_host_input};
 use protocol::script::{LINK_VERSION, ToScriptHost};
 
@@ -957,6 +957,32 @@ fn a_page_opened_again_starts_on_its_file_and_not_on_an_earlier_visits_picture()
         ("FILE ROW ONE".to_owned(), "ARTICLE".to_owned(), String::new()),
         "no row of the earlier visit's picture"
     );
+}
+
+/// Section 12.3 with version 3's settings: a page context that opens
+/// again starts on its page file's colours too. A script's settings that
+/// redefine an entry of CLUTs 0 and 1 write the sub-page's packet X/28/4
+/// (EN 300 706 Table 10), which the store keeps until the page's file
+/// comes again, so the next visit's page file showed the earlier
+/// context's colours.
+#[test]
+fn a_page_opened_again_shows_its_files_colours_and_not_an_earlier_visits() {
+    /// White, CLUT 0 entry 7, which the page file's text is drawn in.
+    const WHITE_ENTRY: u8 = 7;
+    /// The colour the first visit gives it, 12 bits, and as 8-bit levels.
+    const REDEFINED: u16 = 0x08F;
+    const REDEFINED_RGB: [u8; 3] = [0x00, 0x88, 0xFF];
+    let uses_redefined = |fixture: &Fixture| fixture.engine.render(0x100).unwrap().palette.contains(&REDEFINED_RGB);
+    let (mut fixture, _, _) = Fixture::started();
+    assert!(!uses_redefined(&fixture), "the page file's own colours");
+    let settings = TeletextSettings { colours: vec![(WHITE_ENTRY, REDEFINED)], ..TeletextSettings::default() };
+    let applied = (0..8).any(|sequence| fixture.answer(Batch { teletext_settings: Some(settings.clone()), ..Batch::new(sequence) }).applied);
+    assert!(applied, "no step drew on the open page");
+    assert!(uses_redefined(&fixture), "the script's colours");
+    fixture.show(Some(0x101));
+    written(&mut fixture.out);
+    fixture.show(Some(0x100));
+    assert!(!uses_redefined(&fixture), "the page file's colours again");
 }
 
 /// Section 12.3 and 12.1: a page of sub-pages has a page file, which

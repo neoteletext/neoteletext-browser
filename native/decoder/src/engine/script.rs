@@ -54,9 +54,9 @@ const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
 pub const MAX_PAGE_FILE_LOOKS: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
 
 /// What a teletext sub-page showed as its page file gave it, in the parts
-/// a script's frame writes (section 11.2): rows 1 to 23, its packet X/28/0
-/// and its local enhancement data, X/26. A JavaScript page's is the blank
-/// page it opened with (section 12.3).
+/// a script's frame writes (section 11.2): rows 1 to 23, its packets
+/// X/28/0 and X/28/4 and its local enhancement data, X/26. A JavaScript
+/// page's is the blank page it opened with (section 12.3).
 #[derive(Clone, Debug)]
 pub struct PageFileLook {
     /// Rows [`FIRST_SCRIPT_ROW`] to [`LAST_SCRIPT_ROW`], raw with parity,
@@ -64,6 +64,10 @@ pub struct PageFileLook {
     rows: [[u8; COLUMNS]; MAX_SCRIPT_ROWS],
     /// Its packet X/28/0, when it had one.
     page_data: Option<PageEnhancement>,
+    /// Its packet X/28/4, CLUTs 0 and 1, when it had one: a script's
+    /// settings write one when they redefine an entry of them
+    /// (`Engine::script_level35_data`).
+    page_data_level35: Option<PageEnhancement>,
     /// Its packets X/26 in order of designation code, each a whole one.
     enhancement: Vec<Triplet>,
 }
@@ -388,6 +392,20 @@ impl Engine {
         let mut packets = vec![header];
         let (format, fields) = look.page_data.map_or((BASIC_PAGE, NO_FIELDS), |data| (data.format.unwrap_or(BASIC_PAGE), data.fields));
         packets.push(encode::page_enhancement(magazine, 0, format, &fields));
+        // The store keeps an X/28/4 until the page's file comes again, so
+        // one a closed context's settings wrote is answered: the page
+        // file's own, or, where it had none, CLUTs 0 and 1 at their
+        // defaults (EN 300 706 Table 30), what a page with none shows.
+        let written_level35 = self.decoder.store().get(address, SubCode::new(at.sub)).is_some_and(|stored| stored.page_data_level35.is_some());
+        let level35 = match look.page_data_level35 {
+            Some(data) => Some((data.format.unwrap_or(BASIC_PAGE), data.fields)),
+            None => {
+                written_level35.then(|| (BASIC_PAGE, PresentationFields { colour_words: Some(colour_words(&TeletextSettings::default(), 0)), ..NO_FIELDS }))
+            }
+        };
+        if let Some((format, fields)) = level35 {
+            packets.push(encode::page_enhancement(magazine, DESIGNATION_LEVEL_35_DATA, format, &fields));
+        }
         packets.extend(enhancement_packets(magazine, look.enhancement.iter().copied()));
         for (row, bytes) in (FIRST_SCRIPT_ROW..=LAST_SCRIPT_ROW).zip(&look.rows) {
             packets.push(encode::row(magazine, row, bytes));
@@ -418,7 +436,7 @@ impl Engine {
             .filter(|(code, _)| present(code))
             .flat_map(|(_, packet)| packet.iter().flatten().copied())
             .collect();
-        let look = PageFileLook { rows, page_data: stored.page_data, enhancement };
+        let look = PageFileLook { rows, page_data: stored.page_data, page_data_level35: stored.page_data_level35, enhancement };
         while self.page_file_looks.len() >= MAX_PAGE_FILE_LOOKS {
             self.page_file_looks.pop_first();
         }
