@@ -134,7 +134,7 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
     let mixers = Arc::clone(mixers);
     let peak = Arc::clone(peak);
     let (late, failed) = (trouble.clone(), trouble.clone());
-    let mut scratch = vec![0_i32; SCRATCH_FRAMES * 2];
+    let mut scratch = vec![0_i32; SCRATCH_FRAMES];
     let size = match size {
         Size::Own => sound_output::Size::Own,
         Size::Frames(frames) => sound_output::Size::Frames(frames),
@@ -170,19 +170,19 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
 }
 
 /// Fills `data`, interleaved frames of `channels`, with the mixers' mono
-/// sum, limited (REQ-6933), in every channel, and returns the loudest
-/// sample's magnitude. `scratch` is split in two: the sum, and each
-/// mixer's part of it.
+/// sum, resampled to the device's rate and limited (REQ-6933), in every
+/// channel, and returns the loudest sample's magnitude. `scratch` holds
+/// the mono sum, a piece of `data` at a time.
 pub fn render(mixers: &Mutex<Mixers>, data: &mut [i16], channels: usize, scratch: &mut [i32]) -> u16 {
     let mut loudest = 0;
     let channels = channels.max(1);
-    let (sum, part) = scratch.split_at_mut(scratch.len() / 2);
+    let sum = scratch;
     let frames_per_piece = sum.len().max(1);
     let mut mixers = mixers.lock().unwrap_or_else(PoisonError::into_inner);
     for piece in data.chunks_mut(frames_per_piece.saturating_mul(channels)) {
         let frames = piece.len().checked_div(channels).unwrap_or(0);
         let Some(mono) = sum.get_mut(..frames) else { return loudest };
-        mixers.render(mono, part);
+        mixers.render(mono);
         for (frame, &sample) in piece.chunks_mut(channels).zip(mono.iter()) {
             let sample = narrowed(sample);
             loudest = loudest.max(sample.unsigned_abs());

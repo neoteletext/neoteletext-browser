@@ -547,55 +547,126 @@ fn an_effect_is_given_the_taps_below_it_that_it_asked_for_and_takes_what_it_says
     assert!(taken.iter().all(|&sample| sample == 0), "channel 0 taken by a silent effect is not heard");
 }
 
-/// The engine's DEC-7022 item 5: an effect is fed only where the mixer runs
-/// at the pulled rate, where a tap sample lasts as long as a pulled one.
-/// At a device's other rate no taps are carried and nothing is taken, so
-/// the effect's sources are heard dry, as where no effect is built.
+/// The engine's DEC-7022 item 5: an effect's taps are at the pulled rate,
+/// so the sound helper mixes at that rate whatever the device's and
+/// resamples after the mix. At 44.1 kHz an effect is given the taps below
+/// it that it asked for, and what it takes is left out of the mix. Fails
+/// on the code before it, which mixed at the device's rate and there
+/// carried no taps and took nothing.
 #[test]
-fn at_another_rate_an_effect_hears_nothing_and_takes_nothing() {
+fn at_another_device_rate_an_effect_is_given_its_taps_and_takes_what_it_says() {
     /// A device rate other than the pulled rate.
     const OTHER_RATE: u32 = 44_100;
-    let (seen, heard) = play_under_an_effect(OTHER_RATE, 0b0001);
-    assert!(seen.iter().all(|&(mask, _)| mask == 0), "{seen:?}");
-    assert!(heard.iter().any(|&sample| sample > 0), "the source is heard dry");
+    let (seen, kept) = play_under_an_effect(OTHER_RATE, 0);
+    assert!(seen.len() > 1, "{seen:?}");
+    for &(mask, newest) in &seen[1..] {
+        assert_eq!(mask, 0b0011, "channels 0 and 1, below the effect's 2; never 3");
+        assert!(newest[0].is_some_and(|sample| sample > 0), "channel 0's level: {newest:?}");
+    }
+    assert!(kept.iter().any(|&sample| sample > 0), "taking nothing, the source is heard");
+    let (_, taken) = play_under_an_effect(OTHER_RATE, 0b0001);
+    assert!(taken.iter().all(|&sample| sample == 0), "channel 0 taken by a silent effect is not heard");
 }
 
-/// TODO-7796, end to end through the instrument process's real work: a
-/// tape echo on channel 1, taking channel 0 as an insert with the mix at
-/// its middle, makes the steady source on channel 0 heard through it when
-/// its input from channel 0 is open, and leaves it unheard when that input
-/// is shut, since the take still leaves channel 0's direct sound out.
-#[test]
-fn a_tape_echo_plays_the_channel_below_it_through_the_instrument_process() {
-    /// The source's steady level and length; the effect's channel.
-    const LEVEL: i16 = 8_000;
-    const SOURCE_SAMPLES: u32 = 48_000;
+/// The device rates the effect tests play at: the pulled rate, the rate
+/// of many Macs' outputs, and a high one.
+const DEVICE_RATES: [u32; 3] = [48_000, 44_100, 96_000];
+
+/// Mixers at a device of `rate_hz` whose local sounds the instruments
+/// render on a thread, as [`mixers`] makes them.
+fn mixers_at(rate_hz: u32) -> Mutex<Mixers> {
+    let (tell, _told) = sync_channel(TOLD_QUEUE);
+    let mut mixers = Mixers::new(rate_hz);
+    mixers.tell(tell);
+    let (requests, replies) = instruments::in_thread().unwrap();
+    mixers.attach(Link::new(requests, replies, Deadlines::PATIENT));
+    Mutex::new(mixers)
+}
+
+/// Plays `source`, a sound at the pulled rate, looped on audio channel 0
+/// and, on channel 1, the engine's tape echo taking channel 0 as an
+/// insert with the mix at its middle, where the dry share is whole, and
+/// its input from channel 0 open (127) or shut (0) by `input`; at a
+/// device of `rate_hz` that asks for its frames in pieces of the sizes
+/// `pulls`, in turn, until `frames` frames are heard. What is heard.
+fn through_a_tape_echo(rate_hz: u32, input: u8, source: &[i16], pulls: &[usize], frames: usize) -> Vec<i16> {
+    /// The effect's channel.
     const EFFECT_VOICE: u8 = 1;
     /// Controllers of effects.md section 3: input from channel 0, the take
-    /// mask, the mix; and the mix's middle, where the dry share is whole.
+    /// mask, the mix; and the mix's middle.
     const INPUT_FROM_0: u8 = 20;
     const TAKE: u8 = 24;
     const MIX: u8 = 25;
     const MIDDLE: u8 = 64;
-    let heard = |input: u8| {
-        let (mixers, _told) = mixers();
-        let source = Sound { handle: 2, generation: 1 };
-        apply(&mixers, VIEW, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
-        apply(&mixers, VIEW, Audio::Samples { sound: source, first: 0, pcm: vec![LEVEL; usize::try_from(SOURCE_SAMPLES).unwrap()] });
-        apply(&mixers, VIEW, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
-        let setup = vec![0, 0xB0, INPUT_FROM_0, input, 0, 0xB0, TAKE, 1, 0, 0xB0, MIX, MIDDLE];
-        let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup };
-        apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, start });
-        assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the tape echo was made");
-        let mut last = Vec::new();
-        for _ in 0..8 {
-            last = buffer(&mixers, BUFFER);
+    let mixers = mixers_at(rate_hz);
+    let sound = Sound { handle: 2, generation: 1 };
+    apply(&mixers, VIEW, Audio::Define { sound, rate_hz: RATE, samples: u32::try_from(source.len()).unwrap() });
+    apply(&mixers, VIEW, Audio::Samples { sound, first: 0, pcm: source.to_vec() });
+    apply(&mixers, VIEW, Audio::Start { channel: 0, sound, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
+    let setup = vec![0, 0xB0, INPUT_FROM_0, input, 0, 0xB0, TAKE, 1, 0, 0xB0, MIX, MIDDLE];
+    let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup };
+    apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, start });
+    assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the tape echo was made");
+    let mut heard = Vec::with_capacity(frames);
+    for &pull in pulls.iter().cycle() {
+        if heard.len() >= frames {
+            break;
         }
-        last.iter().map(|sample| sample.unsigned_abs()).max().unwrap()
-    };
-    let through = heard(127);
-    let shut = heard(0);
-    println!("channel 0's steady level {LEVEL}: through the tape echo, peak {through}; with its input shut, peak {shut}");
-    assert!(through > 1_000, "heard through the effect: {through}");
-    assert_eq!(shut, 0, "taken and not heard by the effect, the source is silent");
+        heard.extend(buffer(&mixers, pull.min(frames.saturating_sub(heard.len()))));
+    }
+    heard
+}
+
+/// TODO-7796, end to end through the instrument process's real work, at
+/// every device rate: a tape echo on channel 1, taking channel 0 as an
+/// insert with the mix at its middle, makes the steady source on channel
+/// 0 heard through it when its input from channel 0 is open, and leaves it
+/// unheard when that input is shut, since the take still leaves channel
+/// 0's direct sound out. Fails on the code before it at 44.1 kHz and
+/// 96 kHz, where the mixers ran at the device's rate, no effect was fed or
+/// took anything, and the source was heard dry with the input shut.
+#[test]
+fn a_tape_echo_plays_the_channel_below_it_at_every_device_rate() {
+    /// The source's steady level and length.
+    const LEVEL: i16 = 8_000;
+    const SOURCE_SAMPLES: usize = 48_000;
+    let steady = vec![LEVEL; SOURCE_SAMPLES];
+    for rate_hz in DEVICE_RATES {
+        let peak = |input: u8| {
+            let heard = through_a_tape_echo(rate_hz, input, &steady, &[BUFFER], 8 * BUFFER);
+            heard[7 * BUFFER..].iter().map(|sample| sample.unsigned_abs()).max().unwrap()
+        };
+        let through = peak(127);
+        let shut = peak(0);
+        println!("at {rate_hz} Hz, channel 0's steady level {LEVEL}: through the tape echo, peak {through}; with its input shut, peak {shut}");
+        assert!(through > 1_000, "at {rate_hz} Hz, heard through the effect: {through}");
+        assert_eq!(shut, 0, "at {rate_hz} Hz, taken and not heard by the effect, the source is silent");
+    }
+}
+
+/// The engine's TODO-7816 for the browser (effects.md section 8 item 3):
+/// the sound helper renders in fixed blocks of 128 samples at the pulled
+/// rate whatever the device asks for, so a tape echo over a source that
+/// changes with every sample sounds the same, sample for sample, when the
+/// device asks for its frames 480 at a time and when it asks in pieces
+/// of 1 to 1,000 frames. Fails on the code before it, which pulled each
+/// block cut to the device's buffer.
+#[test]
+fn an_effect_sounds_the_same_however_the_device_cuts_its_pulls() {
+    /// The pieces the device asks for, in turn.
+    const CUTS: [usize; 7] = [1, 37, 127, 128, 129, 300, 1_000];
+    /// A sawtooth of this many samples a period, over a second.
+    const PERIOD: usize = 120;
+    const STEP: i16 = 100;
+    const SOURCE_SAMPLES: usize = 48_000;
+    /// Half a second heard.
+    const FRAMES: usize = 24_000;
+    let saw: Vec<i16> = (0..SOURCE_SAMPLES).map(|index| (i16::try_from(index % PERIOD).unwrap() - 60) * STEP).collect();
+    for rate_hz in DEVICE_RATES {
+        let whole = through_a_tape_echo(rate_hz, 127, &saw, &[BUFFER], FRAMES);
+        let cut = through_a_tape_echo(rate_hz, 127, &saw, &CUTS, FRAMES);
+        assert!(whole.iter().any(|&sample| sample != 0), "at {rate_hz} Hz the source is heard");
+        let differs = whole.iter().zip(&cut).position(|(one, other)| one != other);
+        assert_eq!(differs, None, "at {rate_hz} Hz, the first sample that differs with the device's pulls cut otherwise");
+    }
 }

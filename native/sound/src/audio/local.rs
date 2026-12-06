@@ -25,7 +25,7 @@
 use std::sync::Arc;
 
 use neoteletext_audio::CHANNELS;
-use neoteletext_audio_mix::{Mixer, PULLED_RATE_HZ, Pull, SoundKey, Taps, meter_level};
+use neoteletext_audio_mix::{Mixer, Pull, SoundKey, Taps, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
 use protocol::audio::{LocalStart, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::instruments::{ChannelMasks, MAX_QUEUED_MIDI, METER_PARTS, PartMeter, TAP_CHANNELS, TapBlock};
@@ -137,12 +137,12 @@ impl LocalVoice {
     /// the next block and the taps its last block asked for, and takes the
     /// block back (RULE-62). On the audio thread: no allocation, and a wait
     /// bounded by the link's deadline.
-    fn render(&mut self, taps: &Taps<'_>, feeds_effects: bool, block: &mut [i16]) {
+    fn render(&mut self, taps: &Taps<'_>, block: &mut [i16]) {
         let Self { link, local, queue, queue_length, release, meters, masks, .. } = self;
         let waiting = queue.get(..*queue_length).unwrap_or(&[]);
         #[cfg(feature = "timed-test")]
         let note_began = waiting.iter().any(|&[status, _, velocity]| status & STATUS_KIND == NOTE_ON && velocity != 0);
-        let carried = if feeds_effects { carried_taps(masks.reads, taps, block.len()) } else { TapBlock::NONE };
+        let carried = carried_taps(masks.reads, taps, block.len());
         let rendered = link.render(*local, *release, waiting, &carried, block, meters, masks);
         match rendered {
             Rendered::Sent => {
@@ -220,22 +220,9 @@ pub(super) struct Locals {
     /// RULE-62): nothing is rendered for them, their notes released and
     /// their instruments kept.
     pub(super) paused: bool,
-    /// The mixer runs at the pulled rate, so a tap sample lasts as long as
-    /// a pulled one and an effect can be fed (the engine's DEC-7022 item
-    /// 5). At any other rate the mixer's taps are at the device's rate, and
-    /// an effect fed them would read its input faster or slower than it
-    /// comes: no taps are carried and nothing is taken, so the effect is
-    /// silent and its sources are heard dry, as where no effect is built
-    /// (effects.md section 4 item 5).
-    pub(super) feeds_effects: bool,
 }
 
 impl Locals {
-    /// No local sound, for a mixer at `rate_hz`.
-    pub(super) fn new(rate_hz: u32) -> Self {
-        Self { feeds_effects: rate_hz == PULLED_RATE_HZ, ..Self::default() }
-    }
-
     /// Pauses every local sound with its notes released, or lets them
     /// render again (RULE-111 case 4). A note held when the page was
     /// paused does not sound on its return.
@@ -306,7 +293,7 @@ impl Pull for Locals {
     // is given the taps its last block asked for (effects.md section 2).
     fn pull(&mut self, voice: usize, key: SoundKey, taps: &Taps<'_>, block: &mut [i16]) {
         match self.voices.get_mut(voice).and_then(Option::as_mut).filter(|local| local.key == key && !self.paused) {
-            Some(local) => local.render(taps, self.feeds_effects, block),
+            Some(local) => local.render(taps, block),
             None => block.fill(0),
         }
     }
@@ -316,7 +303,6 @@ impl Pull for Locals {
     // not below the voice. A paused view's effect takes nothing, so its
     // sources are heard as they are.
     fn take_mask(&mut self, voice: usize, key: SoundKey) -> u8 {
-        let take = self.voices.get(voice).and_then(Option::as_ref).filter(|local| local.key == key && !self.paused).map_or(0, |local| local.masks.take);
-        if self.feeds_effects { take } else { 0 }
+        self.voices.get(voice).and_then(Option::as_ref).filter(|local| local.key == key && !self.paused).map_or(0, |local| local.masks.take)
     }
 }

@@ -271,7 +271,7 @@ fn a_sound_plays_the_buffer_allocated_before_the_lock() {
     let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false };
     let _ = mixers.apply(1, Operation::Other(start));
     let mut data = vec![0_i32; 400];
-    mixers.render(&mut data, &mut [0; 400]);
+    mixers.render(&mut data);
     // After the 5 ms ramp, 40 samples at 8 kHz.
     assert!((7_900..=8_100).contains(&data[300]), "{}", data[300]);
 }
@@ -466,11 +466,12 @@ fn the_cost_of_filling_a_device_buffer_is_printed() {
     }
 }
 
-/// REQ-6933 item 3: the end of a sound is still in the limiter when its
+/// REQ-6933 item 3: the end of a sound is still in the limiter, and what
+/// the resampler holds of the mix rendered ahead (TODO-7796), when its
 /// mixer falls silent, so the device is wanted until it has gone out, and
 /// nothing of one sound waits there to be heard at the start of the next.
 #[test]
-fn the_device_runs_on_until_the_limiter_has_let_the_last_sound_out() {
+fn the_device_runs_on_until_the_resampler_and_the_limiter_have_let_the_last_sound_out() {
     let mixers = playing(8_000);
     let delay = mixers.lock().unwrap().delay_frames();
     apply(&mixers, 1, Audio::Reset);
@@ -484,8 +485,15 @@ fn the_device_runs_on_until_the_limiter_has_let_the_last_sound_out() {
     render(&mixers, &mut data, 1, &mut [0; 800]);
     apply(&mixers, 1, Audio::Reset);
     assert!(mixers.lock().unwrap().device_wanted(), "the limiter holds the end of the sound");
-    let mut tail = vec![0_i16; delay];
-    render(&mixers, &mut tail, 1, &mut [0; 800]);
-    assert!(tail.iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
-    assert!(!mixers.lock().unwrap().device_wanted(), "and then the device may stop");
+    // At most the limiter's delay and the mix the resampler holds, frame
+    // by frame until the device is no longer wanted.
+    let most = delay.saturating_add(resample::MOST_DELAY_SAMPLES);
+    let mut tail = Vec::new();
+    while mixers.lock().unwrap().device_wanted() && tail.len() < most {
+        let mut frame = [0_i16; 1];
+        render(&mixers, &mut frame, 1, &mut [0; 2]);
+        tail.extend(frame);
+    }
+    assert!(!mixers.lock().unwrap().device_wanted(), "and then the device may stop, after {} frames", tail.len());
+    assert!(tail.len() >= delay && tail[..delay].iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
 }

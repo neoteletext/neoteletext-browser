@@ -3,9 +3,14 @@
 //! mixer for each channel, so every tab is heard and each can be muted, and
 //! the operating system's output device plays their sum, through the
 //! helper's own output stream (`sound-output`).
-//! The sum goes out through a look-ahead limiter (`limiter.rs`, REQ-6933),
-//! which keeps it under -1 dBFS without cutting the wave and delays it by
-//! 1.5 milliseconds.
+//! The mixers run at the pulled rate, 48,000 samples a second, whatever the
+//! device's, in fixed blocks of 128 samples, and their sum is resampled to
+//! the device's rate after the mix (`resample.rs`, TODO-7796): an effect's
+//! taps are valid only at the pulled rate (the engine's DEC-7022 item 5),
+//! and fixed blocks keep what an effect makes the same however the device
+//! cuts its pulls. The resampled sum goes out through a look-ahead limiter
+//! (`limiter.rs`, REQ-6933), which keeps it under -1 dBFS without cutting
+//! the wave and delays it by 1.5 milliseconds.
 //!
 //! The mixers are shared between the thread that reads the trusted core and
 //! the device's audio thread behind a mutex. The reader holds it only to
@@ -58,6 +63,7 @@ use protocol::audio::{Audio, MAX_WATCH_SLOTS, Sound, WatchSlot};
 use limiter::Limiter;
 use local::{LocalVoice, Locals, VOICES};
 use names::{Name, Names};
+use resample::{BLOCK_SAMPLES, MIX_RATE_HZ, Resampler};
 
 pub mod buffer;
 mod device;
@@ -67,6 +73,7 @@ mod local;
 #[cfg(test)]
 mod local_tests;
 mod names;
+mod resample;
 #[cfg(test)]
 mod tests;
 
@@ -138,8 +145,9 @@ pub enum Told {
     },
 }
 
-/// The most frames rendered at once: buffers larger than this are rendered
-/// in pieces, so the scratch buffer is allocated once, before playing.
+/// The most frames at the device's rate rendered at once: buffers larger
+/// than this are rendered in pieces, so the scratch buffer is allocated
+/// once, before playing.
 const SCRATCH_FRAMES: usize = 8192;
 
 /// The mixers the reader and the audio thread share.
@@ -165,8 +173,10 @@ struct Channel {
     /// frames it has been silent.
     heard: bool,
     silent_frames: usize,
-    /// Microseconds spent rendering it since last told (REQ-6626).
+    /// Microseconds spent rendering it since last told (REQ-6626), and
+    /// for the device buffer being filled (RULE-62).
     spent_us: u64,
+    buffer_us: u64,
     /// Whether its tab showed as sounding when the watcher was last woken:
     /// a tab that starts or stops sounding while another sounds on changes
     /// the set the tabs' speakers show, though not whether the device runs.
@@ -174,8 +184,17 @@ struct Channel {
 }
 
 impl Channel {
-    fn new(rate_hz: u32) -> Self {
-        Self { mixer: Mixer::new(rate_hz), names: Names::default(), locals: Locals::new(rate_hz), heard: false, silent_frames: 0, spent_us: 0, noted: false }
+    fn new() -> Self {
+        Self {
+            mixer: Mixer::new(MIX_RATE_HZ),
+            names: Names::default(),
+            locals: Locals::default(),
+            heard: false,
+            silent_frames: 0,
+            spent_us: 0,
+            buffer_us: 0,
+            noted: false,
+        }
     }
 
     /// Whether the view's tab shows it sounds: something plays or is about
@@ -186,9 +205,13 @@ impl Channel {
     }
 }
 
-/// One mixer for each channel with sound, at the output's rate.
+/// One mixer for each channel with sound, at the pulled rate, their sum
+/// resampled to the output's rate.
 pub struct Mixers {
+    /// The output device's rate.
     rate_hz: u32,
+    /// The mixers' sum between blocks, resampled to the output's rate.
+    resampler: Resampler,
     channels: BTreeMap<u32, Channel>,
     /// The settings: page sounds play, and their volume.
     sound: bool,
@@ -223,8 +246,8 @@ pub struct Mixers {
 }
 
 impl Mixers {
-    /// No channel has sound yet; sound is on at full volume until the
-    /// settings say otherwise.
+    /// No channel has sound yet, for an output device of `rate_hz`; sound
+    /// is on at full volume until the settings say otherwise.
     #[must_use]
     pub fn new(rate_hz: u32) -> Self {
         Self {
@@ -241,6 +264,7 @@ impl Mixers {
             wake: None,
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
             link: None,
+            resampler: Resampler::new(rate_hz),
         }
     }
 
@@ -249,8 +273,8 @@ impl Mixers {
         self.link = Some(link);
     }
 
-    /// The frames by which what the device is given lags what the mixers
-    /// made: the limiter's look-ahead (REQ-6933 item 3).
+    /// The frames by which what the device is given lags the mixers' sum
+    /// resampled to its rate: the limiter's look-ahead (REQ-6933 item 3).
     #[must_use]
     pub const fn delay_frames(&self) -> usize {
         self.limiter.lookahead()
@@ -277,10 +301,11 @@ impl Mixers {
     /// Whether the output device is to run: a channel sounds or is about
     /// to. A local sound keeps it running while it plays, heard or not, so
     /// that a note never waits for the device to start (RULE-62). It
-    /// runs on until the limiter has let out the end of the last sound.
+    /// runs on until the resampler and then the limiter have let out the
+    /// end of the last sound.
     #[must_use]
     pub fn device_wanted(&self) -> bool {
-        self.channels.values().any(|channel| channel.mixer.active()) || self.limiter.holds_sound()
+        self.channels.values().any(|channel| channel.mixer.active()) || self.resampler.holds_sound() || self.limiter.holds_sound()
     }
 
     /// Wakes the watcher when the channels went from silent to sounding or
@@ -391,60 +416,47 @@ impl Mixers {
         }
     }
 
-    /// Renders the sum of every channel into `out`, using `scratch`, as long
-    /// as `out`, for each, and limits it (REQ-6933): what comes out is the
-    /// sum of [`Limiter::lookahead`] frames before, no sample of it above
-    /// the limiter's ceiling. It never allocates or frees. A channel with
-    /// nothing playing or about to is silent and is not rendered: a mixer
-    /// costs its work for every sample whether or not it sounds, so a few
-    /// hundred tabs that once played a sound would otherwise take a whole
-    /// processor core on the audio thread.
-    fn render(&mut self, out: &mut [i32], scratch: &mut [i32]) {
-        out.fill(0);
-        let Some(scratch) = scratch.get_mut(..out.len()) else { return };
+    /// Renders the sum of every channel into `out`, at the output's rate,
+    /// and limits it (REQ-6933): what comes out is the sum of
+    /// [`Limiter::lookahead`] frames before, no sample of it above the
+    /// limiter's ceiling. The channels are mixed at the pulled rate in
+    /// whole blocks, as the resampler asks for them, and their sum is
+    /// resampled after the mix (TODO-7796). It never allocates or frees. A
+    /// channel with nothing playing or about to is silent and is not
+    /// rendered: a mixer costs its work for every sample whether or not it
+    /// sounds, so a few hundred tabs that once played a sound would
+    /// otherwise take a whole processor core on the audio thread.
+    fn render(&mut self, out: &mut [i32]) {
         let frames = u64::try_from(out.len()).unwrap_or(u64::MAX);
         let fills_us = frames.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(u64::from(self.rate_hz)).unwrap_or(0);
-        let unheard_after = usize::try_from(self.rate_hz.checked_div(UNHEARD_PER_SECOND).unwrap_or(0)).unwrap_or(usize::MAX);
+        let mut sounding = false;
+        for channel in self.channels.values_mut().filter(|channel| channel.mixer.active()) {
+            channel.buffer_us = 0;
+            sounding = true;
+        }
+        let Self { resampler, channels, told, .. } = self;
+        // Nothing plays or is about to, and the lock is held, so nothing
+        // starts before the buffer is filled: its blocks are silence, and
+        // the tabs are not walked for each (a few hundred silent tabs cost
+        // four times as much walked for every block as for every buffer of
+        // 512 frames: 117 milliseconds a second of audio against 30, debug
+        // build, chunko under load, 6 December 2026).
+        if sounding {
+            resampler.fill(out, &mut |block| mix_block(channels, told.as_ref(), block));
+        } else {
+            resampler.fill(out, &mut |block| block.fill(0));
+        }
         let mut overran = None;
         // Local sounds are held to their buffers' time only where a device
         // waits for each buffer (RULE-62, DEC-7681).
         let overrun_stops = self.link.as_ref().is_some_and(|link| link.overrun_stops());
-        for (&number, channel) in self.channels.iter_mut().filter(|(_, channel)| channel.mixer.active()) {
-            let Channel { mixer, locals, heard, silent_frames, spent_us, .. } = channel;
-            // Every view is timed (REQ-6626); one with local sounds is held
-            // to the time of the buffer its instruments fill (RULE-62).
-            let started = std::time::Instant::now();
-            // Not clamped (DEC-6950): the limiter is to see every peak of
-            // the sum, a single channel's among them.
-            mixer.render_pulling_unclamped(scratch, locals);
-            for (sum, &sample) in out.iter_mut().zip(scratch.iter()) {
-                *sum = sum.saturating_add(sample);
-            }
-            // The cues whose samples this buffer holds were heard
-            // (RULE-109): told after the buffer, before the next.
-            if let Some(sender) = &self.told {
-                mixer.take_heard_cues(&mut |cue| {
-                    let voice = u8::try_from(cue.voice).unwrap_or(u8::MAX);
-                    let _ = sender.try_send(Told::Cue { channel: number, voice, number: cue.number });
-                });
-            }
-            *spent_us = spent_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
-            if !locals.any() {
-                continue;
-            }
-            if scratch.iter().any(|&sample| sample != 0) {
-                *heard = true;
-                *silent_frames = 0;
-            } else {
-                *silent_frames = silent_frames.saturating_add(scratch.len());
-                *heard &= *silent_frames < unheard_after;
-            }
-            let took_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        for (&number, channel) in self.channels.iter_mut().filter(|(_, channel)| channel.mixer.active() && channel.locals.any()) {
+            let Channel { mixer, locals, buffer_us, .. } = channel;
             // A view whose instrument process failed is stopped and told
             // as one that overran (DEC-7605), and its sounds end, so it is
             // told once; one view a buffer, as only one is told.
             let lost = overran.is_none() && locals.lost();
-            if (overrun_stops && locals.overran(took_us, fills_us)) || lost {
+            if (overrun_stops && locals.overran(*buffer_us, fills_us)) || lost {
                 // Stopped with all notes released, and reported (RULE-62).
                 for (voice, local) in locals.voices.iter_mut().enumerate() {
                     if let Some(local) = local {
@@ -463,6 +475,51 @@ impl Mixers {
         self.report_watched(out.len());
         // A sound ends here, on the audio thread.
         self.note_activity();
+    }
+}
+
+/// Renders one block of the mix, at the pulled rate, into `block`: the sum
+/// of every channel that plays or is about to, not clamped (DEC-6950: the
+/// limiter is to see every peak of the sum, a single channel's among
+/// them). Each channel is timed (REQ-6626), and the cues whose samples
+/// the block holds are told (RULE-109). On the audio thread: it never
+/// allocates or waits, beyond a local sound's wait for its block.
+fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Told>>, block: &mut [i32]) {
+    block.fill(0);
+    let mut part = [0_i32; BLOCK_SAMPLES];
+    let Some(part) = part.get_mut(..block.len()) else { return };
+    let unheard_after = usize::try_from(MIX_RATE_HZ.checked_div(UNHEARD_PER_SECOND).unwrap_or(0)).unwrap_or(usize::MAX);
+    for (&number, channel) in channels.iter_mut().filter(|(_, channel)| channel.mixer.active()) {
+        let Channel { mixer, locals, heard, silent_frames, spent_us, buffer_us, .. } = channel;
+        let started = std::time::Instant::now();
+        mixer.render_pulling_unclamped(part, locals);
+        for (sum, &sample) in block.iter_mut().zip(part.iter()) {
+            *sum = sum.saturating_add(sample);
+        }
+        // The cues whose samples this block holds were heard (RULE-109):
+        // told once the block is rendered, with the device buffer it is
+        // rendered for. A cue in what the block leaves over for the next
+        // buffer is told with this one, early by less than a block (2.67
+        // milliseconds).
+        if let Some(sender) = told {
+            mixer.take_heard_cues(&mut |cue| {
+                let voice = u8::try_from(cue.voice).unwrap_or(u8::MAX);
+                let _ = sender.try_send(Told::Cue { channel: number, voice, number: cue.number });
+            });
+        }
+        *spent_us = spent_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+        if locals.any() {
+            if part.iter().any(|&sample| sample != 0) {
+                *heard = true;
+                *silent_frames = 0;
+            } else {
+                *silent_frames = silent_frames.saturating_add(part.len());
+                *heard &= *silent_frames < unheard_after;
+            }
+        }
+        // Every view is timed (REQ-6626); one with local sounds is held to
+        // the time of the buffer its instruments fill (RULE-62).
+        *buffer_us = buffer_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
     }
 }
 
@@ -632,7 +689,7 @@ impl Mixers {
             Operation::Define { .. } | Operation::Stream { .. } | Operation::Local { .. } | Operation::Other(Audio::LocalBank { .. }) => {
                 if let std::collections::btree_map::Entry::Vacant(vacant) = self.channels.entry(channel) {
                     // A new mixer holds no sound yet, so it allocates nothing.
-                    vacant.insert(Channel::new(self.rate_hz));
+                    vacant.insert(Channel::new());
                     self.master(channel);
                     self.meter(channel);
                 }
