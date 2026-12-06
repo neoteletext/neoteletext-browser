@@ -559,3 +559,43 @@ fn at_another_rate_an_effect_hears_nothing_and_takes_nothing() {
     assert!(seen.iter().all(|&(mask, _)| mask == 0), "{seen:?}");
     assert!(heard.iter().any(|&sample| sample > 0), "the source is heard dry");
 }
+
+/// TODO-7796, end to end through the instrument process's real work: a
+/// tape echo on channel 1, taking channel 0 as an insert with the mix at
+/// its middle, makes the steady source on channel 0 heard through it when
+/// its input from channel 0 is open, and leaves it unheard when that input
+/// is shut, since the take still leaves channel 0's direct sound out.
+#[test]
+fn a_tape_echo_plays_the_channel_below_it_through_the_instrument_process() {
+    /// The source's steady level and length; the effect's channel.
+    const LEVEL: i16 = 8_000;
+    const SOURCE_SAMPLES: u32 = 48_000;
+    const EFFECT_VOICE: u8 = 1;
+    /// Controllers of effects.md section 3: input from channel 0, the take
+    /// mask, the mix; and the mix's middle, where the dry share is whole.
+    const INPUT_FROM_0: u8 = 20;
+    const TAKE: u8 = 24;
+    const MIX: u8 = 25;
+    const MIDDLE: u8 = 64;
+    let heard = |input: u8| {
+        let (mixers, _told) = mixers();
+        let source = Sound { handle: 2, generation: 1 };
+        apply(&mixers, VIEW, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
+        apply(&mixers, VIEW, Audio::Samples { sound: source, first: 0, pcm: vec![LEVEL; usize::try_from(SOURCE_SAMPLES).unwrap()] });
+        apply(&mixers, VIEW, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false });
+        let setup = vec![0, 0xB0, INPUT_FROM_0, input, 0, 0xB0, TAKE, 1, 0, 0xB0, MIX, MIDDLE];
+        let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup };
+        apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, start });
+        assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the tape echo was made");
+        let mut last = Vec::new();
+        for _ in 0..8 {
+            last = buffer(&mixers, BUFFER);
+        }
+        last.iter().map(|sample| sample.unsigned_abs()).max().unwrap()
+    };
+    let through = heard(127);
+    let shut = heard(0);
+    println!("channel 0's steady level {LEVEL}: through the tape echo, peak {through}; with its input shut, peak {shut}");
+    assert!(through > 1_000, "heard through the effect: {through}");
+    assert_eq!(shut, 0, "taken and not heard by the effect, the source is silent");
+}
