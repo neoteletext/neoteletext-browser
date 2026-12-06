@@ -1768,22 +1768,27 @@ impl Host {
 
     /// What the decoder reported of a load or a stream (version 2): a
     /// load's sounds become its context's to play, and a stream that
-    /// failed or was stopped is no longer open.
-    pub fn sound_reported(&mut self, report: &SoundReport) {
+    /// failed or was stopped is no longer open. Gives the context the
+    /// load or stream is that context's, whose event it is; `None` for
+    /// one no context holds now, whose event nobody hears.
+    pub fn sound_reported(&mut self, report: &SoundReport) -> Option<ContextId> {
         match report {
             SoundReport::Loaded { load, outcome } => {
-                let Some(at) = self.loads_in_flight.iter().position(|(asked, _)| asked == load) else { return };
+                let at = self.loads_in_flight.iter().position(|(asked, _)| asked == load)?;
                 let (_, context) = self.loads_in_flight.swap_remove(at);
                 if let (LoadOutcome::Loaded(sounds), Some(held)) = (outcome, self.context_mut(context)) {
                     held.loaded.push((*load, sounds.iter().map(|sound| sound.handle).collect()));
                 }
+                Some(context)
             }
             SoundReport::Stream(state) => {
-                if matches!(state.state, StreamState::Failed | StreamState::Stopped) && self.stream.is_some_and(|(_, open)| open == state.stream) {
+                let (context, _) = self.stream.filter(|(_, open)| *open == state.stream)?;
+                if matches!(state.state, StreamState::Failed | StreamState::Stopped) {
                     self.stream = None;
                 }
+                Some(context)
             }
-            SoundReport::Cue { .. } | SoundReport::Ended { .. } => {}
+            SoundReport::Cue { .. } | SoundReport::Ended { .. } => None,
         }
     }
 

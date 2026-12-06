@@ -128,8 +128,11 @@ pub struct Costs {
 enum Owed {
     /// Both, the page context first.
     Both,
-    /// The channel context alone: the page context has had it.
+    /// The channel context alone: the page context has had it, or it is
+    /// about the channel context's own load or stream.
     Channel,
+    /// The page context alone: it is about its own load or stream.
+    Page,
 }
 
 /// An input event waiting for a step with time for it (section 4.7).
@@ -423,7 +426,7 @@ impl Container {
             self.note_stop(&stop, Some(context));
         }
         self.machine.host().close(context);
-        self.queue.retain(|waiting| !(context == ContextId::Channel && waiting.owed == Owed::Channel));
+        self.queue.retain(|waiting| !matches!((context, waiting.owed), (ContextId::Channel, Owed::Channel) | (ContextId::Page, Owed::Page)));
         if let Some(missed) = self.missed.get_mut(context.index()) {
             *missed = 0;
         }
@@ -493,11 +496,13 @@ impl Container {
             return Err(stop.clone());
         }
         let host = self.machine.host_ref();
-        // A timer always has its callback, and so has the network's event:
-        // the prelude's own object for the request it answers. A context's
-        // components hear keys, text and the pointer whether or not the
-        // script listens for them (section 8).
-        if !host.runs(context) || (kind != EventKind::TIMER && !kind.is_network() && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
+        // A timer always has its callback, and so have the network's,
+        // a load's and a stream's events: the prelude's own object for the
+        // request, load or stream they answer. A context's components hear
+        // keys, text and the pointer whether or not the script listens for
+        // them (section 8).
+        let answers_own = matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE) || kind.is_network();
+        if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
         // An entry's deadline is its own limit or what is left of the
@@ -634,7 +639,7 @@ impl Container {
         // sound's to whoever listens to `nt.sound`.
         let about_thing = matches!(event.kind, EventKind::PAINTED | EventKind::CYCLE_END | EventKind::UI);
         for context in DISPATCH_ORDER {
-            if waiting.owed == Owed::Channel && context == ContextId::Page {
+            if (waiting.owed == Owed::Channel && context == ContextId::Page) || (waiting.owed == Owed::Page && context == ContextId::Channel) {
                 continue;
             }
             if context == ContextId::Channel
@@ -706,27 +711,41 @@ impl Container {
             self.enqueue(event, Some((step.sequence, index)));
         }
         // A load's sounds become its context's to play before its event
-        // is heard (version 2).
+        // is heard (version 2). A load's and a stream's events answer the
+        // prelude's own objects, and go to the context that holds them
+        // alone, as the network's do.
+        let mut owners = Vec::with_capacity(step.sound.len());
         for report in &step.sound {
-            self.machine.host().sound_reported(report);
+            let owner = self.machine.host().sound_reported(report);
+            owners.push(match (report, owner) {
+                (SoundReport::Cue { .. } | SoundReport::Ended { .. }, _) => Some(Owed::Both),
+                (_, Some(ContextId::Page)) => Some(Owed::Page),
+                (_, Some(ContextId::Channel)) => Some(Owed::Channel),
+                (_, None) => None,
+            });
         }
         // What the decoder reports of things and of sound joins the queue
         // behind the input, as events the host makes.
         let reports = step
             .painted
             .iter()
-            .map(|handle| (EventKind::PAINTED, [*handle, 0, 0, 0], InputPayload::None))
-            .chain(step.cycle_ended.iter().map(|handle| (EventKind::CYCLE_END, [*handle, 0, 0, 0], InputPayload::None)))
-            .chain(step.sound.iter().map(|report| match report {
-                SoundReport::Cue { voice, cue } => (EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None),
-                SoundReport::Ended { voice } => (EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None),
-                SoundReport::Loaded { load, outcome } => loaded_event(*load, outcome),
-                SoundReport::Stream(state) => stream_event(state),
+            .map(|handle| (EventKind::PAINTED, [*handle, 0, 0, 0], InputPayload::None, Some(Owed::Both)))
+            .chain(step.cycle_ended.iter().map(|handle| (EventKind::CYCLE_END, [*handle, 0, 0, 0], InputPayload::None, Some(Owed::Both))))
+            .chain(step.sound.iter().zip(owners).map(|(report, owed)| {
+                let (kind, ints, payload) = match report {
+                    SoundReport::Cue { voice, cue } => (EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None),
+                    SoundReport::Ended { voice } => (EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None),
+                    SoundReport::Loaded { load, outcome } => loaded_event(*load, outcome),
+                    SoundReport::Stream(state) => stream_event(state),
+                };
+                (kind, ints, payload, owed)
             }))
-            .chain(step.faults.iter().map(|fault| (EventKind::FAULT, [fault.code, 0, 0, 0], InputPayload::Text(fault.bound.clone()))));
-        for (kind, ints, payload) in reports {
-            if self.queue.len() < MAX_QUEUED_EVENTS {
-                self.queue.push_back(Waiting { event: Input { kind, ints, payload }, origin: None, owed: Owed::Both, lost: false });
+            .chain(step.faults.iter().map(|fault| (EventKind::FAULT, [fault.code, 0, 0, 0], InputPayload::Text(fault.bound.clone()), Some(Owed::Both))));
+        for (kind, ints, payload, owed) in reports {
+            if let Some(owed) = owed
+                && self.queue.len() < MAX_QUEUED_EVENTS
+            {
+                self.queue.push_back(Waiting { event: Input { kind, ints, payload }, origin: None, owed, lost: false });
             }
         }
         let mut handled = 0_usize;
