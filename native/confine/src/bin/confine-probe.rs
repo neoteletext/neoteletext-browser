@@ -344,7 +344,8 @@ mod linux {
             (std::ffi::OsString::from(HELPER_ROLE), std::ffi::OsString::from(&name)),
         ];
         let mut helper =
-            confine::spawn(&confine::Spawn { program: &program, arguments: &[], role: role(&name), environment: &environment, writable: None }).unwrap();
+            confine::spawn(&confine::Spawn { program: &program, arguments: &[], role: role(&name), environment: &environment, writable: None, image: None })
+                .unwrap();
         let said = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("PROBE"));
         let _ = helper.kill();
         let _ = helper.wait();
@@ -488,6 +489,44 @@ mod linux {
         }
     }
 
+    /// The identity of the image a `shared-image` probe is given.
+    const IMAGE_IDENTITY: &str = "NEOTELETEXT_CONFINE_PROBE_IMAGE_IDENTITY";
+
+    /// A script host given a shared image (TODO-7704): confined as one, it
+    /// takes the image, tries every way it knows to change it, then maps
+    /// it over memory of its own and writes there, and says what became
+    /// of each. Its parent then reads the image back.
+    fn shared_image() {
+        let identity = std::env::var(IMAGE_IDENTITY).unwrap_or_default();
+        let given = std::env::var(confine::SHARED_IMAGE_VARIABLE).unwrap_or_default();
+        if let Err(error) = confine::apply(Role::Script, None) {
+            println!("PROBE refused: {error}");
+            return;
+        }
+        let number: i32 = given.split(':').next().and_then(|number| number.parse().ok()).unwrap_or(-1);
+        let image = match confine::SharedImage::inherited(&identity) {
+            Some(Ok(image)) => image,
+            Some(Err(error)) => return println!("PROBE image=refused ({error})"),
+            None => return println!("PROBE image=none"),
+        };
+        let attempts: Vec<String> =
+            probe::change_shared_image(number).into_iter().map(|(name, result)| format!("{name}:{}", outcome(result, "changed"))).collect();
+        // Memory of its own, page-aligned, that the image is mapped over and
+        // then written: its own copy of the page changes, the image not.
+        let mut room = vec![0_u8; 2 * image.length()];
+        let start = room.as_ptr().align_offset(image.length().min(64 * 1024));
+        let region = &mut room[start..start + image.length()];
+        let private = match image.overlay(region) {
+            Ok(()) => {
+                let first = region[0];
+                region[0] = first.wrapping_add(1);
+                format!("mapped:{first} written:{}", region[0])
+            }
+            Err(error) => format!("failed ({error})"),
+        };
+        println!("PROBE image=taken; change={}; private={private}", attempts.join(" "));
+    }
+
     /// More than any helper's memory bound: 2 GiB, twice the largest, a
     /// decoder converting a picture's 1 GiB.
     const LARGE_MEMORY_BYTES: usize = 2 * 1024 * 1024 * 1024;
@@ -506,6 +545,7 @@ mod linux {
             "helper" => return helper(),
             "terminal-broker" => return terminal_broker(),
             "terminal-helper" => return terminal_helper(),
+            "shared-image" => return shared_image(),
             _ => {}
         }
         let role = role(&probe);

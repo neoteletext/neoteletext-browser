@@ -31,7 +31,7 @@ fn start() -> Process {
     let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-script-host"));
     let environment = confine::environment(Role::Script);
     let arguments: [OsString; 0] = [];
-    confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Script, environment: &environment, writable: None }).unwrap()
+    confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Script, environment: &environment, writable: None, image: None }).unwrap()
 }
 
 /// A script host and the link to it.
@@ -144,6 +144,51 @@ fn a_context_given_the_same_seed_twice_draws_different_numbers() {
     }
     assert!(drawn[0].len() == 1 && drawn[1].len() == 1, "{drawn:?}");
     assert_ne!(drawn[0], drawn[1], "two contexts with the same seed drew the same numbers");
+}
+
+/// The sealed image of the snapshot after the prelude, made as the broker
+/// makes it (TODO-7704).
+#[cfg(target_os = "linux")]
+fn shared_image() -> confine::SharedImage {
+    let snapshot = neoteletext_script_snapshot::snapshot().unwrap();
+    confine::SharedImage::make(&snapshot.identity_hex(), snapshot.memory_bytes, snapshot.runs()).unwrap()
+}
+
+/// A script host given `image`, started confined as the broker starts
+/// one, and the link to it.
+#[cfg(target_os = "linux")]
+fn linked_sharing(image: &confine::SharedImage) -> (Process, ProcessLink<BufReader<Output>, Input>) {
+    let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-script-host"));
+    let environment = confine::environment(Role::Script);
+    let arguments: [OsString; 0] = [];
+    let mut process =
+        confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Script, environment: &environment, writable: None, image: Some(image) }).unwrap();
+    let link = ProcessLink::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
+    (process, link)
+}
+
+/// TODO-7704's copy-on-write image: two script hosts given the one sealed
+/// image both map it (the kernel's map of each names the memory file), and
+/// still draw different random numbers, since each context's
+/// `Math.random` is seeded afresh after the snapshot is restored (finding
+/// S-13). On the code before, a script host mapped no image.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_script_hosts_sharing_one_image_draw_different_numbers() {
+    let image = shared_image();
+    let source = b"console.log(String(Math.random()) + ' ' + String(Math.random()));";
+    let mut drawn = Vec::new();
+    for _ in 0..2 {
+        let (process, mut link) = linked_sharing(&image);
+        let run = link.open(opening_of(ContextId::Page, source), source).and_then(|()| link.step(tick(1, 0)));
+        let maps = std::fs::read_to_string(format!("/proc/{}/maps", process.id())).unwrap();
+        link.shutdown();
+        let _ = ended(process);
+        assert!(maps.contains("memfd:neoteletext-shared-image"), "the script host did not map the shared image");
+        drawn.push(lines(&run.unwrap()));
+    }
+    assert!(drawn[0].len() == 1 && drawn[1].len() == 1, "{drawn:?}");
+    assert_ne!(drawn[0], drawn[1], "two script hosts sharing one image drew the same numbers");
 }
 
 /// Writes `bytes` to a new script host and gives everything it answers
@@ -460,9 +505,11 @@ fn kernel_kibibytes() -> Option<u64> {
 /// (TODO-7704 step 6): 1, 2, 4 and 8 script hosts at once, each with one
 /// page that counts its ticks and logs every tenth, run for 600 ticks; a
 /// tab's cost is the growth of the total proportional set size from one
-/// process to eight, divided by seven. `NT_SCRIPT_HOST` names another
-/// build of the program to measure, `NT_NETWORK=1` gives the page the
-/// network. Run in a release build, in a cgroup of its own for the
+/// process to eight, divided by seven. Each script host is started as the
+/// broker starts it, given the sealed image of the snapshot (TODO-7704's
+/// copy-on-write image) unless `NT_NO_SHARED_IMAGE=1` has each copy it.
+/// `NT_SCRIPT_HOST` names another build of the program to measure,
+/// `NT_NETWORK=1` gives the page the network. Run in a release build, in a cgroup of its own for the
 /// kernel's memory, as with:
 ///
 /// ```text
@@ -472,16 +519,28 @@ fn kernel_kibibytes() -> Option<u64> {
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn what_a_tab_costs_in_memory() {
-    use std::process::{Command, Stdio};
     const TICKS: u32 = 600;
     let program = std::env::var_os("NT_SCRIPT_HOST").unwrap_or_else(|| env!("CARGO_BIN_EXE_neoteletext-script-host").into());
     let network = std::env::var_os("NT_NETWORK").is_some_and(|value| value == "1");
+    // The broker's shared image (TODO-7704), unless `NT_NO_SHARED_IMAGE=1`
+    // measures each script host copying the snapshot.
+    let image = std::env::var_os("NT_NO_SHARED_IMAGE").is_none_or(|value| value != "1").then(shared_image);
+    let environment = confine::environment(Role::Script);
+    let arguments: [OsString; 0] = [];
     let source = b"let n = 0; nt.addEventListener('tick', () => { if (++n % 10 === 0) console.log('tick ' + n); });";
     let mut totals = Vec::new();
     for count in [1_u64, 2, 4, 8] {
         let mut hosts = Vec::new();
         for _ in 0..count {
-            let mut child = Command::new(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let spawn = Spawn {
+                program: Path::new(&program),
+                arguments: &arguments,
+                role: Role::Script,
+                environment: &environment,
+                writable: None,
+                image: image.as_ref(),
+            };
+            let mut child = confine::spawn(&spawn).unwrap();
             let pid = child.id();
             let mut link = ProcessLink::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
             let mut open = opening_of(ContextId::Page, source);

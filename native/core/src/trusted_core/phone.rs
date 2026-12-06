@@ -221,8 +221,15 @@ mod tests {
         let program = std::path::PathBuf::from("/bin/sleep");
         let arguments = [std::ffi::OsString::from(seconds)];
         confine::broker::Helper::local(
-            confine::spawn(&confine::Spawn { program: &program, arguments: &arguments, role: confine::Role::Network, environment: &[], writable: None })
-                .unwrap(),
+            confine::spawn(&confine::Spawn {
+                program: &program,
+                arguments: &arguments,
+                role: confine::Role::Network,
+                environment: &[],
+                writable: None,
+                image: None,
+            })
+            .unwrap(),
         )
     }
 

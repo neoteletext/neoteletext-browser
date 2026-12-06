@@ -551,3 +551,34 @@ pub fn make_own_code_writable() -> io::Result<()> {
     // SAFETY: as above.
     checked(libc::c_long::from(unsafe { libc::mprotect(page, bytes, libc::PROT_READ | libc::PROT_EXEC) })).map(drop)
 }
+
+/// The ways a helper could try to change a shared image it was given
+/// (TODO-7704; `sandboxing.md` section 17.5), each tried once on the
+/// image's descriptor `image`, by name: writing at its start, shrinking
+/// and growing it, punching a hole in it, mapping it shared and writable,
+/// and opening it again for writing through `/proc/self/fd`. Every one
+/// must be refused.
+#[must_use]
+pub fn change_shared_image(image: RawFd) -> Vec<(&'static str, io::Result<()>)> {
+    let done = |result: libc::c_long| checked(result).map(drop);
+    let page = page_bytes().unwrap_or(1);
+    let page_offset = libc::off_t::try_from(page).unwrap_or(1);
+    vec![
+        // SAFETY: pwrite reads one byte of a constant.
+        ("write", done(unsafe { libc::pwrite(image, b"x".as_ptr().cast(), 1, 0) } as libc::c_long)),
+        // SAFETY: ftruncate takes integers.
+        ("shrink", done(libc::c_long::from(unsafe { libc::ftruncate(image, 0) }))),
+        // SAFETY: as above.
+        ("grow", done(libc::c_long::from(unsafe { libc::ftruncate(image, page_offset.saturating_mul(1024)) }))),
+        // SAFETY: fallocate takes integers.
+        ("punch-hole", done(libc::c_long::from(unsafe { libc::fallocate(image, libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, 0, page_offset) }))),
+        ("map-shared-writable", Mapping::new(libc::PROT_READ | libc::PROT_WRITE, Some(image)).map(drop)),
+        (
+            "reopen-writable",
+            std::fs::OpenOptions::new().write(true).open(format!("/proc/self/fd/{image}")).and_then(|mut file| {
+                use std::io::Write as _;
+                file.write_all(b"x")
+            }),
+        ),
+    ]
+}

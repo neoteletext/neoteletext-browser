@@ -42,6 +42,7 @@
 pub mod broker;
 mod environment;
 mod identity;
+mod image;
 pub mod instance;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -62,6 +63,7 @@ pub use environment::environment;
 #[cfg(windows)]
 pub use identity::opened_path;
 pub use identity::{FileIdentity, file_identity, file_links};
+pub use image::{SHARED_IMAGE_VARIABLE, SharedImage};
 #[cfg(target_os = "linux")]
 pub use linux::display;
 #[cfg(target_os = "linux")]

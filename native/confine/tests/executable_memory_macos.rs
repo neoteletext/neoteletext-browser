@@ -56,7 +56,7 @@ fn signed(name: &str, entitlements: Option<&str>) -> PathBuf {
 /// `program` run as the broker starts a script host, under the script
 /// role's profile, trying `probe`.
 fn run(program: &Path, probe: &str) -> Output {
-    let spawn = Spawn { program, arguments: &[], role: Role::Script, environment: &[], writable: None };
+    let spawn = Spawn { program, arguments: &[], role: Role::Script, environment: &[], writable: None, image: None };
     let mut command = confine::probe_command(&spawn).unwrap();
     command.env_clear().env("NEOTELETEXT_CONFINE_PROBE", OsString::from(probe));
     command.output().unwrap()

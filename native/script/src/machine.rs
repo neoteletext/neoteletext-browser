@@ -470,7 +470,18 @@ pub struct Engine {
     /// The prelude as QuickJS's bytecode, for each choice of its parts
     /// asked for so far: every clone of the engine shares them.
     preludes: Arc<Mutex<Vec<Compiled>>>,
+    /// What maps the shared image of the snapshot over a container's
+    /// memory, where this process was given one ([`Engine::sharing`]).
+    overlay: Option<SnapshotOverlay>,
 }
+
+/// What maps a shared image of the snapshot after the prelude over the
+/// region of a container's memory it covers, copy-on-write (TODO-7704's
+/// copy-on-write image): given the snapshot's whole memory, a whole number
+/// of pages from the memory's start, it leaves there the snapshot's bytes,
+/// or fails and leaves zeros or what was there. The script host makes it
+/// from the sealed image the broker gives it (`confine::SharedImage`).
+pub type SnapshotOverlay = Arc<dyn Fn(&mut [u8]) -> Result<(), String> + Send + Sync>;
 
 impl Engine {
     /// The script engine's module, loaded and linked.
@@ -484,7 +495,18 @@ impl Engine {
         let mut linker = Linker::new(&loaded.engine);
         link(&mut linker).map_err(|error| Stop::Container(format!("{error:#}")))?;
         let instantiable = linker.instantiate_pre(&loaded.module).map_err(|error| Stop::Container(format!("{error:#}")))?;
-        Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default() })
+        Ok(Self { instantiable, load_time: began.elapsed(), preludes: Arc::default(), overlay: None })
+    }
+
+    /// The engine, its containers starting from a shared image of the
+    /// snapshot that `overlay` maps, rather than from a copy in each
+    /// (TODO-7704): the pages no container writes are then held once for
+    /// every process that maps the image. A container whose mapping fails
+    /// copies the snapshot as before.
+    #[must_use]
+    pub fn sharing(mut self, overlay: SnapshotOverlay) -> Self {
+        self.overlay = Some(overlay);
+        self
     }
 
     /// The prelude with `parts` as QuickJS's bytecode. With every part, or
@@ -606,6 +628,9 @@ pub struct Machine {
     /// Whether the snapshot's context, its prelude run, waits for the
     /// container's first context ([`Self::adopt_context`]).
     spare: bool,
+    /// Whether the snapshot was mapped from the shared image rather than
+    /// copied.
+    shared: bool,
 }
 
 /// The stop a failed call into the module means.
@@ -689,14 +714,14 @@ impl Machine {
             spare_drop: instance.get_typed_func(&mut store, "nt_spare_drop").map_err(container)?,
         };
         let resume = instance.get_typed_func::<(i32, i32, i32), i32>(&mut store, "nt_resume").map_err(container)?;
-        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, spare: false };
+        let mut machine = Self { store, memory, exports, scratch: 0, stopped: None, watchdog, start_time: Duration::ZERO, spare: false, shared: false };
         let as_container = |stop: Stop| Stop::Container(stop.to_string());
         // From the snapshot when the build made one: the C library and
         // QuickJS already started, and a context with the prelude run set
         // aside for the first context (TODO-7704 step 3).
         let snapshot = neoteletext_script_code::snapshot();
         if let Some(snapshot) = &snapshot {
-            machine.restore(snapshot)?;
+            machine.restore(snapshot, engine.overlay.as_ref())?;
         } else {
             machine.enter(&initialise, (), deadline).map_err(as_container)?;
         }
@@ -728,7 +753,11 @@ impl Machine {
 
     /// Writes the snapshot over the fresh instance's memory, grown to the
     /// snapshot's size: the memory as the prelude left it at build time.
-    fn restore(&mut self, snapshot: &neoteletext_script_code::Snapshot<'_>) -> Result<(), Stop> {
+    /// Mapped from the shared image by `overlay` where there is one, and
+    /// otherwise, or if that fails, copied: the runs are written over zeros,
+    /// so they give the same memory over a fresh instance's or over the
+    /// zeros a failed mapping may leave.
+    fn restore(&mut self, snapshot: &neoteletext_script_code::Snapshot<'_>, overlay: Option<&SnapshotOverlay>) -> Result<(), Stop> {
         let failed = |what: &str| Stop::Container(format!("the snapshot could not be restored: {what}"));
         let have = self.memory.data_size(&self.store);
         let pages = snapshot.memory_bytes.saturating_sub(have).div_ceil(WASM_PAGE_BYTES);
@@ -737,11 +766,25 @@ impl Machine {
             self.memory.grow(&mut self.store, pages).map_err(|error| failed(&format!("{error:#}")))?;
         }
         let data = self.memory.data_mut(&mut self.store);
+        if let Some(overlay) = overlay
+            && let Some(region) = data.get_mut(..snapshot.memory_bytes)
+            && overlay(region).is_ok()
+        {
+            self.shared = true;
+            return Ok(());
+        }
         for (offset, bytes) in snapshot.runs() {
             let place = offset.checked_add(bytes.len()).and_then(|end| data.get_mut(offset..end)).ok_or_else(|| failed("a run lies outside the memory"))?;
             place.copy_from_slice(bytes);
         }
         Ok(())
+    }
+
+    /// Whether the snapshot was mapped from a shared image rather than
+    /// copied (TODO-7704).
+    #[must_use]
+    pub const fn snapshot_shared(&self) -> bool {
+        self.shared
     }
 
     /// Whether the snapshot's context waits for the container's first

@@ -1370,6 +1370,7 @@ dependencies = [
  "neoteletext-icon",
  "neoteletext-input",
  "neoteletext-rules",
+ "neoteletext-script-snapshot",
  "neoteletext-secret-store",
  "neoteletext-web",
  "protocol",
@@ -1607,6 +1608,7 @@ dependencies = [
 name = "neoteletext-script-code"
 version = "0.1.0"
 dependencies = [
+ "neoteletext-script-snapshot",
  "ring",
  "wasmtime",
 ]
@@ -1617,6 +1619,7 @@ version = "0.1.0"
 dependencies = [
  "confine",
  "neoteletext-script",
+ "neoteletext-script-snapshot",
  "protocol",
  "ring",
 ]
@@ -1636,6 +1639,10 @@ dependencies = [
  "protocol",
  "ring",
 ]
+
+[[package]]
+name = "neoteletext-script-snapshot"
+version = "0.1.0"
 
 [[package]]
 name = "neoteletext-secret-store"

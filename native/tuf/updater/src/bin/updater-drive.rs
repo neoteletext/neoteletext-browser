@@ -56,7 +56,7 @@ fn run() -> Result<(), String> {
     let environment = confine::environment(role);
     let no_arguments: [OsString; 0] = [];
     let mut process =
-        confine::spawn(&confine::Spawn { program: &program, arguments: &no_arguments, role, environment: &environment, writable: Some(&staging) })
+        confine::spawn(&confine::Spawn { program: &program, arguments: &no_arguments, role, environment: &environment, writable: Some(&staging), image: None })
             .map_err(|error| format!("cannot start the updater confined: {error}"))?;
     // Its connections to its one host, as the broker makes them: this
     // drive is a developer's, so it judges nothing more than that host and

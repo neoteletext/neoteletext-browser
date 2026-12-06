@@ -36,7 +36,7 @@ fn probe(role: Role, home: &Path, outside: &Path, writable: &Path, other: Option
     if let Some(other) = other {
         environment.push((OsString::from("NEOTELETEXT_CONFINE_PROBE_OTHER_PID"), OsString::from(other.to_string())));
     }
-    let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], writable: writes(role).then_some(writable) };
+    let spawn = Spawn { program: &program, arguments: &[], role, environment: &[], writable: writes(role).then_some(writable), image: None };
     let mut command = confine::probe_command(&spawn).unwrap();
     command.env_clear().envs(environment);
     let output = command.output().unwrap();

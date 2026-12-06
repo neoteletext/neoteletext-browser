@@ -117,9 +117,15 @@ impl Tab {
         // (DEC-7502): the fetcher has no network of its own.
         let arguments = [channel, "--allow-local-ips=127.0.0.1"].map(std::ffi::OsString::from);
         let environment = confine::environment(confine::Role::Network);
-        let mut fetcher =
-            confine::spawn(&confine::Spawn { program, arguments: &arguments, role: confine::Role::Network, environment: &environment, writable: None })
-                .unwrap();
+        let mut fetcher = confine::spawn(&confine::Spawn {
+            program,
+            arguments: &arguments,
+            role: confine::Role::Network,
+            environment: &environment,
+            writable: None,
+            image: None,
+        })
+        .unwrap();
         let given: Vec<String> = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
         let grant = protocol::broker_rules::fetcher_grant(&given, None, Some(&protocol::local_access::LocalAccess::parse(["127.0.0.1"]).unwrap())).unwrap();
         confine::broker::connect::serve_connector(&mut fetcher, "fetcher", grant).unwrap();

@@ -15,6 +15,9 @@ publish.workspace = true
 # shipped program's tree). 51.0.1 is the current patch release of the line
 # work package 0 proved (TODO-7700, on 51.0.0).
 wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std"] }
+# The committed snapshot after the prelude, which the build script checks
+# is the one it makes (TODO-7704 step 3).
+neoteletext-script-snapshot = { path = "../script-snapshot" }
 
 [build-dependencies]
 # Apache-2.0 WITH LLVM-exception: the same release with Cranelift, at build

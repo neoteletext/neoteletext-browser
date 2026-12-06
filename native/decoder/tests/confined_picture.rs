@@ -37,7 +37,8 @@ fn converted(picture: &[u8]) -> Vec<FromDecoder> {
     let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-decoder"));
     let arguments = [OsString::from("--picture")];
     let environment = confine::environment(Role::Decoder);
-    let mut process = confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Decoder, environment: &environment, writable: None }).unwrap();
+    let mut process =
+        confine::spawn(&Spawn { program, arguments: &arguments, role: Role::Decoder, environment: &environment, writable: None, image: None }).unwrap();
     eprintln!("decoder: {}", process.report);
     let mut input = process.stdin.take().unwrap();
     write_to_decoder(&mut input, &ToDecoder::Picture(PictureChoice::default())).unwrap();

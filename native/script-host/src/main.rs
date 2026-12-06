@@ -70,6 +70,7 @@ fn run() -> Result<End, String> {
         eprintln!("neoteletext-script-host: the system gives no processor time for this process, so its scripts' limits are counted on the wall clock");
     }
     let engine = Engine::new().map_err(|stop| format!("the script engine's module does not load: {stop}"))?;
+    let engine = share_the_snapshot(engine);
     // Every container is given the watchdog that ends the process: it
     // advances the epoch at each deadline, and holds the limits where no
     // epoch reaches, in the host's own code (section 3.2 rule 5(b);
@@ -80,6 +81,31 @@ fn run() -> Result<End, String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     Ok(serve(&mut BufReader::new(stdin.lock()), &mut BufWriter::new(stdout.lock()), &engine, &settings, &mut |seed| random.fill(seed).is_ok()))
+}
+
+/// The engine, its containers mapping the sealed image of the snapshot
+/// after the prelude the broker gave this process, where it gave one
+/// (TODO-7704's copy-on-write image; `sandboxing.md` section 17.5), so
+/// that the pages no container writes are held once for every script
+/// host. An image that is not sealed, or that holds another build's
+/// snapshot, is refused, and the snapshot is then copied, as it is where
+/// none was given.
+fn share_the_snapshot(engine: Engine) -> Engine {
+    let Some(snapshot) = neoteletext_script_snapshot::snapshot() else { return engine };
+    match confine::SharedImage::inherited(&snapshot.identity_hex()) {
+        None => engine,
+        Some(Ok(image)) if image.length() == snapshot.memory_bytes => {
+            engine.sharing(std::sync::Arc::new(move |region: &mut [u8]| image.overlay(region).map_err(|error| error.to_string())))
+        }
+        Some(Ok(image)) => {
+            eprintln!("neoteletext-script-host: the shared image is {} bytes, not the snapshot's {}, and is not used", image.length(), snapshot.memory_bytes);
+            engine
+        }
+        Some(Err(error)) => {
+            eprintln!("neoteletext-script-host: {error}");
+            engine
+        }
+    }
 }
 
 fn main() -> ExitCode {

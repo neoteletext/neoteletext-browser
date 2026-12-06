@@ -15,20 +15,21 @@
 
 mod config;
 mod image;
-mod snapshot;
 
 pub use config::{IMAGE_ALIGNMENTS, MAX_WASM_STACK_BYTES, NEEDED_FEATURES, config, image_alignment, largest_section_alignment};
 pub use image::{Loaded, advance_epoch, image, loaded};
-pub use snapshot::Snapshot;
+pub use neoteletext_script_snapshot::Snapshot;
 
-/// The snapshot the build script made ([`Snapshot`]): plain data, read by
-/// the program like any other constant.
-static SNAPSHOT_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nt-prelude.snapshot"));
+/// Whether the committed snapshot is the one this build made from the
+/// module and the prelude's bytecode (the build script says when not).
+const SNAPSHOT_CURRENT: bool = option_env!("NT_SNAPSHOT_STALE").is_none();
 
 /// The snapshot of a container after the browser's own prelude ran, which
-/// a container's first context starts from (TODO-7704 step 3); none if
-/// the build wrote it wrong, which the crate's tests rule out.
+/// a container's first context starts from (TODO-7704 step 3): the
+/// committed one (`neoteletext-script-snapshot`), and none when it is not
+/// the one this build made, so that a stale snapshot is never restored
+/// under another prelude or module.
 #[must_use]
 pub fn snapshot() -> Option<Snapshot<'static>> {
-    snapshot::decode(SNAPSHOT_BYTES)
+    if SNAPSHOT_CURRENT { neoteletext_script_snapshot::snapshot() } else { None }
 }

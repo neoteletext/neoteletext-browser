@@ -1,0 +1,11 @@
+[package]
+name = "neoteletext-script-snapshot"
+description = "The snapshot a script container's first context starts from (TODO-7704 step 3): the memory the script engine's module had after the browser's own prelude ran, as committed data with no WebAssembly runtime, so that the broker can make the image script hosts share (TODO-7704's copy-on-write image) as well as the script engine restore it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

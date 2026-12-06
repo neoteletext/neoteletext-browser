@@ -50,7 +50,8 @@ fn the_keyboard_reaches_its_relay_confined() {
     let arguments: [OsString; 0] = [];
     let environment = confine::environment(Role::Network);
     let mut process =
-        confine::spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None }).unwrap();
+        confine::spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Network, environment: &environment, writable: None, image: None })
+            .unwrap();
     // Its connections as the broker makes them, with no local access.
     confine::broker::connect::serve_connector(&mut process, "phone keyboard", protocol::broker_rules::keyboard_grant(&[], None).unwrap()).unwrap();
     eprintln!("started: {}", process.report);

@@ -17,7 +17,7 @@
 #[path = "src/config.rs"]
 #[allow(dead_code, reason = "the program's half of the shared file is not the build script's")]
 mod config;
-#[path = "src/snapshot.rs"]
+#[path = "../script-snapshot/src/format.rs"]
 #[allow(dead_code, reason = "the program's half of the shared file is not the build script's")]
 mod snapshot;
 
@@ -49,7 +49,10 @@ fn main() {
     let module_path = manifest.join("../script/qjs/nt-quickjs.wasm");
     let recorded_path = manifest.join("../script/qjs/nt-quickjs.wasm.sha256");
     let prelude_path = manifest.join("../script/qjs/nt-prelude.bytecode");
-    for watched in [&module_path, &recorded_path, &prelude_path, &manifest.join("src/config.rs"), &manifest.join("src/snapshot.rs")] {
+    let committed_path = manifest.join("../script-snapshot/nt-prelude.snapshot");
+    for watched in
+        [&module_path, &recorded_path, &prelude_path, &committed_path, &manifest.join("src/config.rs"), &manifest.join("../script-snapshot/src/format.rs")]
+    {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
     let module = fs::read(&module_path).expect("the script engine's module is readable");
@@ -82,16 +85,32 @@ fn main() {
     println!("cargo:rustc-env=NT_QUICKJS_TARGET={target}");
 
     // A prelude whose bytecode cannot make the snapshot leaves it empty, and
-    // containers then start by running the prelude: so that the example
-    // `prelude-bytecode`, which needs this crate built, can still write the
-    // bytecode again after the prelude changed. The script library's test
-    // `the_snapshot_was_made_from_the_prelude` fails the gates meanwhile.
+    // a committed snapshot that is not the one made here is not used:
+    // containers then start by running the prelude, so that the examples
+    // `prelude-bytecode` and `snapshot`, which need this crate built, can
+    // still write the bytecode and the snapshot again after the prelude or
+    // the module changed. The tests `the_snapshot_was_made_from_the_prelude`
+    // and `the_committed_snapshot_is_the_one_the_build_made` fail the gates
+    // meanwhile.
     let prelude = fs::read(&prelude_path).expect("the prelude's bytecode is readable");
     let made = make_snapshot(&module, &prelude).unwrap_or_else(|error| {
         println!("cargo:warning=no snapshot after the prelude ({}): {error}", prelude_path.display());
         Vec::new()
     });
+    let committed = fs::read(&committed_path).unwrap_or_default();
+    if made.is_empty() || made != committed {
+        println!(
+            "cargo:warning=the committed snapshot is not the one the prelude makes now, so containers run the prelude: write it again with `cargo run -p neoteletext-script-code --example snapshot > {}`",
+            committed_path.display()
+        );
+        println!("cargo:rustc-env=NT_SNAPSHOT_STALE=1");
+    }
     fs::write(out.join("nt-prelude.snapshot"), made).expect("the snapshot is written");
+}
+
+/// The SHA-256 of `bytes`: the snapshot's identity.
+fn sha256(bytes: &[u8]) -> [u8; snapshot::IDENTITY_BYTES] {
+    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().try_into().expect("a SHA-256 is 32 bytes")
 }
 
 /// The host call while the snapshot is made: refused, so that the
@@ -132,7 +151,6 @@ fn make_snapshot(module: &[u8], prelude: &[u8]) -> Result<Vec<u8>, String> {
     store.set_epoch_deadline(SNAPSHOT_EPOCH_TICKS);
     let instance = linker.instantiate(&mut store, &compiled).expect("the module instantiates");
     let memory = instance.get_memory(&mut store, "memory").expect("the module exports its memory");
-    let fresh = memory.data(&store).to_vec();
     let function = |store: &mut Store<()>, name: &str| instance.get_func(&mut *store, name).unwrap_or_else(|| panic!("the module exports {name}"));
     let initialise: TypedFunc<(), ()> = function(&mut store, "_initialize").typed(&store).expect("typed");
     let init: TypedFunc<(i32, i32, i32), i32> = function(&mut store, "nt_init").typed(&store).expect("typed");
@@ -159,5 +177,5 @@ fn make_snapshot(module: &[u8], prelude: &[u8]) -> Result<Vec<u8>, String> {
     memory.data_mut(&mut store)[at..at + prelude.len()].fill(0);
     free.call(&mut store, code).expect("the bytecode's room is freed");
     assert_eq!(set_aside.call(&mut store, SNAPSHOT_CONTEXT).expect("the context is set aside"), 0, "the context was set aside");
-    Ok(snapshot::encode(&fresh, memory.data(&store)).expect("the memory's size fits the snapshot's numbers"))
+    Ok(snapshot::encode(memory.data(&store), sha256).expect("the memory's size fits the snapshot's numbers"))
 }

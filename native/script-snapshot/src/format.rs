@@ -1,23 +1,22 @@
-//! The snapshot a container's first context starts from (DESIGN.md
-//! section 4.4 item 4; DEC-7699 item 8, TODO-7704 step 3): the module's
-//! linear memory after QuickJS started, one context was made and the
-//! browser's own prelude ran in it, and that context was set aside
-//! unnumbered (`nt_context_set_aside` in `qjs/shim.c`). The build script
-//! makes it by running the module as the container would, before any page
-//! exists, and this crate embeds it beside the image. A container restores
-//! it over a fresh instance's memory, then gives the context its number
-//! and a fresh `Math.random` seed (`nt_context_adopt`), so that starting a
-//! container costs a copy rather than the prelude's run.
+//! The snapshot's format. The build script of `neoteletext-script-code`
+//! includes this file by path to write a snapshot; the program reads one.
 //!
-//! The format, all numbers 32-bit little-endian: the memory's size in
-//! bytes after the prelude ran, then runs, each an offset, a length and
-//! that many bytes, in rising order and apart. A run is where the memory
-//! differs from a fresh instance's, the module's own data segments, so
-//! that the fresh memory with the runs written over it is the memory the
-//! prelude left. The build script includes this file by path.
+//! All numbers are 32-bit little-endian. First the identity: the SHA-256
+//! of everything after it, written by the build, read by nobody but the
+//! check that a shared image and the program's own snapshot are one
+//! ([`Snapshot::identity_hex`]). Then the memory's size in bytes after
+//! the prelude ran. Then runs, each an offset, a length and that many
+//! bytes, in rising order and apart. A run is where the memory differs
+//! from zeros, so that a memory of zeros with the runs written over it is
+//! the memory the prelude left: a fresh instance's memory, whose own data
+//! segments the runs hold again, or a new file of that size (a shared
+//! image, made by a process that has no WebAssembly runtime).
 
 /// The bytes of each number in the format.
 const WORD_BYTES: usize = 4;
+
+/// The bytes of the identity: a SHA-256.
+pub const IDENTITY_BYTES: usize = 32;
 
 /// The most bytes two runs may be apart before they are joined into one,
 /// so that a few equal bytes between differences do not each cost a run's
@@ -25,15 +24,15 @@ const WORD_BYTES: usize = 4;
 #[cfg_attr(not(test), allow(dead_code, reason = "the build script's half: the program only reads a snapshot"))]
 const JOIN_GAP_BYTES: usize = 32;
 
-/// The snapshot of `after`, a memory that started as `before` (shorter or
-/// as long: what lies past `before` started as zeros). None when a number
+/// The snapshot of `after`, a memory that started as zeros, its identity
+/// made by `digest` (SHA-256) from what follows it. None when a number
 /// would not fit in 32 bits.
 #[must_use]
 #[cfg_attr(not(test), allow(dead_code, reason = "the build script's half: the program only reads a snapshot"))]
-pub fn encode(before: &[u8], after: &[u8]) -> Option<Vec<u8>> {
-    let differs = |at: usize| after.get(at) != Some(before.get(at).unwrap_or(&0));
-    let mut out = Vec::new();
-    out.extend_from_slice(&u32::try_from(after.len()).ok()?.to_le_bytes());
+pub fn encode(after: &[u8], digest: impl FnOnce(&[u8]) -> [u8; IDENTITY_BYTES]) -> Option<Vec<u8>> {
+    let differs = |at: usize| after.get(at).is_some_and(|byte| *byte != 0);
+    let mut body = Vec::new();
+    body.extend_from_slice(&u32::try_from(after.len()).ok()?.to_le_bytes());
     let mut at = 0;
     while at < after.len() {
         if !differs(at) {
@@ -49,16 +48,20 @@ pub fn encode(before: &[u8], after: &[u8]) -> Option<Vec<u8>> {
             }
             at += 1;
         }
-        out.extend_from_slice(&u32::try_from(start).ok()?.to_le_bytes());
-        out.extend_from_slice(&u32::try_from(end - start).ok()?.to_le_bytes());
-        out.extend_from_slice(after.get(start..end)?);
+        body.extend_from_slice(&u32::try_from(start).ok()?.to_le_bytes());
+        body.extend_from_slice(&u32::try_from(end - start).ok()?.to_le_bytes());
+        body.extend_from_slice(after.get(start..end)?);
     }
+    let mut out = digest(&body).to_vec();
+    out.extend_from_slice(&body);
     Some(out)
 }
 
 /// A snapshot read back and found whole.
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot<'a> {
+    /// The SHA-256 of the rest, as the build wrote it.
+    identity: &'a [u8],
     /// The memory's size in bytes after the prelude ran.
     pub memory_bytes: usize,
     /// The runs, as they are written.
@@ -85,8 +88,10 @@ fn run_at(runs: &[u8], at: usize) -> Option<(usize, &[u8], usize)> {
 /// memory, in rising order and apart, and nothing follows the last.
 #[must_use]
 pub fn decode(bytes: &[u8]) -> Option<Snapshot<'_>> {
-    let memory_bytes = word(bytes, 0)?;
-    let runs = bytes.get(WORD_BYTES..)?;
+    let identity = bytes.get(..IDENTITY_BYTES)?;
+    let body = bytes.get(IDENTITY_BYTES..)?;
+    let memory_bytes = word(body, 0)?;
+    let runs = body.get(WORD_BYTES..)?;
     let mut at = 0;
     let mut free_from = 0;
     while at < runs.len() {
@@ -97,7 +102,7 @@ pub fn decode(bytes: &[u8]) -> Option<Snapshot<'_>> {
         free_from = offset + data.len();
         at = next;
     }
-    Some(Snapshot { memory_bytes, runs })
+    Some(Snapshot { identity, memory_bytes, runs })
 }
 
 impl<'a> Snapshot<'a> {
@@ -117,49 +122,72 @@ impl<'a> Snapshot<'a> {
     pub fn data_bytes(&self) -> usize {
         self.runs().map(|(_, data)| data.len()).sum()
     }
+
+    /// The identity as lowercase hexadecimal: what a shared image made
+    /// from this snapshot is named by, so that a program refuses an image
+    /// made from another build's (`confine::SharedImage`).
+    #[must_use]
+    pub fn identity_hex(&self) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(2 * IDENTITY_BYTES);
+        for byte in self.identity {
+            for nibble in [byte >> 4, byte & 0x0f] {
+                text.push(char::from(DIGITS[usize::from(nibble)]));
+            }
+        }
+        text
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::{IDENTITY_BYTES, decode, encode};
+
+    /// A stand-in digest: the tests check the format, not SHA-256.
+    fn digest(body: &[u8]) -> [u8; IDENTITY_BYTES] {
+        let mut out = [0; IDENTITY_BYTES];
+        out[0] = u8::try_from(body.len() % 256).unwrap();
+        out
+    }
 
     #[test]
-    fn a_snapshot_written_over_the_fresh_memory_gives_the_memory_after() {
-        let before = [0, 1, 2, 3, 0, 0, 0, 9];
+    fn a_snapshot_written_over_zeros_gives_the_memory_after() {
         let mut after = vec![0_u8; 200];
         after[1] = 1;
         after[2] = 7;
-        after[7] = 0;
         after[150] = 5;
-        let bytes = encode(&before, &after).unwrap();
+        let bytes = encode(&after, digest).unwrap();
         let snapshot = decode(&bytes).unwrap();
         assert_eq!(snapshot.memory_bytes, after.len());
-        let mut restored = before.to_vec();
-        restored.resize(snapshot.memory_bytes, 0);
+        let mut restored = vec![0_u8; snapshot.memory_bytes];
         for (offset, data) in snapshot.runs() {
             restored[offset..offset + data.len()].copy_from_slice(data);
         }
         assert_eq!(restored, after);
+        assert_eq!(snapshot.identity_hex().len(), 2 * IDENTITY_BYTES);
+        assert!(snapshot.identity_hex().starts_with(&format!("{:02x}", digest(&bytes[IDENTITY_BYTES..])[0])));
     }
 
     #[test]
     fn a_snapshot_with_a_run_outside_its_memory_or_out_of_order_is_refused() {
+        let with_identity = |body: Vec<u8>| [vec![0; IDENTITY_BYTES], body].concat();
         let mut outside = 8_u32.to_le_bytes().to_vec();
         outside.extend_from_slice(&6_u32.to_le_bytes());
         outside.extend_from_slice(&4_u32.to_le_bytes());
         outside.extend_from_slice(&[1, 2, 3, 4]);
-        assert!(decode(&outside).is_none());
+        assert!(decode(&with_identity(outside)).is_none());
         let mut backwards = 16_u32.to_le_bytes().to_vec();
         for offset in [8_u32, 0] {
             backwards.extend_from_slice(&offset.to_le_bytes());
             backwards.extend_from_slice(&1_u32.to_le_bytes());
             backwards.push(1);
         }
-        assert!(decode(&backwards).is_none());
+        assert!(decode(&with_identity(backwards)).is_none());
         let mut cut = 16_u32.to_le_bytes().to_vec();
         cut.extend_from_slice(&0_u32.to_le_bytes());
         cut.extend_from_slice(&4_u32.to_le_bytes());
         cut.push(1);
-        assert!(decode(&cut).is_none());
+        assert!(decode(&with_identity(cut)).is_none());
+        assert!(decode(&[0; IDENTITY_BYTES]).is_none(), "no memory size");
     }
 }

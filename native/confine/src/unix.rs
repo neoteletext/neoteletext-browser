@@ -116,7 +116,24 @@ pub(crate) fn spawn(spawn: &Spawn<'_>) -> io::Result<Process> {
         }
         None => None,
     };
-    hold_only(&mut command, channel.as_ref().map(|(_, theirs)| theirs.as_raw_fd()));
+    let mut kept = channel.as_ref().map(|(_, theirs)| theirs.as_raw_fd());
+    // A shared image (TODO-7704), kept across the start in the same way,
+    // and named with its identity in the helper's environment. Only Linux
+    // makes one.
+    if let Some(image) = spawn.image {
+        #[cfg(target_os = "linux")]
+        {
+            if kept.is_some() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "a helper with a channel to the broker is given no shared image"));
+            }
+            let (number, value) = image.given();
+            command.env(crate::SHARED_IMAGE_VARIABLE, value);
+            kept = Some(number);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = image;
+    }
+    hold_only(&mut command, kept);
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     relay_standard_error(&mut child)?;
     #[cfg(target_os = "macos")]

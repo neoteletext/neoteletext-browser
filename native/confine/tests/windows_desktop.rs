@@ -173,7 +173,7 @@ fn interface_probe(mode: &str, extra: &[(&str, OsString)]) -> (Process, Lines<Bu
     let mut environment = environment(Role::Interface);
     environment.push((OsString::from(PROBE), OsString::from(mode)));
     environment.extend(extra.iter().map(|(name, value)| (OsString::from(name), value.clone())));
-    let mut process = spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Interface, environment: &environment, writable: None })
+    let mut process = spawn(&Spawn { program: &program, arguments: &arguments, role: Role::Interface, environment: &environment, writable: None, image: None })
         .unwrap_or_else(|error| panic!("the interface did not start: {error}"));
     let output = process.stdout.take().unwrap();
     (process, BufReader::new(output).lines())

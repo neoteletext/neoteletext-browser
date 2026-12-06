@@ -25,6 +25,10 @@ pub struct Spawn<'a> {
     pub environment: &'a [(OsString, OsString)],
     /// The one folder it may write: the trusted core's settings.
     pub writable: Option<&'a Path>,
+    /// A sealed image it is given, on Linux: a script host's snapshot
+    /// after the prelude (TODO-7704). Never with a role that has a channel
+    /// to the broker or a connector.
+    pub image: Option<&'a crate::SharedImage>,
 }
 
 /// Confines the calling process as `role` says, where a process confines

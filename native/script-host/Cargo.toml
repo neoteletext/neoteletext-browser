@@ -19,6 +19,9 @@ path = "src/main.rs"
 # renderers that draw, the network or the interface (section 11.1).
 [dependencies]
 neoteletext-script = { path = "../script" }
+# The snapshot's identity and size, which the shared image the broker
+# gives is checked against (TODO-7704).
+neoteletext-script-snapshot = { path = "../script-snapshot" }
 protocol.workspace = true
 confine.workspace = true
 # A context's fresh seed, from the operating system (script-api.md section
