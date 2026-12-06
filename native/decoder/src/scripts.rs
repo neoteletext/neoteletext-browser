@@ -367,7 +367,7 @@ impl Scripts {
                         // then be shown and opened, which is what starts its
                         // context. A page of any renderer is carried by a
                         // teletext page of its number, as a channel's is.
-                        if level == ContextId::Page && self.pages.contains_key(&page) && engine.script_renderer(page.page, page.sub).is_none() {
+                        if level == ContextId::Page && self.pages.contains_key(&page) && !engine.script_page_held(page.page, page.sub) {
                             let carrier = ScriptPage { page: page.page, sub: page.sub, renderer: Renderer::Teletext, designation: None };
                             let arrived = engine.script_blank_page(carrier);
                             while self.blank.len() >= MAX_NAMED_PAGES {

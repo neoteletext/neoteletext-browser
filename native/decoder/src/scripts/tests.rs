@@ -927,3 +927,21 @@ fn a_page_opened_again_starts_on_its_file_and_not_on_an_earlier_visits_picture()
         "no row of the earlier visit's picture"
     );
 }
+
+/// Section 12.3 and 12.1: a page of sub-pages has a page file, which
+/// holds its sub-pages and no sub-page 0, so the channel file's script
+/// for its bare number makes no blank JavaScript page: one would be shown
+/// in place of the sub-pages (the old Hackaday channel's page 121, opened
+/// by its address, showed only its header). A page with no file at all is
+/// still made blank.
+#[test]
+fn a_bare_numbers_script_makes_no_blank_page_of_a_page_of_sub_pages() {
+    let mut fixture = Fixture::new();
+    fixture.engine.feed(b"PN,10201\nSC,0001\nPS,8000\nOL,1,SUB PAGE ONE\n\nPN,10202\nSC,0002\nPS,8000\nOL,1,SUB PAGE TWO\n");
+    fixture.engine.finish();
+    fixture.order(source(ContextId::Page, 0x102, "greeting-102.js", PAGE));
+    assert_eq!(fixture.engine.script_renderer(0x102, 0), None, "no sub-page 0 is made beside the file's sub-pages");
+    assert_eq!(fixture.engine.script_renderer(0x102, 1), Some(Renderer::Teletext));
+    fixture.order(source(ContextId::Page, 0x103, "103.js", PAGE));
+    assert_eq!(fixture.engine.script_renderer(0x103, 0), Some(Renderer::Teletext), "a page with no file is a JavaScript page, made blank");
+}

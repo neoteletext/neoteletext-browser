@@ -249,6 +249,19 @@ impl Engine {
         }
     }
 
+    /// Whether the page `page`, at sub-code `sub`, has something the
+    /// decoder holds to show: a page of its own, or, for sub-code 0, a
+    /// page file of sub-pages. A page of sub-pages has a page file
+    /// (`NNN.t42` holds its first sub-page) and no sub-page 0, so the
+    /// channel file's script keyed by the bare number does not make it a
+    /// JavaScript page (script-api.md section 12.3: one whose `NNN.tti`
+    /// and `NNN.t42` are both absent). Made blank, its sub-page 0 would be
+    /// shown in place of the sub-pages its file brought.
+    pub fn script_page_held(&self, page: u16, sub: u16) -> bool {
+        self.script_renderer(page, sub).is_some()
+            || (sub == 0 && PageAddress::from_mpp(page).is_some_and(|address| self.decoder.store().subcodes(address).next().is_some()))
+    }
+
     /// What each fetched page file read since the last call says of its
     /// script (script-api.md section 12.4): its page and sub-code, and
     /// the name its `JS` line or `SCRIPT_REF` record gives, or none for a
