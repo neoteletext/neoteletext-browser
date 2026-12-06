@@ -389,11 +389,105 @@ pub(in crate::host) fn written_text(text: &str, named: &str, own: &str) -> Resul
     } else {
         return Err(Reply::Type(format!("'{named}' is not a language the provided character sets write")));
     };
-    let stretches = picture_text::stretches(text, language, false).map_err(|fault| text_fault(&fault, text))?;
+    let encode = |part: &str| picture_text::stretches(part, language, false);
     let mut bytes = Vec::new();
-    picture_text::regis(&stretches, &mut bytes).map_err(|fault| text_fault(&fault, text))?;
-    let cells = i32::try_from(picture_text::measure(&stretches).cells).unwrap_or(i32::MAX);
-    Ok((bytes, cells))
+    let mut cells = 0_u32;
+    let mut in_sets = |part: &str, bytes: &mut Vec<u8>| -> Result<(), Reply> {
+        let stretches = encode(part).map_err(|fault| text_fault(&fault, part))?;
+        picture_text::regis(&stretches, bytes).map_err(|fault| text_fault(&fault, part))?;
+        cells = cells.saturating_add(picture_text::measure(&stretches).cells);
+        Ok(())
+    };
+    match encode(text) {
+        // The whole string at once when its sets hold it all: the only way
+        // a right-to-left run is put in visual order across the string.
+        Ok(_) => in_sets(text, &mut bytes)?,
+        Err(PictureTextError::Unshown { .. }) => {
+            // Which of the string's characters the sets do not show, each
+            // asked once: at most the string's own length of characters.
+            let mut asked: Vec<(char, bool)> = Vec::new();
+            let mut part = String::new();
+            let mut ascii: Vec<u8> = Vec::new();
+            for (index, character) in text.chars().enumerate() {
+                let shown = if let Some(&(_, shown)) = asked.iter().find(|(known, _)| *known == character) {
+                    shown
+                } else {
+                    let shown = !matches!(encode(character.encode_utf8(&mut [0; 4])), Err(PictureTextError::Unshown { .. }));
+                    asked.push((character, shown));
+                    shown
+                };
+                if shown {
+                    in_alphabet_zero(&ascii, &mut bytes);
+                    ascii.clear();
+                    part.push(character);
+                } else if let Some(code) = alphabet_zero_code(character) {
+                    if !part.is_empty() {
+                        in_sets(&part, &mut bytes)?;
+                        part.clear();
+                    }
+                    ascii.push(code);
+                } else {
+                    return Err(text_fault(&PictureTextError::Unshown { index }, text));
+                }
+            }
+            if !part.is_empty() {
+                in_sets(&part, &mut bytes)?;
+            }
+            in_alphabet_zero(&ascii, &mut bytes);
+            cells = cells.saturating_add(u32::try_from(ascii.len()).unwrap_or(u32::MAX));
+        }
+        Err(fault) => return Err(text_fault(&fault, text)),
+    }
+    Ok((bytes, i32::try_from(cells).unwrap_or(i32::MAX)))
+}
+
+/// A character of printable ASCII but the space, which every provided set
+/// holds, as alphabet 0 writes it (VT 7.3.1, table 7-1: ASCII in GL).
+/// A teletext national option gives some of ASCII's places to its own
+/// letters (English's `{ } [ ] \ | ~ ^`, EN 300 706 table 36), so a
+/// language's provided sets may not hold them; alphabet 0 always does
+/// (script-api.md section 6.5, "Text": a string of printable ASCII is
+/// drawn in alphabet 0), as NAPLPS's primary set does on that side.
+fn alphabet_zero_code(character: char) -> Option<u8> {
+    matches!(character, '!'..='~').then(|| u8::try_from(character).ok()).flatten()
+}
+
+/// A text command with no option, which the strings after it follow.
+const TEXT_COMMAND: u8 = b'T';
+/// The text command selecting alphabet 0 (VT 7.3), written after the
+/// strings as `picture_text::regis` writes it: it ends the last string,
+/// whose closing quote could otherwise be the first of a doubled one, so
+/// that the receiver draws it then, and leaves alphabet 0 selected.
+const SELECT_ALPHABET_ZERO: &[u8] = b"T(A0)";
+/// The characters of one quoted string in alphabet 0: half the string's
+/// bound, since a quote inside it is written twice (VT 1.3.2.3).
+const ALPHABET_ZERO_STRING_CHARS: usize = regis::limits::MAX_STRING_BYTES / 2;
+
+/// Appends `codes`, printable ASCII, as a text command in alphabet 0,
+/// which is selected between calls (a fresh drawing context selects it,
+/// `picture_text::regis` ends with it, and the raw escape may not select
+/// another): the codes as quoted strings, each within `MAX_STRING_BYTES`
+/// and a space between two so that the second's opening quote is not read
+/// as a doubled quote of the first, then `T(A0)`.
+fn in_alphabet_zero(codes: &[u8], out: &mut Vec<u8>) {
+    if codes.is_empty() {
+        return;
+    }
+    out.push(TEXT_COMMAND);
+    for (index, string) in codes.chunks(ALPHABET_ZERO_STRING_CHARS).enumerate() {
+        if index > 0 {
+            out.push(b' ');
+        }
+        out.push(b'"');
+        for &code in string {
+            out.push(code);
+            if code == b'"' {
+                out.push(code);
+            }
+        }
+        out.push(b'"');
+    }
+    out.extend_from_slice(SELECT_ALPHABET_ZERO);
 }
 
 impl<'a> Encoder<'a> {

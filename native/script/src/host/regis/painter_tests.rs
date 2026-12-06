@@ -445,6 +445,32 @@ fn text_is_the_provided_sets_and_regiss_text_controls() {
     assert_eq!(written(&plain("Hi"), "tlh").unwrap(), "T(A101)\"Hi\"T(A0)");
 }
 
+/// Section 6.5, text (TODO-7833): the printable ASCII a language's
+/// provided sets do not hold, such as the eight English's national option
+/// gives to its own letters, is drawn in alphabet 0 rather than refused.
+#[test]
+fn ascii_the_sets_lack_is_written_in_alphabet_zero() {
+    let eight = "{}[]\\|~^";
+    assert_eq!(contents(&plain(eight)), format!("T\"{eight}\"T(A0)"));
+    assert_eq!(contents(&plain("a{b}")), "T(A101)\"a\"T(A0)T\"{\"T(A0)T(A101)\"b\"T(A0)T\"}\"T(A0)");
+    // In every language, not only English: German's set lacks them too.
+    assert!(written(&plain("x[1]"), "de").unwrap().contains("T\"[\"T(A0)"));
+    // The sets keep what they hold, a quote doubled as before, and a long
+    // string in alphabet 0 is split within the renderer's string bound.
+    assert_eq!(contents(&plain("~\"")), "T\"~\"T(A0)T(A101)\"\"\"\"T(A0)");
+    let long = contents(&plain(&"|".repeat(MAX_TEXT_CHARS)));
+    assert_eq!(long.matches('"').count(), 4, "{long}");
+    // The renderer agrees where the string ended: a{b} is four cells of
+    // nine pixels, so a line from there is the line from 136,100.
+    let ended = [&[P::MOVE_TO.number(), 100, 100][..], &plain("a{b}"), &[P::LINE_TO.number(), -5, 0]].concat();
+    draws_as(&ended, "P[100,100]T(A101)'a'T(A0)'{'T(A101)'b'T(A0)'}'T(A0)P[136,100]V[-141,-100]");
+    // What alphabet 0 has not either is still a TypeError naming it.
+    match refused(&plain("{\u{2603}}")) {
+        Reply::Type(message) => assert!(message.contains("U+2603") && message.contains("at 1"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Section 6.2, `macrograph`, `redefine` and the painter's `call`: one
 /// of the 26 macrographs, its letter the host's, written among the
 /// step's operations and outside every drawing; a drawing uses it as it
