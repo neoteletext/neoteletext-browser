@@ -494,10 +494,12 @@ impl Container {
         }
         let host = self.machine.host_ref();
         // A timer always has its callback, and so has the network's event:
-        // the prelude's own object for the request it answers. A context's
-        // components hear keys, text and the pointer whether or not the
-        // script listens for them (section 8).
-        if !host.runs(context) || (kind != EventKind::TIMER && !kind.is_network() && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
+        // the prelude's own object for the request it answers; and so has
+        // an animation's end: the prelude's own `finished` it resolves
+        // (section 3.9). A context's components hear keys, text and the
+        // pointer whether or not the script listens for them (section 8).
+        let own = kind == EventKind::TIMER || kind == EventKind::ANIMATION_END || kind.is_network();
+        if !host.runs(context) || (!own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
         // An entry's deadline is its own limit or what is left of the
@@ -841,6 +843,14 @@ impl Container {
                 self.deliver(context, EventKind::RG_COMMIT_FAILED, [0; 4], Given::Text(&message), self.time.callback)?;
             }
         }
+        // The host-run animations that ended at the last step's end, each
+        // told to the context that started it, in the order they ended,
+        // before it runs again (section 3.9: `finished` resolves).
+        for context in DISPATCH_ORDER {
+            for (id, completed) in self.machine.host().take_animation_ends(context) {
+                self.deliver(context, EventKind::ANIMATION_END, [id, i32::from(completed), 0, 0], Given::None, self.time.callback)?;
+            }
+        }
         self.run_input(step, events, verdicts)?;
         self.run_network()?;
         self.run_timers()?;
@@ -885,6 +895,10 @@ impl Container {
         // validator here, inside the step's time: host time is the
         // script's time (section 3.2).
         let began = crate::clock::now();
+        // The host-run animations are evaluated at the step's tick before
+        // its commit, so what they send is committed with the script's
+        // own changes, inside the step's time (section 3.9).
+        self.machine.host().animations_run();
         self.machine.host().regis_commit();
         self.step_used = self.step_used.saturating_add(crate::clock::since(began));
         self.costs.last_step = self.step_used;

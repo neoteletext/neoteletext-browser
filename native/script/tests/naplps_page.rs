@@ -241,3 +241,31 @@ fn a_script_that_paints_without_end_stays_inside_the_bounds() {
     assert!(second <= NAPLPS_MAX_BYTES_PER_SECOND, "{second}");
     assert!(most > NAPLPS_MAX_BYTES_PER_CALLBACK / 2, "{most}");
 }
+
+/// Host-run animation through the prelude (script-api.md sections 3.9 and
+/// 7.11): `animate` moves an object with no script running, `bounds`
+/// follows it, `finished` resolves completed; `animateColor` of an entry
+/// ends when `colorMap.set` writes the same entry, completed false.
+#[test]
+fn host_run_animation_through_the_prelude() {
+    let source = script(
+        r#"
+const n = nt.naplps;
+n.defineMacro("dot", [{ op: "point", to: [[0, 0]] }]);
+n.object("boat", { frames: ["dot"], x: 0.25, y: 0.25, width: 0.125, height: 0.0625 });
+const sailing = n.animate("boat", [{ x: 0.5 }], { duration: 100, easing: "linear" });
+equal("running", sailing.playState, "running");
+const glow = n.animateColor(3, [{ color: { green: 0, red: 0, blue: 0 } }, { color: { green: 1, red: 1, blue: 1 } }], { duration: 1000, iterations: Infinity });
+glow.finished.then((result) => equal("replaced by colorMap.set", result.completed, false));
+sailing.finished.then((result) => { equal("completed", result.completed, true); equal("arrived", n.bounds("boat").x, 0.5); done(); });
+let ticks = 0;
+nt.addEventListener("tick", () => { ticks++; if (ticks === 3) { check("part way", n.bounds("boat").x > 0.25 && n.bounds("boat").x < 0.5); n.colorMap.set(3, { green: 1, red: 0, blue: 0 }); } });
+"#,
+    );
+    let mut container = naplps_page(&source);
+    let mut log = Vec::new();
+    for at in 0..12 {
+        log.extend(lines(&container.step(&tick(at, u64::from(at))).unwrap()));
+    }
+    assert_checks(&log, 5);
+}

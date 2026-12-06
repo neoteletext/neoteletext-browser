@@ -73,8 +73,8 @@ const MAX_PLANE_SELECT: i64 = 15;
 pub(super) const MAX_LOCATION: i64 = 15;
 /// The hue circle and the percentages of the HLS system (VT section
 /// 2.4.4.2).
-const MAX_HUE: i64 = 360;
-const MAX_PERCENT: i64 = 100;
+pub(super) const MAX_HUE: i64 = 360;
+pub(super) const MAX_PERCENT: i64 = 100;
 /// The greatest arc either way, in degrees (VT section 6.3).
 const MAX_ARC: i64 = 360;
 /// The RGB system's letters (VT section 2.4.4.1).
@@ -218,6 +218,48 @@ pub(super) fn hls(value: &Value, path: &Path) -> Result<(i64, i64, i64), Reply> 
     let saturation = json::integer(saturation, &at, 0, MAX_PERCENT, "MAX_PERCENT")?;
     fields.finish(&["h", "l", "s"])?;
     Ok((hue, lightness, saturation))
+}
+
+/// The RGB system's letters as HLS, in the order of [`COLOUR_LETTERS`]
+/// (VT section 2.4.4.1, with the hue circle of VT section 2.4.4.2: 0
+/// blue, 120 red, 240 green), at full saturation; D dark and W white have
+/// none. The prelude's `LETTERS` table is the same.
+const LETTER_HLS: [[i64; 3]; 8] = [
+    [0, 0, 0],
+    [120, LETTER_LIGHTNESS, MAX_PERCENT],
+    [240, LETTER_LIGHTNESS, MAX_PERCENT],
+    [0, LETTER_LIGHTNESS, MAX_PERCENT],
+    [300, LETTER_LIGHTNESS, MAX_PERCENT],
+    [180, LETTER_LIGHTNESS, MAX_PERCENT],
+    [60, LETTER_LIGHTNESS, MAX_PERCENT],
+    [0, MAX_PERCENT, 0],
+];
+/// The lightness of a fully saturated colour, halfway between black and
+/// white (VT section 2.4.4.2's HLS double cone).
+const LETTER_LIGHTNESS: i64 = MAX_PERCENT / 2;
+const _: () = assert!(LETTER_HLS.len() == COLOUR_LETTERS.len());
+
+/// A colour of the output map (`RegisColor`) as hue, lightness and
+/// saturation: a letter as [`LETTER_HLS`] gives it, lightness alone as a
+/// grey (VT section 2.4.3), for a colour animation to pass between.
+pub(super) fn output_map_hls(value: &Value, path: &Path) -> Result<[i64; 3], Reply> {
+    // The same reading `S(M n(…))` is written from, so that the same
+    // colours are taken and refused.
+    output_map_colour(value, path)?;
+    match value {
+        Value::Text(_) => {
+            let letter = json::one_of(value, path, COLOUR_LETTERS)?;
+            Ok(COLOUR_LETTERS.iter().position(|known| *known == letter).and_then(|index| LETTER_HLS.get(index)).copied().unwrap_or([0; 3]))
+        }
+        Value::Object(members) if members.len() == 1 && value.member("l").is_some() => {
+            let (lightness, at) = Fields::of(value, path)?.required("l")?;
+            Ok([0, json::integer(lightness, &at, 0, MAX_PERCENT, "MAX_PERCENT")?, 0])
+        }
+        _ => {
+            let (hue, lightness, saturation) = hls(value, path)?;
+            Ok([hue, lightness, saturation])
+        }
+    }
 }
 
 /// A colour of the output map (`RegisColor`) as `S(M n(…))` writes it:

@@ -232,6 +232,10 @@ numbered! {
     RG_HITS = 216,
     /// ReGIS: whether two drawings' rectangles intersect: JSON `{ a, b }`; gives 0 or 1 (section 6.13).
     RG_OVERLAPS = 217,
+    /// ReGIS: starts a host-run animation of a drawing: JSON `{ id, keyframes, timing }`; gives the animation's id (section 3.9, 6.10).
+    RG_ANIMATION_START = 219,
+    /// ReGIS: starts a host-run animation of an output-map location: the location, and JSON `{ keyframes, timing }`; gives the animation's id (section 6.10).
+    RG_ANIMATE_COLOR = 220,
     /// NAPLPS: allocates and sets a colour-map entry, JSON `{ name, color }`; gives the entry.
     NP_COLOR_DEFINE = 300,
     /// NAPLPS: sets a colour-map entry, JSON `{ entry, color }`.
@@ -256,6 +260,10 @@ numbered! {
     NP_MEASURE = 312,
     /// NAPLPS: changes objects or regions, JSON `{ target, changes }`; gives how many.
     NP_SET = 313,
+    /// NAPLPS: starts a host-run animation of an object or region: JSON `{ id, keyframes, timing }`; gives the animation's id (section 3.9, 7.11).
+    NP_ANIMATION_START = 314,
+    /// NAPLPS: starts a host-run animation of a colour-map entry: JSON `{ entry, keyframes, timing }`; gives the animation's id (section 7.11).
+    NP_ANIMATE_COLOR = 315,
     /// NAPLPS: an object's or region's rectangle in the unit screen, or null.
     NP_BOUNDS = 317,
     /// NAPLPS: whether two objects' rectangles overlap, JSON `{ a, b }`.
@@ -268,6 +276,8 @@ numbered! {
     /// The text tools (section 3.10): line starts and ends in UTF-16 code
     /// units, as an `Int32Array`'s bytes.
     TEXT_WRAP = 402,
+    /// Host-run animation (section 3.9): cancels an animation by its id; its `finished` resolves with `completed` false.
+    ANIMATION_CANCEL = 410,
 }
 
 numbered! {
@@ -343,6 +353,9 @@ numbered! {
     SSE_EVENT = 40,
     /// An event stream was lost and is being reconnected.
     SSE_RETRYING = 41,
+    /// A host-run animation ended (section 3.9): its id, and 1 when it ran
+    /// its course, 0 when it was cancelled or replaced.
+    ANIMATION_END = 50,
     /// ReGIS: the last step's commit failed and its changes were
     /// discarded (section 6.2, "Commit"): the commit error's code and the
     /// drawing concerned; the drawings that are gone and those that are back.
@@ -407,7 +420,10 @@ mod tests {
         let own: Vec<EventKind> =
             EventKind::ALL.iter().map(|(_, kind)| *kind).filter(|kind| !Carried::ALL.iter().any(|carried| EventKind::of(*carried) == *kind)).collect();
         // The network's events are the host's own too: it makes them from the web client's answers.
-        assert_eq!(own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(), vec![EventKind::SOUND_ALLOWED, EventKind::RG_COMMIT_FAILED]);
+        assert_eq!(
+            own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
+            vec![EventKind::SOUND_ALLOWED, EventKind::ANIMATION_END, EventKind::RG_COMMIT_FAILED]
+        );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
         assert!(Carried::of(u8::try_from(EventKind::SOUND_ALLOWED.number()).unwrap()).is_err());
     }

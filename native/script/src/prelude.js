@@ -864,3 +864,34 @@ const core = {
   // text or the pointer is offered to.
   ui: { key() { return null; }, pointer() { return null; } },
 };
+
+// Host-run animation (script-api.md section 3.9), shared by every
+// renderer: each `NtAnimation` by the id the host gave it, until the
+// host tells of its end (event 50, ANIMATION_END, section 10.3), which
+// resolves `finished` with `completed`. `finished` never rejects.
+const runningAnimations = new Map(); // id -> { resolve, state }
+core.animation = function (id) {
+  let resolve;
+  const finished = new Promise((done) => { resolve = done; });
+  const held = { resolve, state: "running" };
+  runningAnimations.set(id, held);
+  return Object.freeze({
+    get playState() { return held.state; },
+    finished,
+    // Ends it where it stands (section 3.9); its end is told as any other.
+    cancel() {
+      if (held.state !== "running") return;
+      held.state = "cancelled";
+      host(OP.ANIMATION_CANCEL, id);
+    },
+  });
+};
+core.dispatchMore.set(EV.ANIMATION_END, function (id, completed) {
+  const held = runningAnimations.get(id);
+  if (held === undefined) return 0;
+  runningAnimations.delete(id);
+  // Cancelled or replaced, it did not complete.
+  if (held.state === "running") held.state = completed === 1 ? "finished" : "cancelled";
+  held.resolve(Object.freeze({ completed: completed === 1 }));
+  return DISPATCH.HANDLED;
+});

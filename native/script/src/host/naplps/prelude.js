@@ -152,9 +152,6 @@ const naplpsApi = (function () {
       height: NP_BOUND.GRID_CELL_LINES / across,
     });
   }
-  function notBuilt(name) {
-    return function () { throw new TypeError(name + " is not built in this host yet (TODO-7734)"); };
-  }
 
   const displayArea = Object.freeze({ width: 1, height: NP_BOUND.DOTS_DOWN / NP_BOUND.DOTS_ACROSS });
   const limits = Object.freeze({
@@ -193,8 +190,10 @@ const naplpsApi = (function () {
     },
     defineCharacter(id, instructions) { host(OP.NP_DEFINE_CHARACTER, json({ id, instructions })); },
     defineTexture(pattern, mask, instructions) { host(OP.NP_DEFINE_TEXTURE, json({ pattern, mask, instructions })); },
-    animate: notBuilt("nt.naplps.animate"),
-    animateColor: notBuilt("nt.naplps.animateColor"),
+    // Host-run animation (sections 3.9 and 7.11): the host sends each
+    // tick's operations with no script running.
+    animate(id, keyframes, timing) { return core.animation(host(OP.NP_ANIMATION_START, json({ id, keyframes, timing }))); },
+    animateColor(entry, keyframes, timing) { return core.animation(host(OP.NP_ANIMATE_COLOR, json({ entry, keyframes, timing }))); },
   });
 })();
 

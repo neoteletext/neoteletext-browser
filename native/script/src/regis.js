@@ -295,6 +295,13 @@
       const height = Math.floor(packed / MEASURE_HEIGHT_UNIT);
       return { width: packed - height * MEASURE_HEIGHT_UNIT, height };
     },
+    // Host-run animation (sections 3.9 and 6.10): the host sends each
+    // tick's operations with no script running.
+    animate(id, keyframes, timing) { return core.animation(host(OP.RG_ANIMATION_START, json({ id, keyframes, timing }))); },
+    animateColor(location, keyframes, timing) {
+      const at = whole(location, undefined, "location");
+      return core.animation(host(OP.RG_ANIMATE_COLOR, at, json({ keyframes, timing })));
+    },
   });
   // A page context has the API of its own page's renderer and no other;
   // the channel context has it for whatever page is shown, and the host

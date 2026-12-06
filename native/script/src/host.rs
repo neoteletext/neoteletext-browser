@@ -317,6 +317,8 @@ pub struct Host {
     ui: crate::ui::Ui,
     /// The page's ReGIS drawings and colours (work package R1).
     regis: regis::Regis,
+    /// The host-run animations of every renderer (section 3.9).
+    animations: animation::Animations,
 }
 
 /// The whole numbers of a host call, read with their count checked.
@@ -466,6 +468,7 @@ impl Host {
             teletext: crate::teletext::Slot::default(),
             ui: crate::ui::Ui::default(),
             regis: regis::Regis::new(),
+            animations: animation::Animations::default(),
         }
     }
 
@@ -508,6 +511,8 @@ impl Host {
     /// goes with the channel context (section 3.6).
     pub fn close(&mut self, context: ContextId) {
         self.release_sound(context);
+        // No one is left to tell of its animations' ends (section 3.9).
+        self.animations.drop_context(context);
         self.naplps.close(context);
         // A context's components go with it, before the page they are on.
         self.ui.remove_context(context);
@@ -717,6 +722,7 @@ impl Host {
             | EventKind::UI
             | EventKind::SOUND_ALLOWED
             | EventKind::RG_COMMIT_FAILED
+            | EventKind::ANIMATION_END
             | EventKind::CLOSE
             | EventKind::SHARED
             | EventKind::TIMER
@@ -822,7 +828,7 @@ impl Host {
         let timer = held.timers.iter().map(|timer| origin.saturating_add(timer.due)).min();
         let note = self.pending_notes.iter().filter(|note| note.context == context).map(|note| note.due).min();
         let renderer = if context == ContextId::Page { self.teletext.next_due(self.tick) } else { None };
-        [timer, note, renderer, self.regis_wake(context), self.ui_wake(context)].into_iter().flatten().min()
+        [timer, note, renderer, self.regis_wake(context), self.ui_wake(context), self.animations.next_due(context, self.tick)].into_iter().flatten().min()
     }
 
     /// The next change of the shared store to tell, with the context to tell.
@@ -897,6 +903,7 @@ impl Host {
         bytes = bytes.saturating_add(self.teletext.state_bytes());
         bytes = bytes.saturating_add(self.ui.state_bytes());
         bytes = bytes.saturating_add(self.regis.held_bytes());
+        bytes = bytes.saturating_add(self.animations.bytes());
         bytes.saturating_add(self.batch_bytes())
     }
 
@@ -1133,6 +1140,12 @@ impl Host {
                 self.sound_operation(context, op, ints)
             }
             Op::TEXT_MEASURE | Op::TEXT_WRAP => self.text_tool(context, op, ints, payload),
+            Op::ANIMATION_CANCEL => {
+                let [id] = ints.exactly()?;
+                no_payload(op, payload)?;
+                self.animations.cancel(context, id);
+                Ok(Reply::Undefined)
+            }
             Op::URL_PARSE
             | Op::FETCH
             | Op::FETCH_BODY
@@ -1154,6 +1167,8 @@ impl Host {
             | Op::NP_ANIMATE
             | Op::NP_REMOVE
             | Op::NP_SET
+            | Op::NP_ANIMATION_START
+            | Op::NP_ANIMATE_COLOR
             | Op::NP_BOUNDS
             | Op::NP_OVERLAPS
             | Op::NP_HITS
@@ -1223,7 +1238,9 @@ impl Host {
             | Op::RG_SCREEN
             | Op::RG_CLEAR_MACROGRAPH
             | Op::RG_HITS
-            | Op::RG_OVERLAPS => self.regis_operate(context, op, ints, payload),
+            | Op::RG_OVERLAPS
+            | Op::RG_ANIMATION_START
+            | Op::RG_ANIMATE_COLOR => self.regis_operate(context, op, ints, payload),
         }
     }
 
@@ -1669,6 +1686,7 @@ fn is_page_target(target: &str) -> bool {
     hexadecimal(page, 3) && page.bytes().next().is_some_and(|first| (b'1'..=b'8').contains(&first)) && subpage.is_none_or(|subpage| hexadecimal(subpage, 4))
 }
 
+mod animation;
 mod regis;
 pub use regis::contents_text as regis_contents_text;
 pub(crate) use regis::prelude_bounds as regis_prelude_bounds;

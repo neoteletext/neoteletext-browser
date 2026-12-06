@@ -63,6 +63,7 @@ const CALL_PAINT: &str = "nt.naplps.paint";
 const CALL_REPAINT: &str = "nt.naplps.repaint";
 const CALL_DEFINE: &str = "nt.naplps.colorMap.define";
 const CALL_SET: &str = "nt.naplps.colorMap.set";
+const CALL_ANIMATE_COLOR: &str = "nt.naplps.animateColor";
 const CALL_MACRO: &str = "nt.naplps.defineMacro";
 const CALL_CHARACTER: &str = "nt.naplps.defineCharacter";
 const CALL_TEXTURE: &str = "nt.naplps.defineTexture";
@@ -90,7 +91,7 @@ struct Held {
 #[derive(Clone, Debug)]
 pub struct Naplps {
     /// The page context is open and its page is drawn in NAPLPS.
-    active: bool,
+    pub(super) active: bool,
     /// The language text is written in where an instruction names none.
     language: String,
     /// The generation's opening bytes were written.
@@ -477,7 +478,7 @@ impl Host {
         if !self.naplps.active {
             return Err(type_error("the page is not drawn in NAPLPS by a script of its own"));
         }
-        if matches!(op, Op::NP_OBJECT | Op::NP_ANIMATE | Op::NP_REMOVE | Op::NP_SET | Op::NP_BOUNDS | Op::NP_OVERLAPS | Op::NP_HITS) {
+        if matches!(op, Op::NP_OBJECT | Op::NP_ANIMATE | Op::NP_ANIMATION_START | Op::NP_REMOVE | Op::NP_SET | Op::NP_BOUNDS | Op::NP_OVERLAPS | Op::NP_HITS) {
             return self.naplps_object_operation(context, op, ints, payload);
         }
         if op == Op::NP_MEASURE {
@@ -505,6 +506,10 @@ impl Host {
             Op::NP_COLOR_SET => {
                 let (value, path) = document(op, CALL_SET, payload)?;
                 self.naplps_color_set(&value, &path)
+            }
+            Op::NP_ANIMATE_COLOR => {
+                let (value, path) = document(op, CALL_ANIMATE_COLOR, payload)?;
+                self.naplps_animate_colour_start(context, &value, &path)
             }
             Op::NP_PAINT | Op::NP_REPAINT => {
                 let call = if op == Op::NP_REPAINT { CALL_REPAINT } else { CALL_PAINT };
@@ -670,6 +675,7 @@ impl Host {
             encoder.set_entry(entry, colour);
             Ok(())
         })?;
+        self.naplps_colour_written(entry);
         if let Some(slot) = self.naplps.names.get_mut(usize::from(entry)) {
             *slot = Some(name.to_owned());
         }
@@ -688,7 +694,14 @@ impl Host {
             encoder.set_entry(entry, colour);
             Ok(())
         })?;
+        self.naplps_colour_written(entry);
         Ok(Reply::Undefined)
+    }
+
+    /// The script set colour-map entry `entry`: an animation of it ends
+    /// (section 3.9, one writer a property).
+    fn naplps_colour_written(&mut self, entry: u8) {
+        self.animation_written(&super::animation::Subject::NaplpsEntry(entry), &[super::animation::Property::Colour]);
     }
 
     /// `defineMacro` (section 7.6).

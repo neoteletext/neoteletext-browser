@@ -634,3 +634,36 @@ fn the_game_example_runs_and_matches_its_kept_picture() {
     keep(GOLDEN, "example-game-after-400-steps", &mut receiver, &mut wrong);
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
 }
+
+/// Host-run animation through the prelude (script-api.md sections 3.9,
+/// 6.10 and 6.13): `animate` returns an `NtAnimation` running, whose
+/// `finished` resolves with `completed` true when it has run its course;
+/// `cancel` ends one where it stands, `cancelled` at once and `finished`
+/// with `completed` false (event 50); a later animation of the same
+/// property replaces one; and no listener is needed for any of it.
+#[test]
+fn host_run_animation_through_the_prelude() {
+    let source = script(
+        r#"
+const g = nt.regis;
+g.drawing("a", { x: 10, y: 20 });
+const moving = g.animate("a", [{ x: 70 }], { duration: 100 });
+equal("running", moving.playState, "running");
+moving.finished.then((result) => { equal("completed", result.completed, true); equal("finished", moving.playState, "finished"); done(); });
+const colour = g.animateColor(2, [{ color: "R" }, { color: "B" }], { duration: 1000, iterations: Infinity, direction: "alternate", easing: "ease-in-out" });
+colour.cancel();
+equal("cancelled", colour.playState, "cancelled");
+colour.finished.then((result) => equal("not completed", result.completed, false));
+const first = g.animate("a", [{ shown: false }], { duration: 1000, delay: 500 });
+const second = g.animate("a", [{ shown: true, offset: 1 }], { duration: 1000 });
+first.finished.then((result) => { equal("replaced", result.completed, false); equal("replaced state", first.playState, "cancelled"); });
+throws("an easing", TypeError, "RG_ANIMATION_START", () => g.animate("a", [{ x: 1 }], { duration: 100, easing: "bounce" }));
+"#,
+    );
+    let mut container = regis_page(&source);
+    let mut log = Vec::new();
+    for at in 0..12 {
+        log.extend(lines(&container.step(&tick(at, u64::from(at))).unwrap()));
+    }
+    assert_checks(&log, 8);
+}

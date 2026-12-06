@@ -29,11 +29,14 @@ use super::limits::{
 use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
 use super::writer::Definitions;
 use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL};
+use crate::host::animation::{Property as Animated, Subject};
 use crate::host::{Host, Ints, Payload, Reply, has_control, range, text_of, type_error};
 use crate::json::{self, Fields, Path, Value};
 use crate::limits::{MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::ops::Op;
 use crate::ui::limits::MAX_UI_ID_BYTES;
+
+mod animated;
 
 const ESC: u8 = 0x1B;
 /// The C1 definitions as the final byte after ESC (ANSI X3.110-1983
@@ -1104,6 +1107,11 @@ impl Host {
                 let (value, path) = parse(op, "nt.naplps.set", payload)?;
                 self.naplps_set(context, &value, &path)
             }
+            Op::NP_ANIMATION_START => {
+                let [] = ints.exactly()?;
+                let (value, path) = parse(op, "nt.naplps.animate", payload)?;
+                self.naplps_animation_start(context, &value, &path)
+            }
             Op::NP_BOUNDS => {
                 let [] = ints.exactly()?;
                 let path = Path::root("nt.naplps.bounds");
@@ -1235,6 +1243,9 @@ impl Host {
             None => cast.actors.push(actor),
         }
         cast.changed.push(number);
+        // Made again whole: every value a host-run animation writes is
+        // the new definition's (section 3.9, one writer a property).
+        self.animation_written(&Subject::NaplpsObject { id: Box::default(), number }, &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame]);
         Ok(Reply::Int(handle))
     }
 
@@ -1255,6 +1266,10 @@ impl Host {
         }
         cast.wheel_room(&updated)?;
         let count = updated.len();
+        let written = animated::written_by(changes);
+        for actor in &updated {
+            self.animation_written(&Subject::NaplpsObject { id: Box::default(), number: actor.number }, &written);
+        }
         let cast = &mut self.naplps.cast;
         for actor in updated {
             cast.wheel_changed = true;
@@ -1372,9 +1387,20 @@ impl Host {
             }
             None => cast.changed.push(actor.number),
         }
+        let number = actor.number;
         if let Some(held) = cast.actors.get_mut(place) {
             *held = actor;
         }
+        // The script's own operation is a later writer of what it changes:
+        // a host-run animation of it ends (section 3.9).
+        let written: &[Animated] = match kind {
+            Some(OperationKind::Move { .. }) => &[Animated::X, Animated::Y],
+            Some(OperationKind::Show | OperationKind::Hide) => &[Animated::Shown],
+            Some(OperationKind::Frame(_) | OperationKind::Cycle { .. } | OperationKind::StopCycle) => &[Animated::Frame],
+            None => &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame],
+            _ => &[],
+        };
+        self.animation_written(&Subject::NaplpsObject { id: Box::default(), number }, written);
         Ok(Reply::Undefined)
     }
 

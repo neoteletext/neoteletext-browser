@@ -38,6 +38,7 @@ use protocol::script::batch::Watch;
 use protocol::script::{Batch, ContextId, EventKind as Carried, Renderer, Step};
 use regis::{CommitError, Event as RegisEvent, Screen, Terminal};
 
+use super::animation::{Property as Animated, Subject};
 use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payload, range, renderer_name, text_of, type_error};
 use crate::json::{self, Fields, Path, Value};
 use crate::limits::regis::{
@@ -51,6 +52,7 @@ use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::link::Context as _;
 use crate::ops::{EventKind, Op, Property};
 
+mod animated;
 mod check;
 mod contents;
 mod text;
@@ -1152,6 +1154,7 @@ impl Host {
                     .ok_or_else(|| range("REGIS_COLOURS", "an output-map location is 0 to 15 (VT section 2.4, table 2-3)"))?;
                 let colour = contents::output_map_colour(&value, &root)?;
                 self.regis_colour_set(context, location, colour)?;
+                self.regis_colour_written(location);
                 Ok(Reply::Undefined)
             }
             Op::RG_DRAWING => {
@@ -1211,6 +1214,16 @@ impl Host {
                 let value = document(payload)?;
                 self.regis_animate_call(context, &value, &root)?;
                 Ok(Reply::Undefined)
+            }
+            Op::RG_ANIMATION_START => {
+                let [] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_animation_start(context, &value, &root)
+            }
+            Op::RG_ANIMATE_COLOR => {
+                let [location] = ints.exactly()?;
+                let value = document(payload)?;
+                self.regis_animate_colour_start(context, location, &value, &root)
             }
             Op::RG_MACROGRAPH => {
                 let [] = ints.exactly()?;
@@ -1721,10 +1734,19 @@ impl Host {
             self.room(cost(name), 0)?;
         }
         self.regis_colour_set(context, location, colour)?;
+        self.regis_colour_written(location);
         if let Some(held) = self.regis.colours.get_mut(location) {
             held.name = Some(name.to_owned());
         }
         Ok(Reply::Int(i32::try_from(location).unwrap_or(0)))
+    }
+
+    /// The script set output-map location `location`: an animation of it
+    /// ends (section 3.9, one writer a property).
+    fn regis_colour_written(&mut self, location: usize) {
+        if let Ok(location) = u8::try_from(location) {
+            self.animation_written(&Subject::RegisLocation(location), &[Animated::Colour]);
+        }
     }
 
     /// Sets an output-map location: written with the step's commit
@@ -1991,6 +2013,15 @@ impl Host {
             }
             Property::TRACK => return Err(type_error("a ReGIS drawing's bounds are the host's own (section 6.13): nothing is tracked")),
         }
+        // A script's change of a property a host-run animation writes ends
+        // that animation (section 3.9, one writer a property).
+        let written: &[Animated] = match property {
+            Property::X => &[Animated::X],
+            Property::Y => &[Animated::Y],
+            Property::VISIBLE => &[Animated::Shown],
+            _ => &[],
+        };
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, written);
         if text.is_empty() {
             return Ok(());
         }
@@ -2061,7 +2092,18 @@ impl Host {
             }
         };
         fields.finish(&["operation", "id", "layer", "order", "frame", "first", "last", "periodTicks", "once", "look", "x", "y"])?;
-        self.regis_animate_kind(number, kind)
+        self.regis_animate_kind(number, kind)?;
+        // The script's own operation is a later writer of what it stands
+        // in for: a host-run animation of it ends (section 3.9).
+        let written: &[Animated] = match kind {
+            OperationKind::Move { .. } => &[Animated::X, Animated::Y],
+            OperationKind::Show | OperationKind::Hide => &[Animated::Shown],
+            OperationKind::Frame(_) | OperationKind::Cycle { .. } | OperationKind::StopCycle => &[Animated::Frame],
+            OperationKind::Reset => &[Animated::X, Animated::Y, Animated::Shown, Animated::Frame],
+            _ => &[],
+        };
+        self.animation_written(&Subject::RegisDrawing { id: Box::default(), number }, written);
+        Ok(())
     }
 
     /// An animation operation on drawing `number` by the ANIMATE record's
@@ -2250,6 +2292,10 @@ impl Host {
         }
         regis.animate.clear();
         regis.ui.put_back(snapshot.components);
+        // The receiver has none of the step's animation operations or
+        // colours: the host-run animations send theirs again.
+        self.animations_unsent_regis();
+        let regis = &mut self.regis;
         regis.lists_changed = true;
         // What was listened for on a drawing that is back is listened for
         // again; on one that is gone, no longer.
