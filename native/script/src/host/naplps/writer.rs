@@ -136,9 +136,10 @@ const MODIFY_REVERSE_X: u8 = 0b01;
 const MODIFY_REVERSE_Y: u8 = 0b10;
 /// The moves one operand byte holds.
 const MOVES_PER_BYTE: usize = 3;
-/// Teletext's eight colours, the colour map's entries 0 to 7 at each
-/// generation's start (section 7.1; EN 300 706 clause 12.4, Table 30,
-/// CLUT 0 entries 0 to 7 at full intensity).
+/// Teletext's eight colours as colour-map entries 0 to 7 (EN 300 706
+/// clause 12.4, Table 30, CLUT 0 entries 0 to 7 at full intensity): what
+/// the components set when they first draw, and what
+/// [`Painter::start_generation`] opens a painter's own stream with.
 pub const TELETEXT_COLOURS: [[u8; 3]; 8] = [[0, 0, 0], [255, 0, 0], [0, 255, 0], [255, 255, 0], [0, 0, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
 /// The entry a generation starts drawing in: teletext's white.
 const WHITE: u8 = 7;

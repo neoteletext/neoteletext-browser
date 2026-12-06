@@ -53,7 +53,8 @@ use protocol::script::ContextId;
 use super::cast::{Cast, Defined, UiObject};
 use super::limits::{CELL_DOTS, CELL_LINES, FIRST_TEXT_ROW, NAPLPS_COLOURS};
 use super::program::Paint;
-use super::writer::{self, Painter as StreamPainter};
+use super::stream::{self, Encoder, Place};
+use super::writer::{self, Painter as StreamPainter, TELETEXT_COLOURS};
 use super::{Naplps, range, type_error};
 use crate::host::Reply;
 use crate::limits::MAX_BATCH_BYTES;
@@ -61,11 +62,12 @@ use crate::ui::options::{Align, Area, Fit};
 use crate::ui::{Component, Kind, Painter, Shown};
 
 /// The colour-map entries components use where a script names none:
-/// teletext's eight colours, which every generation begins with
-/// (section 7.1). Yellow for a title, headings and the highlight; cyan
-/// for a link, a hint and a placeholder; blue behind a band, a button
-/// and a field, and for what is disabled; green and red for a toggle on
-/// and off; white for text and the focus ring.
+/// teletext's eight colours, which the components set as entries 0 to 7
+/// themselves when they first draw ([`Naplps::ui_palette`]). Yellow for
+/// a title, headings and the highlight; cyan for a link, a hint and a
+/// placeholder; blue behind a band, a button and a field, and for what
+/// is disabled; green and red for a toggle on and off; white for text
+/// and the focus ring.
 const BLACK: u8 = 0;
 const RED: u8 = 1;
 const GREEN: u8 = 2;
@@ -181,6 +183,9 @@ pub struct Components {
     /// The focus ring: its object's number, the component it is on, and
     /// where.
     ring: Option<(u16, i32, Rect)>,
+    /// Whether entries 0 to 7 hold the components' colours: set when they
+    /// were written, cleared when the colour map is reset.
+    pub(super) palette: bool,
 }
 
 impl Components {
@@ -193,6 +198,11 @@ impl Components {
                 .saturating_add(size_of::<Drawn>())
         });
         programs.saturating_add(self.owned.len().saturating_mul(size_of::<Owned>())).saturating_add(self.shared.len().saturating_mul(size_of::<Shared>()))
+    }
+
+    /// Whether the page has a component drawn.
+    pub(super) fn any(&self) -> bool {
+        !self.drawn.is_empty() || !self.owned.is_empty()
     }
 
     /// Every component's program, in the order they were made, for a new
@@ -259,6 +269,14 @@ fn cells(row: i32, column: i32, columns: i32, rows: i32) -> Rect {
         width: columns.saturating_mul(CELL_DOTS),
         height: rows.saturating_mul(CELL_LINES),
     }
+}
+
+/// A colour as 8-bit red, green and blue, as `{ green, red, blue }`
+/// fractions of full intensity (script-api.md section 7.8; clause
+/// 5.3.2.5.1).
+fn unit_colour([red, green, blue]: [u8; 3]) -> [f64; 3] {
+    let fraction = |primary: u8| f64::from(primary) / f64::from(u8::MAX);
+    [fraction(green), fraction(red), fraction(blue)]
 }
 
 /// A colour-map entry a script named, or `default`.
@@ -662,6 +680,54 @@ impl Naplps {
         self.active
     }
 
+    /// The components' palette (DEC-7879). Version 3's colour map
+    /// starts as the standard's default and is every entry the script's
+    /// (script-api.md section 7.8), so the components set the entries they
+    /// draw in themselves: before they first draw, and again after the
+    /// colour map is reset, entries 0 to 7 are set to teletext's eight
+    /// colours as version 1 set them ([`TELETEXT_COLOURS`]), each as
+    /// `colorMap.set` sets one (SELECT COLOR, SET COLOR, SELECT COLOR
+    /// back; clauses 5.3.2.6 and 5.3.2.5.1). Written through the stream's
+    /// encoder, they are in the host's model of the map: SELECT COLOR
+    /// marks them used, so `colorMap.define` allocates past them, as
+    /// colour mode 0 does (clause 5.3.2.5.1), and `repaint` sets them
+    /// again with the script's own entries. An entry 0 to 7 the script
+    /// set since the map's last reset is never written over, so that the
+    /// two cannot collide (section 8): the component is refused by
+    /// `NAPLPS_COLOURS` and nothing is changed.
+    pub(super) fn ui_palette(&mut self) -> Result<(), Reply> {
+        if self.components.palette {
+            return Ok(());
+        }
+        let count = TELETEXT_COLOURS.len();
+        let mut ours = (0_u8..).zip(self.changed.iter()).take(count);
+        if let Some(entry) = ours.find_map(|(entry, colour)| colour.is_some().then_some(entry)) {
+            return Err(range(
+                "NAPLPS_COLOURS",
+                &format!(
+                    "the components set colour-map entries 0 to {} to teletext's eight colours when they first draw, and the script has set entry {entry}; make the page's first component before colorMap.define or colorMap.set takes an entry below {count}",
+                    count.saturating_sub(1)
+                ),
+            ));
+        }
+        self.begin();
+        let mut encoder = Encoder::new(self.state.clone(), Place::Stream, &stream::NoDefinitions, "");
+        for (entry, colour) in (0_u8..).zip(TELETEXT_COLOURS) {
+            encoder.set_entry(entry, unit_colour(colour));
+        }
+        encoder.end();
+        let outcome = encoder.finish();
+        let (_, second) = self.rooms();
+        if outcome.out.len() > second.min(MAX_BATCH_BYTES.saturating_sub(self.staged_bytes())) {
+            return Err(range("NAPLPS_MAX_BYTES_PER_SECOND", "no more NAPLPS may be appended in this second for the components' colours"));
+        }
+        self.note_changes(&outcome);
+        self.stage_owed(&outcome.out);
+        self.state = outcome.state;
+        self.components.palette = true;
+        Ok(())
+    }
+
     /// Runs `program` on the live painter and appends what it writes:
     /// bytes the host owes, held to the second's allowance and the
     /// step's output.
@@ -842,7 +908,7 @@ impl Painter for Naplps {
         }
         // All or nothing: a refusal part of the way puts everything back.
         let saved = self.clone();
-        let painted = self.ui_paint(before, now);
+        let painted = if now.is_some() { self.ui_palette() } else { Ok(()) }.and_then(|()| self.ui_paint(before, now));
         if painted.is_err() {
             *self = saved;
         }

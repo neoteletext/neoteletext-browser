@@ -332,6 +332,7 @@ impl Naplps {
         if outcome.written.colour_map_reset {
             self.changed = [None; ENTRIES as usize];
             self.names = Default::default();
+            self.components.palette = false;
         }
         for (slot, colour) in self.changed.iter_mut().zip(outcome.changed.iter()) {
             if colour.is_some() {
@@ -579,6 +580,12 @@ impl Host {
             naplps.cast.component_definitions(&mut again);
             naplps.stage_owed(&again);
         }
+        if outcome.written.colour_map_reset && naplps.components.any() {
+            // RESET returned the components' entries to the default map:
+            // they are set again, unless the script set one of them after
+            // the RESET, which is then the script's.
+            let _ = naplps.ui_palette();
+        }
         Ok(())
     }
 
@@ -638,6 +645,12 @@ impl Host {
     /// The components' drawing, painted again after a new generation.
     fn naplps_repaint_components(&mut self) {
         let programs: Vec<(Vec<i32>, String)> = self.naplps.components.programs().map(|(program, language)| (program.to_vec(), language.to_owned())).collect();
+        // A repaint whose instructions reset the colour map, then set an
+        // entry the components draw in, leaves the components undrawn
+        // rather than drawn in the script's colours.
+        if !programs.is_empty() && self.naplps.ui_palette().is_err() {
+            return;
+        }
         for (program, named) in programs {
             let language = if named.is_empty() { self.naplps.language.clone() } else { named };
             let mut painter = self.naplps.components_painter();
