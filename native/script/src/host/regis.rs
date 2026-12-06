@@ -29,6 +29,7 @@
 //! or [`MAX_BATCH_BYTES`](crate::limits::MAX_BATCH_BYTES) throws and
 //! changes nothing.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 
 use neoteletext_rules::animate::{Operation, OperationKind, code};
@@ -91,6 +92,11 @@ const HELD_FOR_NEW_DRAWING: usize =
 /// began, each with a label at its longest (two bytes of UTF-8 for each
 /// of ISO 8859-1's characters) and a frame list at its longest.
 const TABLE_BYTES_A_DRAWING: usize = 2 * (size_of::<Drawing>() + 2 * MAX_LABEL_BYTES + MAX_OBJECT_FRAMES * size_of::<u16>());
+/// What the map from a script's id to its drawing's number holds for a
+/// drawing, beside the id's own bytes: its entry and the table's control
+/// byte, twice over, since the table keeps at most seven of each eight
+/// places full and grows by doubling (the standard library's `HashMap`).
+const INDEX_BYTES_A_DRAWING: usize = 2 * (size_of::<(Box<str>, u16)>() + 1);
 /// The most bytes that wrap a macrograph's definition: `@:A` and `@;`
 /// (VT section 9.1).
 const MACROGRAPH_WRAPPER_BYTES: usize = 5;
@@ -300,6 +306,10 @@ impl Receiver {
 pub(super) struct Regis {
     /// The drawings, in order of number.
     drawings: Vec<Drawing>,
+    /// The number of each script's drawing by its id, for each context:
+    /// what names a drawing in every call (section 3.9), found without
+    /// looking through the drawings. A component's drawings have none.
+    ids: [HashMap<Box<str>, u16>; CONTEXTS],
     /// Where each context's next number is looked for.
     next: [u16; CONTEXTS],
     /// The bytes of contents each context's drawings hold.
@@ -358,6 +368,7 @@ impl Regis {
     pub(super) fn new() -> Self {
         Self {
             drawings: Vec::new(),
+            ids: Default::default(),
             next: Self::first_numbers(),
             contents: [0; CONTEXTS],
             out: Vec::new(),
@@ -417,7 +428,18 @@ impl Regis {
 
     /// The drawing of `context` named `id`, if any.
     fn find(&self, context: ContextId, id: &str) -> Option<u16> {
-        self.drawings.iter().find(|drawing| drawing.owner == context && !drawing.component && &*drawing.id == id).map(|drawing| drawing.number)
+        self.ids.get(slot(context))?.get(id).copied()
+    }
+
+    /// Makes the map from ids to numbers again from the drawings, after
+    /// the drawings were put back as they stood.
+    fn index_again(&mut self) {
+        self.ids = Default::default();
+        for drawing in self.drawings.iter().filter(|drawing| !drawing.component) {
+            if let Some(ids) = self.ids.get_mut(slot(drawing.owner)) {
+                ids.insert(drawing.id.clone(), drawing.number);
+            }
+        }
     }
 
     /// The drawing of `context` that `id` names, or the `TypeError`
@@ -602,8 +624,11 @@ impl Regis {
     /// names; a failure not yet told; and the bytes checked and waiting for
     /// the batch.
     pub(super) fn held_bytes(&self) -> usize {
+        // A script's drawing is also in the map from ids, which holds a
+        // copy of its id: counted in the same pass.
         let mut bytes = self.drawings.iter().fold(self.drawings.len().saturating_mul(TABLE_BYTES_A_DRAWING), |sum, drawing| {
-            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(drawing.sent.len())
+            let indexed = if drawing.component { 0 } else { INDEX_BYTES_A_DRAWING.saturating_add(drawing.id.len()) };
+            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(drawing.sent.len()).saturating_add(indexed)
         });
         bytes = bytes.saturating_add(self.snapshot.as_ref().map_or(0, |snapshot| {
             // Drawings removed in the step are still held as they began it.
@@ -661,6 +686,9 @@ impl Regis {
             }
         }
         self.drawings.retain(|drawing| numbers.binary_search(&drawing.number).is_err());
+        for ids in &mut self.ids {
+            ids.retain(|_, number| numbers.binary_search(number).is_err());
+        }
         // An animation operation of this step on a drawing that is gone
         // has nothing to act on.
         self.animate.retain(|operation| numbers.binary_search(&operation.target.number).is_err());
@@ -1816,6 +1844,9 @@ impl Host {
             component,
         };
         let regis = &mut self.regis;
+        if !component && let Some(ids) = regis.ids.get_mut(slot(context)) {
+            ids.insert(Box::from(id), number);
+        }
         let at = regis.drawings.binary_search_by_key(&number, |drawing| drawing.number).unwrap_or_else(|at| at);
         regis.drawings.insert(at, drawing);
         regis.stage_set(number, &text);
@@ -2208,6 +2239,7 @@ impl Host {
             }
         }
         regis.drawings = snapshot.drawings;
+        regis.index_again();
         // The numbers go on from where they were: one given out in the
         // step is not given out again at once.
         let _ = snapshot.next;

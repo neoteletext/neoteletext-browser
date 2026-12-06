@@ -929,6 +929,7 @@ impl<'a> Components<'a> {
     fn rewind(&mut self, mark: Mark) {
         let regis = &mut self.host.regis;
         regis.drawings = mark.drawings;
+        regis.index_again();
         regis.next = mark.next;
         regis.contents = mark.contents;
         regis.out.truncate(mark.out);

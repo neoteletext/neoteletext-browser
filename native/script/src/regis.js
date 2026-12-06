@@ -172,6 +172,13 @@
   }
   function matching(target) {
     if (typeof target !== "string") throw new TypeError("a target is an id, or a full stop and a class (section 4.1)");
+    // An id names one drawing: found by the map's own lookup, not by
+    // looking through every drawing, which made a set by id cost as much
+    // as the page has drawings (TODO-7734).
+    if (!target.startsWith(".")) {
+      const held = byId.get(target);
+      return held === undefined ? [] : [[target, held]];
+    }
     const found = [];
     for (const [id, held] of byId) if (matches(target, id, held)) found.push([id, held]);
     return found;
