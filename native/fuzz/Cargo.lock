@@ -1483,6 +1483,7 @@ dependencies = [
  "libfuzzer-sys",
  "naplps",
  "neoteletext",
+ "neoteletext-audio-instruments",
  "neoteletext-core",
  "neoteletext-dbus",
  "neoteletext-decoder",

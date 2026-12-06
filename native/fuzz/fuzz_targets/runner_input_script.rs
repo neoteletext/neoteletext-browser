@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
             }
             Item::Painted(handle) => step.painted.push(*handle),
             Item::CycleEnded(handle) => step.cycle_ended.push(*handle),
-            Item::Sound(report) => step.sound.push(*report),
+            Item::Sound(report) => step.sound.push(report.clone()),
             Item::Fault(fault) => step.faults.push(fault.clone()),
             Item::Bounds(bounds) => step.bounds.push(*bounds),
             Item::Hide | Item::Show | Item::Close => {}

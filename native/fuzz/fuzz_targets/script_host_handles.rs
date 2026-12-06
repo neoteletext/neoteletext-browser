@@ -102,6 +102,7 @@ fn opening(context: ContextId, renderer: Renderer, flags: u8) -> ContextOpen {
             network: false,
             from_disk: false,
             sound_allowed: flags & 16 != 0,
+            stream: flags & 32 != 0,
         },
         tick_divisor: 1,
         language: "en".into(),
@@ -114,6 +115,7 @@ fn opening(context: ContextId, renderer: Renderer, flags: u8) -> ContextOpen {
         zone_minutes: 0,
         keys: vec!["Enter".into(), "a".into()],
         sounds: vec![1, 2],
+        sound_files: Vec::new(),
         source_bytes: 10,
     }
 }

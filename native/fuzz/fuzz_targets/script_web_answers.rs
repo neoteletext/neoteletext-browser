@@ -88,6 +88,7 @@ fn opening() -> ContextOpen {
         zone_minutes: 0,
         keys: Vec::new(),
         sounds: Vec::new(),
+        sound_files: Vec::new(),
         source_bytes: u32::try_from(SCRIPT.len()).unwrap_or(0),
     }
 }

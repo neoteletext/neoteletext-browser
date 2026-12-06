@@ -77,7 +77,16 @@ fn opening(source_bytes: u32) -> ContextOpen {
         level: Level::TwoFive,
         page: 0x100,
         subcode: 0,
-        flags: ContextFlags { pointer_press: true, pointer_move: true, wheel: true, text: true, network: false, from_disk: false, sound_allowed: true, stream: false },
+        flags: ContextFlags {
+            pointer_press: true,
+            pointer_move: true,
+            wheel: true,
+            text: true,
+            network: false,
+            from_disk: false,
+            sound_allowed: true,
+            stream: false,
+        },
         tick_divisor: 1,
         language: "en".into(),
         channel_url: "https://example.test/chan/".into(),
@@ -89,6 +98,7 @@ fn opening(source_bytes: u32) -> ContextOpen {
         zone_minutes: 0,
         keys: vec!["Enter".into()],
         sounds: vec![1],
+        sound_files: Vec::new(),
         source_bytes,
     }
 }

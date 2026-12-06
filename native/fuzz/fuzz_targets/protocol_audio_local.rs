@@ -8,15 +8,19 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_WATCH_SLOTS};
+use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS};
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
 use protocol::sound::{FromSound, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
 
 /// The audio channels of a view.
 const CHANNELS: u8 = 4;
-/// The codec codes of the families that have a local sound (RULE-60).
-const FAMILIES: core::ops::RangeInclusive<u8> = 13..=18;
+/// The codec codes of the families that have a local sound (RULE-60):
+/// the synth6581 family's chip (REQ-7837), the families that play notes,
+/// and the effects (effects.md section 4); never synth7's banks, 19.
+const FAMILIES: core::ops::RangeInclusive<u8> = 12..=24;
+/// synth7's banks' codec, which is no local sound.
+const SYNTH7_BANKS: u8 = 19;
 /// The bank indexes of a sound (MIDI-57).
 const BANKS: u8 = 10;
 
@@ -29,7 +33,8 @@ fn check(audio: &Audio, from_decoder: bool) {
         }
         Audio::Local { channel, start } => {
             assert!(*channel < CHANNELS);
-            assert!(FAMILIES.contains(&start.family) && start.variant <= 2 && start.option <= 2 && start.split <= 127);
+            assert!(FAMILIES.contains(&start.family) && start.family != SYNTH7_BANKS);
+            assert!(start.variant <= 2 && start.option <= 2 && start.split <= 127);
             assert!(start.gain <= 100 && (5..=10_000).contains(&start.fade_ms));
             assert!(start.setup.len() <= MAX_LOCAL_SETUP);
         }
@@ -39,6 +44,14 @@ fn check(audio: &Audio, from_decoder: bool) {
             assert!(*channel < CHANNELS);
             assert!(matches!(status & 0xF0, 0x80 | 0x90 | 0xB0 | 0xC0 | 0xE0));
             assert!(*data1 <= 127 && *data2 <= 127);
+        }
+        // RULE-63's `LocalSystemExclusive`: one whole message after its
+        // `0xF0`, ending at its `0xF7`, within the bound.
+        Audio::LocalSystemExclusive { channel, bytes } => {
+            assert!(*channel < CHANNELS);
+            assert!(!bytes.is_empty() && bytes.len() <= MAX_LOCAL_SYSTEM_EXCLUSIVE);
+            assert_eq!(bytes.iter().position(|&byte| byte >= 0x80), Some(bytes.len() - 1), "only the end is a status byte");
+            assert_eq!(bytes.last(), Some(&0xF7));
         }
         Audio::Watch(slots) => {
             assert!(!from_decoder, "only the trusted core gives a watch list");
