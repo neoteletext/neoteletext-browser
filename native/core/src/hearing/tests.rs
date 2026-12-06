@@ -153,6 +153,19 @@ fn local_sounds_are_bounded_and_midi_goes_only_to_one() {
     assert!(hearing.decoded(7, midi(0), 0).is_none(), "stopped: its notes are no longer its page's to play");
     assert!(hearing.decoded(7, local(2), 0).is_some(), "and there is room for another");
     assert!(hearing.decoded(7, Audio::Watch(vec![WatchSlot { channel: 0, kind: 1, part: 0 }]), 0).is_none(), "only the trusted core gives a watch list");
+    // EFX-9: an effect is not counted against MOST_LOCAL_SOUNDS.
+    let effect = |channel: u8| Audio::Local {
+        channel,
+        start: LocalStart { sound: SOUND, family: 22, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() },
+    };
+    assert!(hearing.decoded(7, local(1), 0).is_some(), "two instruments");
+    assert!(hearing.decoded(7, effect(3), 0).is_some(), "and an effect beside them");
+    assert!(hearing.decoded(7, local(0), 0).is_none(), "but no third instrument");
+    // RULE-63's LocalSystemExclusive goes only to an audio channel a local
+    // sound was started on, as a MIDI message does.
+    let system_exclusive = |channel: u8| Audio::LocalSystemExclusive { channel, bytes: vec![0x2D, 0x4C, 0xF7] };
+    assert!(hearing.decoded(7, system_exclusive(2), 0).is_some());
+    assert!(hearing.decoded(7, system_exclusive(0), 0).is_none(), "no local sound on audio channel 0");
 }
 
 /// RULE-52 item 5 (REQ-6535): a hostile decoder that writes 10,000 sound
@@ -174,9 +187,10 @@ fn ten_thousand_sound_commands_in_a_tick_pass_only_the_budget() {
     // All within one tick of the presentation clock: microseconds 0 to 9,999.
     let passed = (0..FLOOD).filter(|&at| hearing.decoded(7, midi(u8::try_from(at % 128).unwrap()), u64::from(at)).is_some()).count();
     assert_eq!(u32::try_from(passed).unwrap() + 1, protocol::rules::SOUND_COMMAND_BUDGET, "the Local and the notes share the tick's budget");
-    assert_eq!(hearing.take_commands_dropped(7), FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET);
+    assert_eq!(hearing.take_commands_dropped(7), (FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET, 0b0001), "every drop was on audio channel 0");
+    assert_eq!(hearing.take_commands_dropped(7), (0, 0), "taken once");
     assert!(hearing.decoded(7, define(10), 1_000).is_some(), "an operation that is no sound command still passes");
-    assert!(hearing.decoded(8, start(), 1_000).is_none() || hearing.take_commands_dropped(8) == 0, "another view has a budget of its own");
+    assert!(hearing.decoded(8, start(), 1_000).is_none() || hearing.take_commands_dropped(8).0 == 0, "another view has a budget of its own");
     let next_tick = neoteletext_core::consts::presentation_tick_due_us(1);
     assert!(hearing.decoded(7, midi(60), next_tick).is_some(), "the next tick has the budget again");
 }

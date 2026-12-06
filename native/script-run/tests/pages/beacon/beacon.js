@@ -8,8 +8,7 @@ nt.addEventListener("tick", (event) => console.log("tick", event.tick, "random",
 nt.addEventListener("keydown", (event) => {
   presses += 1;
   const press = presses;
-  nt.synth.start(0, "synthd");
-  nt.synth.note(0, 57 + press, { ticks: 12 });
+  nt.sound.channels[0].start("synthd").note(57 + press, { ticks: 12 });
   setTimeout(() => console.log("a quarter of a second after press", press, "at", new Date().toISOString()), 250);
   event.preventDefault();
 });

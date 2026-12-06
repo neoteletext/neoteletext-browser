@@ -19,9 +19,9 @@ nt.addEventListener("tick", (e) => {
   crates = crates.filter((c) => {
     c.y += 4;
     const hit = c.y >= 364 && c.y <= 396 && c.x + 16 > boat.x && c.x < boat.x + 80;
-    if (hit) { caught++; show(); nt.synth.note(0, 72); }
+    if (hit) { caught++; show(); synth.note(72); }
     if (hit || c.y > 480) { c.remove(); return false; }
     return true;
   });
 });
-nt.synth.start(0, "juno");
+const synth = nt.sound.channels[0].start("synth106");

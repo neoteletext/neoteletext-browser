@@ -1,8 +1,9 @@
 // The script-side half of the API `nt`'s shared core (script-api.md
 // sections 3, 4 and 10; work package F2). It is the body of one function
 // that the host runs first in each context's realm, with the tables OP,
-// EV, INFO, PROP, POINTER_ACTION, KEY_BIT, DISPATCH, CAUSE, HANDLE, FAMILY
-// and BOUND written in front of it by the host (ops.rs), so nothing here
+// EV, INFO, PROP, POINTER_ACTION, KEY_BIT, DISPATCH, CAUSE, HANDLE, KINDS,
+// MIDI and BOUND written in front of it by the host (ops.rs), and the
+// sound's device layer (sound.js) after it, so nothing here
 // is a global unless it is put on globalThis by name.
 //
 // It is not trusted: it runs in the script's own realm, and a script can
@@ -35,7 +36,7 @@ function domException(message, name) {
 const HOST_TYPES = new Set([
   "keydown", "keyup", "text", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointercancel",
   "wheel", "focus", "blur", "visibilitychange", "tick", "navigate", "pageshow", "pagehide", "close", "sharedchange",
-  "painted", "cycleend", "cue", "ended", "allowed", "fault", "error", "unhandledrejection",
+  "painted", "cycleend", "cue", "ended", "allowed", "refused", "fault", "error", "unhandledrejection",
 ]);
 // The host's kind of event behind each type a thing can be listened to
 // for, so that the host is told which things have listeners (LISTEN).
@@ -44,7 +45,7 @@ const KIND_OF_TYPE = {
   pointerdown: EV.POINTER, pointerup: EV.POINTER, pointermove: EV.POINTER, pointerenter: EV.POINTER, pointerleave: EV.POINTER, pointercancel: EV.POINTER,
   wheel: EV.WHEEL, focus: EV.FOCUS, blur: EV.BLUR, visibilitychange: EV.VISIBILITY, tick: EV.TICK, navigate: EV.NAVIGATE,
   pageshow: EV.PAGE_SHOW, pagehide: EV.PAGE_HIDE, close: EV.CLOSE, sharedchange: EV.SHARED, painted: EV.PAINTED, cycleend: EV.CYCLE_END,
-  cue: EV.SOUND_CUE, ended: EV.SOUND_ENDED, allowed: EV.SOUND_ALLOWED, fault: EV.FAULT,
+  cue: EV.SOUND_CUE, ended: EV.SOUND_ENDED, allowed: EV.SOUND_ALLOWED, refused: EV.SOUND_REFUSED, fault: EV.FAULT,
 };
 
 const trustedEvents = new WeakSet();
@@ -566,10 +567,8 @@ const shared = Object.freeze({
   keys() { return JSON.parse(host(OP.SHARED_KEYS)); },
 });
 
-// Version 2: sound files and streams (section 3.5). A load's and a
-// stream's numbers are the host's; events 23 and 24 answer them.
-const PLAY_LOOP = 1;
-const PLAY_AFTER = 2;
+// Sound files and streams (section 3.5.8). A load's and a stream's
+// numbers are the host's; events 23 and 24 answer them.
 const STREAM_PAUSED = 1;
 const LOAD_RESULT = { LOADED: 0, FAILED: 1, REFUSED: 2, BOUND: 3, CANCELLED: 4 };
 const STREAM_STATE = { METADATA: 1, PLAYING: 2, WAITING: 3, PAUSED: 4, SEEKED: 5, PROGRESS: 6, ENDED: 7, FAILED: 8, STOPPED: 9 };
@@ -697,13 +696,18 @@ function soundLoaded(load, result, count, payload) {
     const bytes = payload ? new Uint8Array(payload) : new Uint8Array(0);
     const sounds = [];
     let at = 0;
-    for (let index = 0; index < count && at + 6 <= bytes.length; index += 1) {
+    // Each sound: its handle, its duration (four bytes), its codec, its
+    // variant, whether it is local, then its label's length and its label.
+    const FIXED = 9;
+    for (let index = 0; index < count && at + FIXED <= bytes.length; index += 1) {
       const handle = bytes[at];
       const duration = ((bytes[at + 1] << 24) | (bytes[at + 2] << 16) | (bytes[at + 3] << 8) | bytes[at + 4]) >>> 0;
-      const length = bytes[at + 5];
-      const label = utf8Text(bytes.subarray(at + 6, at + 6 + length));
-      at += 6 + length;
-      sounds.push({ handle, label, duration });
+      const kind = devices.kindName(bytes[at + 5], bytes[at + 6]);
+      const local = bytes[at + 7] === 1;
+      const length = bytes[at + 8];
+      const label = utf8Text(bytes.subarray(at + FIXED, at + FIXED + length));
+      at += FIXED + length;
+      sounds.push({ handle, label, duration, kind, local });
     }
     const file = new SoundFile(pending.name, load, sounds);
     loadedFiles.set(pending.name, file);
@@ -728,18 +732,49 @@ function streamState(first, position, duration, buffered, label) {
   return (dispatching.handled ? DISPATCH.HANDLED : 0) | (dispatching.threw ? DISPATCH.THREW : 0);
 }
 
+// The port the device layer reaches the host through (sound.js; rdm
+// TODO-7883): the only place it meets the script host's operations.
+const soundPort = Object.freeze({
+  kinds: KINDS,
+  midi: MIDI,
+  bounds: BOUND,
+  play(channel, sound, gain, flags, fade, duck) { return host(OP.SOUND_PLAY, channel, sound, gain, flags, fade, duck); },
+  stop(channel, fade) { host(OP.SOUND_STOP, channel, fade); },
+  gain(channel, gain, fade) { host(OP.SOUND_GAIN, channel, gain, fade); },
+  start(channel, code, variant, gain, fade, duck, option, split, setup) {
+    return host(OP.SYNTH_START, channel, code, variant, gain, fade, duck, option, split, setup);
+  },
+  send(local, messages) {
+    const [first, ...more] = messages;
+    if (more.length === 0) return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2]);
+    const rest = new Uint8Array(more.length * 3);
+    more.forEach((message, index) => {
+      for (const [at, value] of message.entries()) {
+        if (!Number.isInteger(value) || value < 0 || value > 0xff) throw new RangeError("MAX_MIDI_DATA: a MIDI data byte is 0 to " + BOUND.MAX_MIDI_DATA);
+        rest[index * 3 + at] = value;
+      }
+    });
+    return host(OP.SYNTH_MIDI, local, first[0], first[1], first[2], rest);
+  },
+  note(local, channel, key, velocity, ticks) { host(OP.SYNTH_NOTE, local, channel, key, velocity, ticks); },
+  message(local, form, first, second, bytes) {
+    if (bytes === undefined) host(OP.SYNTH_SYSEX, local, form, first, second);
+    else host(OP.SYNTH_SYSEX, local, form, first, second, bytes);
+  },
+  end(local, fade) { host(OP.SYNTH_STOP, local, fade); },
+  watch(list) { host(OP.SOUND_WATCH, list); },
+  watched(index) { return host(OP.SOUND_WATCH, index); },
+  kindOfSound(handle) {
+    for (const file of loadedFiles.values()) for (const one of file.sounds) if (one.handle === handle) return one.kind;
+    return null;
+  },
+});
+const devices = soundDevices(soundPort);
+
 class NtSound extends EventTarget {
   get allowed() { return host(OP.INFO, INFO.SOUND_ALLOWED) === 1; }
-  play(sound, options) {
-    const o = options || {};
-    const handle = whole(sound, undefined, "a sound");
-    const voice = whole(o.voice, 0, "voice");
-    const gain = whole(o.gain, BOUND.MAX_GAIN, "gain");
-    const flags = (o.loop ? PLAY_LOOP : 0) | (o.after ? PLAY_AFTER : 0);
-    if (flags === 0) host(OP.SOUND_PLAY, handle, voice, gain);
-    else host(OP.SOUND_PLAY, handle, voice, gain, flags);
-  }
-  stop(voice) { host(OP.SOUND_STOP, whole(voice, 0, "voice")); }
+  get channels() { return devices.channels; }
+  get kinds() { return devices.kinds; }
   load(name) {
     const text = String(name);
     const held = loadedFiles.get(text);
@@ -756,12 +791,12 @@ class NtSound extends EventTarget {
     loading.set(load, pending);
     return pending.promise;
   }
-  stream(voice, name, options) {
+  stream(channel, name, options) {
     const o = options || {};
     const text = String(name);
     const gain = whole(o.gain, BOUND.MAX_GAIN, "gain");
     const paused = !!o.paused;
-    const id = host(OP.STREAM_OPEN, whole(voice, undefined, "voice"), Math.max(0, whole(o.from, 0, "from")), gain, paused ? STREAM_PAUSED : 0, text);
+    const id = host(OP.STREAM_OPEN, whole(channel, undefined, "channel"), Math.max(0, whole(o.from, 0, "from")), gain, paused ? STREAM_PAUSED : 0, text);
     const stream = new SoundStream(id, text, gain, paused);
     streamsOpen.set(id, stream);
     return stream;
@@ -770,30 +805,6 @@ class NtSound extends EventTarget {
 const sound = new NtSound();
 handleOf.set(sound, HANDLE.SOUND);
 Object.freeze(sound);
-
-const synth = Object.freeze({
-  start(part, family, options) {
-    if (!Object.prototype.hasOwnProperty.call(FAMILY, family)) throw new TypeError("family is one of " + Object.keys(FAMILY).join(", "));
-    const o = options || {};
-    host(OP.SYNTH_START, whole(part, undefined, "part"), FAMILY[family], whole(o.variant, 0, "variant"), whole(o.gain, BOUND.MAX_GAIN, "gain"));
-  },
-  note(part, note, options) {
-    const o = options || {};
-    host(OP.SYNTH_NOTE, whole(part, undefined, "part"), whole(note, undefined, "note"), whole(o.velocity, 100, "velocity"), whole(o.ticks, 15, "ticks"));
-  },
-  // MIDI channel messages 0x90, 0x80, 0xB0, 0xC0 and 0xE0 (MIDI 1.0).
-  noteOn(part, note, velocity) { host(OP.SYNTH_MIDI, part, 0x90, note, whole(velocity, 100, "velocity")); },
-  noteOff(part, note) { host(OP.SYNTH_MIDI, part, 0x80, note, 0); },
-  control(part, controller, value) { host(OP.SYNTH_MIDI, part, 0xb0, controller, value); },
-  program(part, number) { host(OP.SYNTH_MIDI, part, 0xc0, number, 0); },
-  // A bend is 14 bits, sent as its low and high seven.
-  bend(part, value) {
-    const bend = whole(value, undefined, "a bend");
-    if (bend < 0 || bend > BOUND.MAX_MIDI_BEND) throw new RangeError("MAX_MIDI_BEND: a bend is 0 to " + BOUND.MAX_MIDI_BEND);
-    host(OP.SYNTH_MIDI, part, 0xe0, bend & 0x7f, bend >> 7);
-  },
-  stop(part) { host(OP.SYNTH_STOP, whole(part, undefined, "part")); },
-});
 
 class Nt extends EventTarget {
   get version() { return VERSION; }
@@ -808,7 +819,6 @@ class Nt extends EventTarget {
   }
   get shared() { return shared; }
   get sound() { return sound; }
-  get synth() { return synth; }
   get naplps() { return naplpsNow(); }
   get teletext() { return teletextApi; }
   get ui() { return uiApi; }
@@ -989,12 +999,20 @@ function dispatch(kind, a, b, c, d, payload) {
       break;
     case EV.SOUND_CUE:
       target = sound;
-      event = withFields(new Event("cue"), { voice: a, cue: b });
+      event = withFields(new Event("cue"), { channel: a, cue: b });
       break;
     case EV.SOUND_ENDED:
       target = sound;
-      event = withFields(new Event("ended"), { voice: a });
+      event = withFields(new Event("ended"), { channel: a });
       break;
+    case EV.SOUND_REFUSED: {
+      // Event 25 (section 3.5.9): a start refused ends its local sound.
+      const REASONS = { 1: "start", 2: "queue", 3: "budget" };
+      devices.refused(a, b, c === 1);
+      target = sound;
+      event = withFields(new Event("refused"), { channel: a, reason: REASONS[c] || "start" });
+      break;
+    }
     case EV.SOUND_ALLOWED:
       target = sound;
       event = new Event("allowed");

@@ -64,6 +64,10 @@ pub(super) struct LocalVoice {
     queue_length: usize,
     /// Messages that arrived at a full queue.
     pub(super) dropped: u32,
+    /// A message was dropped since the queue last went with a block, and
+    /// the view was told (script-api.md section 3.5.9): one report for
+    /// each full queue, not one for each message.
+    drop_told: bool,
     /// Every note is to be released before the next block: the sound was
     /// stopped or replaced.
     release: bool,
@@ -108,6 +112,7 @@ impl LocalVoice {
             queue: [[0; 3]; LOCAL_MIDI_QUEUE],
             queue_length: 0,
             dropped: 0,
+            drop_told: false,
             release: false,
             ended: false,
             meters: [PartMeter::default(); METER_PARTS],
@@ -117,15 +122,23 @@ impl LocalVoice {
         }))
     }
 
-    /// Queues a rule's MIDI message for the next block (RULE-62).
-    pub(super) fn queue(&mut self, message: Midi) {
-        match self.queue.get_mut(self.queue_length) {
-            Some(slot) => {
-                *slot = message;
-                self.queue_length = self.queue_length.saturating_add(1);
-            }
-            None => self.dropped = self.dropped.saturating_add(1),
+    /// Queues a rule's MIDI message for the next block (RULE-62): whether
+    /// a full queue dropped it, for the first time since the queue last
+    /// went with a block, so that the view is told once.
+    pub(super) fn queue(&mut self, message: Midi) -> bool {
+        if let Some(slot) = self.queue.get_mut(self.queue_length) {
+            *slot = message;
+            self.queue_length = self.queue_length.saturating_add(1);
+            return false;
         }
+        self.dropped = self.dropped.saturating_add(1);
+        !core::mem::replace(&mut self.drop_told, true)
+    }
+
+    /// The link and the instrument process's number for this sound, for a
+    /// message sent outside a block's request.
+    pub(super) fn target(&self) -> (Arc<Link>, u32) {
+        (Arc::clone(&self.link), self.local)
     }
 
     /// The sound was stopped or replaced: every note is released before
@@ -145,7 +158,7 @@ impl LocalVoice {
     /// block back (RULE-62). On the audio thread: no allocation, and a wait
     /// bounded by the link's deadline.
     fn render(&mut self, taps: &Taps<'_>, block: &mut [i16]) {
-        let Self { link, local, queue, queue_length, release, meters, masks, .. } = self;
+        let Self { link, local, queue, queue_length, release, meters, masks, drop_told, .. } = self;
         let waiting = queue.get(..*queue_length).unwrap_or(&[]);
         #[cfg(feature = "timed-test")]
         let note_began = waiting.iter().any(|&[status, _, velocity]| status & STATUS_KIND == NOTE_ON && velocity != 0);
@@ -155,6 +168,7 @@ impl LocalVoice {
             Rendered::Sent => {
                 *queue_length = 0;
                 *release = false;
+                *drop_told = false;
             }
             Rendered::Busy => {}
             // Its instrument process is gone: nothing it asked holds, so
@@ -249,6 +263,14 @@ impl Locals {
             }
         }
         self.paused = paused;
+    }
+
+    /// Queues a rule's or a script's MIDI message for the local sound on
+    /// audio channel `voice` (RULE-62): the refusal to tell the view of,
+    /// once for each full queue.
+    pub(super) fn queue(&mut self, voice: u8, message: Midi) -> Option<(u8, protocol::script::Refusal)> {
+        let local = self.voices.get_mut(usize::from(voice)).and_then(Option::as_mut)?;
+        local.queue(message).then_some((voice, protocol::script::Refusal::Queue))
     }
 
     /// Whether any local sound is held.

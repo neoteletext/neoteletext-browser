@@ -50,7 +50,8 @@ fn every_message_round_trips() {
         taps: Box::new(taps),
     });
     let effect = ToInstruments::Start(Start { local: 8, family: TAPE_ECHO, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() });
-    for message in [start, render, effect, ToInstruments::End { local: 7 }] {
+    let system_exclusive = ToInstruments::SystemExclusive { local: 7, bytes: [vec![0x7F; crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat() };
+    for message in [start, render, effect, ToInstruments::End { local: 7 }, system_exclusive] {
         assert_eq!(round_trip_to(&message), message);
     }
     let mut block = Block::silent(9, 3);
@@ -124,7 +125,7 @@ fn a_render_out_of_its_bounds_is_refused() {
 fn a_start_out_of_its_bounds_is_refused() {
     let good = Start { local: 1, family: SYNTH7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() };
     for bad in [
-        Start { family: 12, ..good.clone() },
+        Start { family: 11, ..good.clone() },
         Start { family: 25, ..good.clone() },
         Start { banks: vec![vec![1]; MOST_BANKS + 1], ..good.clone() },
         Start { banks: vec![Vec::new()], ..good.clone() },
@@ -167,4 +168,16 @@ fn a_block_out_of_its_bounds_is_refused() {
     let mut other = bytes;
     other[0] = KIND_START;
     assert!(read_from_instruments(&mut other.as_slice()).is_err(), "a start from the instrument process");
+}
+
+/// RULE-63's `LocalSystemExclusive` (N2): only one whole message, at most
+/// the engine's bound after its 0xF0, crosses to the instrument process.
+#[test]
+fn only_a_whole_system_exclusive_message_is_sent() {
+    let refused = |bytes: Vec<u8>| write_to_instruments(&mut Vec::new(), &ToInstruments::SystemExclusive { local: 1, bytes }).is_err();
+    assert!(!refused(vec![0x2D, 0x4E, 0xF7]));
+    assert!(refused(Vec::new()), "no message");
+    assert!(refused(vec![0x43]), "no end");
+    assert!(refused(vec![0x43, 0xF0, 0xF7]), "a status inside");
+    assert!(refused([vec![0; crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat()), "one past the bound");
 }

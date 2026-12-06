@@ -70,6 +70,10 @@ const SAMPLE_BYTES: usize = 2;
 const KIND_START: u8 = 1;
 const KIND_RENDER: u8 = 2;
 const KIND_END: u8 = 3;
+/// One system exclusive message for a local sound (RULE-63's
+/// `LocalSystemExclusive`, N2), after the kinds the instrument process
+/// sends.
+const KIND_SYSTEM_EXCLUSIVE: u8 = 6;
 const KIND_STARTED: u8 = 4;
 const KIND_BLOCK: u8 = 5;
 
@@ -192,6 +196,17 @@ pub enum ToInstruments {
     End {
         /// The local sound.
         local: u32,
+    },
+    /// One system exclusive message for a local sound, from a script
+    /// (RULE-63's `LocalSystemExclusive`): the instrument process checks
+    /// it against the family's interface again (`watch::accepts`) and
+    /// gives it to the instrument (`Local::system_exclusive`).
+    SystemExclusive {
+        /// The local sound.
+        local: u32,
+        /// The bytes after the `0xF0`: one whole message, at most
+        /// [`crate::audio::MAX_LOCAL_SYSTEM_EXCLUSIVE`].
+        bytes: Vec<u8>,
     },
 }
 
@@ -378,6 +393,14 @@ pub fn write_to_instruments(out: &mut dyn Write, message: &ToInstruments) -> Res
             payload.extend_from_slice(&local.to_be_bytes());
             KIND_END
         }
+        ToInstruments::SystemExclusive { local, bytes } => {
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            payload.extend_from_slice(&local.to_be_bytes());
+            payload.extend_from_slice(bytes);
+            KIND_SYSTEM_EXCLUSIVE
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -440,6 +463,14 @@ pub fn read_to_instruments(input: &mut dyn Read) -> Result<Option<ToInstruments>
             ToInstruments::Render(Render { local, sequence, release, samples, midi, taps })
         }
         KIND_END => ToInstruments::End { local: fields.u32()? },
+        KIND_SYSTEM_EXCLUSIVE => {
+            let local = fields.u32()?;
+            let bytes = fields.rest();
+            if !crate::script::batch::whole_system_exclusive(bytes) {
+                return Err(ProtocolError::BadValue("local system exclusive"));
+            }
+            ToInstruments::SystemExclusive { local, bytes: bytes.to_vec() }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;

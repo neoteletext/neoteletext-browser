@@ -592,6 +592,21 @@ impl Scripts {
         Ok(())
     }
 
+    /// Something of the view's sound on audio channel `channel` was
+    /// refused after it left (section 3.5.9, event 25): told in the next
+    /// step when it was a script's.
+    ///
+    /// # Errors
+    /// When the decoder's output cannot be written.
+    pub fn sound_refused(&mut self, channel: u8, what: protocol::script::Refusal, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
+        engine.script_sound_state().refused(channel, what);
+        if self.reports.refused(engine) {
+            self.owed = true;
+            self.wake(engine, out)?;
+        }
+        Ok(())
+    }
+
     /// The sound helper heard a cue of the sound on `voice` (section 3.5:
     /// `cue` on `nt.sound`): told in the next step, which is owed at the
     /// next tick, when the sound is one a script started.
@@ -1146,6 +1161,9 @@ impl Scripts {
         self.sequence = self.sequence.wrapping_add(1);
         let mut told = self.reports.take(self.target(engine), engine);
         told.sound.extend(self.sound.take_reports(protocol::script::MAX_SOUND_REPORTS.saturating_sub(told.sound.len())));
+        // Section 3.5.7: each context's watched values, refreshed before
+        // every step.
+        let audio_values = [ContextId::Page, ContextId::Channel].into_iter().filter_map(|context| engine.script_audio_values(context)).collect();
         let step = Step {
             sequence,
             tick,
@@ -1157,6 +1175,7 @@ impl Scripts {
             bounds: told.bounds,
             sound: told.sound,
             faults: told.faults,
+            audio_values,
         };
         let numbers: Vec<Option<u32>> = taken.iter().map(|queued| queued.sequence).collect();
         match self.link.step(out, &step) {
@@ -1202,8 +1221,7 @@ impl Scripts {
     /// the last picture stays.
     fn stopped_now(&mut self, stopped: &Stopped, out: &mut dyn Write) -> Result<(), ProtocolError> {
         self.reports.forget();
-        self.sound.context_closing(ContextId::Page);
-        self.sound.context_closing(ContextId::Channel);
+        self.sound.scripts_stopped();
         let waiting: Vec<Waiting> = self.waiting.drain(..).collect();
         for step in &waiting {
             Self::defaults(&step.events, out)?;
@@ -1324,6 +1342,7 @@ impl Scripts {
             let keeper = &self.sound;
             engine.script_sound(open.page, operations, &|handle| keeper.generation_of(handle));
             self.reports.sounded(operations);
+            self.reports.refused(engine);
             self.owed |= self.sound.any();
         }
         for line in batch.log.iter().flatten() {

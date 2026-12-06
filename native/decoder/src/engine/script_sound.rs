@@ -119,12 +119,18 @@ impl Engine {
         let mut handles: Vec<(u8, u8)> = Vec::new();
         let mut too_many = false;
         let mut too_long = false;
+        let mut kinds = Vec::new();
         check_sounds(file, &mut arena, &mut |found| {
             // A sound of samples, which the sound helper is given whole;
             // an event sound is rendered as it plays, and a bank is data.
             too_long |= !found.codec.is_event() && !found.codec.is_bank() && found.samples > MAX_SOUND_SAMPLES;
             match free.get(handles.len()) {
-                Some(&handle) => handles.push((found.handle, handle)),
+                Some(&handle) => {
+                    handles.push((found.handle, handle));
+                    // N6 (script-api.md section 3.5.11): the kind a script
+                    // is told of each sound.
+                    kinds.push((found.handle, (found.codec.code(), found.variant, found.local)));
+                }
                 None => too_many = true,
             }
         })
@@ -151,7 +157,8 @@ impl Engine {
                 let label = String::from_utf8_lossy(object.label.unwrap_or_default()).chars().filter(|c| !c.is_control()).collect();
                 if object.codec.is_some_and(|codec| !codec.is_bank()) {
                     milliseconds = milliseconds.saturating_add(duration);
-                    sounds.push(LoadedSound { handle, duration_ms: u32::try_from(duration).unwrap_or(u32::MAX), label });
+                    let (codec, variant, local) = kinds.iter().find(|(file_handle, _)| *file_handle == own).map_or((0, 0, false), |(_, kind)| *kind);
+                    sounds.push(LoadedSound { handle, duration_ms: u32::try_from(duration).unwrap_or(u32::MAX), codec, variant, local, label });
                 }
                 rename_banks(&mut body, &rename).ok_or(damaged)?;
             } else if kind != TYPE_DATA {

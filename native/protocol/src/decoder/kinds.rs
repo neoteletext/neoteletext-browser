@@ -103,6 +103,10 @@ pub(super) const KIND_PAINT_GRADUALLY: u8 = 188;
 // own `FramePhase` to the trusted core.
 pub(super) const KIND_CONNECTION_ENDED: u8 = 189;
 pub(super) const KIND_CUE_HEARD: u8 = 190;
+// Trusted core to decoder: something of the view's sound was refused after
+// the decoder sent it (script-api.md section 3.5.9's `refused`), in a
+// number free across every pipe on 6 December 2026.
+pub(super) const KIND_SOUND_REFUSED: u8 = 166;
 pub(super) const KIND_FRAME_PHASE: u8 = 191;
 // Decoder to trusted core: the rectangle of a teletext page that changed
 // (animation.md ANIM-5), in the next number free across every pipe after

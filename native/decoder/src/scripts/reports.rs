@@ -141,17 +141,31 @@ impl Reports {
     pub(super) fn sounded(&mut self, operations: &[SoundOperation]) {
         for operation in operations {
             match *operation {
-                SoundOperation::Play { voice, .. } => self.set_voice(voice, Voice::Asked),
-                SoundOperation::Stop { voice } => self.set_voice(voice, Voice::Idle),
-                SoundOperation::SynthStart { .. }
-                | SoundOperation::SynthStop { .. }
+                SoundOperation::Play { channel, .. } => self.set_voice(channel, Voice::Asked),
+                SoundOperation::Stop { channel, .. } => self.set_voice(channel, Voice::Idle),
+                SoundOperation::LocalStart { .. }
+                | SoundOperation::LocalStop { .. }
                 | SoundOperation::Midi { .. }
+                | SoundOperation::SystemExclusive { .. }
+                | SoundOperation::Gain { .. }
+                | SoundOperation::Watch { .. }
                 | SoundOperation::Load { .. }
                 | SoundOperation::Release { .. }
                 | SoundOperation::StreamOpen { .. }
                 | SoundOperation::StreamControl { .. } => {}
             }
         }
+    }
+
+    /// What of the scripts' sound was refused after it left (section
+    /// 3.5.9, event 25), taken from the decoder's sound state for the next
+    /// step; whether there was any.
+    pub(super) fn refused(&mut self, engine: &mut Engine) -> bool {
+        let room = MAX_SOUND_REPORTS.saturating_sub(self.sound.len());
+        let refusals = engine.script_sound_state().take_refusals(room);
+        let any = !refusals.is_empty();
+        self.sound.extend(refusals);
+        any
     }
 
     fn set_voice(&mut self, voice: u8, state: Voice) {

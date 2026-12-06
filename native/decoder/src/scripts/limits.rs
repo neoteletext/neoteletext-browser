@@ -29,9 +29,6 @@ pub const NAPLPS_MAX_BYTES_PER_SECOND: usize = 262_144;
 /// (`MAX_COLOUR_SETS_PER_SECOND`): three flashes, the most that is safe
 /// for a viewer (the security review's finding S-10).
 pub const MAX_COLOUR_SETS_PER_SECOND: usize = 6;
-/// The most sound operations in any second of ticks
-/// (`MAX_SOUND_OPERATIONS_PER_SECOND`).
-pub const MAX_SOUND_OPERATIONS_PER_SECOND: usize = 256;
 /// The most navigations a script may ask in any second of ticks
 /// (`MAX_NAVIGATIONS_PER_SECOND`).
 pub const MAX_NAVIGATIONS_PER_SECOND: usize = 2;

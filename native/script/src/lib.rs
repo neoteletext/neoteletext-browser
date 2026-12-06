@@ -52,7 +52,7 @@ pub mod web;
 
 /// The API's version: a whole number, raised by every change, never
 /// withdrawn (DEC-7208 item 3).
-pub const API_VERSION: u16 = 2;
+pub const API_VERSION: u16 = 3;
 
 pub use container::{Container, Costs, Settings, TimeLimits};
 pub use link::{InProcess, LinkError, ScriptLink};

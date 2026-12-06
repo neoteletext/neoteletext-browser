@@ -16,39 +16,21 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use crate::limits::{
-    AUDIO_CHANNELS, CONTEXTS, MAX_BATCH_BYTES, MAX_CONSECUTIVE_FAILURES, MAX_GAIN, MAX_HOST_STATE_BYTES, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_LABEL_BYTES,
-    MAX_LISTEN_KINDS, MAX_LISTENS, MAX_LOG_CHARS, MAX_LOG_LEVEL, MAX_LOG_LINES, MAX_MIDI_DATA, MAX_NAVIGATIONS_PER_SECOND, MAX_NOTE_TICKS, MAX_RANDOM_BYTES,
-    MAX_SCOPE_DEPTH, MAX_SCOPES, MAX_SCRIPT_BYTES, MAX_SHARED_BYTES, MAX_SHARED_KEY_BYTES, MAX_SHARED_KEYS, MAX_SHARED_VALUE_BYTES, MAX_SOUND_NUMBER,
-    MAX_SOUND_OPERATIONS_PER_CALLBACK, MAX_SOUND_OPERATIONS_PER_SECOND, MAX_SOUND_OPERATIONS_PER_STEP, MAX_SYNTH_VARIANT, MAX_TIMER_TICKS, MAX_TIMERS,
-    MAX_TITLE_BYTES, MAX_URL_BYTES, QUICKJS_HEAP_BYTES, TICKS_PER_SECOND,
+    CONTEXTS, MAX_BATCH_BYTES, MAX_CONSECUTIVE_FAILURES, MAX_HOST_STATE_BYTES, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_LABEL_BYTES, MAX_LISTEN_KINDS,
+    MAX_LISTENS, MAX_LOG_CHARS, MAX_LOG_LEVEL, MAX_LOG_LINES, MAX_NAVIGATIONS_PER_SECOND, MAX_RANDOM_BYTES, MAX_SCOPE_DEPTH, MAX_SCOPES, MAX_SCRIPT_BYTES,
+    MAX_SHARED_BYTES, MAX_SHARED_KEY_BYTES, MAX_SHARED_KEYS, MAX_SHARED_VALUE_BYTES, MAX_TIMER_TICKS, MAX_TIMERS, MAX_TITLE_BYTES, MAX_URL_BYTES, MAX_WATCHED,
+    MOST_LOCAL_SOUNDS, QUICKJS_HEAP_BYTES, SOUND_COMMAND_BUDGET, TICKS_PER_SECOND,
 };
 use neoteletext_core::types::SoundName;
-use protocol::script::batch::{ContextState, LogLine, MAX_SOUND_OPERATIONS, SoundOperation, Verdict, Watch};
-use protocol::script::sound::{
-    LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_PAUSED,
-    StreamControl, StreamState,
-};
-use protocol::script::{Batch, ContextId, ContextOpen, FailReason, MAX_WATCHED_PAINTINGS, Renderer, SoundReport};
-
-/// The first version of the API with sound files and streams.
-const SOUND_FILES_API: u16 = 2;
+use protocol::script::batch::{ContextState, LogLine, SoundOperation, Verdict, Watch};
+use protocol::script::{Batch, ContextId, ContextOpen, FailReason, MAX_WATCHED_PAINTINGS, Renderer};
 
 use crate::link::{Context as _, context_numbered};
-use crate::ops::{DispatchBit, EventKind, FAMILIES, Handle, Info, KeyBit, Op, PointerAction};
+use crate::ops::{DispatchBit, EventKind, Handle, Info, KeyBit, Op, PointerAction};
 use crate::random::Generator;
 
 pub mod naplps;
-
-/// MIDI's channel messages a script may send (MIDI 1.0 detailed
-/// specification, Table 1): note off, note on, control change, program
-/// change, pitch bend change.
-const MIDI_NOTE_OFF: u8 = 0x80;
-const MIDI_NOTE_ON: u8 = 0x90;
-const MIDI_CONTROL: u8 = 0xB0;
-const MIDI_PROGRAM: u8 = 0xC0;
-const MIDI_BEND: u8 = 0xE0;
-/// The most notes waiting for their release.
-const MAX_PENDING_NOTES: usize = 256;
+pub mod sound;
 /// The most shared-store changes waiting to be told to the other context:
 /// one for each key, each way.
 const MAX_SHARED_NOTICES: usize = MAX_SHARED_KEYS * CONTEXTS;
@@ -162,16 +144,6 @@ struct Timer {
     made: u64,
 }
 
-/// A note waiting for its release.
-#[derive(Debug, Clone, Copy)]
-struct PendingNote {
-    /// The presentation tick it is released at.
-    due: u64,
-    part: u8,
-    note: u8,
-    context: ContextId,
-}
-
 /// Counts over the last second of presentation ticks.
 #[derive(Debug, Default)]
 struct RateWindow {
@@ -240,13 +212,12 @@ struct ContextHost {
     shown: Option<PageShown>,
     title: String,
     script_bytes: usize,
-    /// The voices it has a sound playing on and the parts it started a
-    /// synthesizer on, a bit each.
-    voices: u8,
-    parts: u8,
+    /// The audio channels it played or started a local sound on, a bit
+    /// each, which its end stops (section 3.5.1).
+    played: u8,
     /// Its loads whose sounds the decoder holds (version 2): each load's
-    /// number and the handles its sounds were given.
-    loaded: Vec<(u16, Vec<u8>)>,
+    /// number and its sounds' handles and kinds (version 3).
+    loaded: Vec<(u16, Vec<sound::LoadedKind>)>,
 }
 
 /// The callback running now.
@@ -256,7 +227,6 @@ struct Callback {
     /// component's activation: the web's user activation (HTML section
     /// 6.4), which a navigation to another channel needs.
     activation: bool,
-    sound_operations: u32,
 }
 
 /// The time figures of the budget report, kept by the container.
@@ -292,9 +262,10 @@ pub struct Host {
     log: Vec<LogLine>,
     log_dropped: u32,
     sound: Vec<SoundOperation>,
-    sound_step: u32,
-    sound_second: RateWindow,
-    pending_notes: Vec<PendingNote>,
+    /// The step's sound commands so far, from both contexts.
+    sound_step: usize,
+    /// Version 3's local sounds, waiting notes and watch lists.
+    audio: sound::ScriptAudio,
     title: Option<String>,
     navigate: Option<String>,
     watch_changed: bool,
@@ -422,8 +393,7 @@ impl ContextHost {
             shown: None,
             title: String::new(),
             script_bytes,
-            voices: 0,
-            parts: 0,
+            played: 0,
             loaded: Vec::new(),
         }
     }
@@ -464,8 +434,7 @@ impl Host {
             log_dropped: 0,
             sound: Vec::new(),
             sound_step: 0,
-            sound_second: RateWindow::default(),
-            pending_notes: Vec::new(),
+            audio: sound::ScriptAudio::default(),
             title: None,
             navigate: None,
             watch_changed: false,
@@ -560,27 +529,6 @@ impl Host {
         }
     }
 
-    /// Stops what `context` plays: a stop for each voice it has a sound on
-    /// and for each part it started, and its waiting notes forgotten.
-    /// These are the host's own operations, not the script's, and are not
-    /// counted against its rates.
-    pub fn release_sound(&mut self, context: ContextId) {
-        let Some(held) = self.context_mut(context) else { return };
-        let (voices, parts) = (held.voices, held.parts);
-        held.voices = 0;
-        held.parts = 0;
-        self.pending_notes.retain(|note| note.context != context);
-        for channel in 0..u8::try_from(AUDIO_CHANNELS).unwrap_or(0) {
-            let bit = 1_u8.checked_shl(u32::from(channel)).unwrap_or(0);
-            if voices & bit != 0 {
-                self.sound.push(SoundOperation::Stop { voice: channel });
-            }
-            if parts & bit != 0 {
-                self.sound.push(SoundOperation::SynthStop { part: channel });
-            }
-        }
-    }
-
     /// The clock a script is given, in milliseconds since 1970: it moves
     /// only with the presentation tick (departures D13 and D14).
     #[must_use]
@@ -612,19 +560,9 @@ impl Host {
                 held.origin = Some(self.tick);
             }
         }
-        // Releases come first and count against the step's sound
-        // operations, so that a batch never holds more than the bound.
-        let now = self.tick;
-        let mut index = 0;
-        while let Some(note) = self.pending_notes.get(index).copied() {
-            if note.due <= now && self.sound_step < MAX_SOUND_OPERATIONS_PER_STEP {
-                self.sound.push(SoundOperation::Midi { part: note.part, status: MIDI_NOTE_OFF, data1: note.note, data2: 0 });
-                self.sound_step = self.sound_step.saturating_add(1);
-                self.pending_notes.remove(index);
-            } else {
-                index = index.saturating_add(1);
-            }
-        }
+        // Note offs come first and count against the step's sound
+        // commands, so that a batch never holds more than the budget.
+        self.sound_step_begun();
     }
 
     /// Whether sound was just allowed by this step, to tell the contexts.
@@ -647,7 +585,7 @@ impl Host {
             _ => false,
         };
         self.web.closing = kind == Some(EventKind::CLOSE);
-        self.callback = Some((context, Callback { activation, sound_operations: 0 }));
+        self.callback = Some((context, Callback { activation }));
         self.naplps.begin_callback();
     }
 
@@ -853,7 +791,7 @@ impl Host {
         let held = self.context(context)?;
         let origin = held.origin.unwrap_or(self.tick);
         let timer = held.timers.iter().map(|timer| origin.saturating_add(timer.due)).min();
-        let note = self.pending_notes.iter().filter(|note| note.context == context).map(|note| note.due).min();
+        let note = self.next_note_due(context);
         let renderer = if context == ContextId::Page { self.teletext.next_due(self.tick) } else { None };
         [timer, note, renderer, self.regis_wake(context), self.ui_wake(context)].into_iter().flatten().min()
     }
@@ -924,7 +862,7 @@ impl Host {
         let mut bytes = self.contexts.iter().flatten().fold(size_of::<Self>(), |sum, held| sum.saturating_add(held.state_bytes()));
         bytes = self.shared.iter().fold(bytes, |sum, (key, value)| sum.saturating_add(cost(key)).saturating_add(cost(value)));
         bytes = self.shared_notices.iter().fold(bytes, |sum, (_, key)| sum.saturating_add(cost(key)).saturating_add(size_of::<ContextId>()));
-        bytes = bytes.saturating_add(self.pending_notes.len().saturating_mul(size_of::<PendingNote>()));
+        bytes = bytes.saturating_add(self.sound_held_bytes());
         bytes = bytes.saturating_add(self.web.state_bytes());
         bytes = bytes.saturating_add(self.naplps.state_bytes());
         bytes = bytes.saturating_add(self.teletext.state_bytes());
@@ -937,7 +875,7 @@ impl Host {
     #[must_use]
     pub fn batch_bytes(&self) -> usize {
         let mut bytes = self.log.iter().fold(0_usize, |sum, line| sum.saturating_add(cost(&line.text)).saturating_add(size_of::<LogLine>()));
-        bytes = bytes.saturating_add(self.sound.len().saturating_mul(size_of::<SoundOperation>()));
+        bytes = bytes.saturating_add(self.sound.iter().map(sound::operation_bytes).fold(0, usize::saturating_add));
         bytes = bytes.saturating_add(self.title.as_deref().map_or(0, cost));
         bytes = bytes.saturating_add(self.naplps.staged_bytes());
         bytes = bytes.saturating_add(self.teletext.batch_bytes());
@@ -959,9 +897,10 @@ impl Host {
 
     /// Everything the step changed, as its batch; the staged output is
     /// then empty. `verdicts` holds the dispatch bits of each event of
-    /// the step. A batch holds at most [`MAX_SOUND_OPERATIONS`] sound
-    /// operations: the host's own stops for a context that ended, if they
-    /// would pass that, leave in the next batch.
+    /// the step. A batch holds at most `SOUND_COMMAND_BUDGET` sound
+    /// commands: the host's own stops for a context that ended, and starts
+    /// that waited for sound to be allowed, if they would pass that, leave
+    /// in the next batch.
     pub fn take_batch(&mut self, sequence: u32, verdicts: &[u8]) -> Batch {
         let mut batch = Batch::new(sequence);
         if !verdicts.is_empty() {
@@ -969,10 +908,7 @@ impl Host {
             let handled = u8::try_from(DispatchBit::HANDLED.number()).unwrap_or(0);
             batch.verdicts = Some(verdicts.iter().map(|bits| Verdict { cancelled: bits & cancelled != 0, handled: bits & handled != 0 }).collect());
         }
-        if !self.sound.is_empty() {
-            let later = self.sound.split_off(self.sound.len().min(MAX_SOUND_OPERATIONS));
-            batch.sound = Some(core::mem::replace(&mut self.sound, later));
-        }
+        batch.sound = self.take_sound();
         if core::mem::take(&mut self.watch_changed) {
             let painted = self.watched_paintings();
             if painted != self.painted_told {
@@ -1161,15 +1097,22 @@ impl Host {
             Op::UI_CREATE | Op::UI_SET | Op::UI_REMOVE | Op::UI_FOCUS | Op::UI_KEYS | Op::UI_VALUE | Op::UI_OFFER | Op::UI_SETTLE => {
                 self.ui_call(context, op, ints, payload)
             }
-            Op::SOUND_PLAY | Op::SOUND_STOP | Op::SYNTH_START | Op::SYNTH_MIDI | Op::SYNTH_NOTE | Op::SYNTH_STOP | Op::SOUND_RELEASE | Op::STREAM_CONTROL => {
-                no_payload(op, payload)?;
-                self.sound_operation(context, op, ints, None)
-            }
+            Op::SOUND_GAIN
+            | Op::SYNTH_SYSEX
+            | Op::SOUND_WATCH
+            | Op::SOUND_PLAY
+            | Op::SOUND_STOP
+            | Op::SYNTH_START
+            | Op::SYNTH_MIDI
+            | Op::SYNTH_NOTE
+            | Op::SYNTH_STOP
+            | Op::SOUND_RELEASE
+            | Op::STREAM_CONTROL => self.sound_operation(context, op, ints, payload, None),
             Op::SOUND_LOAD | Op::STREAM_OPEN => {
                 let name = text_of(op, payload)?;
                 let name = SoundName::parse(name.as_bytes())
                     .ok_or_else(|| type_error("a sound file's name is a letter or digit, then letters, digits, hyphens and full stops, ending .ttau"))?;
-                self.sound_operation(context, op, ints, Some(name))
+                self.sound_operation(context, op, ints, Payload::None, Some(name))
             }
             Op::URL_PARSE
             | Op::FETCH
@@ -1541,264 +1484,13 @@ impl Host {
         Ok(Reply::Undefined)
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm for each sound operation of section 10.2's table")]
-    fn sound_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, name: Option<SoundName>) -> Result<Reply, Reply> {
-        let channels = AUDIO_CHANNELS.saturating_sub(1);
-        let version_2 = self.context(context).is_some_and(|held| held.open.api >= SOUND_FILES_API);
-        if !version_2 && matches!(op, Op::SOUND_LOAD | Op::SOUND_RELEASE | Op::STREAM_OPEN | Op::STREAM_CONTROL) {
-            return Err(Reply::Type(format!("operation {op:?} is version 2's, and the script was written for version 1")));
-        }
-        let mut reply = Reply::Undefined;
-        // Validate first: an operation that fails changes nothing, and is
-        // not counted.
-        let (operation, note) = match op {
-            Op::SOUND_PLAY => {
-                // Version 2 adds the flags: loop and after-current.
-                let [sound, voice, gain, flags] = match ints.ints {
-                    [sound, voice, gain] => [*sound, *voice, *gain, 0],
-                    [sound, voice, gain, flags] if version_2 => [*sound, *voice, *gain, *flags],
-                    _ => ints.exactly::<3>().map(|_| [0; 4])?,
-                };
-                let sound = within(sound, 1, MAX_SOUND_NUMBER, "MAX_SOUND_NUMBER", "a sound's handle")?;
-                let voice = within(voice, 0, channels, "AUDIO_CHANNELS", "a voice")?;
-                let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
-                let flags = u8::try_from(flags)
-                    .ok()
-                    .filter(|flags| flags & !(PLAY_LOOP | PLAY_AFTER) == 0)
-                    .ok_or_else(|| type_error("a play's flags are loop 1 and after 2"))?;
-                let announced = self.context(context).is_some_and(|held| {
-                    if SCRIPT_SOUND_HANDLES.contains(&sound) {
-                        held.loaded.iter().any(|(_, handles)| handles.contains(&sound))
-                    } else {
-                        held.open.sounds.contains(&sound) && sound != SCRIPT_STREAM_HANDLE
-                    }
-                });
-                if !announced {
-                    return Err(type_error("the channel announced no such sound, and this context holds no loaded sound of that handle"));
-                }
-                (SoundOperation::Play { voice, sound, gain, flags }, None)
-            }
-            Op::SOUND_LOAD => {
-                let [] = ints.exactly()?;
-                let name = name.ok_or_else(|| type_error("a load names a sound file"))?;
-                if !self.context(context).is_some_and(|held| held.open.sound_files.contains(&name)) {
-                    return Err(type_error("the manifest's sounds do not declare that sound file"));
-                }
-                if self.loads_in_flight.len() >= MAX_SOUND_LOADS_IN_FLIGHT {
-                    return Err(range("MAX_SOUND_LOADS_IN_FLIGHT", "as many sound files are loading as may"));
-                }
-                let load = self.last_load.wrapping_add(1).max(1);
-                reply = Reply::Int(i32::from(load));
-                (SoundOperation::Load { context, load, name }, None)
-            }
-            Op::SOUND_RELEASE => {
-                let [load] = ints.exactly()?;
-                let load = u16::try_from(load).map_err(|_| type_error("no such load"))?;
-                let flying = self.loads_in_flight.iter().any(|(asked, by)| *asked == load && *by == context);
-                let held = self.context(context).is_some_and(|held| held.loaded.iter().any(|(loaded, _)| *loaded == load));
-                if !flying && !held {
-                    return Err(type_error("no such load of this context"));
-                }
-                (SoundOperation::Release { load }, None)
-            }
-            Op::STREAM_OPEN => {
-                let [voice, from, gain, flags] = ints.exactly()?;
-                let name = name.ok_or_else(|| type_error("a stream names a stream file"))?;
-                if !self.context(context).is_some_and(|held| held.open.flags.stream) {
-                    return Err(type_error("the manifest does not claim stream"));
-                }
-                if self.stream.is_some() {
-                    return Err(range("MAX_STREAMS", "as many streams are open as may be"));
-                }
-                let voice = within(voice, 0, channels, "AUDIO_CHANNELS", "a voice")?;
-                let from_ms = u32::try_from(from)
-                    .ok()
-                    .filter(|from| *from <= MAX_STREAM_MILLISECONDS)
-                    .ok_or_else(|| range("MAX_STREAM_SECONDS", "a stream starts within its length"))?;
-                let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
-                let mut flags =
-                    u8::try_from(flags).ok().filter(|flags| flags & !STREAM_PAUSED == 0).ok_or_else(|| type_error("a stream's flags are paused 1"))?;
-                // Until the viewer has pressed a key or the pointer, a
-                // stream opens paused (section 3.5): it may be played then.
-                if !self.sound_allowed {
-                    flags |= STREAM_PAUSED;
-                }
-                let stream = self.last_stream.wrapping_add(1).max(1);
-                reply = Reply::Int(i32::from(stream));
-                (SoundOperation::StreamOpen { context, stream, voice, from_ms, gain, flags, name }, None)
-            }
-            Op::STREAM_CONTROL => {
-                let [stream, control, value] = ints.exactly()?;
-                let stream = u8::try_from(stream)
-                    .ok()
-                    .filter(|stream| self.stream == Some((context, *stream)))
-                    .ok_or_else(|| Reply::Error(String::from("InvalidStateError: the stream is not open")))?;
-                let control =
-                    u8::try_from(control).ok().and_then(|code| StreamControl::of(code).ok()).ok_or_else(|| type_error("a stream's control is 1 to 5"))?;
-                let value = match control {
-                    StreamControl::Seek => u32::try_from(value)
-                        .ok()
-                        .filter(|value| *value <= MAX_STREAM_MILLISECONDS)
-                        .ok_or_else(|| range("MAX_STREAM_SECONDS", "a place within the stream"))?,
-                    StreamControl::Gain => u32::from(within(value, 0, MAX_GAIN, "MAX_GAIN", "a gain")?),
-                    StreamControl::Play | StreamControl::Pause | StreamControl::Stop => 0,
-                };
-                (SoundOperation::StreamControl { stream, control, value }, None)
-            }
-            Op::SOUND_STOP => {
-                let [voice] = ints.exactly()?;
-                (SoundOperation::Stop { voice: within(voice, 0, channels, "AUDIO_CHANNELS", "a voice")? }, None)
-            }
-            Op::SYNTH_START => {
-                let [part, family, variant, gain] = ints.exactly()?;
-                let part = within(part, 0, channels, "AUDIO_CHANNELS", "a part")?;
-                let family = u8::try_from(family)
-                    .ok()
-                    .filter(|family| FAMILIES.iter().any(|(_, codec)| codec.code() == *family))
-                    .ok_or_else(|| type_error("no such synthesizer family"))?;
-                let variant = within(variant, 0, MAX_SYNTH_VARIANT, "MAX_SYNTH_VARIANT", "a variant")?;
-                let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
-                (SoundOperation::SynthStart { part, family, variant, gain }, None)
-            }
-            Op::SYNTH_MIDI => {
-                let [part, status, data1, data2] = ints.exactly()?;
-                let part = within(part, 0, channels, "AUDIO_CHANNELS", "a part")?;
-                let status = u8::try_from(status).ok().filter(|status| [MIDI_NOTE_OFF, MIDI_NOTE_ON, MIDI_CONTROL, MIDI_PROGRAM, MIDI_BEND].contains(status));
-                let status = status.ok_or_else(|| type_error("a MIDI message is note off, note on, control change, program change or pitch bend"))?;
-                let data1 = within(data1, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
-                let data2 = within(data2, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a MIDI data byte")?;
-                (SoundOperation::Midi { part, status, data1, data2 }, None)
-            }
-            Op::SYNTH_NOTE => {
-                let [part, note, velocity, ticks] = ints.exactly()?;
-                let part = within(part, 0, channels, "AUDIO_CHANNELS", "a part")?;
-                let note = within(note, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a note")?;
-                let velocity = within(velocity, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a velocity")?;
-                if !(1..=MAX_NOTE_TICKS).contains(&ticks) {
-                    return Err(range("MAX_NOTE_TICKS", "a note is held for 1 to 600 ticks"));
-                }
-                if self.pending_notes.len() >= MAX_PENDING_NOTES {
-                    return Err(range("MAX_PENDING_NOTES", "as many notes wait for their release as may"));
-                }
-                let due = self.tick.saturating_add(u64::try_from(ticks).unwrap_or(1));
-                (SoundOperation::Midi { part, status: MIDI_NOTE_ON, data1: note, data2: velocity }, Some(PendingNote { due, part, note, context }))
-            }
-            _ => {
-                let [part] = ints.exactly()?;
-                (SoundOperation::SynthStop { part: within(part, 0, channels, "AUDIO_CHANNELS", "a part")? }, None)
-            }
-        };
-        // Then count, before any work, and never give the count back
-        // (rule 6): stops count as operations.
-        let tick = self.tick;
-        let in_callback = self.callback.map_or(0, |(_, callback)| callback.sound_operations);
-        if in_callback >= MAX_SOUND_OPERATIONS_PER_CALLBACK {
-            return Err(range("MAX_SOUND_OPERATIONS_PER_CALLBACK", "the callback asked for too many sound operations"));
-        }
-        if self.sound_step >= MAX_SOUND_OPERATIONS_PER_STEP {
-            return Err(range("MAX_SOUND_OPERATIONS_PER_STEP", "the step asked for too many sound operations"));
-        }
-        if self.sound_second.count(tick) >= MAX_SOUND_OPERATIONS_PER_SECOND {
-            return Err(range("MAX_SOUND_OPERATIONS_PER_SECOND", "too many sound operations in a second"));
-        }
-        self.room(size_of::<SoundOperation>().saturating_add(size_of::<PendingNote>()), size_of::<SoundOperation>())?;
-        if let Some((_, callback)) = self.callback.as_mut() {
-            callback.sound_operations = callback.sound_operations.saturating_add(1);
-        }
-        self.sound_step = self.sound_step.saturating_add(1);
-        self.sound_second.add(tick);
-        // Until the viewer has pressed a key or the pointer in this tab,
-        // sound does nothing and says so once (section 3.5).
-        // Loads make no sound, and a stream opens paused until sound is
-        // allowed; its controls are allowed so that it can be stopped.
-        let makes_sound = matches!(operation, SoundOperation::Play { .. } | SoundOperation::SynthStart { .. } | SoundOperation::Midi { .. })
-            || matches!(operation, SoundOperation::StreamControl { control: StreamControl::Play, .. });
-        if !self.sound_allowed && makes_sound {
-            if !self.sound_refusal_logged {
-                self.sound_refusal_logged = true;
-                self.log_line(3, Some(context), "sound does nothing until the viewer has pressed a key or the pointer in this tab");
-            }
-            return Ok(Reply::Undefined);
-        }
-        if let Some(held) = self.context_mut(context) {
-            match operation {
-                SoundOperation::Play { voice, .. } => held.voices |= 1_u8.checked_shl(u32::from(voice)).unwrap_or(0),
-                SoundOperation::Stop { voice } => held.voices &= !1_u8.checked_shl(u32::from(voice)).unwrap_or(0),
-                SoundOperation::SynthStart { part, .. } => held.parts |= 1_u8.checked_shl(u32::from(part)).unwrap_or(0),
-                SoundOperation::SynthStop { part } => held.parts &= !1_u8.checked_shl(u32::from(part)).unwrap_or(0),
-                SoundOperation::Midi { .. }
-                | SoundOperation::Load { .. }
-                | SoundOperation::Release { .. }
-                | SoundOperation::StreamOpen { .. }
-                | SoundOperation::StreamControl { .. } => {}
-            }
-        }
-        if let SoundOperation::SynthStop { part } = operation {
-            self.pending_notes.retain(|waiting| waiting.part != part);
-        }
-        self.sound_committed(context, operation);
-        self.sound.push(operation);
-        if let Some(note) = note {
-            self.pending_notes.push(note);
-        }
-        Ok(reply)
-    }
-
-    /// What a version 2 operation that passed every check changes here.
-    fn sound_committed(&mut self, context: ContextId, operation: SoundOperation) {
-        match operation {
-            SoundOperation::Load { load, .. } => {
-                self.last_load = load;
-                self.loads_in_flight.push((load, context));
-            }
-            SoundOperation::Release { load } => {
-                self.loads_in_flight.retain(|(asked, _)| *asked != load);
-                if let Some(held) = self.context_mut(context) {
-                    held.loaded.retain(|(loaded, _)| *loaded != load);
-                }
-            }
-            SoundOperation::StreamOpen { stream, .. } => {
-                self.last_stream = stream;
-                self.stream = Some((context, stream));
-            }
-            SoundOperation::StreamControl { control: StreamControl::Stop, .. } => self.stream = None,
-            _ => {}
-        }
-    }
-
-    /// What the decoder reported of a load or a stream (version 2): a
-    /// load's sounds become its context's to play, and a stream that
-    /// failed or was stopped is no longer open. Gives the context the
-    /// load or stream is that context's, whose event it is; `None` for
-    /// one no context holds now, whose event nobody hears.
-    pub fn sound_reported(&mut self, report: &SoundReport) -> Option<ContextId> {
-        match report {
-            SoundReport::Loaded { load, outcome } => {
-                let at = self.loads_in_flight.iter().position(|(asked, _)| asked == load)?;
-                let (_, context) = self.loads_in_flight.swap_remove(at);
-                if let (LoadOutcome::Loaded(sounds), Some(held)) = (outcome, self.context_mut(context)) {
-                    held.loaded.push((*load, sounds.iter().map(|sound| sound.handle).collect()));
-                }
-                Some(context)
-            }
-            SoundReport::Stream(state) => {
-                let (context, _) = self.stream.filter(|(_, open)| *open == state.stream)?;
-                if matches!(state.state, StreamState::Failed | StreamState::Stopped) {
-                    self.stream = None;
-                }
-                Some(context)
-            }
-            SoundReport::Cue { .. } | SoundReport::Ended { .. } => None,
-        }
-    }
-
     /// The budget report (section 3.7), as JSON text.
     #[must_use]
     pub fn budget(&self, context: ContextId) -> String {
         let held = self.context(context);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let mut second = RateWindow { counts: self.sound_second.counts.clone() };
-        let entries: [(&str, u64, u64); 14] = [
+        let (watched, instruments) = self.audio.budget(context);
+        let entries: [(&str, u64, u64); 16] = [
             ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), count(MAX_SCRIPT_BYTES)),
             ("heapBytes", count(self.heap_bytes), u64::from(QUICKJS_HEAP_BYTES.unsigned_abs())),
             ("timers", held.map_or(0, |held| count(held.timers.len())), count(MAX_TIMERS)),
@@ -1806,7 +1498,9 @@ impl Host {
             // Fetches under way and waiting; sockets and event streams.
             ("requests", count(self.web.budget().0), count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED)),
             ("sockets", count(self.web.budget().1), count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS)),
-            ("soundOperations", u64::from(second.count(self.tick)), u64::from(MAX_SOUND_OPERATIONS_PER_SECOND)),
+            ("soundCommands", count(self.sound_step), count(SOUND_COMMAND_BUDGET)),
+            ("watchedValues", count(watched), count(MAX_WATCHED)),
+            ("localSounds", count(instruments), count(MOST_LOCAL_SOUNDS)),
             ("callbackPercent", u64::from(self.figures.callback_percent), PERCENT),
             ("callbackPercentMax", u64::from(self.figures.callback_percent_max), PERCENT),
             ("stepPercentMax", u64::from(self.figures.step_percent_max), PERCENT),

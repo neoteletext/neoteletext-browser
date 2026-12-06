@@ -189,6 +189,15 @@ pub struct LoadedSound {
     pub handle: u8,
     /// Its length, in whole milliseconds; 0 for a local instrument.
     pub duration_ms: u32,
+    /// Its OBJECT's codec code (the engine's `Codec::code`; version 3,
+    /// script-api.md section 3.5.8, the engine's `sound_file::Found`).
+    pub codec: u8,
+    /// Its variant: the OBJECT's variant tag, or for the synth6581 family
+    /// the chip (version 3).
+    pub variant: u8,
+    /// Whether it is a local sound, which a play starts and answers with
+    /// its object (version 3).
+    pub local: bool,
     /// Its label: plain text of at most [`MAX_LABEL_BYTES`], not empty.
     pub label: String,
 }
@@ -245,7 +254,7 @@ pub struct StreamReport {
 pub(super) const REPORT_LOADED: u8 = 3;
 pub(super) const REPORT_STREAM: u8 = 4;
 /// The bytes of a report at its longest, for the step's own bound.
-pub(super) const MAX_REPORT_BYTES: usize = 1 + 2 + 1 + 2 + MAX_SOUNDS_PER_FILE * (1 + 4 + 4 + MAX_LABEL_BYTES) + 4 + MAX_BOUND_NAME_BYTES;
+pub(super) const MAX_REPORT_BYTES: usize = 1 + 2 + 1 + 2 + MAX_SOUNDS_PER_FILE * (1 + 4 + 3 + 4 + MAX_LABEL_BYTES) + 4 + MAX_BOUND_NAME_BYTES;
 /// Event 24 gives a stream's duration as −1 while it is unknown: a length
 /// past the longest stream says so on the wire.
 const NO_DURATION: u32 = u32::MAX;
@@ -288,6 +297,7 @@ pub(super) fn push_loaded(payload: &mut Vec<u8>, load: u16, outcome: &LoadOutcom
             for sound in sounds {
                 payload.push(sound.handle);
                 payload.extend_from_slice(&sound.duration_ms.to_be_bytes());
+                payload.extend_from_slice(&[sound.codec, sound.variant, u8::from(sound.local)]);
                 push_bytes(payload, sound.label.as_bytes())?;
             }
             Ok(())
@@ -305,7 +315,13 @@ pub(super) fn read_loaded(fields: &mut Fields<'_>) -> Result<(u16, LoadOutcome),
             let count = fields.count_u16(MAX_SOUNDS_PER_FILE, "too many loaded sounds")?;
             let mut sounds = Vec::with_capacity(count);
             for _ in 0..count {
-                sounds.push(LoadedSound { handle: fields.u8()?, duration_ms: fields.u32()?, label: fields.string(MAX_LABEL_BYTES, "sound label")? });
+                let (handle, duration_ms, codec, variant) = (fields.u8()?, fields.u32()?, fields.u8()?, fields.u8()?);
+                let local = match fields.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(ProtocolError::BadValue("loaded sound's local flag")),
+                };
+                sounds.push(LoadedSound { handle, duration_ms, codec, variant, local, label: fields.string(MAX_LABEL_BYTES, "sound label")? });
             }
             LoadOutcome::Loaded(sounds)
         }
@@ -724,7 +740,14 @@ mod tests {
     #[test]
     fn the_widest_sound_reports_fit_a_step() {
         let sounds: Vec<LoadedSound> = (0..MAX_SOUNDS_PER_FILE)
-            .map(|place| LoadedSound { handle: 192 + u8::try_from(place).unwrap(), duration_ms: u32::MAX, label: "l".repeat(MAX_LABEL_BYTES) })
+            .map(|place| LoadedSound {
+                handle: 192 + u8::try_from(place).unwrap(),
+                duration_ms: u32::MAX,
+                codec: 20,
+                variant: 0,
+                local: true,
+                label: "l".repeat(MAX_LABEL_BYTES),
+            })
             .collect();
         let step = Step {
             sound: vec![crate::script::SoundReport::Loaded { load: u16::MAX, outcome: LoadOutcome::Loaded(sounds) }; MAX_SOUND_REPORTS],

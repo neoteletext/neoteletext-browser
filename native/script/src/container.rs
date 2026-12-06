@@ -501,7 +501,7 @@ impl Container {
         // request, load or stream they answer. A context's components hear
         // keys, text and the pointer whether or not the script listens for
         // them (section 8).
-        let answers_own = matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE) || kind.is_network();
+        let answers_own = matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE | EventKind::SOUND_REFUSED) || kind.is_network();
         if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
@@ -714,11 +714,14 @@ impl Container {
         // is heard (version 2). A load's and a stream's events answer the
         // prelude's own objects, and go to the context that holds them
         // alone, as the network's do.
+        for values in &step.audio_values {
+            self.machine.host().audio_values(values.context, &values.values);
+        }
         let mut owners = Vec::with_capacity(step.sound.len());
         for report in &step.sound {
             let owner = self.machine.host().sound_reported(report);
             owners.push(match (report, owner) {
-                (SoundReport::Cue { .. } | SoundReport::Ended { .. }, _) => Some(Owed::Both),
+                (SoundReport::Cue { .. } | SoundReport::Ended { .. }, _) | (SoundReport::Refused { .. }, None) => Some(Owed::Both),
                 (_, Some(ContextId::Page)) => Some(Owed::Page),
                 (_, Some(ContextId::Channel)) => Some(Owed::Channel),
                 (_, None) => None,
@@ -735,6 +738,9 @@ impl Container {
                 let (kind, ints, payload) = match report {
                     SoundReport::Cue { voice, cue } => (EventKind::SOUND_CUE, [i32::from(*voice), *cue, 0, 0], InputPayload::None),
                     SoundReport::Ended { voice } => (EventKind::SOUND_ENDED, [i32::from(*voice), 0, 0, 0], InputPayload::None),
+                    SoundReport::Refused { channel, local, what } => {
+                        (EventKind::SOUND_REFUSED, [i32::from(*channel), i32::from(*local), i32::from(what.code()), 0], InputPayload::None)
+                    }
                     SoundReport::Loaded { load, outcome } => loaded_event(*load, outcome),
                     SoundReport::Stream(state) => stream_event(state),
                 };
@@ -947,7 +953,8 @@ impl Container {
 
 /// Event 23 of a load's outcome (section 10.3): the load, its result and
 /// its sounds' count; each sound's handle, its duration as four bytes,
-/// its label's length and its label, or the bound's name.
+/// its codec, its variant and whether it is local (version 3, N6), its
+/// label's length and its label, or the bound's name.
 fn loaded_event(load: u16, outcome: &protocol::script::sound::LoadOutcome) -> (EventKind, [i32; 4], InputPayload) {
     use protocol::script::sound::LoadOutcome;
     let result = i32::from(outcome.result().code());
@@ -957,6 +964,7 @@ fn loaded_event(load: u16, outcome: &protocol::script::sound::LoadOutcome) -> (E
             for sound in sounds {
                 bytes.push(sound.handle);
                 bytes.extend_from_slice(&sound.duration_ms.to_be_bytes());
+                bytes.extend_from_slice(&[sound.codec, sound.variant, u8::from(sound.local)]);
                 bytes.push(u8::try_from(sound.label.len()).unwrap_or(u8::MAX));
                 bytes.extend_from_slice(sound.label.as_bytes());
             }

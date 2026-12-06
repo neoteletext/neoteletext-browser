@@ -1,11 +1,13 @@
 {
   "page": {
-    "scriptBytes": {"used": 1361, "limit": 1048576, "most": 1361},
+    "scriptBytes": {"used": 1585, "limit": 1048576, "most": 1585},
     "timers": {"used": 0, "limit": 32, "most": 0},
     "listeners": {"used": 2, "limit": 256, "most": 2},
     "requests": {"used": 0, "limit": 40, "most": 0},
     "sockets": {"used": 0, "limit": 8, "most": 0},
-    "soundOperations": {"used": 0, "limit": 256, "most": 1},
+    "soundCommands": {"used": 0, "limit": 512, "most": 0},
+    "watchedValues": {"used": 0, "limit": 32, "most": 0},
+    "localSounds": {"used": 1, "limit": 2, "most": 1},
     "batchBytes": {"used": 0, "limit": 262144, "most": 0},
     "failures": {"used": 0, "limit": 16, "most": 0},
     "triplets": {"used": 41, "limit": 208, "most": 41},

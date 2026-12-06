@@ -28,6 +28,9 @@ const KIND_SPENT: u8 = 8;
 /// next numbers free.
 const KIND_INSTRUMENTS: u8 = 9;
 const KIND_UNLINK: u8 = 10;
+/// The sound helper or the instrument process refused something of a
+/// view's local sound (script-api.md section 3.5.9's `refused`).
+const KIND_LOCAL_REFUSED: u8 = 11;
 
 /// From the trusted core to the sound helper.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +116,27 @@ pub enum FromSound {
         /// Microseconds.
         microseconds: u32,
     },
+    /// The instrument process refused a local sound's start, or the sound
+    /// helper dropped messages past `MAX_QUEUED_MIDI` for one (script-api.md
+    /// section 3.5.9; never [`crate::script::Refusal::Budget`], which is the
+    /// trusted core's own).
+    LocalRefused {
+        /// The view's channel.
+        channel: u32,
+        /// The audio channel, 0 to 3.
+        audio_channel: u8,
+        /// Why.
+        what: crate::script::Refusal,
+    },
+}
+
+/// A refusal the sound helper may report: of a start or of the queue, on
+/// an audio channel of the view.
+fn check_local_refused(audio_channel: u8, what: crate::script::Refusal) -> Result<(), ProtocolError> {
+    if audio_channel >= neoteletext_audio::CHANNELS || what == crate::script::Refusal::Budget {
+        return Err(ProtocolError::BadValue("local refusal"));
+    }
+    Ok(())
 }
 
 /// # Errors
@@ -207,6 +231,12 @@ pub fn write_from_sound(out: &mut dyn Write, message: &FromSound) -> Result<(), 
             payload.extend_from_slice(&microseconds.to_be_bytes());
             KIND_SPENT
         }
+        FromSound::LocalRefused { channel, audio_channel, what } => {
+            check_local_refused(*audio_channel, *what)?;
+            payload.extend_from_slice(&channel.to_be_bytes());
+            payload.extend_from_slice(&[*audio_channel, what.code()]);
+            KIND_LOCAL_REFUSED
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -233,6 +263,11 @@ pub fn read_from_sound(input: &mut dyn Read) -> Result<Option<FromSound>, Protoc
             FromSound::CueHeard { channel, audio_channel, number }
         }
         KIND_SPENT => FromSound::Spent { channel: fields.u32()?, microseconds: fields.u32()? },
+        KIND_LOCAL_REFUSED => {
+            let (channel, audio_channel, what) = (fields.u32()?, fields.u8()?, crate::script::Refusal::of(fields.u8()?)?);
+            check_local_refused(audio_channel, what)?;
+            FromSound::LocalRefused { channel, audio_channel, what }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;

@@ -27,7 +27,7 @@ fn the_realm_holds_nt_and_none_of_the_hosts_own_names() {
           check("no binding " + name, !reached);
         }
         check("nt is frozen", Object.isFrozen(nt) && Object.isFrozen(Object.getPrototypeOf(nt)));
-        equal("version", nt.version, 2);
+        equal("version", nt.version, 3);
         equal("level", nt.level, "page");
         equal("channel", nt.channel.url, "https://example.test/chan/");
         equal("channel title", nt.channel.title, "Example");
@@ -471,7 +471,7 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundOperations,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,spriteFrames,objectPageTriplets,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,watchedValues,localSounds,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,spriteFrames,objectPageTriplets,bitmapCellsLossy,components,uiNodes");
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -557,10 +557,11 @@ fn navigation_is_heard_first_and_the_browsers_own_cannot_be_cancelled() {
     assert_checks(&log, 4);
 }
 
-/// Section 3.5: sound and synthesizers leave as the batch's typed
-/// operations; nothing sounds before the viewer has acted, and then an
-/// `allowed` event says so; a hidden tab's contexts are told, and their
-/// sound released (section 3.1's table).
+/// Section 3.5 (version 3): the mixer's channels and a local sound's
+/// messages leave as the batch's typed operations; nothing sounds before
+/// the viewer has acted, a start asked before then waits for it, and an
+/// `allowed` event says so; a hidden tab's contexts are told, and every
+/// channel they played on stopped (section 3.1's table).
 #[test]
 fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     let mut container = container();
@@ -573,21 +574,26 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
             script(
                 r#"
                 equal("not yet allowed", nt.sound.allowed, false);
-                nt.sound.play(1);
+                equal("nothing played before", nt.sound.channels[0].play(1), null);
+                const early = nt.sound.channels[2].start("synth106");
+                equal("a start waits", early.live, true);
                 nt.sound.addEventListener("allowed", () => {
                   equal("allowed", nt.sound.allowed, true);
-                  nt.sound.play(2, { voice: 3, gain: 40 });
-                  nt.synth.start(1, "dx7", { variant: 2 });
-                  nt.synth.note(1, 60, { velocity: 90, ticks: 2 });
-                  nt.synth.noteOn(1, 64, 80); nt.synth.noteOff(1, 64); nt.synth.control(1, 7, 100); nt.synth.program(1, 5); nt.synth.bend(1, 8192);
-                  throws("family", TypeError, "family is one of sid, dx7, juno, synthd, synth53, synth8, synth80", () => nt.synth.start(0, "theremin"));
-                  throws("voice", RangeError, "AUDIO_CHANNELS: ", () => nt.sound.stop(4));
-                  throws("unannounced", TypeError, "the channel announced no such sound", () => nt.sound.play(9));
-                  throws("bend", RangeError, "MAX_MIDI_BEND: ", () => nt.synth.bend(1, 16384));
-                  throws("whole", TypeError, "voice is a whole number", () => nt.sound.stop(1.5));
+                  nt.sound.channels[3].play(2, { gain: 40 });
+                  const keys = nt.sound.channels[1].start("synth7");
+                  keys.note(60, { velocity: 90, ticks: 2 });
+                  keys.noteOn(64, 80); keys.noteOff(64); keys.control(7, 100); keys.program(5); keys.bend(8192);
+                  throws("kind", TypeError, "kind is one of synth6581, synth8580, synth7", () => nt.sound.channels[0].start("theremin"));
+                  throws("gain", RangeError, "MAX_GAIN: ", () => nt.sound.channels[0].gain(101));
+                  throws("unannounced", TypeError, "the channel announced no such sound", () => nt.sound.channels[0].play(9));
+                  throws("bend", RangeError, "MAX_MIDI_BEND: ", () => keys.bend(16384));
+                  throws("whole", TypeError, "a fade is a whole number", () => nt.sound.channels[0].stop({ fade: 1.5 }));
+                  throws("a third instrument", RangeError, "MOST_LOCAL_SOUNDS: ", () => nt.sound.channels[0].start("synth303"));
+                  throws("a message the family does not take", TypeError, "the family does not take", () => keys.systemExclusive(new Uint8Array([0x41, 0x10, 0xf7])));
+                  equal("an effect is not counted", nt.sound.channels[0].start("hallreverb").kind, "hallreverb");
                 });
-                nt.sound.addEventListener("cue", (e) => console.log("cue " + e.voice + " " + e.cue));
-                nt.sound.addEventListener("ended", (e) => console.log("ended " + e.voice));
+                nt.sound.addEventListener("cue", (e) => console.log("cue " + e.channel + " " + e.cue));
+                nt.sound.addEventListener("ended", (e) => console.log("ended " + e.channel));
                 nt.addEventListener("visibilitychange", () => { console.log("hidden " + nt.hidden); if (!nt.hidden) done(); });
                 nt.addEventListener("fault", (e) => console.log("fault " + e.code + " " + e.bound));
                 "#,
@@ -599,17 +605,35 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
     assert_eq!(view(&quiet).sound, Vec::new());
     assert_eq!(view(&quiet).log.iter().filter(|line| line.text.contains("sound does nothing until")).count(), 1);
     let batch = container.step(&tick(2, 1)).unwrap();
+    let start = |local: u16, channel: u8, code: u8| SoundOperation::LocalStart {
+        context: ContextId::Page,
+        local,
+        channel,
+        code,
+        variant: 0,
+        gain: 100,
+        fade_ms: 5,
+        duck: 0,
+        option: 0,
+        split: 0,
+        setup: Vec::new(),
+    };
+    let midi = |status: u8, data1: u8, data2: u8| SoundOperation::Midi { local: 2, status, data1, data2 };
     assert_eq!(
         view(&batch).sound,
         vec![
-            SoundOperation::Play { voice: 3, sound: 2, gain: 40, flags: 0 },
-            SoundOperation::SynthStart { part: 1, family: 13, variant: 2, gain: 100 },
-            SoundOperation::Midi { part: 1, status: 0x90, data1: 60, data2: 90 },
-            SoundOperation::Midi { part: 1, status: 0x90, data1: 64, data2: 80 },
-            SoundOperation::Midi { part: 1, status: 0x80, data1: 64, data2: 0 },
-            SoundOperation::Midi { part: 1, status: 0xB0, data1: 7, data2: 100 },
-            SoundOperation::Midi { part: 1, status: 0xC0, data1: 5, data2: 0 },
-            SoundOperation::Midi { part: 1, status: 0xE0, data1: 0, data2: 64 },
+            // The start that waited for the viewer leaves first.
+            start(1, 2, 14),
+            SoundOperation::Play { context: ContextId::Page, channel: 3, sound: 2, gain: 40, flags: 0, fade_ms: 5, duck: 0, local: 0 },
+            start(2, 1, 13),
+            midi(0x90, 60, 90),
+            midi(0x90, 64, 80),
+            midi(0x80, 64, 64),
+            midi(0xB0, 7, 100),
+            midi(0xC0, 5, 0),
+            midi(0xE0, 0, 64),
+            // An effect beside two instruments (EFX-9).
+            start(3, 0, 23),
         ]
     );
     // The held note is released by the host on its tick.
@@ -621,14 +645,15 @@ fn sound_leaves_as_typed_operations_and_is_released_when_hidden() {
         ..tick(4, 3)
     };
     let released = container.step(&reports).unwrap();
-    assert_eq!(view(&released).sound, vec![SoundOperation::Midi { part: 1, status: 0x80, data1: 60, data2: 0 }]);
+    assert_eq!(view(&released).sound, vec![midi(0x80, 60, 64)]);
     assert_eq!(lines(&released), vec!["cue 3 9", "ended 3", "fault 4 MAX_OBJECTS"]);
     // Hidden: told first, then everything it plays is stopped.
     let hidden = container.step(&Step { flags: StepFlags { pausing: true, ..tick(5, 4).flags }, ..tick(5, 4) }).unwrap();
     assert_eq!(lines(&hidden), vec!["hidden true"]);
-    assert_eq!(view(&hidden).sound, vec![SoundOperation::SynthStop { part: 1 }, SoundOperation::Stop { voice: 3 }]);
+    let stop = |channel: u8| SoundOperation::Stop { channel, fade_ms: 5 };
+    assert_eq!(view(&hidden).sound, vec![stop(0), stop(1), stop(2), stop(3)]);
     let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(6, 5).flags }, ..tick(6, 5) }).unwrap();
-    assert_checks(&lines(&shown), 7);
+    assert_checks(&lines(&shown), 12);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
 }
 
@@ -657,7 +682,7 @@ fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
     container
         .open_with(
             page,
-            br#"nt.sound.load("tune.ttau").then((file) => console.log("page loaded " + file.sounds.map((sound) => sound.label + " " + sound.duration)));"#,
+            br#"nt.sound.load("tune.ttau").then((file) => console.log("page loaded " + file.sounds.map((sound) => sound.label + " " + sound.duration + " " + sound.kind + " " + sound.local)));"#,
         )
         .unwrap();
     container.step(&tick(1, 0)).unwrap();
@@ -669,7 +694,17 @@ fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
             report(StreamState::Metadata, 0, "story"),
             report(StreamState::Playing, 0, ""),
             report(StreamState::Progress, 300, ""),
-            SoundReport::Loaded { load: 1, outcome: LoadOutcome::Loaded(vec![LoadedSound { handle: 192, duration_ms: 1500, label: "tune".into() }]) },
+            SoundReport::Loaded {
+                load: 1,
+                outcome: LoadOutcome::Loaded(vec![LoadedSound {
+                    handle: 192,
+                    duration_ms: 1500,
+                    codec: neoteletext_audio::Codec::Opus.code(),
+                    variant: 0,
+                    local: false,
+                    label: "tune".into(),
+                }]),
+            },
         ],
         ..tick(2, 1)
     };
@@ -678,6 +713,11 @@ fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
     heard.extend(all_lines(&run(&mut container, 2, 4)));
     assert_eq!(
         heard,
-        vec!["channel loadedmetadata story 0/329220", "channel playing story 0/329220", "channel timeupdate story 300/329220", "page loaded tune 1500"]
+        vec![
+            "channel loadedmetadata story 0/329220",
+            "channel playing story 0/329220",
+            "channel timeupdate story 300/329220",
+            "page loaded tune 1500 opus false"
+        ]
     );
 }

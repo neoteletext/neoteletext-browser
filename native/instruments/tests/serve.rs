@@ -134,7 +134,7 @@ fn a_note_sounds_within_the_block_it_was_sent_with() {
 #[test]
 fn an_unknown_local_sound_is_silence() {
     let mut instruments = Instruments::default();
-    assert!(!instruments.start(Start { family: 12, ..start(1) }), "synth6581 is no local sound's family (RULE-60)");
+    assert!(!instruments.start(Start { family: 11, ..start(1) }), "a codec of samples is no local sound's family (RULE-60)");
     let block = instruments.render(&render(1, 7, vec![NOTE_ON]));
     assert_eq!(block.sequence, 7);
     assert!(block.samples().iter().all(|&sample| sample == 0));
@@ -170,4 +170,45 @@ fn a_malformed_request_ends_it() {
     let ended = serve(bytes.as_slice(), &mut answered);
     assert!(ended.is_err_and(|reason| reason.contains("block samples")), "refused");
     assert!(answered.is_empty(), "nothing was answered");
+}
+
+/// script-api.md section 3.5.5 (REQ-7837, RULE-63's
+/// `LocalSystemExclusive`): the synth6581 family's chip is a local sound,
+/// made for its chip and clock, and sounds from ASID register writes; a
+/// system exclusive message its interface does not take, and one for a
+/// number not held, change nothing.
+#[test]
+fn a_chip_sounds_from_its_register_writes() {
+    use neoteletext_audio_instruments::synth6581::interface::{CLOCK_NTSC, CLOCK_PAL, MOST_MESSAGE_BYTES, RegisterData, VARIANT_SYNTH8580};
+    /// ASID register IDs (S6581-11): voice 1's frequency high byte, its
+    /// attack and decay, its sustain and release, the volume, and voice
+    /// 1's control register.
+    const FREQUENCY_HIGH: u8 = 1;
+    const ATTACK_DECAY: u8 = 4;
+    const SUSTAIN_RELEASE: u8 = 5;
+    const VOLUME: u8 = 21;
+    const CONTROL_1: u8 = 22;
+    /// A sawtooth with its gate on (control register bits 5 and 0).
+    const SAWTOOTH_GATE: u8 = 0x21;
+    /// The loudest volume, the low four bits of the volume register.
+    const LOUDEST: u8 = 0x0F;
+    /// The sustain at its top, the high four bits.
+    const SUSTAIN_TOP: u8 = 0xF0;
+    let mut instruments = Instruments::default();
+    let chip = Start { family: 12, variant: VARIANT_SYNTH8580, option: CLOCK_NTSC, ..start(1) };
+    assert!(instruments.start(chip.clone()));
+    assert!(!instruments.start(Start { local: 3, option: CLOCK_PAL + 2, ..chip.clone() }), "no third clock");
+    let mut data = RegisterData::empty();
+    for (id, value) in [(FREQUENCY_HIGH, 0x20), (ATTACK_DECAY, 0), (SUSTAIN_RELEASE, SUSTAIN_TOP), (VOLUME, LOUDEST), (CONTROL_1, SAWTOOTH_GATE)] {
+        data.set(id, value);
+    }
+    let mut message = [0; MOST_MESSAGE_BYTES];
+    let length = data.write_midi(&mut message);
+    let after_start = &message[1..length];
+    assert!(!instruments.system_exclusive(2, after_start), "a number not held");
+    assert!(!instruments.system_exclusive(1, &[0x43, 0x10, 0xF7]), "a message the chip does not take");
+    assert!(instruments.render(&render(1, 1, Vec::new())).samples().iter().all(|&sample| sample == 0), "silent before its writes");
+    assert!(instruments.system_exclusive(1, after_start));
+    let sounded = (2..10).any(|sequence| instruments.render(&render(1, sequence, Vec::new())).samples().iter().any(|&sample| sample != 0));
+    assert!(sounded, "the gated voice sounds");
 }

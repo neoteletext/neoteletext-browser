@@ -297,6 +297,23 @@ impl Link {
         }
     }
 
+    /// One system exclusive message for a local sound, from a script
+    /// (RULE-63's `LocalSystemExclusive`), unread here: the instrument
+    /// process checks it against the family's interface. Never on the
+    /// audio thread: it may wait for the pipe while a block's request is
+    /// written.
+    pub(super) fn system_exclusive(&self, local: u32, bytes: Vec<u8>) {
+        if self.failed() {
+            return;
+        }
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        let message = ToInstruments::SystemExclusive { local, bytes };
+        if let Err(error) = write_to_instruments(&mut *requests, &message).and_then(|()| requests.flush().map_err(Into::into)) {
+            drop(requests);
+            self.fail(&error.to_string());
+        }
+    }
+
     /// The local sound ended: its instrument is forgotten. Never on the
     /// audio thread.
     pub(super) fn end(&self, local: u32) {

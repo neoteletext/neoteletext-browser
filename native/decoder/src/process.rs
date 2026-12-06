@@ -506,6 +506,7 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
             | ToDecoder::RulesPage(_)
             | ToDecoder::ConnectionEnded
             | ToDecoder::CueHeard { .. }
+            | ToDecoder::SoundRefused { .. }
             | ToDecoder::FramePhase(_) => continue,
             // The look under the pointer changed: drawn again at once.
             #[cfg(feature = "links")]
@@ -821,6 +822,7 @@ fn script_sees(
             script_outcome(engine, &outcome, drawing, output)
         }
         Some(Ok(Some(ToDecoder::CueHeard { audio_channel, number }))) => scripts.cue(*audio_channel, *number, engine, output),
+        Some(Ok(Some(ToDecoder::SoundRefused { audio_channel, what }))) => scripts.sound_refused(*audio_channel, *what, engine, output),
         Some(Ok(Some(ToDecoder::RuleInput { page, sequence, input }))) => {
             scripts.input(*page, *sequence, input, engine, output)?;
             // A step for input leaves at once, as a rule's sound does

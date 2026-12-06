@@ -114,6 +114,9 @@ fn local_operations() -> Vec<Audio> {
         Audio::LocalMidi { channel: 2, status: 0xB3, data1: 7, data2: 100 },
         Audio::LocalMidi { channel: 2, status: 0xC0, data1: 5, data2: 0 },
         Audio::LocalMidi { channel: 2, status: 0xE1, data1: 0, data2: 64 },
+        Audio::Local { channel: 0, start: LocalStart { family: 12, variant: 1, option: 1, ..local_start() } },
+        Audio::LocalSystemExclusive { channel: 3, bytes: vec![0x2D, 0x4E, 0, 0, 0, 1, 0, 0, 0, 0, 0x44, 0xF7] },
+        Audio::LocalSystemExclusive { channel: 0, bytes: [vec![0x7F; MAX_LOCAL_SYSTEM_EXCLUSIVE - 1], vec![0xF7]].concat() },
     ]
 }
 
@@ -163,7 +166,8 @@ fn local_operations_out_of_bounds_are_refused() {
         refused(Audio::Local { channel: 0, start })
     };
     assert!(!local(&|_| {}));
-    assert!(local(&|start| start.family = 12), "the synth6581 family has no local sound (RULE-60)");
+    assert!(!local(&|start| start.family = 12), "the synth6581 family has a local sound since REQ-7837 (RULE-60)");
+    assert!(local(&|start| start.family = 11), "a codec of samples is no instrument");
     assert!(local(&|start| start.family = 19), "a bank is no instrument");
     assert!(local(&|start| start.variant = 3));
     assert!(local(&|start| start.option = 3));
@@ -178,6 +182,13 @@ fn local_operations_out_of_bounds_are_refused() {
     }
     assert!(refused(Audio::LocalMidi { channel: 0, status: 0x90, data1: 128, data2: 0 }));
     assert!(refused(Audio::LocalMidi { channel: 0, status: 0x90, data1: 0, data2: 128 }));
+    // RULE-63's LocalSystemExclusive (N2): one whole message after its
+    // 0xF0, as the engine's block reader takes one.
+    assert!(refused(Audio::LocalSystemExclusive { channel: 4, bytes: vec![0xF7] }));
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![] }), "no message");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![0x43, 0x10] }), "no end");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: vec![0x43, 0x90, 0xF7] }), "a status inside");
+    assert!(refused(Audio::LocalSystemExclusive { channel: 0, bytes: [vec![0; MAX_LOCAL_SYSTEM_EXCLUSIVE], vec![0xF7]].concat() }), "one past the bound");
 }
 
 /// RULE-63, RULE-109, RULE-111 (REQ-6535): a cue mark round trips from a

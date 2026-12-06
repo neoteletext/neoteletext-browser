@@ -12,6 +12,7 @@
 //! handle is live, that the rates hold) is the decoder's to check, as the
 //! authority.
 
+use neoteletext_audio::{DUCK_PERCENT, MAX_FADE_MS, MIN_FADE_MS};
 use neoteletext_core::consts::{COLUMNS, LOCAL_TRIPLETS, OBJECT_BODY_TRIPLETS, OBJECT_NUMBER_BITS, PAGE_HEIGHT, PAGE_WIDTH, ROWS};
 use neoteletext_core::limits::LAST_LAYER;
 /// The most frames a sprite or a NAPLPS object has, and the most sprites
@@ -20,7 +21,7 @@ pub use neoteletext_core::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
 use neoteletext_rules::limits::{
-    AUDIO_CHANNELS, FIRST_FAMILY, LAST_FAMILY, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_PART, MAX_POINTER_OBJECTS, MAX_VARIANT,
+    AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_POINTER_OBJECTS, MAX_VARIANT,
 };
 
 use super::sound::{MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
@@ -111,8 +112,30 @@ pub const LAST_MACRO: u8 = 0x7F;
 /// The looks an object has beside its frames: hover, pressed and
 /// alternative.
 pub const LOOKS: usize = 3;
-/// The most sound operations of one step.
-pub const MAX_SOUND_OPERATIONS: usize = 64;
+/// The most sound commands of one step from both contexts together
+/// (script-api.md sections 3.5.1 and 11.2, version 3): the trusted core's
+/// own bound on sound commands a tick from one view (RULE-52 item 5),
+/// which drops what passes it, so a step never asks for more.
+pub const SOUND_COMMANDS: usize = crate::rules::SOUND_COMMAND_BUDGET as usize;
+/// The most watch lists of one step's section SOUND: one for each context.
+pub const MAX_WATCH_LISTS: usize = CONTEXTS;
+/// The most entries of the section SOUND: the step's sound commands and
+/// each context's watch list, which is no command.
+pub const MAX_SOUND_OPERATIONS: usize = SOUND_COMMANDS + MAX_WATCH_LISTS;
+/// The most bytes of a script's system exclusive message after its
+/// `0xF0`, the `0xF7` included: the engine's
+/// `neoteletext_audio_instruments::midi::MOST_SYSTEM_EXCLUSIVE_BYTES`
+/// (MIDI-27), asserted equal where both are in scope (the script host and
+/// the decoder), since this crate does not build the instruments.
+pub const MOST_SYSTEM_EXCLUSIVE_BYTES: usize = 256;
+/// The most bytes of a local start's setup block: one event block of the
+/// audio profile (`crate::audio::MAX_LOCAL_SETUP`, RULE-60).
+pub const MOST_SETUP_BYTES: usize = crate::audio::MAX_LOCAL_SETUP;
+/// The largest ducking step: the last of EN 300 708 Table 19's, as the
+/// engine's `DUCK_PERCENT` lists them.
+pub const MAX_DUCK: u8 = narrow(DUCK_PERCENT.len() - 1);
+/// The end of a system exclusive message (MIDI 1.0, "System Exclusive").
+const END_OF_EXCLUSIVE: u8 = 0xF7;
 /// The most things that take the wheel.
 pub const MAX_WHEEL_THINGS: usize = MAX_POINTER_OBJECTS;
 /// The most labels of one batch.
@@ -143,9 +166,14 @@ pub const fn console_level(level: u8) -> crate::console::Level {
         _ => crate::console::Level::Info,
     }
 }
-/// The MIDI statuses a script sends, each with a part for its low four
-/// bits: note off, note on, control change, program change, pitch bend.
+/// The MIDI statuses a script sends, by their high four bits, each with
+/// any MIDI channel in its low four (version 3): note off, note on,
+/// control change, program change, pitch bend (MIDI 1.0, "Channel Voice
+/// Messages").
 pub const MIDI_STATUSES: [u8; 5] = [0x80, 0x90, 0xB0, 0xC0, 0xE0];
+/// The bits of a status byte that name its kind; the rest are its MIDI
+/// channel less one.
+pub const MIDI_KIND_MASK: u8 = 0xF0;
 
 // The sections' tags, in the order a batch holds them.
 pub(super) const VERDICTS: u8 = 1;
@@ -321,51 +349,145 @@ pub struct NaplpsObjects {
     pub objects: Vec<NaplpsObject>,
 }
 
-/// One sound operation.
+/// One value a context watches (script-api.md section 3.5.7, operation
+/// 24): what it is read from, and RULE-44's name of the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchItem {
+    /// An audio channel, or a local sound by its local id.
+    pub target: WatchTarget,
+    /// RULE-44's space: 5, a sound on an audio channel (RULE-27), or 6, a
+    /// synthesizer's state (RULE-28).
+    pub space: u8,
+    /// RULE-44's `b`: the property of space 5; of space 6 the decoder
+    /// writes the family and variant of the local sound itself.
+    pub b: u16,
+    /// RULE-44's `c`: of space 6, the part's MIDI channel less one in the
+    /// high byte and the class in the low.
+    pub c: u16,
+    /// RULE-44's `d`: the index within the class.
+    pub d: u16,
+}
+
+/// What a watched value is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchTarget {
+    /// An audio channel, 0 to 3: RULE-44's `a`.
+    Channel(u8),
+    /// A local sound the context started, by its local id: the decoder
+    /// reads it from the channel it plays on.
+    Local(u16),
+}
+
+/// The space of a sound on an audio channel (RULE-27).
+pub const SPACE_SOUND: u8 = 5;
+/// The space of a synthesizer's state (RULE-28).
+pub const SPACE_SYNTH: u8 = 6;
+
+/// One sound operation (script-api.md section 11.2's section SOUND,
+/// version 3). A local sound is named by the local id the script host
+/// gave it, unique in the container while it lives, which the decoder
+/// binds to the channel it plays on and to the context that started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundOperation {
-    /// Plays a sound on a voice.
+    /// Plays a sound on an audio channel.
     Play {
-        /// The voice, one of the audio profile's channels.
-        voice: u8,
+        /// The context that plays it, whose local sound it starts.
+        context: ContextId,
+        /// The audio channel.
+        channel: u8,
         /// The sound's handle.
         sound: u8,
         /// The gain, at most the audio profile's.
         gain: u8,
-        /// [`PLAY_LOOP`] and [`PLAY_AFTER`] (version 2); no other bit.
+        /// [`PLAY_LOOP`] and [`PLAY_AFTER`]; no other bit.
         flags: u8,
+        /// The ramp in milliseconds, `MIN_FADE_MS` to `MAX_FADE_MS`.
+        fade_ms: u16,
+        /// The other channels' ducking step while it plays, 0 to
+        /// [`MAX_DUCK`].
+        duck: u8,
+        /// The local id of the local sound it starts, when the script
+        /// host knows the handle for one of a sound file it loaded; 0
+        /// otherwise.
+        local: u16,
     },
-    /// Stops a voice.
+    /// Stops an audio channel and what plays on it.
     Stop {
-        /// The voice.
-        voice: u8,
+        /// The audio channel.
+        channel: u8,
+        /// The ramp in milliseconds.
+        fade_ms: u16,
     },
-    /// Starts a synthesizer on a part.
-    SynthStart {
-        /// The part.
-        part: u8,
-        /// The synthesizer's family.
-        family: u8,
-        /// Its variant.
+    /// Ramps an audio channel's gain.
+    Gain {
+        /// The audio channel.
+        channel: u8,
+        /// The gain.
+        gain: u8,
+        /// The ramp in milliseconds.
+        fade_ms: u16,
+    },
+    /// Starts a local sound with no bank on an audio channel (RULE-60).
+    LocalStart {
+        /// The context that starts it.
+        context: ContextId,
+        /// Its local id, not 0.
+        local: u16,
+        /// The audio channel.
+        channel: u8,
+        /// The family's codec code: 12 to 18 or 20 to 24.
+        code: u8,
+        /// The variant, 0 to the rule table's largest.
         variant: u8,
         /// The gain.
         gain: u8,
+        /// The ramp in milliseconds.
+        fade_ms: u16,
+        /// The ducking step.
+        duck: u8,
+        /// The family's option byte: synth8's key mode, the synth6581
+        /// family's clock, else 0.
+        option: u8,
+        /// synth8's split key; 0 for every other family.
+        split: u8,
+        /// The setup block, an event list at tick 0 (MIDI-23), at most
+        /// [`MOST_SETUP_BYTES`].
+        setup: Vec<u8>,
     },
-    /// A MIDI message for a part.
+    /// One MIDI channel voice message to a local sound.
     Midi {
-        /// The part.
-        part: u8,
-        /// The status, one of [`MIDI_STATUSES`].
+        /// The local sound.
+        local: u16,
+        /// The status, one of [`MIDI_STATUSES`] with any MIDI channel.
         status: u8,
         /// The first data byte.
         data1: u8,
         /// The second data byte.
         data2: u8,
     },
-    /// Stops a part's synthesizer.
-    SynthStop {
-        /// The part.
-        part: u8,
+    /// One system exclusive message to a local sound.
+    SystemExclusive {
+        /// The local sound.
+        local: u16,
+        /// The bytes after its `0xF0`: 1 to
+        /// [`MOST_SYSTEM_EXCLUSIVE_BYTES`], the last `0xF7` and every
+        /// other 0 to 127.
+        bytes: Vec<u8>,
+    },
+    /// Ends a local sound.
+    LocalStop {
+        /// The local sound.
+        local: u16,
+        /// The ramp in milliseconds.
+        fade_ms: u16,
+    },
+    /// A context's whole watch list, replacing the one before (operation
+    /// 24): at most [`super::MAX_WATCHED`] items.
+    Watch {
+        /// Whose list it is.
+        context: ContextId,
+        /// The values, in the order the step's `audio_values` gives them.
+        items: Vec<WatchItem>,
     },
     /// Loads a sound file the context's manifest declares (version 2,
     /// operation 36).
@@ -389,8 +511,8 @@ pub enum SoundOperation {
         context: ContextId,
         /// The script host's number for the stream.
         stream: u8,
-        /// The voice it plays on.
-        voice: u8,
+        /// The audio channel it plays on.
+        channel: u8,
         /// Where it starts, in milliseconds, at most
         /// [`MAX_STREAM_MILLISECONDS`].
         from_ms: u32,
@@ -414,15 +536,39 @@ pub enum SoundOperation {
     },
 }
 
+impl SoundOperation {
+    /// Whether it is a sound command the trusted core counts against
+    /// [`SOUND_COMMANDS`]: every operation but a watch list.
+    #[must_use]
+    pub const fn is_command(&self) -> bool {
+        !matches!(self, Self::Watch { .. })
+    }
+}
+
+/// Whether `bytes` are one whole system exclusive message after its
+/// `0xF0`, by the engine's rule (`midi::block::whole_system_exclusive`,
+/// MIDI-27): 1 to [`MOST_SYSTEM_EXCLUSIVE_BYTES`] bytes, the last `0xF7`
+/// and every other a data byte.
+#[must_use]
+pub fn whole_system_exclusive(bytes: &[u8]) -> bool {
+    let Some((&last, data)) = bytes.split_last() else { return false };
+    bytes.len() <= MOST_SYSTEM_EXCLUSIVE_BYTES && last == END_OF_EXCLUSIVE && data.iter().all(|&byte| byte <= MAX_MIDI_DATA)
+}
+
 const SOUND_PLAY: u8 = 1;
 const SOUND_STOP: u8 = 2;
-const SOUND_SYNTH_START: u8 = 3;
+const SOUND_LOCAL_START: u8 = 3;
 const SOUND_MIDI: u8 = 4;
-const SOUND_SYNTH_STOP: u8 = 5;
+const SOUND_LOCAL_STOP: u8 = 5;
 const SOUND_LOAD: u8 = 6;
 const SOUND_RELEASE: u8 = 7;
 const SOUND_STREAM_OPEN: u8 = 8;
 const SOUND_STREAM_CONTROL: u8 = 9;
+const SOUND_GAIN: u8 = 10;
+const SOUND_SYSTEM_EXCLUSIVE: u8 = 11;
+const SOUND_WATCH: u8 = 12;
+const WATCH_CHANNEL: u8 = 0;
+const WATCH_LOCAL: u8 = 1;
 
 /// The lists the decoder watches for a script, each sent whole when it
 /// changed and absent when it did not.
@@ -868,26 +1014,53 @@ impl NaplpsObjects {
 }
 
 impl SoundOperation {
-    fn check(self) -> Result<(), ProtocolError> {
-        let voiced = |voice: u8| usize::from(voice) < AUDIO_CHANNELS;
+    fn check(&self) -> Result<(), ProtocolError> {
+        let channel = |channel: u8| usize::from(channel) < AUDIO_CHANNELS;
+        let fade = |fade_ms: u16| (MIN_FADE_MS..=MAX_FADE_MS).contains(&fade_ms);
+        let family = |code: u8| (FIRST_FAMILY..=LAST_FAMILY).contains(&code) && code != BANK_CODEC;
         let held = match self {
-            Self::Play { voice, gain, flags, .. } => voiced(voice) && gain <= MAX_GAIN && flags & !(PLAY_LOOP | PLAY_AFTER) == 0,
-            Self::Stop { voice } => voiced(voice),
-            Self::SynthStart { part, family, variant, gain } => {
-                part <= MAX_PART && (FIRST_FAMILY..=LAST_FAMILY).contains(&family) && variant <= MAX_VARIANT && gain <= MAX_GAIN
+            Self::Play { channel: on, gain, flags, fade_ms, duck, .. } => {
+                channel(*on) && *gain <= MAX_GAIN && flags & !(PLAY_LOOP | PLAY_AFTER) == 0 && fade(*fade_ms) && *duck <= MAX_DUCK
             }
-            Self::Midi { part, status, data1, data2 } => {
-                part <= MAX_PART && MIDI_STATUSES.contains(&status) && data1 <= MAX_MIDI_DATA && data2 <= MAX_MIDI_DATA
+            Self::Stop { channel: on, fade_ms } => channel(*on) && fade(*fade_ms),
+            Self::Gain { channel: on, gain, fade_ms } => channel(*on) && *gain <= MAX_GAIN && fade(*fade_ms),
+            Self::LocalStart { local, channel: on, code, variant, gain, fade_ms, duck, option, split, setup, .. } => {
+                *local != 0
+                    && channel(*on)
+                    && family(*code)
+                    && *variant <= MAX_VARIANT
+                    // The trusted core's own check of a local start's
+                    // instrument (RULE-60), so that nothing the decoder
+                    // carries out of a batch is one the core refuses.
+                    && crate::audio::check_instrument(*code, *variant, *option, *split).is_ok()
+                    && *gain <= MAX_GAIN
+                    && fade(*fade_ms)
+                    && *duck <= MAX_DUCK
+                    && setup.len() <= MOST_SETUP_BYTES
             }
-            Self::SynthStop { part } => part <= MAX_PART,
+            Self::Midi { local, status, data1, data2 } => {
+                *local != 0 && MIDI_STATUSES.contains(&(status & MIDI_KIND_MASK)) && *data1 <= MAX_MIDI_DATA && *data2 <= MAX_MIDI_DATA
+            }
+            Self::SystemExclusive { local, bytes } => *local != 0 && whole_system_exclusive(bytes),
+            Self::LocalStop { local, fade_ms } => *local != 0 && fade(*fade_ms),
+            Self::Watch { items, .. } => {
+                items.len() <= super::MAX_WATCHED
+                    && items.iter().all(|item| {
+                        let target = match item.target {
+                            WatchTarget::Channel(on) => channel(on),
+                            WatchTarget::Local(local) => local != 0,
+                        };
+                        target && matches!(item.space, SPACE_SOUND | SPACE_SYNTH)
+                    })
+            }
             Self::Load { .. } | Self::Release { .. } => true,
-            Self::StreamOpen { voice, from_ms, gain, flags, .. } => {
-                voiced(voice) && from_ms <= MAX_STREAM_MILLISECONDS && gain <= MAX_GAIN && flags & !STREAM_PAUSED == 0
+            Self::StreamOpen { channel: on, from_ms, gain, flags, .. } => {
+                channel(*on) && *from_ms <= MAX_STREAM_MILLISECONDS && *gain <= MAX_GAIN && flags & !STREAM_PAUSED == 0
             }
             Self::StreamControl { control, value, .. } => match control {
-                StreamControl::Seek => value <= MAX_STREAM_MILLISECONDS,
-                StreamControl::Gain => value <= u32::from(MAX_GAIN),
-                StreamControl::Play | StreamControl::Pause | StreamControl::Stop => value == 0,
+                StreamControl::Seek => *value <= MAX_STREAM_MILLISECONDS,
+                StreamControl::Gain => *value <= u32::from(MAX_GAIN),
+                StreamControl::Play | StreamControl::Pause | StreamControl::Stop => *value == 0,
             },
         };
         hold(held, "sound operation")
@@ -896,31 +1069,81 @@ impl SoundOperation {
 
 fn write_sound(operations: &[SoundOperation], body: &mut Vec<u8>) -> Result<(), ProtocolError> {
     push_count(body, operations.len(), MAX_SOUND_OPERATIONS, "too many sound operations")?;
+    hold(operations.iter().filter(|operation| operation.is_command()).count() <= SOUND_COMMANDS, "too many sound commands")?;
     for operation in operations {
         operation.check()?;
-        match *operation {
-            SoundOperation::Play { voice, sound, gain, flags } => body.extend_from_slice(&[SOUND_PLAY, voice, sound, gain, flags]),
-            SoundOperation::Stop { voice } => body.extend_from_slice(&[SOUND_STOP, voice]),
-            SoundOperation::SynthStart { part, family, variant, gain } => body.extend_from_slice(&[SOUND_SYNTH_START, part, family, variant, gain]),
-            SoundOperation::Midi { part, status, data1, data2 } => body.extend_from_slice(&[SOUND_MIDI, part, status, data1, data2]),
-            SoundOperation::SynthStop { part } => body.extend_from_slice(&[SOUND_SYNTH_STOP, part]),
+        match operation {
+            SoundOperation::Play { context, channel, sound, gain, flags, fade_ms, duck, local } => {
+                body.extend_from_slice(&[SOUND_PLAY, context.code(), *channel, *sound, *gain, *flags]);
+                body.extend_from_slice(&fade_ms.to_be_bytes());
+                body.push(*duck);
+                body.extend_from_slice(&local.to_be_bytes());
+            }
+            SoundOperation::Stop { channel, fade_ms } => {
+                body.extend_from_slice(&[SOUND_STOP, *channel]);
+                body.extend_from_slice(&fade_ms.to_be_bytes());
+            }
+            SoundOperation::Gain { channel, gain, fade_ms } => {
+                body.extend_from_slice(&[SOUND_GAIN, *channel, *gain]);
+                body.extend_from_slice(&fade_ms.to_be_bytes());
+            }
+            SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, split, setup } => {
+                body.extend_from_slice(&[SOUND_LOCAL_START, context.code()]);
+                body.extend_from_slice(&local.to_be_bytes());
+                body.extend_from_slice(&[*channel, *code, *variant, *gain]);
+                body.extend_from_slice(&fade_ms.to_be_bytes());
+                body.extend_from_slice(&[*duck, *option, *split]);
+                push_bytes(body, setup)?;
+            }
+            SoundOperation::Midi { local, status, data1, data2 } => {
+                body.push(SOUND_MIDI);
+                body.extend_from_slice(&local.to_be_bytes());
+                body.extend_from_slice(&[*status, *data1, *data2]);
+            }
+            SoundOperation::SystemExclusive { local, bytes } => {
+                body.push(SOUND_SYSTEM_EXCLUSIVE);
+                body.extend_from_slice(&local.to_be_bytes());
+                push_bytes(body, bytes)?;
+            }
+            SoundOperation::LocalStop { local, fade_ms } => {
+                body.push(SOUND_LOCAL_STOP);
+                body.extend_from_slice(&local.to_be_bytes());
+                body.extend_from_slice(&fade_ms.to_be_bytes());
+            }
+            SoundOperation::Watch { context, items } => {
+                body.extend_from_slice(&[SOUND_WATCH, context.code()]);
+                push_count(body, items.len(), super::MAX_WATCHED, "too many watched values")?;
+                for item in items {
+                    match item.target {
+                        WatchTarget::Channel(channel) => body.extend_from_slice(&[WATCH_CHANNEL, 0, channel]),
+                        WatchTarget::Local(local) => {
+                            body.push(WATCH_LOCAL);
+                            body.extend_from_slice(&local.to_be_bytes());
+                        }
+                    }
+                    body.push(item.space);
+                    for field in [item.b, item.c, item.d] {
+                        body.extend_from_slice(&field.to_be_bytes());
+                    }
+                }
+            }
             SoundOperation::Load { context, load, name } => {
                 body.extend_from_slice(&[SOUND_LOAD, context.code()]);
                 body.extend_from_slice(&load.to_be_bytes());
-                push_name(body, &name)?;
+                push_name(body, name)?;
             }
             SoundOperation::Release { load } => {
                 body.push(SOUND_RELEASE);
                 body.extend_from_slice(&load.to_be_bytes());
             }
-            SoundOperation::StreamOpen { context, stream, voice, from_ms, gain, flags, name } => {
-                body.extend_from_slice(&[SOUND_STREAM_OPEN, context.code(), stream, voice]);
+            SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, name } => {
+                body.extend_from_slice(&[SOUND_STREAM_OPEN, context.code(), *stream, *channel]);
                 body.extend_from_slice(&from_ms.to_be_bytes());
-                body.extend_from_slice(&[gain, flags]);
-                push_name(body, &name)?;
+                body.extend_from_slice(&[*gain, *flags]);
+                push_name(body, name)?;
             }
             SoundOperation::StreamControl { stream, control, value } => {
-                body.extend_from_slice(&[SOUND_STREAM_CONTROL, stream, control.code()]);
+                body.extend_from_slice(&[SOUND_STREAM_CONTROL, *stream, control.code()]);
                 body.extend_from_slice(&value.to_be_bytes());
             }
         }
@@ -928,22 +1151,65 @@ fn write_sound(operations: &[SoundOperation], body: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
+fn read_watch_items(section: &mut Fields<'_>) -> Result<Vec<WatchItem>, ProtocolError> {
+    let count = section.count_u16(super::MAX_WATCHED, "too many watched values")?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let target = match section.u8()? {
+            WATCH_CHANNEL => {
+                hold(section.u8()? == 0, "watch target")?;
+                WatchTarget::Channel(section.u8()?)
+            }
+            WATCH_LOCAL => WatchTarget::Local(section.u16()?),
+            _ => return bad("watch target"),
+        };
+        items.push(WatchItem { target, space: section.u8()?, b: section.u16()?, c: section.u16()?, d: section.u16()? });
+    }
+    Ok(items)
+}
+
 fn read_sound(section: &mut Fields<'_>) -> Result<Vec<SoundOperation>, ProtocolError> {
     let count = section.count_u16(MAX_SOUND_OPERATIONS, "too many sound operations")?;
     let mut operations = Vec::with_capacity(count);
     for _ in 0..count {
         let operation = match section.u8()? {
-            SOUND_PLAY => SoundOperation::Play { voice: section.u8()?, sound: section.u8()?, gain: section.u8()?, flags: section.u8()? },
-            SOUND_STOP => SoundOperation::Stop { voice: section.u8()? },
-            SOUND_SYNTH_START => SoundOperation::SynthStart { part: section.u8()?, family: section.u8()?, variant: section.u8()?, gain: section.u8()? },
-            SOUND_MIDI => SoundOperation::Midi { part: section.u8()?, status: section.u8()?, data1: section.u8()?, data2: section.u8()? },
-            SOUND_SYNTH_STOP => SoundOperation::SynthStop { part: section.u8()? },
+            SOUND_PLAY => SoundOperation::Play {
+                context: ContextId::of(section.u8()?)?,
+                channel: section.u8()?,
+                sound: section.u8()?,
+                gain: section.u8()?,
+                flags: section.u8()?,
+                fade_ms: section.u16()?,
+                duck: section.u8()?,
+                local: section.u16()?,
+            },
+            SOUND_STOP => SoundOperation::Stop { channel: section.u8()?, fade_ms: section.u16()? },
+            SOUND_GAIN => SoundOperation::Gain { channel: section.u8()?, gain: section.u8()?, fade_ms: section.u16()? },
+            SOUND_LOCAL_START => SoundOperation::LocalStart {
+                context: ContextId::of(section.u8()?)?,
+                local: section.u16()?,
+                channel: section.u8()?,
+                code: section.u8()?,
+                variant: section.u8()?,
+                gain: section.u8()?,
+                fade_ms: section.u16()?,
+                duck: section.u8()?,
+                option: section.u8()?,
+                split: section.u8()?,
+                setup: section.bytes(MOST_SETUP_BYTES, "setup block")?.to_vec(),
+            },
+            SOUND_MIDI => SoundOperation::Midi { local: section.u16()?, status: section.u8()?, data1: section.u8()?, data2: section.u8()? },
+            SOUND_SYSTEM_EXCLUSIVE => {
+                SoundOperation::SystemExclusive { local: section.u16()?, bytes: section.bytes(MOST_SYSTEM_EXCLUSIVE_BYTES, "system exclusive")?.to_vec() }
+            }
+            SOUND_LOCAL_STOP => SoundOperation::LocalStop { local: section.u16()?, fade_ms: section.u16()? },
+            SOUND_WATCH => SoundOperation::Watch { context: ContextId::of(section.u8()?)?, items: read_watch_items(section)? },
             SOUND_LOAD => SoundOperation::Load { context: ContextId::of(section.u8()?)?, load: section.u16()?, name: read_name(section)? },
             SOUND_RELEASE => SoundOperation::Release { load: section.u16()? },
             SOUND_STREAM_OPEN => SoundOperation::StreamOpen {
                 context: ContextId::of(section.u8()?)?,
                 stream: section.u8()?,
-                voice: section.u8()?,
+                channel: section.u8()?,
                 from_ms: section.u32()?,
                 gain: section.u8()?,
                 flags: section.u8()?,
@@ -955,6 +1221,7 @@ fn read_sound(section: &mut Fields<'_>) -> Result<Vec<SoundOperation>, ProtocolE
         operation.check()?;
         operations.push(operation);
     }
+    hold(operations.iter().filter(|operation| operation.is_command()).count() <= SOUND_COMMANDS, "too many sound commands")?;
     Ok(operations)
 }
 

@@ -224,6 +224,26 @@ impl Screen {
         self.engine.take_sounds()
     }
 
+    /// What the mixer refused of a script's local sound, for the scripts'
+    /// next step (section 3.5.9, event 25), as the sound helper reports
+    /// it to the decoder.
+    pub fn sound_refused(&mut self, channel: u8, what: protocol::script::Refusal) {
+        self.engine.script_sound_state().refused(channel, what);
+    }
+
+    /// What a step tells the scripts of their sound: each context's
+    /// watched values (section 3.5.7) and the refusals since the last
+    /// step, at most `room` of them. The runner has no sound helper to
+    /// meter, so a metered value (a level, an envelope's stage or level,
+    /// the voices sounding) reads 0 here.
+    pub fn step_sound(&mut self, room: usize) -> (Vec<protocol::script::AudioValues>, Vec<protocol::script::SoundReport>) {
+        let values = [protocol::script::ContextId::Page, protocol::script::ContextId::Channel]
+            .into_iter()
+            .filter_map(|context| self.engine.script_audio_values(context))
+            .collect();
+        (values, self.engine.script_sound_state().take_refusals(room))
+    }
+
     /// Lays a picture the decoder sends, whole or a part, over the one
     /// kept, as the interface does.
     fn lay(&mut self, picture: &RegisPicture) {

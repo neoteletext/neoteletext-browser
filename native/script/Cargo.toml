@@ -34,6 +34,11 @@ neoteletext-rules.workspace = true
 neoteletext-web.workspace = true
 # The synthesizer families' codec numbers, by name (script-api.md section 3.5).
 neoteletext-audio.workspace = true
+# The families' interfaces (script-api.md sections 3.5.1 and 3.5.3): what
+# each takes, its patch check and inline messages, its readable fields,
+# the effects' settings and ASID's register data, so that every message a
+# script sends is checked at the call by the engine's own code.
+neoteletext-audio-instruments = { workspace = true, features = ["interface"] }
 # MIT, the project's own, no dependencies: the ReGIS renderer, for its
 # `Validator`, which checks each step's commit before it is sent, and its
 # limits by name (script-api.md sections 6.2 and 11.1).

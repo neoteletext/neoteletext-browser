@@ -59,6 +59,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use neoteletext_audio_mix::{Mixer, Start};
 use neoteletext_rules::table::WATCH_LEVEL;
 use protocol::audio::{Audio, MAX_WATCH_SLOTS, Sound, WatchSlot};
+use protocol::script::Refusal;
 
 use held::Held;
 use limiter::Limiter;
@@ -631,15 +632,20 @@ pub fn set_sound(mixers: &Mutex<Mixers>, sound: bool, volume: u8) {
 
 /// Applies one voice operation of `channel` from the trusted core: its
 /// buffer is allocated before the lock is taken, and what it leaves to
-/// free is freed after the lock is let go (finding F-55).
-pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) {
+/// free is freed after the lock is let go (finding F-55). What of a local
+/// sound it refused, for the view to be told (script-api.md section
+/// 3.5.9): a start the instrument process did not make, on its audio
+/// channel, or the first message a full queue dropped since the queue
+/// last went with a block.
+pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, Refusal)> {
     // A definition beyond the channel's share is refused before its
     // buffer is allocated: only this thread changes what a channel holds.
     if let Audio::Define { sound, samples, .. } = audio
         && !mixers.lock().unwrap_or_else(PoisonError::into_inner).has_room(channel, sound, usize::try_from(samples).unwrap_or(usize::MAX))
     {
-        return;
+        return None;
     }
+    let mut refused = None;
     let operation = match audio {
         // A local sound's instrument is made and given its setup in the
         // instrument process before the lock is taken for it, with the
@@ -650,16 +656,34 @@ pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) {
                 (locked.take_banks(channel, voice), locked.links.get(&channel).cloned())
             };
             let local = link.and_then(|link| LocalVoice::new((0, 0), &link, &start, banks));
+            if local.is_none() {
+                refused = Some((voice, Refusal::Start));
+            }
             Operation::Local { voice, start, ring: vec![0; Mixer::pulled_ring()], local }
+        }
+        // A script's system exclusive message (RULE-63's
+        // `LocalSystemExclusive`) goes to the instrument process at once,
+        // on this thread, never the audio thread's: the request a block
+        // carries is of fixed size and holds channel messages alone. It is
+        // thus applied before any channel message still waiting in the
+        // queue for the next block, at most one block (2.67 milliseconds)
+        // earlier than its place.
+        Audio::LocalSystemExclusive { channel: voice, bytes } => {
+            let target = mixers.lock().unwrap_or_else(PoisonError::into_inner).local_target(channel, voice);
+            if let Some((link, local)) = target {
+                link.system_exclusive(local, bytes);
+            }
+            return None;
         }
         other => Operation::prepare(other),
     };
     let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
-    let Leftover { mixer, buffer, local } = locked.apply(channel, operation);
+    let Leftover { mixer, buffer, local, refused: queue } = locked.apply(channel, operation);
     drop(locked);
     drop(mixer);
     drop(buffer);
     drop(local);
+    refused.or(queue)
 }
 
 /// A voice operation from the trusted core with the buffer it gives the
@@ -700,6 +724,8 @@ struct Leftover {
     /// A local sound's instrument that another replaced, or that could
     /// not be started.
     local: Option<Box<LocalVoice>>,
+    /// A message a local sound's full queue dropped, on its audio channel.
+    refused: Option<(u8, Refusal)>,
 }
 
 impl Mixers {
@@ -722,6 +748,14 @@ impl Mixers {
             }
             None => Held::default().has_room(samples, 0, others),
         }
+    }
+
+    /// The instrument process's link and number of the open local sound on
+    /// audio channel `voice` of `channel`, for a message sent outside a
+    /// block's request.
+    fn local_target(&self, channel: u32, voice: u8) -> Option<(Arc<Link>, u32)> {
+        let local = self.channels.get(&channel)?.locals.voices.get(usize::from(voice))?.as_ref()?;
+        (!local.ended).then(|| local.target())
     }
 
     /// The banks given for the local sound about to start on audio channel
@@ -747,7 +781,7 @@ impl Mixers {
                 self.muted.remove(&channel);
                 self.watches.remove(&channel);
                 self.note_activity();
-                return Leftover { mixer, buffer: None, local: None };
+                return Leftover { mixer, buffer: None, local: None, refused: None };
             }
             // Kept apart from the mixer, so a mute given before the
             // channel's first sound holds when its mixer is made.
@@ -880,11 +914,7 @@ impl Channel {
                 }
                 // A rule's MIDI message, for the local sound's next block
                 // (RULE-62).
-                Audio::LocalMidi { channel: voice, status, data1, data2 } => {
-                    if let Some(local) = locals.voices.get_mut(usize::from(voice)).and_then(Option::as_mut) {
-                        local.queue([status, data1, data2]);
-                    }
-                }
+                Audio::LocalMidi { channel: voice, status, data1, data2 } => leftover.refused = locals.queue(voice, [status, data1, data2]),
                 Audio::Samples { sound, first, pcm } => {
                     if let Some(key) = names.get(Name::Stored(sound)) {
                         mixer.samples(key, usize::try_from(first).unwrap_or(usize::MAX), &pcm);
@@ -941,7 +971,14 @@ impl Channel {
                     }
                 }
                 // Prepared with their buffers, or applied above.
-                Audio::Define { .. } | Audio::Stream { .. } | Audio::Mute(_) | Audio::Reset | Audio::Local { .. } | Audio::Watch(_) | Audio::Pause(_) => {}
+                Audio::Define { .. }
+                | Audio::Stream { .. }
+                | Audio::Mute(_)
+                | Audio::Reset
+                | Audio::Local { .. }
+                | Audio::LocalSystemExclusive { .. }
+                | Audio::Watch(_)
+                | Audio::Pause(_) => {}
             },
         }
         leftover
@@ -954,7 +991,7 @@ impl Channel {
         let Self { mixer, names, locals, held, .. } = self;
         let mut leftover = Leftover::default();
         if !held.has_room(ring.len(), 0, others) {
-            return Leftover { mixer: None, buffer: Some(ring), local };
+            return Leftover { mixer: None, buffer: Some(ring), local, refused: None };
         }
         let place = locals.voices.get_mut(usize::from(voice));
         match (local, place, names.renew(Name::Stream(voice, start.sound))) {

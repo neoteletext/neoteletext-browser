@@ -30,8 +30,12 @@ neoteletext-audio.workspace = true
 # docs/audio/effects.md, the engine's DEC-7769), local sounds made from
 # the taps of the channels below their own: the tape echo with its spring
 # (DEC-7770, its patent searches clear under DEC-7773 item 4), the hall
-# reverb (DEC-7771) and the channel vocoder (DEC-7772).
+# reverb (DEC-7771) and the channel vocoder (DEC-7772). And the
+# synth6581 family's chip, a local sound since the engine's REQ-7837,
+# programmed by ASID register writes from a page's script (script-api.md
+# section 3.5.5).
 neoteletext-audio-instruments = { workspace = true, features = [
+    "synth6581",
     "synth7",
     "synth106",
     "synthd",

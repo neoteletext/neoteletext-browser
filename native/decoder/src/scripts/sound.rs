@@ -180,6 +180,9 @@ pub(super) struct Keeper {
     reserved: bool,
     /// Contexts that ended, whose stream ends at the next feed.
     ended: Vec<ContextId>,
+    /// The scripts stopped for good: at the next feed, what they play is
+    /// stopped and their sound state forgotten.
+    stopped: bool,
 }
 
 /// Writes an ask for the trusted core.
@@ -213,7 +216,7 @@ impl Keeper {
 
     /// When the loop must wake for the stream, on the engine's clock.
     pub(super) fn due_us(&self, now_us: u64) -> Option<u64> {
-        if !self.ended.is_empty() {
+        if !self.ended.is_empty() || self.stopped {
             return Some(now_us);
         }
         let feeder = self.feeder.as_ref()?;
@@ -268,7 +271,7 @@ impl Keeper {
                         }
                     }
                 }
-                SoundOperation::StreamOpen { context, stream, voice, from_ms, gain, flags, name } => {
+                SoundOperation::StreamOpen { context, stream, channel: voice, from_ms, gain, flags, name } => {
                     self.reserve(engine);
                     self.stop_stream(engine, out, StreamState::Stopped)?;
                     if !streams(context) {
@@ -311,9 +314,12 @@ impl Keeper {
                 }
                 SoundOperation::Play { .. }
                 | SoundOperation::Stop { .. }
-                | SoundOperation::SynthStart { .. }
-                | SoundOperation::SynthStop { .. }
-                | SoundOperation::Midi { .. } => {}
+                | SoundOperation::Gain { .. }
+                | SoundOperation::LocalStart { .. }
+                | SoundOperation::LocalStop { .. }
+                | SoundOperation::Midi { .. }
+                | SoundOperation::SystemExclusive { .. }
+                | SoundOperation::Watch { .. } => {}
             }
         }
         Ok(())
@@ -443,6 +449,15 @@ impl Keeper {
         if !self.ended.contains(&context) {
             self.ended.push(context);
         }
+    }
+
+    /// The scripts stopped for good (section 3.5.1): the script host,
+    /// which stops what a context played when it ends, can no longer, so
+    /// the decoder does, at the next feed.
+    pub(super) fn scripts_stopped(&mut self) {
+        self.context_closing(ContextId::Page);
+        self.context_closing(ContextId::Channel);
+        self.stopped = true;
     }
 
     /// A context's stream ends.
@@ -582,6 +597,9 @@ impl Keeper {
     pub(super) fn feed(&mut self, engine: &mut Engine, out: &mut dyn Write) -> Result<(), ProtocolError> {
         for context in core::mem::take(&mut self.ended) {
             self.context_ended(context, engine, out)?;
+        }
+        if core::mem::take(&mut self.stopped) {
+            engine.script_sound_stopped();
         }
         let now = engine.now_us();
         let Some(feeder) = self.feeder.as_mut() else { return Ok(()) };

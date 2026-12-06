@@ -40,7 +40,8 @@ macro_rules! numbered {
 
 numbered! {
     /// An operation a script asks of its host (section 10.2): the shared
-    /// core's, 1 to 21, and sound and synthesizers, 30 to 35.
+    /// core's, 1 to 21, and sound, 22 to 24 and 30 to 39 (version 3,
+    /// section 3.5).
     Op:
     /// A log line: a level 0 to 4 and its text.
     LOG = 1,
@@ -84,17 +85,29 @@ numbered! {
     ZONE = 20,
     /// Tells the host a thing has, or no longer has, a listener for a kind of event.
     LISTEN = 21,
-    /// Plays one of the channel's sounds.
+    /// Ramps an audio channel's gain: channel, gain, fade (version 3).
+    SOUND_GAIN = 22,
+    /// A message of a form to a local sound: a system exclusive message, a
+    /// patch, register writes or an effect's setting (version 3).
+    SYNTH_SYSEX = 23,
+    /// A context's whole watch list, or with one index and no payload the
+    /// value the last step gave it (version 3).
+    SOUND_WATCH = 24,
+    /// Plays a sound on an audio channel: channel, sound, gain, flags,
+    /// fade, duck; gives the local id of a local sound it starts, or 0.
     SOUND_PLAY = 30,
-    /// Stops what a voice plays.
+    /// Stops an audio channel: channel, fade.
     SOUND_STOP = 31,
-    /// Starts a synthesizer on a part.
+    /// Starts a local sound of a kind on an audio channel, with its setup
+    /// list; gives its local id.
     SYNTH_START = 32,
-    /// A MIDI channel message for a part.
+    /// MIDI channel messages for a local sound: the first in the ints,
+    /// any further as bytes, all sent or none.
     SYNTH_MIDI = 33,
-    /// A note held for a number of ticks.
+    /// A note held for a number of ticks: local id, MIDI channel, key,
+    /// velocity, ticks.
     SYNTH_NOTE = 34,
-    /// All notes off and the instrument released.
+    /// A local sound's end: local id, fade.
     SYNTH_STOP = 35,
     /// Loads a sound file the manifest declared, by its name; gives the load's number (version 2).
     SOUND_LOAD = 36,
@@ -315,6 +328,10 @@ numbered! {
     SOUND_LOADED = 23,
     /// A stream's state: its number and 256 times the state, its place, its length and what is held ahead; its label (version 2).
     STREAM_STATE = 24,
+    /// Something of the context's sound was refused after it left: the
+    /// audio channel, the local id, and what (1 a start, 2 the queue, 3
+    /// the budget) (version 3).
+    SOUND_REFUSED = 25,
     /// An answer's head: the request, the status, the response type and whether redirected; the address, status text and headers.
     FETCH_HEAD = 30,
     /// A piece of an answer's body.
@@ -404,25 +421,30 @@ mod tests {
         // The network's events are the host's own too: it makes them from the web client's answers.
         assert_eq!(
             own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
-            vec![EventKind::SOUND_ALLOWED, EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::RG_COMMIT_FAILED]
+            vec![EventKind::SOUND_ALLOWED, EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::SOUND_REFUSED, EventKind::RG_COMMIT_FAILED]
         );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
         assert!(Carried::of(u8::try_from(EventKind::SOUND_ALLOWED.number()).unwrap()).is_err());
     }
 
-    /// The families a script may start are the ones the batch's reader
-    /// takes: the rule table's first to its last, less the bank codec, which
-    /// names no family, and less synth303 and synth808, which version 1 of
-    /// the script API does not name (the engine's DEC-7767: a new family is a
-    /// new API version).
+    /// The kinds a script may start are every family and effect the
+    /// batch's reader takes, the rule table's first to its last less the
+    /// bank codec, each with every variant the engine's interface has, and
+    /// each has its readable fields (section 3.5.3).
     #[test]
-    fn the_families_are_the_batchs() {
-        use neoteletext_rules::limits::{BANK_CODEC, FIRST_FAMILY, LAST_FAMILY};
-        /// Families the rule table takes that version 1 of the script API does not name.
-        const LATER_FAMILIES: [u8; 2] = [neoteletext_audio::Codec::Synth303.code(), neoteletext_audio::Codec::Synth808.code()];
-        let codes: Vec<u8> = FAMILIES.iter().map(|(_, codec)| codec.code()).collect();
-        let named = |code: &u8| *code != BANK_CODEC && !LATER_FAMILIES.contains(code);
-        assert_eq!(codes, (FIRST_FAMILY..=LAST_FAMILY).filter(named).collect::<Vec<u8>>());
+    fn the_kinds_are_every_family_and_variant() {
+        use neoteletext_audio_instruments::watch;
+        use neoteletext_rules::limits::{BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, MAX_VARIANT};
+        let mut expected = Vec::new();
+        for code in (FIRST_FAMILY..=LAST_FAMILY).filter(|code| *code != BANK_CODEC) {
+            for variant in 0..=MAX_VARIANT {
+                if watch::fields(code, variant).is_some_and(|fields| !fields.is_empty()) {
+                    expected.push((code, variant));
+                }
+            }
+        }
+        let kinds: Vec<(u8, u8)> = crate::host::sound::KINDS.iter().map(|kind| (kind.code, kind.variant)).collect();
+        assert_eq!(kinds, expected);
     }
 }
 
@@ -640,19 +662,6 @@ numbered! {
     SOUND = -1,
 }
 
-/// The synthesizer families a script may start, each by the name the API
-/// gives it and the engine's codec of that number (script-api.md section
-/// 3.5; `neoteletext-audio/src/codec.rs`).
-pub const FAMILIES: [(&str, neoteletext_audio::Codec); 7] = [
-    ("sid", neoteletext_audio::Codec::Synth6581),
-    ("dx7", neoteletext_audio::Codec::Synth7),
-    ("juno", neoteletext_audio::Codec::Synth106),
-    ("synthd", neoteletext_audio::Codec::SynthD),
-    ("synth53", neoteletext_audio::Codec::Synth53),
-    ("synth8", neoteletext_audio::Codec::Synth8),
-    ("synth80", neoteletext_audio::Codec::Synth80),
-];
-
 /// The parts of the prelude beside the shared core. Every context's realm
 /// runs them all ([`crate::Container::open`]); a choice of them is for
 /// measuring what each costs a context's start (`tests/start.rs`, rdm
@@ -702,21 +711,30 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "DISPATCH", &mut DispatchBit::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "CAUSE", &mut NavigateCause::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "HANDLE", &mut Handle::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-    table(&mut out, "FAMILY", &mut FAMILIES.iter().map(|(name, codec)| (*name, i64::from(codec.code()))));
+    kinds(&mut out);
+    table(&mut out, "MIDI", &mut midi_numbers().into_iter());
     // The bounds the prelude itself needs: to round delays to ticks, to
     // cut a log line before it is sent, and to give the standard's errors
     // where a standard names one.
-    let bounds: [(&str, i64); 7] = [
+    let bounds: [(&str, i64); 12] = [
         ("TICKS_PER_SECOND", i64::try_from(limits::TICKS_PER_SECOND).unwrap_or(i64::MAX)),
         ("MAX_TIMER_TICKS", i64::from(limits::MAX_TIMER_TICKS)),
         ("MAX_LOG_CHARS", i64::try_from(limits::MAX_LOG_CHARS).unwrap_or(i64::MAX)),
         ("MAX_RANDOM_BYTES", i64::try_from(limits::MAX_RANDOM_BYTES).unwrap_or(i64::MAX)),
-        ("MAX_NOTE_TICKS", i64::from(limits::MAX_NOTE_TICKS)),
         ("MAX_GAIN", i64::from(limits::MAX_GAIN)),
+        ("MIN_FADE_MS", i64::from(limits::MIN_FADE_MS)),
+        ("AUDIO_CHANNELS", i64::from(limits::AUDIO_CHANNELS)),
+        ("MAX_WATCHED", i64::try_from(limits::MAX_WATCHED).unwrap_or(i64::MAX)),
+        ("REGISTER_IDS", i64::try_from(neoteletext_audio_instruments::synth6581::interface::REGISTER_IDS).unwrap_or(i64::MAX)),
+        ("MIDI_CHANNELS", i64::from(limits::MIDI_CHANNELS)),
+        ("MAX_MIDI_DATA", i64::from(limits::MAX_MIDI_DATA)),
         ("MAX_MIDI_BEND", i64::from(limits::MAX_MIDI_BEND)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
     out.push_str(include_str!("prelude.js"));
+    // The device layer of `nt.sound` (section 3.5), which reaches the host
+    // only through the port the core gives it.
+    out.push_str(include_str!("sound.js"));
     if parts.naplps {
         table(&mut out, "NP", &mut crate::host::naplps::program::table());
         table(&mut out, "NP_BOUND", &mut crate::host::naplps::prelude_bounds().into_iter());
@@ -751,6 +769,69 @@ pub fn prelude_of(parts: Parts) -> String {
     }
     out.push_str("\n})();\n");
     out
+}
+
+/// The MIDI 1.0 numbers the device layer sends by name (MIDI 1.0
+/// detailed specification, Table 1 and Table 3), the engine's constants,
+/// and the effects' controllers (effects.md section 3).
+fn midi_numbers() -> Vec<(&'static str, i64)> {
+    use neoteletext_audio_instruments::effects::interface::{INPUT_LEVEL_FIRST, TAKE_MASK};
+    use neoteletext_audio_instruments::midi::{controller, status};
+    [
+        ("NOTE_OFF", status::NOTE_OFF),
+        ("NOTE_ON", status::NOTE_ON),
+        ("CONTROL_CHANGE", status::CONTROL_CHANGE),
+        ("PROGRAM_CHANGE", status::PROGRAM_CHANGE),
+        ("PITCH_BEND", status::PITCH_BEND),
+        ("BANK_SELECT", controller::BANK_SELECT),
+        ("BANK_SELECT_FINE", controller::BANK_SELECT_FINE),
+        ("DATA_ENTRY", controller::DATA_ENTRY),
+        ("DATA_ENTRY_FINE", controller::DATA_ENTRY_FINE),
+        ("RPN_FINE", controller::RPN_FINE),
+        ("RPN_COARSE", controller::RPN_COARSE),
+        ("ALL_SOUND_OFF", controller::ALL_SOUND_OFF),
+        ("RESET_ALL_CONTROLLERS", controller::RESET_ALL_CONTROLLERS),
+        ("ALL_NOTES_OFF", controller::ALL_NOTES_OFF),
+        ("INPUT_LEVEL_FIRST", INPUT_LEVEL_FIRST),
+        ("TAKE_MASK", TAKE_MASK),
+    ]
+    .into_iter()
+    .map(|(name, number)| (name, i64::from(number)))
+    .collect()
+}
+
+/// Writes `KINDS`, section 3.5.3's record of every kind a script may
+/// start, from the engine's tables: each kind's code, variant, family
+/// document and readable fields (RULE-29), frozen.
+fn kinds(out: &mut String) {
+    use core::fmt::Write as _;
+    use neoteletext_audio_instruments::watch;
+    let quoted = |text: &str| format!("{text:?}");
+    out.push_str("const KINDS = Object.freeze({");
+    for kind in &crate::host::sound::KINDS {
+        let _ = write!(
+            out,
+            "{}: Object.freeze({{ kind: {}, code: {}, variant: {}, document: {}, fields: Object.freeze([",
+            kind.name,
+            quoted(kind.name),
+            kind.code,
+            kind.variant,
+            quoted(kind.document)
+        );
+        for field in watch::fields(kind.code, kind.variant).unwrap_or(&[]) {
+            let values: Vec<String> = field.values.iter().map(|value| quoted(value)).collect();
+            let _ = write!(
+                out,
+                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]) }}),",
+                quoted(field.name),
+                field.least,
+                field.greatest,
+                values.join(",")
+            );
+        }
+        out.push_str("]) }),");
+    }
+    out.push_str("});\n");
 }
 
 /// Writes a table of numbers into the prelude: a frozen object of the

@@ -44,7 +44,8 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::effects::{self, MOST_EFFECT_BYTES};
 use neoteletext_audio_instruments::local::Local;
-use neoteletext_audio_instruments::midi::{Banks, Instrument, MeterStage};
+use neoteletext_audio_instruments::midi::{Banks, Instrument, Message, MeterStage};
+use neoteletext_audio_instruments::watch;
 use protocol::instruments::{
     Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_ENVELOPE_STAGE, PartMeter, Render, Start, TAP_CHANNELS, ToInstruments, read_to_instruments,
     write_from_instruments,
@@ -91,6 +92,10 @@ struct Held {
     instrument: Sound,
     banks: Vec<Vec<u8>>,
     effect_bytes: usize,
+    /// Its family's code and variant, by which a script's system
+    /// exclusive message is checked against the family's interface.
+    family: u8,
+    variant: u8,
 }
 
 /// The sound's banks, as its instrument reads them.
@@ -142,7 +147,7 @@ impl Instruments {
             None => Local::instrument(start.family, start.variant, start.option, start.split).map(|instrument| (instrument, 0)),
         };
         let Some((instrument, effect_bytes)) = made else { return false };
-        let mut held = Box::new(Held { instrument, banks: start.banks, effect_bytes });
+        let mut held = Box::new(Held { instrument, banks: start.banks, effect_bytes, family: start.family, variant: start.variant });
         let Held { instrument, banks, .. } = &mut *held;
         instrument.start_with(&banks_of(banks), &start.setup);
         self.effect_bytes = self.effect_bytes.saturating_add(effect_bytes);
@@ -178,6 +183,21 @@ impl Instruments {
             *meter = PartMeter { stage: read.stage.code(), level: read.level, voices: read.voices };
         }
         block
+    }
+
+    /// Gives a local sound one system exclusive message from a script
+    /// (RULE-63's `LocalSystemExclusive`, script-api.md section 2.3 item
+    /// 2): checked here a third time against the family's own interface
+    /// (`watch::accepts`), and passed over unless it takes it. Whether it
+    /// was given. A number not held gives nothing.
+    pub fn system_exclusive(&mut self, local: u32, bytes: &[u8]) -> bool {
+        let Some(held) = self.held.get_mut(&local) else { return false };
+        let Held { instrument, banks, family, variant, .. } = &mut **held;
+        if !watch::accepts(*family, *variant, &Message::SystemExclusive(bytes)) {
+            return false;
+        }
+        let _ = instrument.system_exclusive(bytes, &banks_of(banks));
+        true
     }
 
     /// Forgets a local sound's instrument, and frees an effect's memory.
@@ -231,6 +251,11 @@ pub fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
             ToInstruments::Render(render) => FromInstruments::Block(instruments.render(&render)),
             ToInstruments::End { local } => {
                 instruments.end(local);
+                continue;
+            }
+            // No answer: the sound helper's reader thread does not wait.
+            ToInstruments::SystemExclusive { local, bytes } => {
+                let _ = instruments.system_exclusive(local, &bytes);
                 continue;
             }
         };

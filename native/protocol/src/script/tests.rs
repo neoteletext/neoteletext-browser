@@ -3,9 +3,10 @@
 //! value one past it whole, written or read, and a batch's sections come
 //! at most once, in their order, each read to its exact length.
 
+use neoteletext_audio::{MAX_FADE_MS, MIN_FADE_MS};
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::{
-    AUDIO_CHANNELS, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_PART, MAX_VARIANT,
+    AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_VARIANT,
 };
 use neoteletext_rules::table::{Target, TargetKind};
 
@@ -98,9 +99,17 @@ fn step() -> Step {
             SoundReport::Ended { voice: 3 },
             SoundReport::Loaded {
                 load: 2,
-                outcome: sound::LoadOutcome::Loaded(vec![sound::LoadedSound { handle: 192, duration_ms: 1_234, label: "click".into() }]),
+                outcome: sound::LoadOutcome::Loaded(vec![sound::LoadedSound {
+                    handle: 192,
+                    duration_ms: 1_234,
+                    codec: 1,
+                    variant: 0,
+                    local: false,
+                    label: "click".into(),
+                }]),
             },
             SoundReport::Loaded { load: 3, outcome: sound::LoadOutcome::Bound("MAX_LOADED_SOUND_SECONDS".into()) },
+            SoundReport::Refused { channel: 2, local: u16::MAX, what: Refusal::Budget },
             SoundReport::Loaded { load: 4, outcome: sound::LoadOutcome::Refused },
             SoundReport::Stream(sound::StreamReport {
                 stream: 1,
@@ -120,6 +129,10 @@ fn step() -> Step {
             }),
         ],
         faults: vec![FaultReport { code: 2, bound: "MAX_BATCH_BYTES".into() }],
+        audio_values: vec![
+            AudioValues { context: ContextId::Page, values: vec![i32::MIN, 0, i32::MAX] },
+            AudioValues { context: ContextId::Channel, values: Vec::new() },
+        ],
     }
 }
 
@@ -131,6 +144,10 @@ fn widest_step() -> Step {
         cycle_ended: vec![1; MAX_CYCLE_ENDS],
         bounds: vec![Bounds { handle: 3, x: 0, y: 0, width: 1, height: 1 }; MAX_TRACKED_DRAWINGS],
         sound: vec![SoundReport::Cue { voice: 0, cue: 1 }; MAX_SOUND_REPORTS],
+        audio_values: vec![
+            AudioValues { context: ContextId::Page, values: vec![i32::MIN; MAX_WATCHED] },
+            AudioValues { context: ContextId::Channel, values: vec![i32::MAX; MAX_WATCHED] },
+        ],
         faults: vec![FaultReport { code: 1, bound: "B".repeat(MAX_BOUND_NAME_BYTES) }; MAX_STEP_FAULTS],
         flags: StepFlags { tick: true, pausing: true, resumed: true, closing: true, sound_allowed: true },
         ..step()
@@ -185,17 +202,47 @@ fn operations() -> Vec<Operation> {
 
 fn sounds() -> Vec<SoundOperation> {
     vec![
-        SoundOperation::Play { voice: 3, sound: 255, gain: MAX_GAIN, flags: sound::PLAY_LOOP | sound::PLAY_AFTER },
-        SoundOperation::Stop { voice: 0 },
-        SoundOperation::SynthStart { part: MAX_PART, family: LAST_FAMILY, variant: MAX_VARIANT, gain: 1 },
-        SoundOperation::Midi { part: 0, status: 0x90, data1: MAX_MIDI_DATA, data2: 0 },
-        SoundOperation::SynthStop { part: 1 },
+        SoundOperation::Play {
+            context: ContextId::Page,
+            channel: 3,
+            sound: 255,
+            gain: MAX_GAIN,
+            flags: sound::PLAY_LOOP | sound::PLAY_AFTER,
+            fade_ms: MAX_FADE_MS,
+            duck: MAX_DUCK,
+            local: u16::MAX,
+        },
+        SoundOperation::Stop { channel: 0, fade_ms: MIN_FADE_MS },
+        SoundOperation::LocalStart {
+            context: ContextId::Channel,
+            local: 1,
+            channel: 3,
+            code: LAST_FAMILY,
+            variant: MAX_VARIANT,
+            gain: 1,
+            fade_ms: MIN_FADE_MS,
+            duck: 2,
+            option: 1,
+            split: MAX_MIDI_DATA,
+            setup: vec![0; MOST_SETUP_BYTES],
+        },
+        SoundOperation::Midi { local: 1, status: 0x9F, data1: MAX_MIDI_DATA, data2: 0 },
+        SoundOperation::LocalStop { local: 1, fade_ms: MAX_FADE_MS },
+        SoundOperation::Gain { channel: 2, gain: MAX_GAIN, fade_ms: MAX_FADE_MS },
+        SoundOperation::SystemExclusive { local: 1, bytes: [vec![MAX_MIDI_DATA; MOST_SYSTEM_EXCLUSIVE_BYTES - 1], vec![0xF7]].concat() },
+        SoundOperation::Watch {
+            context: ContextId::Page,
+            items: vec![
+                WatchItem { target: WatchTarget::Channel(3), space: SPACE_SOUND, b: 1, c: 0, d: 0 },
+                WatchItem { target: WatchTarget::Local(u16::MAX), space: SPACE_SYNTH, b: 0, c: 0x0F02, d: 127 },
+            ],
+        },
         SoundOperation::Load { context: ContextId::Page, load: u16::MAX, name: sound_name("click.ttau") },
         SoundOperation::Release { load: 7 },
         SoundOperation::StreamOpen {
             context: ContextId::Channel,
             stream: 1,
-            voice: 3,
+            channel: 3,
             from_ms: sound::MAX_STREAM_MILLISECONDS,
             gain: MAX_GAIN,
             flags: sound::STREAM_PAUSED,
@@ -205,6 +252,25 @@ fn sounds() -> Vec<SoundOperation> {
         SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Gain, value: u32::from(MAX_GAIN) },
         SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Stop, value: 0 },
     ]
+}
+
+/// A stop of `channel` at the shortest ramp.
+fn stop(channel: u8) -> SoundOperation {
+    SoundOperation::Stop { channel, fade_ms: MIN_FADE_MS }
+}
+
+/// The batch's play, changed by `change`.
+fn play(change: fn(&mut SoundOperation)) -> SoundOperation {
+    let mut play = sounds()[0].clone();
+    change(&mut play);
+    play
+}
+
+/// The batch's local start, changed by `change`.
+fn start(change: fn(&mut SoundOperation)) -> SoundOperation {
+    let mut start = sounds()[2].clone();
+    change(&mut start);
+    start
 }
 
 fn sound_name(text: &str) -> neoteletext_core::types::SoundName {
@@ -567,6 +633,14 @@ fn a_step_one_past_a_bound_is_refused() {
         ("bound name", Box::new(|step| step.faults = vec![FaultReport { code: 1, bound: "B".repeat(MAX_BOUND_NAME_BYTES + 1) }])),
         ("bound name", Box::new(|step| step.faults = vec![FaultReport { code: 1, bound: String::new() }])),
         ("bound name", Box::new(|step| step.faults = vec![FaultReport { code: 1, bound: "max batch".into() }])),
+        ("audio values", Box::new(|step| step.audio_values = vec![AudioValues { context: ContextId::Page, values: vec![0; MAX_WATCHED + 1] }])),
+        ("audio values", Box::new(|step| step.audio_values = vec![AudioValues { context: ContextId::Page, values: Vec::new() }; 2])),
+        (
+            "audio values",
+            Box::new(|step| {
+                step.audio_values = [ContextId::Page, ContextId::Channel, ContextId::Page].map(|context| AudioValues { context, values: Vec::new() }).to_vec();
+            }),
+        ),
     ];
     for (what, change) in wrong {
         let mut changed = step();
@@ -576,9 +650,9 @@ fn a_step_one_past_a_bound_is_refused() {
     }
 }
 
-/// A step's payload written by hand: its numbers, its flags, then its six
-/// lists, each a count and its items' bytes.
-fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 6]) -> Vec<u8> {
+/// A step's payload written by hand: its numbers, its flags, then its
+/// seven lists, each a count and its items' bytes.
+fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 7]) -> Vec<u8> {
     let mut payload = [41_u32.to_be_bytes().as_slice(), &7_u64.to_be_bytes(), &0_u16.to_be_bytes(), &[flags]].concat();
     for (count, items) in lists {
         payload.extend_from_slice(&list(*count, items));
@@ -589,9 +663,9 @@ fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 6]) -> Vec<u8> {
 /// The same bounds, read from bytes no writer of this crate made.
 #[test]
 fn a_step_one_past_a_bound_is_not_read() {
-    let none = || -> [(usize, Vec<u8>); 6] { Default::default() };
+    let none = || -> [(usize, Vec<u8>); 7] { Default::default() };
     let raw_event = |kind: u8, payload: usize| [vec![kind], vec![0; 16], field(&vec![0; payload])].concat();
-    let read = |flags: u8, lists: &[(usize, Vec<u8>); 6]| read_to_host(&mut frame(KIND_STEP, &raw_step(flags, lists)).as_slice());
+    let read = |flags: u8, lists: &[(usize, Vec<u8>); 7]| read_to_host(&mut frame(KIND_STEP, &raw_step(flags, lists)).as_slice());
     assert_eq!(
         read(0, &none()).unwrap(),
         Some(ToScriptHost::Step(Box::new(Step { sequence: 41, tick: 7, ..Step::default() }))),
@@ -618,6 +692,16 @@ fn a_step_one_past_a_bound_is_not_read() {
         lists[0] = (1, events);
         lists
     };
+    let with_values = |count: usize, items: Vec<u8>| {
+        let mut lists = none();
+        lists[6] = (count, items);
+        lists
+    };
+    let values = |context: u8, count: usize| [vec![context], list(count, &vec![0; 4 * count])].concat();
+    assert!(read(0, &with_values(2, [values(1, MAX_WATCHED), values(2, 0)].concat())).is_ok(), "both contexts' values at their bound");
+    assert!(refused(&read(0, &with_values(1, values(1, MAX_WATCHED + 1))), "audio values"));
+    assert!(refused(&read(0, &with_values(3, [values(1, 0), values(2, 0), values(1, 0)].concat())), "audio values"));
+    assert!(refused(&read(0, &with_values(1, values(3, 0))), "context"));
     assert!(read(0, &with_events(raw_event(21, MAX_EVENT_PAYLOAD_BYTES))).is_ok(), "the longest payload");
     assert!(refused(&read(0, &with_events(raw_event(21, MAX_EVENT_PAYLOAD_BYTES + 1))), "event payload"));
     assert!(refused(&read(0, &with_events(raw_event(0, 0))), "event kind"));
@@ -629,8 +713,9 @@ fn a_step_one_past_a_bound_is_not_read() {
     assert!(read(0b1_0000, &none()).is_ok(), "sound is allowed");
     assert!(refused(&read(0b10_0000, &none()), "step flags"));
     let mut lists = none();
-    // Forms 3 and 4 are a load's and a stream's (version 2); 5 is none.
-    lists[4] = (1, vec![5, 0]);
+    // Forms 3 and 4 are a load's and a stream's (version 2), 5 a
+    // refusal's (version 3); 6 is none.
+    lists[4] = (1, vec![6, 0]);
     assert!(refused(&read(0, &lists), "sound report"));
     lists = none();
     lists[5] = (1, [vec![0; 4], field(&[b'B'; MAX_BOUND_NAME_BYTES + 1])].concat());
@@ -775,7 +860,7 @@ fn a_section_with_one_item_too_many_is_not_read() {
         Counted { what: "too many sprites", tag: SPRITES, most: MAX_SPRITES, before: Vec::new(), item: vec![0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0] },
         Counted { what: "animate operations", tag: ANIMATE, most: MAX_ANIMATE_OPERATIONS, before: Vec::new(), item: vec![5, 2, 0, 1] },
         Counted { what: "too many objects", tag: NAPLPS_OBJECTS, most: MAX_NAPLPS_OBJECTS, before: [vec![0], field(b"")].concat(), item: Vec::new() },
-        Counted { what: "too many sound operations", tag: SOUND, most: MAX_SOUND_OPERATIONS, before: Vec::new(), item: vec![2, 0] },
+        Counted { what: "too many sound operations", tag: SOUND, most: MAX_SOUND_OPERATIONS, before: Vec::new(), item: vec![2, 0, 0, 5] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_WATCHED_PAINTINGS, before: vec![0b001], item: vec![0; 4] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_TRACKED_DRAWINGS, before: vec![0b010], item: vec![0; 4] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_WHEEL_THINGS, before: vec![0b100], item: vec![0; 4] },
@@ -840,7 +925,16 @@ fn a_section_at_its_bound_round_trips() {
             }),
             ..Batch::new(1)
         },
-        Batch { sound: Some(vec![sounds()[3]; MAX_SOUND_OPERATIONS]), ..Batch::new(1) },
+        Batch {
+            sound: Some(
+                [
+                    vec![sounds()[3].clone(); SOUND_COMMANDS],
+                    vec![sounds()[7].clone(), SoundOperation::Watch { context: ContextId::Channel, items: Vec::new() }],
+                ]
+                .concat(),
+            ),
+            ..Batch::new(1)
+        },
         Batch {
             watch: Some(Watch {
                 painted: Some(vec![1; MAX_WATCHED_PAINTINGS]),
@@ -968,25 +1062,142 @@ fn a_drawing_section_one_past_a_bound_is_not_written() {
     refuse_each(wrong);
 }
 
-/// The same for the sound, the watch lists, the labels, the title, the
-/// navigation, the log and the contexts' state.
+/// The same for the sound section of version 3: its count, plays, stops,
+/// gains and local starts.
+#[test]
+fn a_sound_section_one_past_a_bound_is_not_written() {
+    let wrong: Vec<(&str, Change<Batch>)> = vec![
+        ("too many sound operations", Box::new(|batch| batch.sound = Some(vec![stop(0); MAX_SOUND_OPERATIONS + 1]))),
+        ("too many sound commands", Box::new(|batch| batch.sound = Some(vec![stop(0); SOUND_COMMANDS + 1]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![stop(u8::try_from(AUDIO_CHANNELS).unwrap())]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { channel: 0, fade_ms: MIN_FADE_MS - 1 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { channel: 0, fade_ms: MAX_FADE_MS + 1 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Gain { channel: 0, gain: MAX_GAIN + 1, fade_ms: MIN_FADE_MS }]))),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![play(|play| {
+                    if let SoundOperation::Play { gain, .. } = play {
+                        *gain = MAX_GAIN + 1;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![play(|play| {
+                    if let SoundOperation::Play { duck, .. } = play {
+                        *duck = MAX_DUCK + 1;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { local, .. } = start {
+                        *local = 0;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { code, .. } = start {
+                        *code = FIRST_FAMILY - 1;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { code, .. } = start {
+                        *code = LAST_FAMILY + 1;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { code, .. } = start {
+                        *code = BANK_CODEC;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { variant, .. } = start {
+                        *variant = MAX_VARIANT + 1;
+                    }
+                })]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![start(|start| {
+                    if let SoundOperation::LocalStart { setup, .. } = start {
+                        setup.push(0);
+                    }
+                })]);
+            }),
+        ),
+    ];
+    refuse_each(wrong);
+}
+
+/// The same for the sound section's messages to local sounds and its
+/// watch lists.
+#[test]
+fn a_sound_message_one_past_a_bound_is_not_written() {
+    let wrong: Vec<(&str, Change<Batch>)> = vec![
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { local: 1, status: 0xF0, data1: 0, data2: 0 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { local: 0, status: 0x90, data1: 0, data2: 0 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { local: 1, status: 0x90, data1: MAX_MIDI_DATA + 1, data2: 0 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { local: 1, status: 0x90, data1: 0, data2: MAX_MIDI_DATA + 1 }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SystemExclusive { local: 1, bytes: Vec::new() }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SystemExclusive { local: 1, bytes: vec![0x43, 0x10] }]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SystemExclusive { local: 1, bytes: vec![0x80, 0xF7] }]))),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                batch.sound = Some(vec![SoundOperation::SystemExclusive { local: 1, bytes: [vec![0; MOST_SYSTEM_EXCLUSIVE_BYTES], vec![0xF7]].concat() }]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                let item = WatchItem { target: WatchTarget::Channel(0), space: SPACE_SOUND, b: 0, c: 0, d: 0 };
+                batch.sound = Some(vec![SoundOperation::Watch { context: ContextId::Page, items: vec![item; MAX_WATCHED + 1] }]);
+            }),
+        ),
+        (
+            "sound operation",
+            Box::new(|batch| {
+                let item = WatchItem { target: WatchTarget::Channel(0), space: 4, b: 0, c: 0, d: 0 };
+                batch.sound = Some(vec![SoundOperation::Watch { context: ContextId::Page, items: vec![item] }]);
+            }),
+        ),
+    ];
+    refuse_each(wrong);
+}
+
+/// The same for the watch lists, the labels, the title, the navigation,
+/// the log and the contexts' state.
 #[test]
 fn another_section_one_past_a_bound_is_not_written() {
     let wrong: Vec<(&str, Change<Batch>)> = vec![
-        ("too many sound operations", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { voice: 0 }; MAX_SOUND_OPERATIONS + 1]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { voice: u8::try_from(AUDIO_CHANNELS).unwrap() }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Play { voice: 0, sound: 1, gain: MAX_GAIN + 1, flags: 0 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SynthStop { part: MAX_PART + 1 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SynthStart { part: 0, family: FIRST_FAMILY - 1, variant: 0, gain: 0 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::SynthStart { part: 0, family: LAST_FAMILY + 1, variant: 0, gain: 0 }]))),
-        (
-            "sound operation",
-            Box::new(|batch| batch.sound = Some(vec![SoundOperation::SynthStart { part: 0, family: FIRST_FAMILY, variant: MAX_VARIANT + 1, gain: 0 }])),
-        ),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { part: 0, status: 0xF0, data1: 0, data2: 0 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { part: 0, status: 0x91, data1: 0, data2: 0 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { part: 0, status: 0x90, data1: MAX_MIDI_DATA + 1, data2: 0 }]))),
-        ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Midi { part: 0, status: 0x90, data1: 0, data2: MAX_MIDI_DATA + 1 }]))),
         ("watch lists", Box::new(|batch| batch.watch = Some(Watch::default()))),
         ("too many watched", Box::new(|batch| batch.watch = Some(Watch { painted: Some(vec![1; MAX_WATCHED_PAINTINGS + 1]), ..Watch::default() }))),
         ("too many watched", Box::new(|batch| batch.watch = Some(Watch { tracked: Some(vec![1; MAX_TRACKED_DRAWINGS + 1]), ..Watch::default() }))),
@@ -1068,11 +1279,14 @@ fn a_section_of_a_shape_no_writer_makes_is_not_read() {
     assert!(refused(&patched(objects(), 9, 2), "object frames"), "a region with frames");
     assert!(refused(&patched(objects(), 10, 0b100), "object flags"));
     assert!(refused(&patched(objects(), 11, 0), "object layer"));
-    let sound = || Batch { sound: Some(vec![SoundOperation::Midi { part: 0, status: 0x90, data1: 1, data2: 1 }]), ..Batch::new(1) };
-    // Operations 6 to 9 are version 2's loads and streams; 10 is none.
-    assert!(refused(&patched(sound(), 2, 10), "sound operation"));
+    let sound = || Batch { sound: Some(vec![SoundOperation::Midi { local: 1, status: 0x90, data1: 1, data2: 1 }]), ..Batch::new(1) };
+    // Operations 6 to 9 are version 2's loads and streams, 10 to 12
+    // version 3's gain, system exclusive message and watch list; 13 is
+    // none. After the operation, the local id's two bytes, then the
+    // status.
+    assert!(refused(&patched(sound(), 2, 13), "sound operation"));
     assert!(refused(&patched(sound(), 2, 0), "sound operation"));
-    assert!(refused(&patched(sound(), 4, 0xA0), "sound operation"));
+    assert!(refused(&patched(sound(), 5, 0xA0), "sound operation"));
     let watch = || Batch { watch: Some(Watch { painted: Some(vec![1]), ..Watch::default() }), ..Batch::new(1) };
     assert!(refused(&patched(watch(), 0, 0), "watch lists"));
     assert!(refused(&patched(watch(), 0, 0b1000), "watch lists"));

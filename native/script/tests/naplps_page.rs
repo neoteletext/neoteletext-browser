@@ -121,7 +121,7 @@ fn the_worked_game_example_draws_its_kept_pictures() {
         let batch = container.step(&with_events(at, u64::from(at), events)).expect("the step is answered");
         assert_eq!(lines(&batch), Vec::<String>::new(), "tick {at}");
         view(&batch);
-        started |= batch.sound.iter().flatten().any(|operation| matches!(operation, SoundOperation::SynthStart { part: 0, .. }));
+        started |= batch.sound.iter().flatten().any(|operation| matches!(operation, SoundOperation::LocalStart { channel: 0, .. }));
         titles.extend(batch.title.clone());
         if let Some(record) = &batch.naplps_objects {
             most = most.max(record.objects.len());

@@ -20,8 +20,8 @@ const show = (event) => {
 };
 for (const type of ["keydown", "keyup", "text", "pointerdown", "pointerup", "pointermove", "pointercancel", "wheel", "focus", "blur",
                     "visibilitychange", "navigate", "fault", "close"]) nt.addEventListener(type, show);
-nt.sound.addEventListener("cue", (event) => console.log("cue", event.voice, event.cue));
-nt.sound.addEventListener("ended", (event) => console.log("ended", event.voice));
+nt.sound.addEventListener("cue", (event) => console.log("cue", event.channel, event.cue));
+nt.sound.addEventListener("ended", (event) => console.log("ended", event.channel));
 "#;
 
 const INPUT: &str = "\

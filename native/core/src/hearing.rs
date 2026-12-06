@@ -54,12 +54,56 @@ struct Heard {
     /// The audio channels a local sound was started on and not stopped or
     /// replaced since (page-rules.md RULE-60).
     local: [bool; neoteletext_audio::CHANNELS as usize],
+    /// Which of those local sounds are effects, which are not counted
+    /// against `MOST_LOCAL_SOUNDS` (effects.md EFX-9): their memory is
+    /// held to the instrument process's `MOST_EFFECT_BYTES` instead.
+    effect: [bool; neoteletext_audio::CHANNELS as usize],
     /// The presentation tick the sound commands were last counted in, and
     /// how many passed in it (page-rules.md RULE-52 item 5).
     commands_tick: u32,
     commands: u32,
     /// Sound commands dropped by the budget since last taken (fault 10).
     commands_dropped: u32,
+    /// The audio channels those commands were for, bit `n` audio channel
+    /// `n`, for a script to be told (script-api.md section 3.5.9).
+    dropped_channels: u8,
+}
+
+/// The effects' codec codes (effects.md EFX-1, the engine's DEC-7769 item
+/// 4).
+const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
+
+/// The audio channel of a sound command (RULE-52 item 5): every operation
+/// that starts, stops, ramps or plays on one, and none other.
+fn command_channel(audio: &Audio) -> Option<u8> {
+    match audio {
+        Audio::Start { channel, .. }
+        | Audio::Stop { channel, .. }
+        | Audio::Gain { channel, .. }
+        | Audio::Local { channel, .. }
+        | Audio::LocalMidi { channel, .. }
+        | Audio::LocalSystemExclusive { channel, .. } => Some(*channel),
+        _ => None,
+    }
+}
+
+impl Heard {
+    /// A local sound of family `family` starts on audio channel `voice`,
+    /// unless it would be a third instrument of the view
+    /// (`MOST_LOCAL_SOUNDS`, RULE-60); an effect is not counted (EFX-9).
+    fn local_started(&mut self, voice: u8, family: u8) -> Option<()> {
+        let effect = EFFECT_CODES.contains(&family);
+        let others = (0_u8..)
+            .zip(self.local.iter().zip(self.effect.iter()))
+            .filter(|(other, (local, other_effect))| **local && !**other_effect && *other != voice)
+            .count();
+        if !effect && others >= neoteletext_audio::MOST_LOCAL_SOUNDS {
+            return None;
+        }
+        *self.local.get_mut(usize::from(voice))? = true;
+        *self.effect.get_mut(usize::from(voice))? = effect;
+        Some(())
+    }
 }
 
 /// The trusted core's record of what is heard.
@@ -110,7 +154,7 @@ impl Hearing {
         // tick from one view's decoder, however they arose, the rest
         // dropped and counted. A general protection of this core and the
         // sound helper, not a cap on a group (page-rules.md section 12.4).
-        if matches!(audio, Audio::Start { .. } | Audio::Stop { .. } | Audio::Gain { .. } | Audio::Local { .. } | Audio::LocalMidi { .. }) {
+        if let Some(audio_channel) = command_channel(&audio) {
             let tick = neoteletext_core::consts::presentation_tick_at_us(now_us);
             if tick != heard.commands_tick {
                 heard.commands_tick = tick;
@@ -118,6 +162,7 @@ impl Hearing {
             }
             if heard.commands >= protocol::rules::SOUND_COMMAND_BUDGET {
                 heard.commands_dropped = heard.commands_dropped.saturating_add(1);
+                heard.dropped_channels |= 1_u8.checked_shl(u32::from(audio_channel)).unwrap_or(0);
                 return None;
             }
             heard.commands = heard.commands.saturating_add(1);
@@ -187,16 +232,10 @@ impl Hearing {
             // setup block are passed on unread, as samples are. At most
             // `MOST_LOCAL_SOUNDS` play at once in a view (RULE-60), and a
             // MIDI message goes only to an audio channel a local sound
-            // was started on (RULE-21).
+            // was started on (RULE-21). An effect is not counted (EFX-9).
             Audio::LocalBank { .. } | Audio::Gain { .. } => {}
-            Audio::Local { channel: voice, .. } => {
-                let others = heard.local.iter().zip(0_u8..).filter(|(local, other)| **local && other != voice).count();
-                if others >= neoteletext_audio::MOST_LOCAL_SOUNDS {
-                    return None;
-                }
-                *heard.local.get_mut(usize::from(*voice))? = true;
-            }
-            Audio::LocalMidi { channel: voice, .. } => {
+            Audio::Local { channel: voice, start } => heard.local_started(*voice, start.family)?,
+            Audio::LocalMidi { channel: voice, .. } | Audio::LocalSystemExclusive { channel: voice, .. } => {
                 if !heard.local.get(usize::from(*voice)).copied().unwrap_or(false) {
                     return None;
                 }
@@ -222,9 +261,10 @@ impl Hearing {
     }
 
     /// The sound commands of `channel`'s decoder the budget dropped since
-    /// this was last asked (fault 10, RULE-52 item 5).
-    pub fn take_commands_dropped(&mut self, channel: u32) -> u32 {
-        self.channels.get_mut(&channel).map_or(0, |heard| core::mem::take(&mut heard.commands_dropped))
+    /// this was last asked (fault 10, RULE-52 item 5), and the audio
+    /// channels they were for, bit `n` audio channel `n`.
+    pub fn take_commands_dropped(&mut self, channel: u32) -> (u32, u8) {
+        self.channels.get_mut(&channel).map_or((0, 0), |heard| (core::mem::take(&mut heard.commands_dropped), core::mem::take(&mut heard.dropped_channels)))
     }
 
     /// `channel` has no decoder any more (its tab closed or moved on, or

@@ -64,9 +64,11 @@ impl Speaker {
     /// A voice operation the decoder's engine gave: from the page's own
     /// records, or from a script's sound operation as the decoder
     /// carried it out (`Engine::script_sound`).
-    pub fn voice(&mut self, audio: Audio) {
+    /// What of a local sound the mixer refused (section 3.5.9): its
+    /// audio channel and what.
+    pub fn voice(&mut self, audio: Audio) -> Option<(u8, protocol::script::Refusal)> {
         self.operations = self.operations.saturating_add(1);
-        apply(&self.mixers, VIEW, audio);
+        apply(&self.mixers, VIEW, audio)
     }
 
     /// Renders one tick's samples.

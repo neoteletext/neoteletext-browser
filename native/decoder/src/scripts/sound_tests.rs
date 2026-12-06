@@ -102,7 +102,20 @@ fn a_script_plays_a_loaded_sound_at_the_generation_it_was_loaded_with() {
     assert_ne!(first, second);
     assert_eq!((keeper.generation_of(first), keeper.generation_of(second)), (1, 2));
 
-    engine.script_sound(PAGE, &[SoundOperation::Play { voice: VOICE, sound: second, gain: 100, flags: 0 }], &|handle| keeper.generation_of(handle));
+    engine.script_sound(
+        PAGE,
+        &[SoundOperation::Play {
+            context: ContextId::Page,
+            channel: VOICE,
+            sound: second,
+            gain: 100,
+            flags: 0,
+            fade_ms: neoteletext_audio::MIN_FADE_MS,
+            duck: 0,
+            local: 0,
+        }],
+        &|handle| keeper.generation_of(handle),
+    );
     let sound = Sound { handle: second, generation: 2 };
     let sounds = engine.take_sounds();
     assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: VOICE, sound: started, .. } if *started == sound)), "{sounds:?}");

@@ -229,9 +229,14 @@ fn a_full_queue_drops_and_counts() {
     start(&mixers, 14, 0);
     // Note on and note off of one key, in turn: the queue ends on a note
     // off, so in arrival order nothing is left sounding.
+    // script-api.md section 3.5.9: the view is told of the first message
+    // a full queue drops, once, until the queue goes with a block.
+    let mut refusals = Vec::new();
     for index in 0..LOCAL_MIDI_QUEUE + 3 {
-        midi(&mixers, if index % 2 == 0 { 0x90 } else { 0x80 }, 60, 100);
+        let status = if index % 2 == 0 { 0x90 } else { 0x80 };
+        refusals.extend(apply(&mixers, VIEW, Audio::LocalMidi { channel: VOICE, status, data1: 60, data2: 100 }));
     }
+    assert_eq!(refusals, vec![(VOICE, protocol::script::Refusal::Queue)]);
     assert_eq!(mixers.lock().unwrap().channels.get(&VIEW).unwrap().locals.voices[0].as_ref().unwrap().dropped, 3);
     buffer(&mixers, BUFFER);
     for _ in 0..200 {
@@ -351,6 +356,10 @@ fn slow_instruments(delay: Duration) -> (PipeWriter, PipeReader) {
                     held.end(local);
                     continue;
                 }
+                ToInstruments::SystemExclusive { local, bytes } => {
+                    let _ = held.system_exclusive(local, &bytes);
+                    continue;
+                }
             };
             if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
                 return;
@@ -408,7 +417,9 @@ fn only_a_waiting_device_stops_local_sounds_that_overrun() {
 fn a_local_sound_without_its_instrument_process_is_refused() {
     let (mixers, _told) = unlinked();
     let mixers = Mutex::new(mixers);
-    start(&mixers, FAMILIES[0].1, FAMILIES[0].2);
+    let (_, family, variant) = FAMILIES[0];
+    let refused = LocalStart { sound: SOUND, family, variant, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
+    assert_eq!(apply(&mixers, VIEW, Audio::Local { channel: VOICE, start: refused }), Some((VOICE, protocol::script::Refusal::Start)), "the view is told");
     midi(&mixers, 0x90, 60, 127);
     for _ in 0..4 {
         assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0), "no instrument here renders the note");
@@ -437,7 +448,7 @@ fn a_lost_instrument_process_stops_the_views_local_sounds_once() {
                     replies_written.flush().unwrap();
                 }
                 ToInstruments::Render(_) => return,
-                ToInstruments::End { .. } => {}
+                ToInstruments::End { .. } | ToInstruments::SystemExclusive { .. } => {}
             }
         }
     });
@@ -481,7 +492,7 @@ fn scripted_effect(masks: ChannelMasks, seen: SyncSender<Seen>) -> (PipeWriter, 
                     block.masks = masks;
                     FromInstruments::Block(block)
                 }
-                ToInstruments::End { .. } => continue,
+                ToInstruments::End { .. } | ToInstruments::SystemExclusive { .. } => continue,
             };
             if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
                 return;
@@ -749,7 +760,7 @@ fn listening_instruments(heard: SyncSender<Heard>) -> (PipeWriter, PipeReader) {
                     block.masks = ChannelMasks { reads: 0b0001, take: 0 };
                     FromInstruments::Block(block)
                 }
-                ToInstruments::End { .. } => continue,
+                ToInstruments::End { .. } | ToInstruments::SystemExclusive { .. } => continue,
             };
             if write_from_instruments(&mut replies_written, &answer).is_err() || replies_written.flush().is_err() {
                 return;
@@ -814,4 +825,29 @@ fn two_channels_views_have_their_own_instrument_processes_and_hear_nothing_of_ea
     assert!(one_taps.iter().all(|&sample| sample >= 0), "and nothing of the other channel's");
     assert!(other_taps.iter().any(|&sample| sample < 0), "the other channel's process hears its own level");
     assert!(other_taps.iter().all(|&sample| sample <= 0), "and nothing of the first channel's");
+}
+
+/// script-api.md section 3.5.5 (RULE-63's `LocalSystemExclusive`, N1 and
+/// N2): a script's chip, a local sound of the synth6581 family, sounds
+/// from an ASID register data message, which goes to the instrument
+/// process outside a block's request.
+#[test]
+fn a_chip_sounds_from_a_register_data_message() {
+    /// The synth6581 family's code, and the synth8580's variant.
+    const SYNTH6581: u8 = 12;
+    const SYNTH8580: u8 = 1;
+    // ASID register data (S6581-10 to S6581-13), the bytes after its
+    // 0xF0: the identifier and command; the mask of IDs 1, 4 and 5 (voice
+    // 1's frequency high byte, attack and decay, sustain and release),
+    // none, none, IDs 21 and 22 (the volume and voice 1's control); the
+    // high bit of ID 5; the data in ID order, a sawtooth with its gate on.
+    let register_data = vec![0x2D, 0x4E, 0x32, 0, 0, 0x03, 0x20, 0, 0, 0, 0x20, 0x00, 0x70, 0x0F, 0x21, 0xF7];
+    let (mixers, _told) = mixers();
+    start(&mixers, SYNTH6581, SYNTH8580);
+    for _ in 0..4 {
+        assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0), "silent before its writes");
+    }
+    assert_eq!(apply(&mixers, VIEW, Audio::LocalSystemExclusive { channel: VOICE, bytes: register_data }), None);
+    let sounded = (0..20).any(|_| buffer(&mixers, BUFFER).iter().any(|&sample| sample != 0));
+    assert!(sounded, "the gated voice sounds");
 }

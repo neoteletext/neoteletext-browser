@@ -1590,6 +1590,7 @@ dependencies = [
  "encoding_rs",
  "naplps",
  "neoteletext-audio",
+ "neoteletext-audio-instruments",
  "neoteletext-core",
  "neoteletext-formats",
  "neoteletext-picture",

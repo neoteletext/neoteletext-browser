@@ -147,6 +147,17 @@ impl Heard {
         }
     }
 
+    /// A script's system exclusive message was given to the local sound
+    /// on `channel` (script-api.md section 3.5.4, RULE-63's
+    /// `LocalSystemExclusive`): its tracker follows (RULE-30).
+    pub(crate) fn system_exclusive(&mut self, channel: u8, bytes: &[u8]) {
+        let Some(heard) = self.channel(channel) else { return };
+        let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
+        if let Some((_, _, tracker)) = &mut heard.local {
+            tracker.system_exclusive(bytes, &Banks::new(&images));
+        }
+    }
+
     fn started(&mut self, channel: u8, start: &Start) {
         let length_ms = self
             .lengths_ms
@@ -308,20 +319,7 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn local(&mut self, channel: u8, start: LocalStart<'_>) {
-        if start.setup.len() > protocol::audio::MAX_LOCAL_SETUP {
-            return;
-        }
-        if let Some(heard) = self.heard.channel(channel) {
-            let banks = core::mem::take(&mut heard.banks);
-            let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
-            // The tracker is fed the setup, as the instrument is (RULE-30).
-            let tracker = Watched::new(start.family, start.variant, &Banks::new(&images)).map(|mut tracker| {
-                tracker.take_block(start.setup, &Banks::new(&images));
-                (start.family, start.variant, Box::new(tracker))
-            });
-            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker };
-        }
-        self.sounds.push(Audio::Local {
+        let audio = Audio::Local {
             channel,
             start: protocol::audio::LocalStart {
                 sound: sound(start.sound),
@@ -334,6 +332,22 @@ impl VoiceSink for Outbox<'_> {
                 duck_percent: start.duck_percent,
                 setup: start.setup.to_vec(),
             },
-        });
+        };
+        // A start the trusted core's reader refuses would end this decoder
+        // (RULE-63): one is never sent, whoever asked for it.
+        if protocol::decoder::write_to_core(&mut std::io::sink(), &protocol::decoder::FromDecoder::Audio(audio.clone())).is_err() {
+            return;
+        }
+        if let Some(heard) = self.heard.channel(channel) {
+            let banks = core::mem::take(&mut heard.banks);
+            let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
+            // The tracker is fed the setup, as the instrument is (RULE-30).
+            let tracker = Watched::new(start.family, start.variant, &Banks::new(&images)).map(|mut tracker| {
+                tracker.take_block(start.setup, &Banks::new(&images));
+                (start.family, start.variant, Box::new(tracker))
+            });
+            *heard = ChannelSound { playing: true, ends_at_ms: None, sound: Some(start.sound), gain: start.gain, banks, local: tracker };
+        }
+        self.sounds.push(audio);
     }
 }
