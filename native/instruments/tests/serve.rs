@@ -11,6 +11,9 @@ use protocol::instruments::{FromInstruments, MAX_BLOCK_SAMPLES, Render, Start, T
 
 /// synth7's codec code, whose start needs no bank: its default patch.
 const SYNTH7: u8 = 13;
+/// The bank codec's code, 19, between synth80's 18 and synth303's 20: no
+/// family's, so no build of the process makes an instrument for it.
+const NO_FAMILY: u8 = 19;
 /// A note on of MIDI channel 1, middle C, at full velocity.
 const NOTE_ON: [u8; 3] = [0x90, 60, 127];
 
@@ -43,12 +46,16 @@ fn a_note_sounds_within_the_block_it_was_sent_with() {
     assert_eq!(read_from_instruments(&mut replies).unwrap(), None);
 }
 
-/// A family it has no instrument for makes none, and a local sound it
+/// A code that is no family's makes no instrument, and a local sound it
 /// holds no instrument for, never started or ended, renders silence.
+/// Not a family the process leaves out: which families a build has
+/// depends on the features Cargo unifies (a test build of the workspace
+/// gets synth6581 from the decoder's tests), and the engine gives every
+/// family a local sound.
 #[test]
 fn an_unknown_local_sound_is_silence() {
     let mut instruments = Instruments::default();
-    assert!(!instruments.start(Start { family: 12, ..start(1) }), "synth6581 is no local sound's family (RULE-60)");
+    assert!(!instruments.start(Start { family: NO_FAMILY, ..start(1) }), "code {NO_FAMILY} is no local sound's family (RULE-60)");
     let block = instruments.render(&render(1, 7, vec![NOTE_ON]));
     assert_eq!(block.sequence, 7);
     assert!(block.samples().iter().all(|&sample| sample == 0));
