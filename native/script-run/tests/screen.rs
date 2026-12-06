@@ -24,15 +24,16 @@ fn blank(renderer: Renderer) -> Screen {
 /// A JavaScript page opens blank (section 12.3): a teletext one is a
 /// page of no rows, 480 by 500, whatever it is to be drawn in: the
 /// decoder carries a ReGIS or NAPLPS page by a teletext page of its
-/// number, and paints it in its renderer's size once its script draws.
+/// number, and paints it in its renderer's size once its script draws:
+/// the 960 by 540 picture, both languages (DEC-7789, DEC-7715).
 #[test]
 fn a_javascript_page_is_drawn_in_its_renderer() {
     let mut teletext = blank(Renderer::Teletext);
     assert_eq!(teletext.held_renderer(), Some(Renderer::Teletext));
     assert_eq!(png_size(&teletext.snapshot().unwrap()), (480, 500));
     for (renderer, batch, size) in [
-        (Renderer::Regis, Batch { regis: Some(b"S(E)P[100,100]W(I3)V[300,300]C[+50]".to_vec()), ..Batch::default() }, (800, 480)),
-        (Renderer::Naplps, Batch { naplps: Some(NaplpsAppend { new_generation: true, bytes: b"\x1b\x22\x40".to_vec() }), ..Batch::default() }, (480, 500)),
+        (Renderer::Regis, Batch { regis: Some(b"S(E)P[100,100]W(I3)V[300,300]C[+50]".to_vec()), ..Batch::default() }, (960, 540)),
+        (Renderer::Naplps, Batch { naplps: Some(NaplpsAppend { new_generation: true, bytes: b"\x1b\x22\x40".to_vec() }), ..Batch::default() }, (960, 540)),
     ] {
         let mut screen = blank(renderer);
         // Carried by a blank teletext page until its script draws.
@@ -76,12 +77,34 @@ fn a_batch_is_applied_by_the_decoder() {
     assert!(refused.contains("another renderer"), "{refused}");
 }
 
+/// A `.t42` page file is fed as packets, as the browser feeds a fetched
+/// file of the media type `application/x-teletext-t42`, so the picture
+/// records beside its rows are read: a page file carrying a NAPLPS
+/// picture (record type 38) is shown as its 960 by 540 picture before any
+/// script draws (DEC-7716 item 1).
+#[test]
+fn a_page_files_picture_is_read_with_its_rows() {
+    use neoteletext_core::types::{PageAddress, SubCode};
+    use neoteletext_web::records::regis::{RegisRecord, encode_naplps};
+    let record = RegisRecord { page: PageAddress::from_mpp(PLACE.page).unwrap(), subcode: SubCode::new(0), generation: 1, offset: 0, data: b"\x1b\x22\x40" };
+    let mut packets = Vec::new();
+    encode_naplps(record, 0, 0, &mut |packet| packets.extend_from_slice(&packet.bytes)).unwrap();
+    let mut screen = Screen::new(PLACE, DEFAULT_CHANNEL_URL);
+    screen.page_file(&packets, true);
+    screen.settle_subpage();
+    assert_eq!(screen.held_renderer(), Some(Renderer::Naplps));
+    screen.open(Renderer::Naplps, "en");
+    screen.set_tick(1);
+    screen.paint();
+    assert_eq!(png_size(&screen.snapshot().unwrap()), (960, 540), "the page file's own picture");
+}
+
 /// A page file is read by the engine's own readers and drawn as the
 /// browser draws it, and its `JS` line is what the decoder says it is.
 #[test]
 fn a_page_file_is_shown_before_any_script() {
     let mut with_text = Screen::new(Place { page: 0x100, subcode: 0x3F7F }, DEFAULT_CHANNEL_URL);
-    with_text.page_file(b"PN,10000\r\nSC,0000\r\nJS,page.js\r\nOL,5,HELLO FROM A PAGE FILE\r\n");
+    with_text.page_file(b"PN,10000\r\nSC,0000\r\nJS,page.js\r\nOL,5,HELLO FROM A PAGE FILE\r\n", false);
     with_text.settle_subpage();
     assert_eq!(with_text.place().subcode, 0, "the sub-page the file holds");
     assert_eq!(with_text.script_names(), [(0x100, 0, Some("page.js".to_owned()))]);

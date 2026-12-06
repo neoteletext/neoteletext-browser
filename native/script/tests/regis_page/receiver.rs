@@ -17,9 +17,9 @@ use regis::{Event as RegisEvent, ForcedLook, Picture, SCREEN_HEIGHT, SCREEN_WIDT
 use super::common::view;
 
 /// The version of the kept pictures' format: the digest of a picture's
-/// 800 by 480 colour-map addresses followed by its sixteen colours. A
+/// 960 by 540 colour-map addresses followed by its sixteen colours. A
 /// change to what is painted raises it and writes the file again.
-pub const GOLDEN_FORMAT: u32 = 1;
+pub const GOLDEN_FORMAT: u32 = 2;
 
 /// What the decoder and its renderer are to a script's batches: the
 /// renderer's own terminal, fed each batch's ReGIS and animation

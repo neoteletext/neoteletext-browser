@@ -116,11 +116,11 @@ pub(super) fn push_drawn(payload: &mut Vec<u8>, page: u16, sub: u16, image: &Sna
             payload.extend_from_slice(indices);
         }
         SnapshotImage::Regis(picture) => {
-            if !picture.whole() {
+            if !picture.complete() {
                 return Err(ProtocolError::BadValue("a snapshot's picture is whole"));
             }
             payload.push(IMAGE_REGIS);
-            crate::regis::push_picture(payload, picture)?;
+            crate::regis::push_whole_picture(payload, picture)?;
         }
     }
     Ok(())
@@ -148,8 +148,8 @@ fn read_drawn(fields: &mut Fields<'_>) -> Result<(u16, u16, SnapshotImage), Prot
             SnapshotImage::Frame { palette, screen, indices }
         }
         IMAGE_REGIS => {
-            let picture = crate::regis::read_picture(fields)?;
-            if !picture.whole() {
+            let picture = crate::regis::read_whole_picture(fields)?;
+            if !picture.complete() {
                 return Err(ProtocolError::BadValue("a snapshot's picture is whole"));
             }
             SnapshotImage::Regis(picture)

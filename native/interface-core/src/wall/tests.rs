@@ -485,8 +485,8 @@ fn the_screen_is_one_cell_of_the_page_as_drawn() {
 /// above the multiple, since a page cannot be larger than its room.
 #[test]
 fn a_width_within_a_twentieth_above_a_whole_multiple_is_held_at_it() {
-    use crate::canvas::{REGIS_WIDTH, STICK_SHARE, sticky_width};
-    for actual in [f64::from(PAGE_WIDTH), f64::from(REGIS_WIDTH)] {
+    use crate::canvas::{PICTURE_WIDTH, STICK_SHARE, sticky_width};
+    for actual in [f64::from(PAGE_WIDTH), f64::from(PICTURE_WIDTH)] {
         for scale in [1.0, 2.0] {
             for multiple in [1_u32, 2, 3] {
                 let exact = f64::from(multiple) * actual / scale;
@@ -519,14 +519,13 @@ fn image_alone(wall: &mut Wall, width: f64, scale: f64) -> Rect {
 /// REQ-6387: as the window grows, the page open alone grows with it but
 /// for a stretch at each whole multiple of its actual size, where it
 /// stays exactly that size, centred: 480 display pixels and 960 for a
-/// teletext page, 800 for a page drawn in ReGIS, on displays of scale 1
-/// and 2. A page drawn in NAPLPS is the teletext raster (REQ-5819), so it
-/// is held at the teletext page's multiples.
+/// teletext page, 960 for a page drawn in ReGIS or NAPLPS (DEC-7716 item
+/// 11), on displays of scale 1 and 2.
 #[test]
 fn the_page_alone_is_held_at_whole_multiples_as_its_room_grows() {
-    use crate::canvas::{REGIS_WIDTH, STICK_SHARE};
+    use crate::canvas::{PICTURE_WIDTH, STICK_SHARE};
     let key = pages(1)[0].key;
-    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(REGIS_WIDTH)), (Some(true), f64::from(PAGE_WIDTH))] {
+    for (picture, actual) in [(None, f64::from(PAGE_WIDTH)), (Some(false), f64::from(PICTURE_WIDTH)), (Some(true), f64::from(PICTURE_WIDTH))] {
         for scale in [1.0, 2.0] {
             let mut wall = Wall::new();
             if let Some(naplps) = picture {
@@ -607,11 +606,14 @@ fn the_held_label_lasts_from_the_moment_the_page_is_held() {
     assert_eq!(wall.held_label(6_000), Some((1, 6_000 + STICK_LABEL_MILLISECONDS)), "held anew");
 }
 
-/// REQ-5819, DEC-6667: a page known to be drawn in NAPLPS stands in black
-/// over its whole image, the teletext raster its picture fills, not in a
-/// ReGIS picture's band.
+/// DEC-7716 item 11: a page known to be drawn in NAPLPS is laid out as a
+/// ReGIS page is, its 960 by 540 picture in the picture's place, so before
+/// its picture comes it stands in black there, in the picture's shape, and
+/// not over the teletext page's whole image as the old 480 by 500 raster
+/// did (REQ-5819, DEC-6667).
 #[test]
-fn a_naplps_page_without_its_picture_stands_in_black_over_its_whole_image() {
+fn a_naplps_page_without_its_picture_stands_in_black_in_the_pictures_place() {
+    use crate::canvas::{REGIS_HEIGHT_PER_WIDTH, regis_within};
     use crate::theme::BLACK;
     let pages = pages(1);
     let key = pages[0].key;
@@ -621,7 +623,10 @@ fn a_naplps_page_without_its_picture_stands_in_black_over_its_whole_image() {
     canvas.screen = None;
     wall.draw(&mut canvas, PANEL, &pages, None, 10_000);
     let image = wall.drawn.iter().find(|drawn| drawn.key == key).map(|drawn| drawn.image).unwrap();
-    assert!(canvas.fills.contains(&(image, BLACK)), "black over the whole image {image:?}: {:?}", canvas.fills);
+    let expected = regis_within(image);
+    assert!(same(expected.height() / expected.width(), REGIS_HEIGHT_PER_WIDTH), "the picture's own shape: {expected:?}");
+    assert!(canvas.fills.contains(&(expected, BLACK)), "black in the picture's place {expected:?}: {:?}", canvas.fills);
+    assert!(!canvas.fills.contains(&(image, BLACK)), "not over the whole image {image:?}");
 }
 
 /// The owner's request of 18 November 2026 (REQ-740, DEC-953: a page is
@@ -646,7 +651,7 @@ fn a_picture_page_without_its_picture_stands_in_black_in_the_pictures_place() {
         wall.draw(&mut canvas, PANEL, &pages, None, 10_000);
         let place = |key| wall.drawn.iter().find(|drawn| drawn.key == key).map(|drawn| (drawn.rect, drawn.image)).unwrap();
         let (rect, image) = place(picture);
-        let expected = if contained { crate::canvas::regis_layout(image, true, false).picture } else { regis_within(image) };
+        let expected = if contained { crate::canvas::picture_layout(image, true, false).picture } else { regis_within(image) };
         assert!(same(expected.height() / expected.width(), REGIS_HEIGHT_PER_WIDTH), "the picture's own shape: {expected:?}");
         assert!(canvas.fills.contains(&(expected, BLACK)), "black in the picture's place, contained {contained}: {:?}", canvas.fills);
         assert!(!canvas.fills.contains(&(rect, WINDOW)), "no teletext-shaped frame for the picture page");

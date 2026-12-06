@@ -227,8 +227,8 @@ fn every_message_to_the_interface_round_trips() {
                 palette: [[9; 3]; crate::regis::REGIS_COLOURS],
                 number: 4,
                 base: 0,
-                area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
-                packed: vec![0x3A; crate::regis::REGIS_PACKED],
+                area: crate::regis::RegisArea::first_band(crate::regis::PictureLanguage::Regis),
+                packed: vec![0x3A; crate::regis::MAX_PART_PACKED],
             },
         },
         ToInterface::Settings(settings::SettingsView {
@@ -523,8 +523,9 @@ fn the_phone_panel_carries_a_request_for_a_pin_and_nothing_more() {
 }
 
 /// REQ-6377 item 2: the interface is not trusted to say a pixel no picture
-/// has, nor a flag the pointer has not. Line 499 is a NAPLPS picture's
-/// (REQ-5819), which the trusted core holds to the picture of the page.
+/// has, nor a flag the pointer has not. Both languages' pictures are
+/// 960 by 540 (DEC-7716 item 11), so the last pixel is the picture's
+/// bottom right corner.
 #[test]
 fn a_regis_pointer_outside_the_picture_is_refused() {
     let written = |pointer: crate::regis::RegisPointer| {
@@ -532,10 +533,10 @@ fn a_regis_pointer_outside_the_picture_is_refused() {
         write_to_core(&mut bytes, &ToCore::RegisPointer(pointer)).unwrap();
         bytes
     };
-    let good = crate::regis::RegisPointer { key: KEY, at: Some((799, 479)), pressed: false, finger: false, span: 1 };
+    let (width, height) = (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT);
+    let good = crate::regis::RegisPointer { key: KEY, at: Some((width - 1, height - 1)), pressed: false, finger: false, span: 1 };
     assert!(read_from_interface(&mut written(good).as_slice()).is_ok());
-    assert!(read_from_interface(&mut written(crate::regis::RegisPointer { at: Some((479, 499)), ..good }).as_slice()).is_ok());
-    for at in [(800, 0), (0, 500), (u16::MAX, u16::MAX)] {
+    for at in [(width, 0), (0, height), (u16::MAX, u16::MAX)] {
         let bytes = written(crate::regis::RegisPointer { at: Some(at), ..good });
         assert!(read_from_interface(&mut bytes.as_slice()).is_err(), "{at:?}");
     }
@@ -569,12 +570,16 @@ fn whether_a_drawing_is_under_the_pointer_round_trips() {
 fn a_picture_target_is_held_to_the_picture() {
     use crate::regis::PictureTarget;
     let key = PageKey { channel: 9, page: 0x100 };
-    let good = PictureTarget { number: 1, x: 799, y: 0, width: 1, height: 500, link: false };
+    let (width, height) = (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT);
+    let good = PictureTarget { number: 1, x: width - 1, y: 0, width: 1, height, link: false };
     let write = |target: PictureTarget| write_to_interface(&mut Vec::new(), &ToInterface::PictureTargets { key, targets: vec![target] });
     assert!(write(good).is_ok());
-    for bad in
-        [PictureTarget { number: 0, ..good }, PictureTarget { width: 0, ..good }, PictureTarget { width: 2, ..good }, PictureTarget { height: 501, ..good }]
-    {
+    for bad in [
+        PictureTarget { number: 0, ..good },
+        PictureTarget { width: 0, ..good },
+        PictureTarget { width: 2, ..good },
+        PictureTarget { height: height + 1, ..good },
+    ] {
         assert!(write(bad).is_err(), "{bad:?}");
     }
     let many = vec![good; crate::regis::MAX_PICK_ORIGINS + 1];
@@ -648,7 +653,7 @@ fn thumbnails_and_thumbnail_round_trip_within_their_bounds() {
         number: 1,
         base: 0,
         area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
-        packed: vec![0x3A; crate::regis::REGIS_PACKED],
+        packed: vec![0x3A; crate::regis::PICTURE_PACKED],
     };
     for message in [
         ToInterface::Thumbnail { channel: 3, page: 0x100, sub: 0, image: ThumbnailImage::Frame(vec![1, 2, 3]) },

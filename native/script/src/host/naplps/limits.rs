@@ -1,7 +1,7 @@
 //! Every bound of the NAPLPS API (script-api.md section 10.6), each
 //! defined once: the renderer's own by its name, and the host's.
 
-use naplps::limits::{DISPLAY_FIRST_LINE, DISPLAY_LINES, MASK_SIDE, MAX_PDI_BYTES, MAX_VERTICES, RASTER_ROW_LINES, RASTER_WIDTH};
+use naplps::limits::{CELL_HEIGHT, CELL_WIDTH, MASK_SIDE, MAX_PDI_BYTES, MAX_VERTICES, RASTER_HEIGHT, RASTER_WIDTH, TEXT_COLUMNS, TEXT_ROWS};
 
 /// A renderer's `u32` as the whole number a script's argument is.
 const fn whole(value: u32) -> i32 {
@@ -11,14 +11,12 @@ const fn whole(value: u32) -> i32 {
     whole
 }
 
-/// The canvas a script draws on, in dots: the renderer's receiver canvas
-/// (RAS-11), the raster's lines of teletext rows 1 to 23.
+/// The canvas a script draws on, in dots: the renderer's whole 960 by 540
+/// raster (DEC-7716 item 1).
 pub const CANVAS_WIDTH: i32 = whole(RASTER_WIDTH);
 /// See [`CANVAS_WIDTH`].
-pub const CANVAS_HEIGHT: i32 = whole(DISPLAY_LINES);
-/// The raster line of the canvas's first line (RAS-11).
-pub const CANVAS_TOP_LINE: i32 = whole(DISPLAY_FIRST_LINE);
-/// The places a coordinate may name: a canvas's width to the left of the
+pub const CANVAS_HEIGHT: i32 = whole(RASTER_HEIGHT);
+/// The places a coordinate may name (DEC-7716 item 7): a canvas's width to the left of the
 /// canvas and its height below it, and the rows above it that a six-byte
 /// operand still reaches, so that a shape may begin or end off the
 /// picture. The module's tests show that `dot_steps` holds none of these
@@ -27,7 +25,7 @@ pub const MIN_X: i32 = -CANVAS_WIDTH;
 /// See [`MIN_X`].
 pub const MAX_X: i32 = CANVAS_WIDTH - 1;
 /// See [`MIN_X`]: five text rows above the canvas.
-pub const MIN_Y: i32 = -5 * whole(RASTER_ROW_LINES);
+pub const MIN_Y: i32 = -5 * CELL_LINES;
 /// See [`MIN_X`].
 pub const MAX_Y: i32 = 2 * CANVAS_HEIGHT - 1;
 
@@ -60,11 +58,27 @@ pub const NAPLPS_MAX_BYTES_PER_CALLBACK: usize = 65_536;
 pub const NAPLPS_MAX_BYTES_PER_SECOND: usize = 262_144;
 /// The most pels of one `image` (section 10.6).
 pub const NAPLPS_MAX_IMAGE_PELS: usize = 16_384;
-/// The tallest `image`, in lines. An image's rows are stepped by a whole
-/// number of operand steps, 222 where a line is 222.6, so each row drifts
-/// 0.0027 of a line from its dot; at this many rows that is 0.35 of a
-/// line, under the half that would move a row to its neighbour.
-pub const NAPLPS_MAX_IMAGE_HEIGHT: i32 = 128;
+/// The tallest `image`, in lines (DEC-7716 item 7). An image's rows are
+/// stepped by a whole number of operand steps, 136 where a line is 136.53
+/// (a six-byte operand's 2^17 steps of the unit over the unit's 960
+/// lines), so each row drifts 1/256 of a line from its dot; the last row
+/// of this many drifts 127/256, under the half that would move a row to
+/// its neighbour. A dot is the same 1/960 of the unit across, so a wider
+/// image is laid as strips of this many pels, each a field of its own.
+pub const NAPLPS_MAX_IMAGE_HEIGHT: i32 = {
+    // A six-byte operand's steps in the unit (eighteen bits, signed), and
+    // the unit's lines: a line is 1/960 of the unit up (DEC-7716 item 2).
+    let unit: i64 = 1 << 17;
+    let lines = RASTER_WIDTH as i64;
+    let row_steps = unit / lines;
+    // Each row's shortfall, and half a line, in 1/960ths of a step.
+    let (drift, half) = (unit - row_steps * lines, unit / 2);
+    let rows = (half - 1) / drift + 1;
+    assert!(rows <= i32::MAX as i64);
+    #[expect(clippy::cast_possible_truncation, reason = "the assertion above holds it to 31 bits")]
+    let rows = rows as i32;
+    rows
+};
 /// The most words of a painter program (section 10.6).
 pub const MAX_PAINTER_WORDS: usize = 65_536;
 /// The most points of a polyline: the library's one bound.
@@ -95,18 +109,20 @@ pub const MAX_WAIT_TENTHS: i32 = {
 /// The most tenths of one interval byte of a WAIT: six bits.
 pub const WAIT_INTERVAL_TENTHS: usize = 63;
 
-/// The text grid: teletext's 40 columns of 12 dots (RAS-8).
-pub const GRID_COLUMNS: i32 = 40;
+/// The text grid: the renderer's 80 columns of 12 dots by 27 rows of 20
+/// lines (DEC-7716 item 4).
+pub const GRID_COLUMNS: i32 = whole(TEXT_COLUMNS);
 /// A cell's width in dots.
-pub const CELL_DOTS: i32 = CANVAS_WIDTH / GRID_COLUMNS;
+pub const CELL_DOTS: i32 = whole(CELL_WIDTH);
 /// A cell's height in lines.
-pub const CELL_LINES: i32 = whole(RASTER_ROW_LINES);
-/// The first and last text rows of the canvas: teletext rows 1 to 23.
-pub const FIRST_TEXT_ROW: i32 = CANVAS_TOP_LINE / CELL_LINES;
+pub const CELL_LINES: i32 = whole(CELL_HEIGHT);
+/// The first and last text rows of the canvas: rows 0 to 26.
+pub const FIRST_TEXT_ROW: i32 = 0;
 /// See [`FIRST_TEXT_ROW`].
-pub const LAST_TEXT_ROW: i32 = (CANVAS_TOP_LINE + CANVAS_HEIGHT) / CELL_LINES - 1;
+pub const LAST_TEXT_ROW: i32 = whole(TEXT_ROWS) - 1;
 
-const _: () = assert!(CELL_DOTS * GRID_COLUMNS == CANVAS_WIDTH && FIRST_TEXT_ROW == 1 && LAST_TEXT_ROW == 23);
+const _: () = assert!(CELL_DOTS * GRID_COLUMNS == CANVAS_WIDTH && CELL_LINES * (LAST_TEXT_ROW + 1) == CANVAS_HEIGHT && LAST_TEXT_ROW == 26);
+const _: () = assert!(NAPLPS_MAX_IMAGE_HEIGHT == 128);
 // One paint fits a step's output, and a second's paints a second's.
 const _: () = assert!(NAPLPS_MAX_BYTES_PER_CALLBACK <= crate::limits::MAX_BATCH_BYTES && NAPLPS_MAX_BYTES_PER_CALLBACK <= NAPLPS_MAX_BYTES_PER_SECOND);
 // A painter program is one payload of a host call.

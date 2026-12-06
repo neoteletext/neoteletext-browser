@@ -20,7 +20,8 @@ use neoteletext_rules::table::Target;
 /// nothing is answered `None` or `false`, never an error.
 pub trait Picture {
     /// The picture's width and height in pixels (RULE-13): 480 by 500 for
-    /// a teletext page and a NAPLPS one (RAS-5), 800 by 480 for ReGIS.
+    /// a teletext page, 960 by 540 for a NAPLPS or ReGIS one (DEC-7716
+    /// item 6, DEC-7792 item 7).
     fn size(&self) -> (u16, u16);
 
     /// The state of one control or object on the sub-page shown, or

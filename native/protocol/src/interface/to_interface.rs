@@ -212,7 +212,7 @@ pub fn read_from_core(input: &mut dyn Read) -> Result<Option<ToInterface>, Proto
             }
             let image = match fields.u8()? {
                 THUMBNAIL_FRAME => ThumbnailImage::Frame(fields.take(fields.remaining())?.to_vec()),
-                THUMBNAIL_REGIS => ThumbnailImage::Regis(crate::regis::read_picture(&mut fields)?),
+                THUMBNAIL_REGIS => ThumbnailImage::Regis(crate::regis::read_whole_picture(&mut fields)?),
                 _ => return Err(ProtocolError::BadValue("thumbnail image")),
             };
             ToInterface::Thumbnail { channel, page, sub, image }
@@ -284,11 +284,11 @@ fn push_thumbnail(payload: &mut Vec<u8>, channel: u32, page: u16, sub: u16, imag
             payload.extend_from_slice(bytes);
         }
         ThumbnailImage::Regis(picture) => {
-            if !picture.whole() {
+            if !picture.complete() {
                 return Err(ProtocolError::BadValue("a thumbnail's picture is whole"));
             }
             payload.push(THUMBNAIL_REGIS);
-            crate::regis::push_picture(payload, picture)?;
+            crate::regis::push_whole_picture(payload, picture)?;
         }
     }
     Ok(())

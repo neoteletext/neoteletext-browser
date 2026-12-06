@@ -16,11 +16,11 @@
 
 mod naplps_drawn;
 
-use naplps::limits::DISPLAY_FIRST_LINE;
+use naplps::limits::{TEXT_COLUMNS, TEXT_ROWS};
 use naplps::{Event, Rounding, dot_steps, multi_value_operand};
 use naplps_drawn::{HEIGHT, Program, WIDTH, draw, lit, opening, paint, paint_as, pixel};
 use neoteletext_script::host::naplps::Fault;
-use neoteletext_script::host::naplps::limits::MAX_WAIT_TENTHS;
+use neoteletext_script::host::naplps::limits::{CANVAS_HEIGHT, CANVAS_WIDTH, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X};
 use neoteletext_script::host::naplps::program::Paint;
 use neoteletext_script::host::naplps::writer::{NoDefinitions, Painter, Run, Target};
 
@@ -32,15 +32,14 @@ const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 /// The six-byte operand of the canvas dot (`x`, `y`), as RAS-2 writes it.
 fn dot(x: i64, y: i64, out: &mut Vec<u8>) {
-    let (across, up) = dot_steps(x, y + i64::from(DISPLAY_FIRST_LINE), 1, 6, Rounding::Nearest);
+    let (across, up) = dot_steps(x, y, 1, 6, Rounding::Nearest);
     multi_value_operand(across, up, 6, out);
 }
 
 /// The difference of two dots' operands, as a relative operand.
 fn between(from: (i64, i64), to: (i64, i64), out: &mut Vec<u8>) {
-    let top = i64::from(DISPLAY_FIRST_LINE);
-    let a = dot_steps(from.0, from.1 + top, 1, 6, Rounding::Nearest);
-    let b = dot_steps(to.0, to.1 + top, 1, 6, Rounding::Nearest);
+    let a = dot_steps(from.0, from.1, 1, 6, Rounding::Nearest);
+    let b = dot_steps(to.0, to.1, 1, 6, Rounding::Nearest);
     multi_value_operand(b.0 - a.0, b.1 - a.1, 6, out);
 }
 
@@ -66,7 +65,7 @@ fn a_filled_rectangle_covers_exactly_its_dots() {
         }
     }
     // The whole canvas, to its last dot and line.
-    let canvas = draw(&paint(&Program::new().call(Paint::FILL_RECT, &[0, 0, 480, 460])));
+    let canvas = draw(&paint(&Program::new().call(Paint::FILL_RECT, &[0, 0, CANVAS_WIDTH, CANVAS_HEIGHT])));
     assert_eq!(lit(&canvas), (WIDTH * HEIGHT) as usize);
 }
 
@@ -101,13 +100,13 @@ fn rectangles_by_the_drawing_point_adjoin() {
 #[test]
 fn absolute_calls_draw_what_hand_written_naplps_draws() {
     // pointAt: POINT (Absolute), 2/6.
-    let painted = draw(&paint(&Program::new().call(Paint::POINT_AT, &[479, 459])));
+    let painted = draw(&paint(&Program::new().call(Paint::POINT_AT, &[CANVAS_WIDTH - 1, CANVAS_HEIGHT - 1])));
     let written = draw(&reference(|out| {
         out.push(0x26);
-        dot(479, 459, out);
+        dot(i64::from(CANVAS_WIDTH) - 1, i64::from(CANVAS_HEIGHT) - 1, out);
     }));
     assert_eq!(painted.pixels(), written.pixels());
-    assert_eq!((lit(&painted), pixel(&painted, 479, 459)), (1, WHITE));
+    assert_eq!((lit(&painted), pixel(&painted, WIDTH - 1, HEIGHT - 1)), (1, WHITE));
 
     // moveTo then lineTo: POINT SET (Absolute) 2/4 and LINE (Absolute) 2/8.
     let painted = draw(&paint(&Program::new().call(Paint::MOVE_TO, &[3, 5]).call(Paint::LINE_TO, &[100, 50])));
@@ -175,11 +174,11 @@ fn absolute_calls_draw_what_hand_written_naplps_draws() {
             between((200, 230), (280, 230), out);
         }));
         assert_eq!(painted.pixels(), written.pixels(), "{call:?}");
-        assert_eq!(
-            (pixel(&painted, 200, 230), pixel(&painted, 280, 230), pixel(&painted, 199, 230), pixel(&painted, 281, 230)),
-            (WHITE, WHITE, 0, 0),
-            "{call:?}"
-        );
+        // The diameter's ends are places of 136.53 steps a dot, which the
+        // renderer turns back into dots by its own rounding: each end is
+        // drawn on its dot or the one inside it, never outside.
+        let lit_row: Vec<u32> = (0..WIDTH).filter(|x| pixel(&painted, *x, 230) == WHITE).collect();
+        assert!(matches!((lit_row.first(), lit_row.last()), (Some(200 | 201), Some(279 | 280))), "{call:?}: {lit_row:?}");
         assert_eq!(pixel(&painted, 240, 230) == WHITE, call == Paint::DISC, "{call:?}: the centre");
     }
 }
@@ -350,9 +349,9 @@ fn an_image_puts_each_pel_on_its_dot() {
         assert_eq!(pixel(&canvas, 11, 100 + row), 1 + (row % 2) as u8, "row {row}");
     }
     assert_eq!((pixel(&canvas, 11, 99), pixel(&canvas, 11, 228)), (0, 0));
-    let wide: Vec<i32> = (0..480).map(|index| 1 + index % 2).collect();
-    let canvas = draw(&paint(&Program::new().call(Paint::IMAGE, &[0, 50, 480, 1]).list(&wide)));
-    assert!((0..480).all(|x| pixel(&canvas, x, 50) == 1 + (x % 2) as u8));
+    let wide: Vec<i32> = (0..CANVAS_WIDTH).map(|index| 1 + index % 2).collect();
+    let canvas = draw(&paint(&Program::new().call(Paint::IMAGE, &[0, 50, CANVAS_WIDTH, 1]).list(&wide)));
+    assert!((0..WIDTH).all(|x| pixel(&canvas, x, 50) == 1 + (x % 2) as u8));
     // The pen is the script's again afterwards: the image's own pel is not kept.
     let after = draw(&paint(&Program::new().call(Paint::PEN, &[2, 2]).call(Paint::IMAGE, &[5, 7, 1, 1]).list(&[3]).call(Paint::POINT_AT, &[50, 50])));
     assert_eq!((pixel(&after, 51, 51), lit(&after)), (WHITE, 5));
@@ -370,17 +369,18 @@ fn an_image_puts_each_pel_on_its_dot() {
 }
 
 /// RAS-8, the test every writer of NAPLPS text must pass, for section
-/// 7.3's `text`: a page of rows 1 to 23 of 40 characters each draws every
+/// 7.3's `text`: a page of rows 0 to 26 of 80 characters each draws every
 /// character's Noto cell on exactly its 12 by 20 dots, in the drawing
 /// colour on the field's background, and nothing outside the cells.
 #[test]
 fn text_on_the_grid_puts_one_noto_cell_on_each_cell() {
     let mut program = Program::new().call(Paint::INK_ON, &[i32::from(WHITE), 4]);
     let mut rows: Vec<String> = Vec::new();
-    for row in 1..=23_u8 {
-        // The letters and digits, which every Latin set holds.
-        let text: String = (0..40_u8).map(|column| char::from(LETTERS[usize::from(row + column) % LETTERS.len()])).collect();
-        program = program.call(Paint::TEXT, &[i32::from(row), 0, 0]).text("").text(&text);
+    for row in 0..TEXT_ROWS {
+        // The letters and digits, which every Latin set holds, on every
+        // cell of the 80 by 27 grid (DEC-7716 item 4).
+        let text: String = (0..TEXT_COLUMNS).map(|column| char::from(LETTERS[(row + column) as usize % LETTERS.len()])).collect();
+        program = program.call(Paint::TEXT, &[row as i32, 0, 0]).text("").text(&text);
         rows.push(text);
     }
     let canvas = draw(&paint(&program));
@@ -388,45 +388,64 @@ fn text_on_the_grid_puts_one_noto_cell_on_each_cell() {
         let runs = neoteletext_script::host::naplps::writer::runs(text, "en").unwrap();
         let [Run::Sets(stretches)] = runs.as_slice() else { panic!("one run of the provided sets: {runs:?}") };
         let codes: Vec<(u8, u8)> = stretches.iter().flat_map(|stretch| stretch.codes.iter().map(|code| (stretch.set, *code))).collect();
-        assert_eq!(codes.len(), 40);
+        assert_eq!(codes.len(), TEXT_COLUMNS as usize);
         for (column, (set, code)) in codes.into_iter().enumerate() {
             let glyph = naplps_drawn::glyph(set, code);
             for (line, bits) in glyph.iter().enumerate() {
                 for dot in 0..12_u32 {
                     let inked = bits & (1 << (11 - dot)) != 0;
                     let (x, y) = (column as u32 * 12 + dot, index as u32 * 20 + line as u32);
-                    assert_eq!(pixel(&canvas, x, y), if inked { WHITE } else { 4 }, "row {} column {column} ({set}, {code:#04X}): dot ({x}, {y})", index + 1);
+                    assert_eq!(pixel(&canvas, x, y), if inked { WHITE } else { 4 }, "row {index} column {column} ({set}, {code:#04X}): dot ({x}, {y})");
                 }
             }
         }
     }
 }
 
-/// Section 7.3, `text`'s sizes (RAS-8 item 5): double height is a cell
-/// wide and two rows tall, drawn from the upper row; double size two
-/// cells wide and two rows tall.
+/// Section 7.3, `text`'s sizes (RAS-8 item 5; DEC-7716 item 5): double
+/// height is a cell wide and two rows tall, drawn from the upper row;
+/// double size two cells wide and two rows tall; double width two cells
+/// wide and one row tall.
 #[test]
-fn double_height_and_double_size_text_fill_their_cells() {
-    for (size, wide) in [(1, 12), (2, 24)] {
-        let canvas = draw(&paint(&Program::new().call(Paint::INK_ON, &[i32::from(WHITE), 4]).call(Paint::TEXT, &[3, 5, size]).text("").text("AB")));
+fn double_height_double_size_and_double_width_text_fill_their_cells() {
+    let (row, column) = (3_u32, 5_u32);
+    for (size, wide, tall) in [(1, 12, 2), (2, 24, 2), (3, 24, 1)] {
+        let canvas =
+            draw(&paint(&Program::new().call(Paint::INK_ON, &[i32::from(WHITE), 4]).call(Paint::TEXT, &[row as i32, column as i32, size]).text("").text("AB")));
+        let (left, top) = (column * 12, row * 20);
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                let inside = (60..60 + 2 * wide).contains(&x) && (40..80).contains(&y);
+                let inside = (left..left + 2 * wide).contains(&x) && (top..top + 20 * tall).contains(&y);
                 assert_eq!(pixel(&canvas, x, y) != 0, inside, "size {size}: dot ({x}, {y})");
             }
         }
-        // Each dot of the glyph is two lines tall.
-        assert!((40..80).step_by(2).all(|y| (60..60 + 2 * wide).all(|x| pixel(&canvas, x, y) == pixel(&canvas, x, y + 1))));
+        // Each dot of a double-height glyph is two lines tall, and of a
+        // double-width glyph two dots wide.
+        if tall == 2 {
+            assert!((top..top + 40).step_by(2).all(|y| (left..left + 2 * wide).all(|x| pixel(&canvas, x, y) == pixel(&canvas, x, y + 1))));
+        }
+        if wide == 24 {
+            assert!((top..top + 20 * tall).all(|y| (left..left + 48).step_by(2).all(|x| pixel(&canvas, x, y) == pixel(&canvas, x + 1, y))));
+        }
     }
     // A row with no row beneath it, and text past the last column, are refused.
+    let last_row = TEXT_ROWS as i32 - 1;
+    let last_column = TEXT_COLUMNS as i32 - 1;
     assert!(
-        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[23, 0, 1]).text("").text("A")), Err(Fault::Range(message)) if message.starts_with("LAST_TEXT_ROW"))
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[last_row, 0, 1]).text("").text("A")), Err(Fault::Range(message)) if message.starts_with("LAST_TEXT_ROW"))
+    );
+    assert!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[last_row, last_column, 0]).text("").text("A")).is_ok());
+    assert!(
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[last_row + 1, 0, 0]).text("").text("A")), Err(Fault::Range(message)) if message.starts_with("LAST_TEXT_ROW"))
     );
     assert!(
-        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[1, 38, 0]).text("").text("ABC")), Err(Fault::Range(message)) if message.starts_with("GRID_COLUMNS"))
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[0, last_column - 1, 0]).text("").text("ABC")), Err(Fault::Range(message)) if message.starts_with("GRID_COLUMNS"))
     );
     assert!(
-        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[1, 20, 2]).text("").text("ABCDEFGHIJK")), Err(Fault::Range(message)) if message.starts_with("GRID_COLUMNS"))
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[0, last_column, 3]).text("").text("A")), Err(Fault::Range(message)) if message.starts_with("GRID_COLUMNS"))
+    );
+    assert!(
+        matches!(paint_as(Target::Backdrop, &Program::new().call(Paint::TEXT, &[1, last_column - 19, 2]).text("").text("ABCDEFGHIJK")), Err(Fault::Range(message)) if message.starts_with("GRID_COLUMNS"))
     );
 }
 
@@ -586,10 +605,13 @@ fn a_symbols_contents_are_relative_and_stamp_anywhere() {
             .call(Paint::MOVE_TO, &[x, y + 70])
             .call(Paint::FILL_ARC, &[x + 10, y + 60, x + 20, y + 70])
     };
-    // A circle of radius 6 has an edge of some 44 dots, a triangle and a
-    // half disc as many again.
-    let shapes: [(Shape<'_>, usize); 2] = [(&exact, 0), (&curved, 64)];
-    for (shape, may_differ) in shapes {
+    // The exact shapes land on their dots; a curved shape's edge may lie
+    // a dot away, so every dot that differs is on the edge the backdrop
+    // drew: a dot with a neighbour of another colour. At 960 dots a dot
+    // is 136.53 steps, so a place's steps round both ways far more often
+    // than at 480's 273.07, and a count of such dots says little.
+    let shapes: [(Shape<'_>, bool); 2] = [(&exact, false), (&curved, true)];
+    for (shape, curves) in shapes {
         // In a symbol a place is a place from its own origin.
         let body = paint_as(Target::Symbol, &shape(Program::new().call(Paint::MOVE_BY, &[0, 6]), 0, 0)).unwrap();
         // Outside operands (bytes 4/0 to 7/15) every byte from 2/0 to 3/15 is an opcode.
@@ -607,9 +629,21 @@ fn a_symbols_contents_are_relative_and_stamp_anywhere() {
             let stamped = draw(&stream);
             // The same calls on the backdrop, each place moved to the stamp's.
             let moved = draw(&paint(&shape(Program::new().call(Paint::MOVE_TO, &[x, y + 6]), x, y)));
-            let differing = stamped.pixels().iter().zip(moved.pixels()).filter(|(one, other)| one != other).count();
-            assert!(differing <= may_differ, "stamped at ({x}, {y}): {differing} dots differ");
-            assert!(lit(&stamped) > 60 && lit(&stamped).abs_diff(lit(&moved)) <= 24, "{} dots stamped, {} painted", lit(&stamped), lit(&moved));
+            let differing: Vec<(u32, u32)> = (0..HEIGHT)
+                .flat_map(|row| (0..WIDTH).map(move |column| (column, row)))
+                .filter(|&(column, row)| pixel(&stamped, column, row) != pixel(&moved, column, row))
+                .collect();
+            let on_edge = |(column, row): (u32, u32)| {
+                let here = pixel(&moved, column, row);
+                (column.saturating_sub(1)..=(column + 1).min(WIDTH - 1))
+                    .any(|across| (row.saturating_sub(1)..=(row + 1).min(HEIGHT - 1)).any(|down| pixel(&moved, across, down) != here))
+            };
+            if curves {
+                assert!(differing.iter().all(|&at| on_edge(at)), "stamped at ({x}, {y}): a dot off the edge differs: {differing:?}");
+            } else {
+                assert_eq!(differing, Vec::new(), "stamped at ({x}, {y})");
+            }
+            assert!(lit(&stamped) > 60, "{} dots stamped", lit(&stamped));
         }
     }
 }
@@ -627,7 +661,7 @@ fn ascii_the_languages_sets_lack_is_written_from_the_primary_set() {
     assert_eq!(neoteletext_script::host::naplps::writer::cells(&runs), 7);
     let canvas = draw(&paint(&Program::new().call(Paint::TEXT, &[2, 3, 0]).text("").text("[x]")));
     let inked =
-        |column: u32| (20..40).flat_map(|y| (column * 12..column * 12 + 12).map(move |x| (x, y))).filter(|(x, y)| pixel(&canvas, *x, *y) == WHITE).count();
+        |column: u32| (40..60).flat_map(|y| (column * 12..column * 12 + 12).map(move |x| (x, y))).filter(|(x, y)| pixel(&canvas, *x, *y) == WHITE).count();
     assert!(inked(3) > 5 && inked(4) > 5 && inked(5) > 5, "each of the three cells holds its character");
     assert_eq!(lit(&canvas), inked(3) + inked(4) + inked(5), "and nothing is drawn outside them");
     // A text that begins with such a character, and one that is only that.
@@ -652,17 +686,19 @@ fn a_faulty_program_is_refused_whole() {
     assert!(matches!(refused(Program::words(&[Paint::POLYLINE.number(), -1])), Fault::Type(_)));
     assert!(matches!(refused(Program::words(&[Paint::POLYLINE.number(), i32::MAX])), Fault::Range(message) if message.starts_with("MAX_POINTS")));
     assert!(matches!(refused(Program::words(&[Paint::POLYGON.number(), 4_097])), Fault::Range(message) if message.starts_with("MAX_VERTICES")));
-    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[480, 0])), Fault::Range(message) if message.starts_with("MAX_X")));
-    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[0, 920])), Fault::Range(message) if message.starts_with("MAX_Y")));
+    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[MAX_X + 1, 0])), Fault::Range(message) if message.starts_with("MAX_X")));
+    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[0, MAX_Y + 1])), Fault::Range(message) if message.starts_with("MAX_Y")));
     assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[i32::MIN, i32::MAX])), Fault::Range(_)));
-    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[470, 0]).call(Paint::LINE_BY, &[i32::MAX, 0])), Fault::Range(_)));
+    assert!(matches!(refused(Program::new().call(Paint::MOVE_TO, &[MAX_X - 9, 0]).call(Paint::LINE_BY, &[i32::MAX, 0])), Fault::Range(_)));
     // A step longer than the screen is wide, which no operand holds; the same line to a named place is drawn.
     assert!(
-        matches!(refused(Program::new().call(Paint::MOVE_TO, &[-480, 0]).call(Paint::LINE_BY, &[959, 0])), Fault::Range(message) if message.starts_with("MAX_X"))
+        matches!(refused(Program::new().call(Paint::MOVE_TO, &[MIN_X, 0]).call(Paint::LINE_BY, &[MAX_X - MIN_X, 0])), Fault::Range(message) if message.starts_with("MAX_X"))
     );
-    assert!(paint_as(Target::Backdrop, &Program::new().call(Paint::MOVE_TO, &[-480, 0]).call(Paint::LINE_TO, &[479, 0])).is_ok());
+    assert!(paint_as(Target::Backdrop, &Program::new().call(Paint::MOVE_TO, &[MIN_X, 0]).call(Paint::LINE_TO, &[MAX_X, 0])).is_ok());
     assert!(matches!(refused(Program::new().call(Paint::FILL_RECT, &[0, 0, 0, 5])), Fault::Range(message) if message.starts_with("CANVAS_WIDTH")));
-    assert!(matches!(refused(Program::new().call(Paint::FILL_RECT, &[0, 0, 5, 461])), Fault::Range(message) if message.starts_with("CANVAS_HEIGHT")));
+    assert!(
+        matches!(refused(Program::new().call(Paint::FILL_RECT, &[0, 0, 5, CANVAS_HEIGHT + 1])), Fault::Range(message) if message.starts_with("CANVAS_HEIGHT"))
+    );
     assert!(matches!(refused(Program::new().call(Paint::INK, &[16])), Fault::Range(message) if message.starts_with("NAPLPS_COLOURS")));
     assert!(matches!(refused(Program::new().call(Paint::INK_ON, &[1, -1])), Fault::Range(_)));
     assert!(matches!(refused(Program::new().call(Paint::PEN, &[0, 1])), Fault::Range(_)));
@@ -698,10 +734,9 @@ fn a_faulty_program_is_refused_whole() {
 fn every_allowed_place_is_one_an_operand_holds() {
     use neoteletext_script::host::naplps::limits::{MAX_X, MAX_Y, MIN_X, MIN_Y};
     let full = 1_i64 << 17;
-    let top = i64::from(DISPLAY_FIRST_LINE);
     for (x, y) in [(MIN_X, MIN_Y), (MAX_X, MAX_Y), (MIN_X, MAX_Y), (MAX_X, MIN_Y)] {
-        let (across, up) = dot_steps(i64::from(x), i64::from(y) + top, 1, 6, Rounding::Nearest);
-        let (next_across, next_up) = dot_steps(i64::from(x) + i64::from(x.signum()), i64::from(y) + top + i64::from(y.signum()), 1, 6, Rounding::Nearest);
+        let (across, up) = dot_steps(i64::from(x), i64::from(y), 1, 6, Rounding::Nearest);
+        let (next_across, next_up) = dot_steps(i64::from(x) + i64::from(x.signum()), i64::from(y) + i64::from(y.signum()), 1, 6, Rounding::Nearest);
         assert!((-full..full).contains(&across) && (-full..full).contains(&up), "({x}, {y})");
         // Not held: one dot further out is a different value, or is the range's own end.
         assert!(across != next_across || across == -full, "({x}, {y}) across");
@@ -711,7 +746,7 @@ fn every_allowed_place_is_one_an_operand_holds() {
 
 /// Whole numbers at the edges of the painter's ranges, as the fuzz
 /// target `painter_programs` draws them.
-const EDGES: [i32; 20] = [0, 1, -1, 2, 3, 15, 16, 63, 64, 128, 459, 460, 479, 480, -480, 600, 919, 1_024, 4_096, i32::MAX];
+const EDGES: [i32; 24] = [0, 1, -1, 2, 3, 15, 16, 63, 64, 128, 539, 540, 541, 958, 959, 960, 961, -959, -960, -961, 1_079, 1_080, 4_096, i32::MAX];
 
 /// Bytes from a fixed seed, read a piece at a time (Knuth's MMIX linear
 /// congruential generator: The Art of Computer Programming, volume 2,

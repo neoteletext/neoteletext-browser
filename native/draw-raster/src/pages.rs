@@ -49,8 +49,21 @@ impl Still {
     }
 }
 
-/// The picture of a page drawn in ReGIS (DEC-6335), 800 by 480 pixels, or
-/// in NAPLPS, the teletext raster's 480 by 500 (REQ-5819).
+/// A whole picture arriving in bands (DEC-7716 item 12, DEC-7792 item
+/// 12): its first band begins it, each further band is laid over it, and
+/// it is shown once its last band, the one that reaches its foot, is
+/// laid. Nothing of it is drawn before then.
+pub(crate) struct Arriving {
+    language: PictureLanguage,
+    /// The number of the band laid last, which the next names as its base.
+    sequence: u32,
+    palette: [[u8; 3]; REGIS_COLOURS],
+    /// Each pixel's index, the rows not yet laid 0.
+    indices: Vec<u8>,
+}
+
+/// The picture of a page drawn in ReGIS (DEC-6335) or NAPLPS (DEC-6407),
+/// 960 by 540 pixels in either (DEC-7789, DEC-7715).
 pub(crate) struct RegisImage {
     /// What it is drawn in, which says its size and where it lies.
     pub(crate) language: PictureLanguage,
@@ -61,12 +74,12 @@ pub(crate) struct RegisImage {
     number: u64,
     /// Which picture of its page the decoder sent it as: a part is laid
     /// over the picture it names as its base and no other.
-    sequence: u32,
+    pub(crate) sequence: u32,
     /// Its sixteen colours and each pixel's index into them: a part that
     /// changes only the colours, as a NAPLPS BLINK does, carries no pixels
     /// and the picture is coloured again here (animation.md ANIM-5).
     palette: [[u8; 3]; REGIS_COLOURS],
-    indices: Vec<u8>,
+    pub(crate) indices: Vec<u8>,
 }
 
 /// Which pixels of a ReGIS or NAPLPS picture a message carries (REQ-6399):
@@ -95,6 +108,27 @@ impl RegisPart {
     pub const fn whole(number: u32, language: PictureLanguage) -> Self {
         Self { language, number, base: 0, x: 0, y: 0, width: language.width(), height: language.height() }
     }
+
+    /// Whether it is the first band of a whole picture: no base, the
+    /// picture's top rows across its whole width, and not all of them.
+    #[must_use]
+    pub const fn first_band(&self) -> bool {
+        self.base == 0 && self.x == 0 && self.y == 0 && self.width == self.language.width() && self.height > 0 && self.height < self.language.height()
+    }
+}
+
+/// Lays `packed`, the pixels of `part` two to a byte, into `indices`, a
+/// picture's index for each pixel; false when they do not fit it.
+fn lay_indices(indices: &mut [u8], part: RegisPart, packed: &[u8]) -> bool {
+    let (width, left, top, across) = (usize::from(part.language.width()), usize::from(part.x), usize::from(part.y), usize::from(part.width));
+    for (row, line) in packed.chunks_exact((across / 2).max(1)).enumerate() {
+        let start = top.saturating_add(row).saturating_mul(width).saturating_add(left);
+        let Some(place) = indices.get_mut(start..start.saturating_add(across)) else { return false };
+        for (pixel, index) in place.iter_mut().zip(line.iter().flat_map(|byte| [byte >> 4, byte & 0x0F])) {
+            *pixel = index;
+        }
+    }
+    true
 }
 
 /// The bits of a ReGIS pixel that index its sixteen colours: a pixel is
@@ -172,12 +206,14 @@ impl Painter {
         Ok(())
     }
 
-    /// Takes the picture of a page drawn in ReGIS (DEC-6335), which is
-    /// drawn in the page's place, or the part of it that changed
+    /// Takes the picture of a page drawn in ReGIS (DEC-6335) or NAPLPS,
+    /// which is drawn in the page's place, or the part of it that changed
     /// (REQ-6399): sixteen colours, the pixels of `part` packed two to a
-    /// byte. A part is laid over the picture it names as its base; one
-    /// that names another picture than the one held is dropped, as a
-    /// page's changes are when its image is no longer held.
+    /// byte. A whole picture comes whole, or as bands: its first band
+    /// begins it and it is shown once its last band is laid (DEC-7716 item
+    /// 12). A part is laid over the picture it names as its base; one that
+    /// names another picture than the one held is dropped, as a page's
+    /// changes are when its image is no longer held.
     ///
     /// # Errors
     /// When the pixels are not the part's, or the part does not lie in
@@ -189,8 +225,39 @@ impl Painter {
         let (left, top, across, down) = (usize::from(part.x), usize::from(part.y), usize::from(part.width), usize::from(part.height));
         let fits = left.saturating_add(across) <= usize::from(size.0) && top.saturating_add(down) <= usize::from(size.1);
         let whole = part.base == 0;
-        if !fits || across % 2 != 0 || packed.len() != across.saturating_mul(down) / 2 || (whole && part != RegisPart::whole(part.number, language)) {
+        if !fits
+            || across % 2 != 0
+            || packed.len() != across.saturating_mul(down) / 2
+            || (whole && part != RegisPart::whole(part.number, language) && !part.first_band())
+        {
             return Err(PageError::RegisSize);
+        }
+        if part.first_band() {
+            // A whole picture's first band: the picture arrives, and is
+            // not shown until its last band is laid.
+            let mut indices = vec![0; language.pixels()];
+            if !lay_indices(&mut indices, part, packed) {
+                return Err(PageError::RegisSize);
+            }
+            self.regis_arriving.insert(key, Arriving { language, sequence: part.number, palette: *palette, indices });
+            return Ok(());
+        }
+        if let Some(arriving) = self.regis_arriving.get_mut(&key).filter(|arriving| !whole && arriving.sequence == part.base && arriving.language == language) {
+            if !lay_indices(&mut arriving.indices, part, packed) {
+                return Err(PageError::RegisSize);
+            }
+            arriving.sequence = part.number;
+            arriving.palette = *palette;
+            if top.saturating_add(down) < usize::from(size.1) {
+                return Ok(());
+            }
+            // Its last band: the whole picture is shown.
+            let Some(arriving) = self.regis_arriving.remove(&key) else { return Ok(()) };
+            return self.show_whole(key, part.number, language, &arriving.palette, arriving.indices);
+        }
+        if whole {
+            // A whole picture in one replaces any still arriving.
+            self.regis_arriving.remove(&key);
         }
         let [[red, green, blue], ..] = *palette;
         let background = Colour { red, green, blue };
@@ -198,12 +265,8 @@ impl Painter {
             let Some(held) = self.regis.get_mut(&key).filter(|held| held.sequence == part.base && held.language == language) else { return Ok(()) };
             held.sequence = part.number;
             // The part's pixels into the picture's indices.
-            for (row, line) in packed.chunks_exact((across / 2).max(1)).enumerate() {
-                let start = top.saturating_add(row).saturating_mul(usize::from(size.0)).saturating_add(left);
-                let Some(place) = held.indices.get_mut(start..start.saturating_add(across)) else { return Err(PageError::RegisSize) };
-                for (pixel, index) in place.iter_mut().zip(line.iter().flat_map(|byte| [byte >> 4, byte & 0x0F])) {
-                    *pixel = index;
-                }
+            if !lay_indices(&mut held.indices, part, packed) {
+                return Err(PageError::RegisSize);
             }
             let mut changed = DeviceBox { x0: part.x, y0: part.y, x1: part.x.saturating_add(part.width), y1: part.y.saturating_add(part.height) };
             if held.palette == *palette {
@@ -244,6 +307,21 @@ impl Painter {
         }
         let mut indices = Vec::with_capacity(language.pixels());
         indices.extend(packed.iter().flat_map(|byte| [byte >> 4, byte & 0x0F]));
+        self.show_whole(key, part.number, language, palette, indices)
+    }
+
+    /// Shows a whole picture, numbered `number`, of `language`, its
+    /// `indices` into `palette`.
+    fn show_whole(
+        &mut self,
+        key: PageKey,
+        number: u32,
+        language: PictureLanguage,
+        palette: &[[u8; 3]; REGIS_COLOURS],
+        indices: Vec<u8>,
+    ) -> Result<(), PageError> {
+        let [[red, green, blue], ..] = *palette;
+        let background = Colour { red, green, blue };
         let rgba = coloured(&indices, palette);
         // Only where a whole picture differs from the one held is drawn
         // again; a picture on another background or in another language,
@@ -253,7 +331,7 @@ impl Painter {
                 let pixels = crate::damage::changed_pixels(&held.pixels, &rgba);
                 if pixels.is_empty() {
                     // The same picture again: only its number is new.
-                    held.sequence = part.number;
+                    held.sequence = number;
                     held.palette = *palette;
                     held.indices = indices;
                     return Ok(());
@@ -265,9 +343,9 @@ impl Painter {
             }
         }
         let pixels = picture(rgba, language)?;
-        let number = self.next_image;
-        self.next_image = number.wrapping_add(1);
-        self.regis.insert(key, RegisImage { language, pixels, background, number, sequence: part.number, palette: *palette, indices });
+        let image = self.next_image;
+        self.next_image = image.wrapping_add(1);
+        self.regis.insert(key, RegisImage { language, pixels, background, number: image, sequence: number, palette: *palette, indices });
         Ok(())
     }
 
@@ -313,6 +391,7 @@ impl Painter {
     pub fn retain_pages(&mut self, keep: impl Fn(&PageKey) -> bool) {
         self.pages.retain(|key, _| keep(key));
         self.regis.retain(|key, _| keep(key));
+        self.regis_arriving.retain(|key, _| keep(key));
         self.regis_changed.retain(|key, _| keep(key));
     }
 
@@ -347,11 +426,11 @@ impl Painter {
 
     pub(crate) fn draw_page(&mut self, key: PageKey, area: Rect) {
         if let Some(regis) = self.regis.get(&key) {
-            // A ReGIS picture across the image's width, its own proportions
-            // kept, on its own background; a NAPLPS picture over the whole
-            // image, as the teletext raster it is (REQ-5819).
+            // A ReGIS or NAPLPS picture across the image's width, its own
+            // proportions kept, on its own background (layout H2, DEC-7716
+            // item 11).
             let (pixels, background, language) = (Arc::clone(&regis.pixels), regis.background, regis.language);
-            let layout = interface_core::canvas::picture_layout(language, area, self.regis_contain, self.regis_keyed.contains(&key));
+            let layout = interface_core::canvas::picture_layout(area, self.regis_contain, self.regis_keyed.contains(&key));
             let place = layout.picture;
             let (width, height) = (f64::from(language.width()), f64::from(language.height()));
             // At a whole multiple of its size each pixel is a block of

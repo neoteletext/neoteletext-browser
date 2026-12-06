@@ -89,7 +89,7 @@ fn the_page_of_all_thirteen_kinds_on_regis_matches_its_kept_run() {
     assert_eq!(
         events,
         vec![
-            "made 13 components, 73 drawings, 3860 bytes of contents; focus on story",
+            "made 13 components, 73 drawings, 3881 bytes of contents; focus on story",
             "move menu 1",
             "move menu 3",
             "move tides 1",

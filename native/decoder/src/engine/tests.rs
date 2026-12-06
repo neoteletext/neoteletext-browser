@@ -59,6 +59,30 @@ fn a_channels_log_lines_are_taken_with_their_page() {
     assert!(engine.take_logs().is_empty(), "taken once");
 }
 
+/// DEC-7716 item 8, DEC-7792 item 8: a pushed record of a picture type
+/// retired with the screens before 960 by 540 is refused, and the
+/// developer console told once for each type which conversion makes it
+/// current, however many such records arrive.
+#[test]
+fn a_retired_picture_record_is_refused_and_told_once_a_type() {
+    use neoteletext_web::records::{RETIRED_TYPE_NAPLPS, RETIRED_TYPE_REGIS, write_packets};
+    let mut engine = Engine::new();
+    // A ReGIS record's head: page 101, sub-code 1, generation 1, offset 0.
+    let body = [0x01, 0x01, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 0, b'P'];
+    let mut bytes = Vec::new();
+    for (record, kind) in [(1, RETIRED_TYPE_REGIS), (2, RETIRED_TYPE_NAPLPS), (3, RETIRED_TYPE_REGIS)] {
+        write_packets(kind, &body, 0, record, &mut |packet| bytes.extend_from_slice(&packet.bytes)).unwrap();
+    }
+    engine.feed_whole(true, true, &bytes);
+    let logs = engine.take_logs();
+    let texts: Vec<&str> = logs.iter().map(|log| log.text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "one line a type: {texts:?}");
+    assert!(texts[0].starts_with("a picture record of retired type 14 was refused: ") && texts[0].contains("neottx regis-convert"), "{}", texts[0]);
+    assert!(texts[1].starts_with("a picture record of retired type 17 was refused: ") && texts[1].contains("neottx naplps-convert"), "{}", texts[1]);
+    assert!(logs.iter().all(|log| log.level == interface_core::console::Level::Warning && log.page.is_none()));
+    assert!(!engine.regis().has(0x101) && !engine.naplps().has(0x101), "nothing of either is held");
+}
+
 /// DEC-6851: a NAPLPS sub-page whose drawing stops at its renderer's
 /// pixel work allowance is told to the developer console as a warning of
 /// its page, after the channel's own lines.

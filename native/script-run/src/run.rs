@@ -172,7 +172,9 @@ impl Log {
 struct Subject {
     place: Place,
     channel: Option<Channel>,
-    page_file: Option<Vec<u8>>,
+    /// The page file's bytes, and whether it is a file of packets (a
+    /// `.t42` file) rather than a TTI file.
+    page_file: Option<(Vec<u8>, bool)>,
     from_disk: bool,
 }
 
@@ -188,7 +190,7 @@ fn subject(options: &Options, blobs: &[Blob]) -> Result<Subject, Failure> {
         .filter(|page| neoteletext_core::types::PageAddress::from_mpp(*page).is_some());
     let page = options.page.map(|(page, _)| page).or(named).or(read.as_ref().map(|read| read.initial_page)).unwrap_or(DEFAULT_PAGE);
     let subcode = options.page.and_then(|(_, subcode)| subcode);
-    let page_file = [PAGE_TTI, PAGE_T42].into_iter().find_map(|name| find(blobs, name).map(<[u8]>::to_vec));
+    let page_file = [PAGE_TTI, PAGE_T42].into_iter().find_map(|name| find(blobs, name).map(|bytes| (bytes.to_vec(), name == PAGE_T42)));
     Ok(Subject {
         // With a page file and no sub-page named, the first the file
         // holds; a JavaScript page has the sub-code 0, no sub-pages.
@@ -505,8 +507,8 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     };
     // The page file, in the decoder's engine, read by its readers.
     let mut screen = Screen::new(subject.place, &options.channel_url);
-    if let Some(bytes) = &subject.page_file {
-        screen.page_file(bytes);
+    if let Some((bytes, packets)) = &subject.page_file {
+        screen.page_file(bytes, *packets);
     }
     screen.settle_subpage();
     let place = screen.place();

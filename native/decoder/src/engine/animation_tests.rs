@@ -26,7 +26,7 @@ use neoteletext_web::records::frame::{FrameMark, FrameRecord};
 use neoteletext_web::records::naplps_objects::{NaplpsObject, ObjectKind};
 use neoteletext_web::records::regis::RegisRecord;
 use neoteletext_web::records::sheet::{SheetKind, SheetRecord};
-use protocol::regis::{PictureLanguage, REGIS_HEIGHT, REGIS_WIDTH, RegisPicture, unpack};
+use protocol::regis::{PICTURE_WIDTH, PictureLanguage, RegisPicture, unpack};
 use std::fmt::Write as _;
 
 const PAGE: u16 = 0x100;
@@ -111,17 +111,18 @@ impl Receiver {
     fn lay(&mut self, picture: &RegisPicture) {
         let area = picture.area;
         let part = unpack(&picture.packed);
+        // A whole picture begins with its first band (DEC-7716 item 12).
         if picture.whole() {
-            self.pixels = part;
+            self.pixels = vec![0; picture.language.pixels()];
             self.width = usize::from(picture.language.width());
             self.whole = true;
         } else {
-            let (left, across) = (usize::from(area.x), usize::from(area.width));
-            for (row, line) in part.chunks_exact(across.max(1)).enumerate().take(usize::from(area.height)) {
-                let start = (usize::from(area.y) + row) * self.width + left;
-                self.pixels[start..start + across].copy_from_slice(line);
-            }
             self.sent += area.pixels();
+        }
+        let (left, across) = (usize::from(area.x), usize::from(area.width));
+        for (row, line) in part.chunks_exact(across.max(1)).enumerate().take(usize::from(area.height)) {
+            let start = (usize::from(area.y) + row) * self.width + left;
+            self.pixels[start..start + across].copy_from_slice(line);
         }
     }
 
@@ -188,7 +189,11 @@ fn a_regis_drawing_moved_by_an_animate_record_is_sent_as_its_damage() {
     let state = engine.animation_picture(PAGE).target(Target::object(1)).unwrap();
     assert_eq!((state.x, state.y, state.shown), (400, 300, true));
     assert_eq!(state.bounds, Some(Bounds { left: 400, top: 300, right: 420, bottom: 320 }), "ANIM-13: its rectangle where it is");
-    assert_eq!(engine.animation_picture(PAGE).size(), (800, 480), "RULE-13: a ReGIS picture");
+    assert_eq!(
+        engine.animation_picture(PAGE).size(),
+        (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT),
+        "RULE-13: a ReGIS picture"
+    );
 
     // A relative move adds to the position in force.
     engine.feed_whole(true, true, &animate(PAGE, &[on(1, OperationKind::Move { relative: true, x: -100, y: 5 })]));
@@ -249,7 +254,7 @@ fn twenty_picture_sub_pages_visited_are_shown_again_from_the_sources_kept() {
     let take = |engine: &mut Engine, page: u16| {
         engine.show_pictures_again(page);
         let (regis, naplps) = engine.take_pictures(page, None, 0);
-        regis.or(naplps).map(|drawn| unpack(&drawn.picture.packed))
+        regis.or(naplps).map(|drawn| unpack(&drawn.joined().unwrap().packed))
     };
     for page in PAGE..PAGE + VISITED {
         let scene = format!("D(B1)W(I3)F(V[0,0][19,0][19,19][0,19])D(E)D(S1(X{},Y50),C)", 100 + (page - PAGE) * 10);
@@ -265,7 +270,7 @@ fn twenty_picture_sub_pages_visited_are_shown_again_from_the_sources_kept() {
     for page in PAGE..PAGE + VISITED {
         let pixels = take(&mut engine, page).unwrap_or_else(|| panic!("page {page:x} shown again"));
         let x = 105 + usize::from(page - PAGE) * 10;
-        assert_eq!(pixels[55 * REGIS_WIDTH + x], 3, "page {page:x}: its own picture");
+        assert_eq!(pixels[55 * PICTURE_WIDTH + x], 3, "page {page:x}: its own picture");
     }
     assert_eq!(engine.regis().take_links(), [(PAGE, 0, vec![(1, "200".to_owned())])], "its links again, for the trusted core");
 
@@ -300,7 +305,7 @@ fn twenty_picture_sub_pages_visited_are_shown_again_from_the_sources_kept() {
     // The channel sends the same stream again on the page's next selection:
     // it is drawn again from its first byte, not lost as a gap.
     engine.feed_whole(true, true, &regis(PAGE, 1, 0, b"D(B1)W(I5)F(V[0,0][19,0][19,19][0,19])D(E)D(S1(X100,Y50),C)"));
-    assert_eq!(take(&mut engine, PAGE).unwrap()[55 * REGIS_WIDTH + 105], 5, "the stream sent again is drawn");
+    assert_eq!(take(&mut engine, PAGE).unwrap()[55 * PICTURE_WIDTH + 105], 5, "the stream sent again is drawn");
 }
 
 /// Renderer parity PAR-36 item 1 (PAR-8): a static channel's sub-page file,
@@ -318,8 +323,8 @@ fn a_static_channels_fetched_file_draws_its_picture_records() {
     encode(address(PAGE), SubCode::new(0), &[DrawingLink { drawing: 1, target: b"200" }], 0, 0, &mut |packet| file.extend_from_slice(&packet.bytes)).unwrap();
     engine.feed_whole(true, false, &file);
     let (regis, _) = engine.take_pictures(PAGE, None, 0);
-    let pixels = unpack(&regis.expect("the fetched file's ReGIS is drawn").picture.packed);
-    assert_eq!(pixels[55 * REGIS_WIDTH + 105], 3);
+    let pixels = unpack(&regis.expect("the fetched file's ReGIS is drawn").joined().unwrap().packed);
+    assert_eq!(pixels[55 * PICTURE_WIDTH + 105], 3);
     assert_eq!(engine.regis().take_links(), [(PAGE, 0, vec![(1, "200".to_owned())])], "and its links read");
     let naplps_page = 0x200;
     let mut bytes = vec![DEF_MACRO, 0x20];
@@ -348,8 +353,8 @@ fn a_fetched_files_records_in_pieces_are_read_as_one() {
     engine.feed_whole(true, false, first);
     engine.feed_whole(true, false, second);
     let (regis, _) = engine.take_pictures(PAGE, None, 0);
-    let pixels = unpack(&regis.expect("the record cut across two pieces is read whole").picture.packed);
-    assert_eq!(pixels[55 * REGIS_WIDTH + 105], 3);
+    let pixels = unpack(&regis.expect("the record cut across two pieces is read whole").joined().unwrap().packed);
+    assert_eq!(pixels[55 * PICTURE_WIDTH + 105], 3);
 }
 
 /// RULE-26, ANIM-6 (REQ-6536): through the picture the rule table's host
@@ -497,7 +502,7 @@ fn a_regis_sheet_is_fed_before_its_own_sub_pages_stream_alone() {
         neoteletext_web::records::regis::encode(uses, 0, 0, &mut |packet| packets.extend_from_slice(&packet.bytes)).unwrap();
         engine.feed_whole(true, true, &packets);
         let drawn = engine.regis().take(PAGE, Some(sub), 0).unwrap();
-        let pixel = unpack(&drawn.picture.packed)[55 * REGIS_WIDTH + 105];
+        let pixel = unpack(&drawn.joined().unwrap().packed)[55 * PICTURE_WIDTH + 105];
         assert_eq!(pixel == 5, sheeted, "sub-page {sub}, generation {generation}: the sheet's drawing used only by its own sub-page");
     }
 }
@@ -910,7 +915,11 @@ fn naplps_objects_are_composed_picked_hidden_moved_and_cycled() {
 
     let mut found = [0; MAX_POINTER_OBJECTS];
     let picture = engine.animation_picture(PAGE);
-    assert_eq!(picture.size(), (480, 500), "RULE-13, RAS-5: a NAPLPS picture is the teletext raster");
+    assert_eq!(
+        picture.size(),
+        (interface_core::canvas::PICTURE_WIDTH, interface_core::canvas::PICTURE_HEIGHT),
+        "RULE-13, RAS-5: a NAPLPS picture is the 960 by 540 raster (DEC-7716 item 1)"
+    );
     assert_eq!(picture.objects_at(330, 110, &mut found), 1);
     assert_eq!(found[0], 2);
     let state = picture.target(Target::object(1)).unwrap();
@@ -947,7 +956,6 @@ fn naplps_objects_are_composed_picked_hidden_moved_and_cycled() {
     let state = engine.animation_picture(PAGE).target(Target::object(1)).unwrap();
     assert_eq!((state.x, state.y, state.cycling), (100, 100, false));
     assert!(engine.animation_picture(PAGE).target(Target::object(2)).is_none());
-    assert_eq!(REGIS_HEIGHT, 480);
 }
 
 /// Renderer parity PAR-2 and PAR-27: a `REGIS_CURSOR` record, the same

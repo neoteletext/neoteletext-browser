@@ -20,9 +20,10 @@ fn a_long_title_is_cut_on_a_character_boundary() {
     assert_eq!(arrived, Some(FromDecoder::Arrived { page: 0x100, title: "a".repeat(MAX_PAGE_TITLE - 1) }));
 }
 
-/// A ReGIS picture with one pixel that is not colour 0.
+/// The first band of a ReGIS picture, as a picture sent as it is drawn
+/// begins (DEC-7716 item 12), with one pixel that is not colour 0.
 fn regis_picture() -> crate::regis::RegisPicture {
-    let mut packed = vec![0; crate::regis::REGIS_PACKED];
+    let mut packed = vec![0; crate::regis::MAX_PART_PACKED];
     packed[9] = 0x3A;
     let mut palette = [[0; 3]; crate::regis::REGIS_COLOURS];
     palette[3] = [51, 204, 51];
@@ -33,9 +34,16 @@ fn regis_picture() -> crate::regis::RegisPicture {
         palette,
         number: 1,
         base: 0,
-        area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis),
+        area: crate::regis::RegisArea::first_band(crate::regis::PictureLanguage::Regis),
         packed,
     }
+}
+
+/// A whole ReGIS picture in one, as a snapshot's is.
+fn regis_whole_picture() -> crate::regis::RegisPicture {
+    let mut packed = vec![0; crate::regis::PICTURE_PACKED];
+    packed[9] = 0x3A;
+    crate::regis::RegisPicture { area: crate::regis::RegisArea::whole(crate::regis::PictureLanguage::Regis), packed, ..regis_picture() }
 }
 
 /// A part of a picture: `area` of it, laid over picture 1.
@@ -50,9 +58,9 @@ fn a_regis_part_that_does_not_fit_is_refused() {
     use crate::regis::RegisArea;
     let refused =
         |picture: crate::regis::RegisPicture| write_to_core(&mut Vec::new(), &FromDecoder::Regis { page: 0x123, sub: 0, picture, pick: None }).is_err();
-    assert!(!refused(regis_part(RegisArea { x: 798, y: 479, width: 2, height: 1 })), "the last two pixels");
-    assert!(refused(regis_part(RegisArea { x: 798, y: 479, width: 4, height: 1 })), "past the right edge");
-    assert!(refused(regis_part(RegisArea { x: 0, y: 479, width: 2, height: 2 })), "past the bottom");
+    assert!(!refused(regis_part(RegisArea { x: 958, y: 539, width: 2, height: 1 })), "the last two pixels");
+    assert!(refused(regis_part(RegisArea { x: 958, y: 539, width: 4, height: 1 })), "past the right edge");
+    assert!(refused(regis_part(RegisArea { x: 0, y: 539, width: 2, height: 2 })), "past the bottom");
     assert!(refused(regis_part(RegisArea { x: 1, y: 0, width: 2, height: 1 })), "an odd column");
     assert!(refused(regis_part(RegisArea { x: 0, y: 0, width: 3, height: 1 })), "an odd width");
     let mut short = regis_part(RegisArea { x: 0, y: 0, width: 4, height: 2 });
@@ -64,7 +72,7 @@ fn a_regis_part_that_does_not_fit_is_refused() {
 
 /// A pick record of one drawing under the picture's first twenty pixels.
 fn regis_pick() -> crate::regis::RegisPick {
-    let mut record = vec![0_u16; crate::regis::REGIS_PIXELS];
+    let mut record = vec![0_u16; crate::regis::PICTURE_PIXELS];
     record[..20].fill(12);
     crate::regis::RegisPick::of(&record, [(12, -5, 3)].into_iter(), crate::regis::PictureLanguage::Regis)
 }
@@ -98,30 +106,28 @@ fn a_regis_picture_out_of_bounds_is_refused() {
     assert!(write_to_core(&mut Vec::new(), &FromDecoder::Regis { page: 0x123, sub: 0, picture: small, pick: Some(regis_pick()) }).is_err());
 }
 
-/// REQ-5819, DEC-6667: a NAPLPS picture of the teletext raster, 480 by
-/// 500, with a pick record covering it, goes from the decoder to the
-/// trusted core whole; a pick record of a ReGIS picture's size with it is
-/// refused.
+/// DEC-7715, DEC-7716 item 12: a NAPLPS picture's first band, 960 by
+/// 400, with a pick record covering the whole 960 by 540 raster, goes
+/// from the decoder to the trusted core; a pick record that does not cover
+/// the raster is refused with it.
 #[test]
-fn a_naplps_picture_of_the_raster_and_its_pick_record_go_to_the_core() {
-    use crate::regis::{PictureLanguage, RegisArea, RegisPick, RegisPicture};
+fn a_naplps_pictures_first_band_and_its_pick_record_go_to_the_core() {
+    use crate::regis::{MAX_PART_PACKED, PICTURE_WIDTH, PictureLanguage, RegisArea, RegisPick, RegisPicture};
     let picture = RegisPicture {
         language: PictureLanguage::Naplps,
-        area: RegisArea::whole(PictureLanguage::Naplps),
-        packed: vec![0x12; PictureLanguage::Naplps.pixels() / 2],
+        area: RegisArea::first_band(PictureLanguage::Naplps),
+        packed: vec![0x12; MAX_PART_PACKED],
         ..regis_picture()
     };
     let mut record = vec![0_u16; PictureLanguage::Naplps.pixels()];
-    record[19 * 480..20 * 480].fill(4);
-    let pick = RegisPick::of(&record, [(4, 0, 19)].into_iter(), PictureLanguage::Naplps);
+    record[539 * PICTURE_WIDTH..].fill(4);
+    let pick = RegisPick::of(&record, [(4, 0, 539)].into_iter(), PictureLanguage::Naplps);
     let good = FromDecoder::Regis { page: 0x200, sub: 0, picture: picture.clone(), pick: Some(pick) };
     let mut bytes = Vec::new();
     write_to_core(&mut bytes, &good).unwrap();
     assert_eq!(read_from_decoder(&mut bytes.as_slice()).unwrap().unwrap(), good);
-    assert!(
-        write_to_core(&mut Vec::new(), &FromDecoder::Regis { page: 0x200, sub: 0, picture, pick: Some(regis_pick()) }).is_err(),
-        "a ReGIS-sized pick record"
-    );
+    let short = RegisPick { origins: vec![crate::regis::PickOrigin { drawing: 4, x: 0, y: 0 }], runs: vec![(4, 960)] };
+    assert!(write_to_core(&mut Vec::new(), &FromDecoder::Regis { page: 0x200, sub: 0, picture, pick: Some(short) }).is_err(), "one row's pick record");
 }
 
 #[test]
@@ -453,7 +459,7 @@ fn snapshot_messages_round_trip() {
     for message in [
         FromDecoder::SnapshotSource(vec![0x15; 42 * 3]),
         FromDecoder::SnapshotDrawn { page: 0x100, sub: 0, image: SnapshotImage::Frame { palette: vec![[0, 0, 0], [255, 255, 0]], screen: 0, indices } },
-        FromDecoder::SnapshotDrawn { page: 0x302, sub: 0x0002, image: SnapshotImage::Regis(regis_picture()) },
+        FromDecoder::SnapshotDrawn { page: 0x302, sub: 0x0002, image: SnapshotImage::Regis(regis_whole_picture()) },
         FromDecoder::SnapshotRefused { page: 0x100, sub: SUBCODE_ANY, reason: SnapshotRefusal::NoSuchSubPage },
         FromDecoder::SnapshotRefused { page: 0x100, sub: 1, reason: SnapshotRefusal::Rejected },
         FromDecoder::SnapshotRefused { page: 0x100, sub: 1, reason: SnapshotRefusal::PictureFailed },

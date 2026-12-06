@@ -60,8 +60,9 @@ pub(crate) fn picture_stream(page: u16, sub: u16, naplps: bool, data: &[u8]) -> 
     packets
 }
 
-/// PAR-1: the shared WELCOME agreeing both picture languages reaches the
-/// trusted core as its control body, with both bits. Only a build with
+/// PAR-1: the shared WELCOME agreeing the picture capability reaches the
+/// trusted core as its control body, with `REGIS_CAP` and without the
+/// retired bit 24 (DEC-7716 item 8). Only a build with
 /// typing (`interaction`) passes controls on.
 #[cfg(feature = "interaction")]
 #[test]
@@ -69,8 +70,7 @@ fn the_shared_welcome_of_the_picture_languages_is_passed_on() {
     let mut engine = Engine::new();
     engine.feed_whole(true, true, &vector_bytes(row("record", "welcome_pictures")));
     let controls = engine.take_input().controls;
-    let caps =
-        neoteletext_input::caps::CURSOR_CAP | neoteletext_input::caps::SELECT_CAP | neoteletext_input::caps::REGIS_CAP | neoteletext_input::caps::NAPLPS_CAP;
+    let caps = neoteletext_input::caps::CURSOR_CAP | neoteletext_input::caps::SELECT_CAP | neoteletext_input::caps::REGIS_CAP;
     let mut body = [0_u8; MAX_BODY];
     let length = write_body(&Control::Welcome { version: neoteletext_input::VERSION, caps, resume: None }, &mut body).unwrap();
     assert_eq!(controls, [body[..length].to_vec()]);
@@ -96,7 +96,7 @@ fn drawn(page: u16, naplps: bool, data: &[u8]) -> Vec<u8> {
     engine.feed_whole(true, true, &picture_stream(page, 0, naplps, data));
     let (regis, naplps_drawn) = engine.take_pictures(page, None, 0);
     let drawn = if naplps { naplps_drawn } else { regis }.unwrap_or_else(|| panic!("page {page:x} drew nothing"));
-    unpack(&drawn.picture.packed)
+    unpack(&drawn.joined().unwrap().packed)
 }
 
 /// `bytes` with every occurrence of `part` taken out.

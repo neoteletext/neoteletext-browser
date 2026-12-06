@@ -4,7 +4,8 @@
 */
 // The thirteen first kinds of component on one NAPLPS page (script-api.md section 8; work package U3): the page of work package U1, on NAPLPS, with what NAPLPS adds: a colour of the page's own behind the band and a heading drawn narrower to fit. Every event a component reports is logged, and two listeners show a default action cancelled and one replaced.
 const ui = nt.ui;
-ui.frame({ id: "frame", at: { row: 1, column: 0, columns: 40, rows: 23 }, title: "HARBOUR CONTROL", hint: "Tab moves, Enter chooses", prompts: ["News", "Tides", "Wind", "Help"] });
+// The frame fills the grid of the page's renderer below row 0 (nt.ui.grid: 80 by 27, rows 0 to 26, on NAPLPS).
+ui.frame({ id: "frame", at: { row: 1, column: 0, columns: ui.grid.columns, rows: ui.grid.lastRow }, title: "HARBOUR CONTROL", hint: "Tab moves, Enter chooses", prompts: ["News", "Tides", "Wind", "Help"] });
 // The first component set entries 0 to 7 to teletext's colours, so the page's own colour is allocated past them.
 const dusk = nt.naplps.colorMap.define("dusk", { green: 2 / 15, red: 3 / 15, blue: 4 / 15 });
 ui.text({ id: "heading", at: { row: 3, column: 0, columns: 40 }, text: "Thirteen kinds of component on one NAPLPS page, drawn narrower to fit", fit: "shrink", ink: "green" });

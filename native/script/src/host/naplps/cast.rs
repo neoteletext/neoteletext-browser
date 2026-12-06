@@ -23,8 +23,8 @@ use protocol::script::batch::{MAX_WHEEL_THINGS, NaplpsObject, NaplpsObjectKind, 
 use protocol::script::{Batch, ContextId};
 
 use super::limits::{
-    CANVAS_HEIGHT, CANVAS_TOP_LINE, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_ANIMATE_OPERATIONS,
-    MAX_CYCLE_PERIOD, MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS, TEXTURE_MASKS,
+    CANVAS_HEIGHT, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD,
+    MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS, TEXTURE_MASKS,
 };
 use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
 use super::writer::Definitions;
@@ -73,8 +73,9 @@ const DOTS_DOWN: f64 = 540.0;
 const FIRST_LAYER: i32 = 1;
 const LAST_LAYER: i32 = 3;
 /// The raster line one past the canvas's last: where a macro that an
-/// object runs starts drawing is the line above it (ANIM-11).
-const RASTER_FOOT: i32 = CANVAS_TOP_LINE + CANVAS_HEIGHT;
+/// object runs starts drawing is the line above it (ANIM-11). The canvas
+/// is the whole raster (DEC-7716 item 1).
+const RASTER_FOOT: i32 = CANVAS_HEIGHT;
 
 /// The most bytes of one object in the engine's `NAPLPS_OBJECTS` record:
 /// its 24 fixed bytes, a code for each frame and its label (ANIM-11).
@@ -379,7 +380,7 @@ impl Cast {
             // A script's object is in the record's dots already (section 7.10).
             (actor.y, if actor.region { (0, 0) } else { actor.unit_origin })
         } else {
-            (actor.y.saturating_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)), origin)
+            (actor.y, origin)
         };
         NaplpsObject {
             number: actor.number,
@@ -619,7 +620,7 @@ impl Cast {
         let narrow = |value: i32| i16::try_from(value).unwrap_or(0);
         let Some(actor) = self.actors.iter_mut().find(|actor| actor.number == number) else { return Ok(()) };
         (actor.x, actor.y) = (narrow(x), narrow(y));
-        let kind = OperationKind::Move { relative: false, x: actor.x, y: narrow(y.saturating_add(CANVAS_TOP_LINE)) };
+        let kind = OperationKind::Move { relative: false, x: actor.x, y: actor.y };
         self.operations.push(Operation { target: AnimateTarget::object(number), kind });
         Ok(())
     }

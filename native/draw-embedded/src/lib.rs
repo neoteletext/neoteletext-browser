@@ -72,7 +72,7 @@ struct PageImage {
 }
 
 /// A page's picture (renderer parity PAR-37): its language, which says its
-/// size (800 by 480, or the 480 by 500 teletext raster), its colour map and
+/// size (960 by 540 in either, DEC-7715 and DEC-7789), its colour map and
 /// one index a pixel.
 struct PictureImage {
     language: PictureLanguage,
@@ -276,7 +276,7 @@ where
         // (renderer parity PAR-31, PAR-37): contained, as the desktop
         // draws it by default.
         if let Some(picture) = self.pictures.remove(&key) {
-            let layout = picture_layout(picture.language, place, true, false);
+            let layout = picture_layout(place, true, false);
             let black = Rgb888::new(0, 0, 0);
             self.fill(place, 0.0, Colour { red: 0, green: 0, blue: 0 });
             let (width, height) = (picture.language.width(), picture.language.height());

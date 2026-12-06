@@ -91,6 +91,9 @@ pub struct Painter {
     /// The pictures of the pages drawn in ReGIS, each shown in its page's
     /// place (DEC-6335).
     regis: HashMap<PageKey, RegisImage>,
+    /// The whole pictures still arriving in bands, by their pages: shown
+    /// once their last band is laid (DEC-7716 item 12).
+    regis_arriving: HashMap<PageKey, pages::Arriving>,
     /// A ReGIS picture is contained in the rectangle its page is drawn
     /// in; else in the teletext page's band of it (REQ-6363).
     regis_contain: bool,
@@ -137,7 +140,8 @@ pub enum PageError {
     Size,
     /// An index past the end of the palette.
     Index,
-    /// Not a ReGIS picture's 800 by 480 pixels, two to a byte.
+    /// Not a picture's pixels, or a part's, two to a byte, within a
+    /// picture's 960 by 540 (DEC-7715, DEC-7789).
     RegisSize,
 }
 
@@ -157,6 +161,7 @@ impl Painter {
             layouts: LayoutContext::new(),
             pages: HashMap::new(),
             regis: HashMap::new(),
+            regis_arriving: HashMap::new(),
             regis_contain: true,
             regis_keyed: Vec::new(),
             stills: HashMap::new(),

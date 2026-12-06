@@ -136,9 +136,9 @@ fn fired(engine: &mut Engine, tick: u32) -> Vec<u8> {
 /// Lays a part of a picture over the pixels held, as the interface does.
 fn lay(pixels: &mut Vec<u8>, picture: &RegisPicture) {
     let part = unpack(&picture.packed);
+    // A whole picture begins with its first band (DEC-7716 item 12).
     if picture.whole() {
-        *pixels = part;
-        return;
+        *pixels = vec![0; picture.language.pixels()];
     }
     let width = usize::from(picture.language.width());
     let (left, across) = (usize::from(picture.area.x), usize::from(picture.area.width));

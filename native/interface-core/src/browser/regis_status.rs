@@ -38,11 +38,10 @@ pub(super) fn grouped(number: u64) -> String {
 
 impl Browser {
     /// The trusted core sent the picture of a page drawn in ReGIS or
-    /// NAPLPS: what it cost replaces what the last one did, and its
-    /// language says how it is laid out. A NAPLPS picture is the teletext
-    /// raster (REQ-5819, DEC-6667): its page keeps the teletext page's
-    /// shape and fit, and its line above counts records and bytes, which
-    /// is what a NAPLPS stream has, where a ReGIS picture has commits and
+    /// NAPLPS: what it cost replaces what the last one did. Both languages
+    /// are laid out alike, on the 960 by 540 screen (DEC-7716 item 11,
+    /// DEC-7792 item 10); its language says what the Stats tab counts: a
+    /// NAPLPS stream's records and bytes, a ReGIS picture's commits and
     /// work.
     pub fn set_regis(&mut self, key: PageKey, commits: u32, work: u64, language: PictureLanguage) {
         self.regis.insert(key, (commits, work));
@@ -66,15 +65,12 @@ impl Browser {
     }
 
     /// Tells the wall which open pages take the picture's shape: those
-    /// drawn in ReGIS, while the setting contains pictures in the page
-    /// area; none while it contains them to the teletext page (REQ-6363).
-    /// A NAPLPS picture has the teletext page's shape, so never takes
-    /// another (REQ-5819).
+    /// drawn in ReGIS or NAPLPS, while the setting contains pictures in the
+    /// page area; none while it contains them to the teletext page
+    /// (REQ-6363, DEC-7716 item 11).
     pub(super) fn lay_out_pictures(&mut self) {
         let contain = self.regis_contained();
-        let naplps = &self.naplps;
-        let pictures: alloc::vec::Vec<PageKey> =
-            if contain { self.regis.keys().copied().filter(|key| !naplps.contains(key)).collect() } else { alloc::vec::Vec::new() };
+        let pictures: alloc::vec::Vec<PageKey> = if contain { self.regis.keys().copied().collect() } else { alloc::vec::Vec::new() };
         self.wall.set_pictures(pictures.into_iter());
         let keyed = self.regis_keyed();
         self.wall.set_keyed(keyed.into_iter());
@@ -252,19 +248,19 @@ mod tests {
     fn a_picture_is_contained_at_its_own_shape() {
         use crate::canvas::{regis_contained, regis_within};
         use crate::geometry::Rect;
-        let wide = regis_contained(Rect::new(0.0, 0.0, 1_000.0, 300.0));
-        assert_eq!((wide.x0, wide.y0, wide.x1, wide.y1), (250.0, 0.0, 750.0, 300.0), "limited by the height, centred across");
+        let wide = regis_contained(Rect::new(0.0, 0.0, 1_000.0, 270.0));
+        assert_eq!((wide.x0, wide.y0, wide.x1, wide.y1), (260.0, 0.0, 740.0, 270.0), "limited by the height, centred across");
         let tall = regis_contained(Rect::new(0.0, 0.0, 480.0, 500.0));
-        assert_eq!((tall.x0, tall.y0, tall.x1, tall.y1), (0.0, 106.0, 480.0, 394.0), "limited by the width, centred down");
+        assert_eq!((tall.x0, tall.y0, tall.x1, tall.y1), (0.0, 115.0, 480.0, 385.0), "limited by the width, centred down");
         assert_eq!(tall, regis_within(Rect::new(0.0, 0.0, 480.0, 500.0)), "in a page of the teletext shape, the teletext band");
-        let own = Rect::new(10.0, 20.0, 810.0, 500.0);
+        let own = Rect::new(10.0, 20.0, 970.0, 560.0);
         assert_eq!(regis_contained(own), own, "in its own shape, the whole area");
     }
 }
 
 #[cfg(test)]
 mod key_row_tests {
-    use crate::canvas::{REGIS_HEIGHT_PER_WIDTH, ROW_HEIGHT_PER_WIDTH, ROWS, regis_contained, regis_layout, regis_within};
+    use crate::canvas::{REGIS_HEIGHT_PER_WIDTH, ROW_HEIGHT_PER_WIDTH, ROWS, picture_layout, regis_contained, regis_within};
     use crate::geometry::{Point, Rect};
     use crate::wall::cell_in;
 
@@ -273,19 +269,19 @@ mod key_row_tests {
     }
 
     /// REQ-6379 item 3: contained in the page area, the row of prompts
-    /// lies directly beneath the picture, as wide as it and a teletext
-    /// row's height for that width, one twenty-fourth; the picture keeps
+    /// lies directly beneath the picture, as wide as it and 20 lines of
+    /// its 960, one forty-eighth (DEC-7716 item 11); the picture keeps
     /// its shape; the two together are as large as fits, centred.
     #[test]
     fn the_row_of_prompts_lies_directly_beneath_a_contained_picture() {
-        for area in [Rect::new(0.0, 0.0, 800.0, 480.0 + 800.0 / 24.0), Rect::new(10.0, 20.0, 1500.0, 700.0), Rect::new(0.0, 0.0, 300.0, 900.0)] {
-            let layout = regis_layout(area, true, true);
+        for area in [Rect::new(0.0, 0.0, 960.0, 580.0), Rect::new(10.0, 20.0, 1500.0, 700.0), Rect::new(0.0, 0.0, 300.0, 900.0)] {
+            let layout = picture_layout(area, true, true);
             let (header, picture, keys) = (layout.header, layout.picture, layout.keys.unwrap());
             assert!(layout.stacked);
             assert!(close(picture.height() / picture.width(), REGIS_HEIGHT_PER_WIDTH), "{area:?}");
             assert!(close(header.y1, picture.y0) && close(header.height(), keys.height()) && close(header.x0, picture.x0), "row 0 directly above: {area:?}");
             assert!(close(keys.y0, picture.y1) && close(keys.x0, picture.x0) && close(keys.x1, picture.x1), "{area:?}");
-            assert!(close(keys.height(), picture.width() * ROW_HEIGHT_PER_WIDTH) && close(keys.height(), picture.width() / 24.0), "{area:?}");
+            assert!(close(keys.height(), picture.width() * ROW_HEIGHT_PER_WIDTH) && close(keys.height(), picture.width() / 48.0), "{area:?}");
             assert!(picture.x0 >= area.x0 - 1e-9 && keys.y1 <= area.y1 + 1e-9, "inside the area: {area:?}");
             assert!(close(picture.width(), area.width()) || close(keys.y1 - header.y0, area.height()), "as large as fits: {area:?}");
         }
@@ -299,14 +295,14 @@ mod key_row_tests {
     fn without_prompts_only_row_0_is_above_and_in_the_teletext_fit_the_rows_are_rows_0_and_24() {
         use crate::canvas::REGIS_HEADED_HEIGHT_PER_WIDTH;
         let area = Rect::new(5.0, 7.0, 485.0, 507.0);
-        let plain = regis_layout(area, true, false);
+        let plain = picture_layout(area, true, false);
         assert_eq!(plain.keys, None);
         assert!(close(plain.header.y1, plain.picture.y0) && close((plain.picture.y1 - plain.header.y0) / plain.picture.width(), REGIS_HEADED_HEIGHT_PER_WIDTH));
         assert!(close(plain.picture.width(), regis_contained(area).width()), "as wide as the picture contained alone, in this wide area");
-        let teletext_header = regis_layout(area, false, false).header;
+        let teletext_header = picture_layout(area, false, false).header;
         assert!(close(teletext_header.y0, area.y0) && close(teletext_header.height(), area.height() / f64::from(ROWS)), "row 0 where the teletext page has it");
-        assert_eq!(regis_layout(area, false, false).picture, regis_within(area));
-        let teletext = regis_layout(area, false, true);
+        assert_eq!(picture_layout(area, false, false).picture, regis_within(area));
+        let teletext = picture_layout(area, false, true);
         assert_eq!(teletext.picture, regis_within(area));
         assert!(!teletext.stacked);
         let keys = teletext.keys.unwrap();
@@ -317,32 +313,24 @@ mod key_row_tests {
         assert_eq!(cell_in(area, within).map(|(_, row)| row), Some(24));
     }
 
-    /// Renderer parity PAR-31 with DEC-6857: a NAPLPS picture, the
-    /// teletext raster, has row 0 on the raster's lines 0 to 19 and the
-    /// row of prompts on lines 480 to 499, where the teletext page has
-    /// them, in either fit; at the raster's size and at whole multiples of
-    /// it neither reaches the display area, lines 20 to 479, which lies
-    /// exactly between them.
+    /// Layout H2 (DEC-7716 item 9, DEC-7792 item 10), for both picture
+    /// languages: in a room of the stacked page's own shape at a whole
+    /// multiple, row 0 is 20 lines of the picture's 960 pixels directly
+    /// above the 960 by 540 picture and row 24 20 lines directly below it,
+    /// the page 960 by 580, or 960 by 560 with no prompts; nothing of
+    /// either row covers the picture.
     #[test]
-    fn a_naplps_pictures_row_0_and_row_24_lie_on_the_rasters_first_and_last_twenty_lines() {
-        use crate::canvas::{NAPLPS_DISPLAY_LINES, NAPLPS_TOP_LINE, PictureLanguage, picture_layout};
-        let area = Rect::new(0.0, 0.0, 480.0, 500.0);
-        for contain in [true, false] {
-            let layout = picture_layout(PictureLanguage::Naplps, area, contain, true);
-            assert_eq!(layout.picture, area, "the raster fills the image");
-            assert_eq!(layout.header, Rect::new(0.0, 0.0, 480.0, 20.0), "row 0: lines 0 to 19");
-            assert_eq!(layout.keys, Some(Rect::new(0.0, 480.0, 480.0, 500.0)), "row 24: lines 480 to 499");
-            assert!(!layout.stacked);
-        }
+    fn a_pictures_rows_0_and_24_are_twenty_lines_above_and_below_it_at_its_width() {
         for scale in [1.0, 2.0, 3.0] {
-            let image = Rect::new(16.0, 8.0, 16.0 + 480.0 * scale, 8.0 + 500.0 * scale);
-            let layout = picture_layout(PictureLanguage::Naplps, image, false, true);
-            let display_top = image.y0 + f64::from(NAPLPS_TOP_LINE) * scale;
-            let display_bottom = display_top + f64::from(NAPLPS_DISPLAY_LINES) * scale;
-            let keys = layout.keys.unwrap();
-            assert!(close(layout.header.y1, display_top), "row 0 ends where the display area begins, at {scale}");
-            assert!(close(keys.y0, display_bottom), "row 24 begins where it ends, at {scale}");
-            assert!(close(keys.y1, image.y1) && close(layout.header.y0, image.y0));
+            for (keyed, high) in [(true, 580.0), (false, 560.0)] {
+                let area = Rect::new(16.0, 8.0, 16.0 + 960.0 * scale, 8.0 + high * scale);
+                let layout = picture_layout(area, true, keyed);
+                assert!(layout.stacked);
+                assert_eq!(layout.header, Rect::new(area.x0, area.y0, area.x1, area.y0 + 20.0 * scale), "row 0, at {scale}");
+                assert_eq!(layout.picture, Rect::new(area.x0, area.y0 + 20.0 * scale, area.x1, area.y0 + 560.0 * scale), "the picture, at {scale}");
+                let keys = keyed.then(|| Rect::new(area.x0, area.y0 + 560.0 * scale, area.x1, area.y1));
+                assert_eq!(layout.keys, keys, "row 24, at {scale}");
+            }
         }
     }
 
@@ -354,7 +342,7 @@ mod key_row_tests {
     #[test]
     fn a_point_in_the_row_of_prompts_is_on_row_24_of_the_page_beneath() {
         let area = Rect::new(0.0, 0.0, 1000.0, 1000.0);
-        let layout = regis_layout(area, true, true);
+        let layout = picture_layout(area, true, true);
         let (picture, keys) = (layout.picture, layout.keys.unwrap());
         let cell = |point: Point| layout.grid_point(area, point).and_then(|point| cell_in(area, point));
         assert_eq!(cell(Point::new(keys.x0 + 1.0, keys.y0 + 0.5)), Some((0, 24)), "the row's first line");

@@ -128,7 +128,7 @@ fn picture_records(bytes: &[u8]) -> Result<Vec<PictureRecord>, SnapshotRefusal> 
         pending.extend_from_slice(chunk);
         let key = match reader.push(&packet) {
             Read::Nothing => continue,
-            Read::Invalid(_) => return Err(SnapshotRefusal::Rejected),
+            Read::Invalid(_) | Read::Retired { .. } => return Err(SnapshotRefusal::Rejected),
             Read::Record(ChannelRecord::Regis(record) | ChannelRecord::Naplps(record)) => Some((record.page.mpp(), record.subcode.value())),
             Read::Record(ChannelRecord::NaplpsObjects(record)) => Some((record.page.mpp(), record.subcode.value())),
             Read::Record(_) => None,

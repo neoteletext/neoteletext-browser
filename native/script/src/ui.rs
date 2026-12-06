@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 
 use protocol::script::ContextId;
 
-use self::limits::{COMPONENT_HANDLE_BASE, MAX_COMPONENTS, MAX_UI_NODES, MAX_UI_STATE_BYTES};
+use self::limits::{COMPONENT_HANDLE_BASE, Grid, MAX_COMPONENTS, MAX_UI_NODES, MAX_UI_STATE_BYTES};
 use self::options::{Area, Props, Value, quote};
 use crate::host::Reply;
 use crate::link::Context as _;
@@ -304,6 +304,10 @@ pub struct Shown<'a> {
 /// vocabulary. Each renderer implements it on its own model and by its
 /// own bounds; the vocabulary asks nothing else of it.
 pub trait Painter {
+    /// The grid components lie on: the renderer's own (section 8,
+    /// "Placement").
+    fn grid(&self) -> Grid;
+
     /// The cells of text one row of `component` holds as this renderer
     /// draws it, so that a paragraph is broken where its lines end.
     fn text_columns(&self, component: &Component) -> usize;
@@ -709,7 +713,7 @@ impl Ui {
             return Err(range("MAX_COMPONENTS", &format!("a container has at most {MAX_COMPONENTS} components")));
         }
         let mut props = Props::default();
-        let at = props.take(kind, &options::read(options)?)?.unwrap_or(at);
+        let at = props.take(kind, &options::read(options)?, painter.grid())?.unwrap_or(at);
         self.room(None, &props)?;
         let handle = COMPONENT_HANDLE_BASE.checked_add(self.made).ok_or_else(|| type_error("no component handle is left"))?;
         let mut component = Component { handle, kind, context, scope, at, props, view: View::default() };
@@ -734,7 +738,7 @@ impl Ui {
         let place = self.place(context, handle)?;
         let Some(before) = self.list.get(place) else { return Err(type_error("no such thing")) };
         let mut after = before.clone();
-        if let Some(at) = after.props.take(after.kind, &options::read(options)?)? {
+        if let Some(at) = after.props.take(after.kind, &options::read(options)?, painter.grid())? {
             after.at = at;
         }
         self.room(Some(place), &after.props)?;

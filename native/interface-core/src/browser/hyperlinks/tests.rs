@@ -772,7 +772,7 @@ fn a_line_is_drawn_beneath_linked_targets_only() {
     let (mut browser, _, picture, targets) = picture_with_targets();
     let mut canvas = Recorder::new();
     browser.draw(&mut canvas, WIDTH, HEIGHT, OPEN);
-    let (across, down) = (picture.width() / 800.0, picture.height() / 480.0);
+    let (across, down) = (picture.width() / f64::from(crate::canvas::PICTURE_WIDTH), picture.height() / f64::from(crate::canvas::PICTURE_HEIGHT));
     let beneath = |target: &PictureTarget| {
         let bottom = picture.y0 + f64::from(target.y + target.height) * down;
         let left = picture.x0 + f64::from(target.x) * across;

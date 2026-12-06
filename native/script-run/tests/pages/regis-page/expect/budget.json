@@ -1,6 +1,6 @@
 {
   "page": {
-    "scriptBytes": {"used": 1597, "limit": 1048576, "most": 1597},
+    "scriptBytes": {"used": 1741, "limit": 1048576, "most": 1741},
     "timers": {"used": 0, "limit": null, "most": 0},
     "listeners": {"used": 2, "limit": null, "most": 2},
     "requests": {"used": 0, "limit": 40, "most": 0},
@@ -20,6 +20,6 @@
     "watched": {"used": 0, "limit": 32, "most": 0},
     "macrographBytes": {"used": 0, "limit": 16384, "most": 0},
     "outputMap": {"used": 3, "limit": 7, "most": 3},
-    "rebuildWork": {"used": 0, "limit": 100000000, "most": 0}
+    "rebuildWork": {"used": 0, "limit": 135000000, "most": 0}
   }
 }

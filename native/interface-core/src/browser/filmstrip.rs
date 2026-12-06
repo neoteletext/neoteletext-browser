@@ -300,8 +300,8 @@ impl Browser {
     }
 
     /// The host made a still of the tab of `channel` from a thumbnail of
-    /// `page` (REQ-6883), kept by the canvas when `kept`; a ReGIS picture
-    /// when `picture`. It counts within `MAX_STILLS`, the one taken longest
+    /// `page` (REQ-6883), kept by the canvas when `kept`; a ReGIS or
+    /// NAPLPS picture when `picture`. It counts within `MAX_STILLS`, the one taken longest
     /// ago going first.
     pub fn thumbnail_kept(&mut self, channel: u32, page: u16, picture: bool, kept: bool) {
         self.filmstrip.stills.retain(|still| still.channel != channel);

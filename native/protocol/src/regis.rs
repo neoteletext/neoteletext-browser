@@ -1,29 +1,45 @@
 //! A picture drawn by the ReGIS renderer (DEC-6335) or the NAPLPS renderer
 //! (DEC-6407), as the decoder sends it to the trusted core and the trusted
-//! core to the interface: sixteen colours, packed two pixels to a byte so
-//! that it fits one message, and with it for the trusted core alone the
-//! pick record, which says which numbered drawing lies under each pixel. A
-//! ReGIS picture is 800 by 480 pixels; a NAPLPS picture is the teletext
-//! raster, 480 by 500 (the NAPLPS renderer's REQ-5819, DEC-6667). Its
-//! language says which, and every size is checked against it.
+//! core to the interface: sixteen colours, packed two pixels to a byte, and
+//! with it for the trusted core alone the pick record, which says which
+//! numbered drawing lies under each pixel. A picture of either language is
+//! 960 by 540 pixels (DEC-7789, DEC-7715); its language says which renderer
+//! drew it.
+//!
+//! A whole picture packed is 259,200 bytes, which with the largest pick
+//! record does not fit one message, so a picture travels in parts of at
+//! most [`MAX_PART_PACKED`] bytes: a whole picture as two bands, lines 0
+//! to 399 and 400 to 539, the first carrying no base and the second laid
+//! over it, and any changed rectangle taller than a band as bands of it
+//! (DEC-7716 item 12, DEC-7792 item 12). A snapshot's picture, which has no
+//! pick record, travels whole.
 //!
 //! Everything here comes from a decoder, so every count and every index is
 //! checked on reading.
 
 use crate::{Fields, MAX_PAYLOAD, ProtocolError, push_flag, push_key};
 
-/// A ReGIS picture's width in pixels.
-pub const REGIS_WIDTH: usize = interface_core::canvas::REGIS_WIDTH as usize;
-/// A ReGIS picture's height in pixels.
-pub const REGIS_HEIGHT: usize = interface_core::canvas::REGIS_HEIGHT as usize;
-/// The pixels of a ReGIS picture, the largest of any language.
-pub const REGIS_PIXELS: usize = REGIS_WIDTH * REGIS_HEIGHT;
-const _: () = assert!(PictureLanguage::Regis.pixels() == REGIS_PIXELS && PictureLanguage::Naplps.pixels() <= REGIS_PIXELS);
+/// A picture's width in pixels, in either language.
+pub const PICTURE_WIDTH: usize = interface_core::canvas::PICTURE_WIDTH as usize;
+/// A picture's height in pixels, in either language.
+pub const PICTURE_HEIGHT: usize = interface_core::canvas::PICTURE_HEIGHT as usize;
+/// The pixels of a picture.
+pub const PICTURE_PIXELS: usize = PICTURE_WIDTH * PICTURE_HEIGHT;
+const _: () = assert!(PictureLanguage::Regis.pixels() == PICTURE_PIXELS && PictureLanguage::Naplps.pixels() == PICTURE_PIXELS);
 /// The colours of a picture: each pixel is one of sixteen.
 pub const REGIS_COLOURS: usize = interface_core::canvas::REGIS_COLOURS;
-/// A ReGIS picture's pixels packed two to a byte, the left one in the high
-/// half: the most a picture of any language packs to.
-pub const REGIS_PACKED: usize = REGIS_PIXELS / 2;
+/// A whole picture's pixels packed two to a byte, the left one in the high
+/// half: what a snapshot's picture carries.
+pub const PICTURE_PACKED: usize = PICTURE_PIXELS / 2;
+/// The lines of a band: the most rows a part of a picture sent as it is
+/// drawn has, 400 (DEC-7716 item 12, DEC-7792 item 12). 424 would be the
+/// most that fits one message with the largest pick record; a round 400
+/// leaves room.
+pub const BAND_LINES: usize = 400;
+/// The most pixel bytes a part of a picture sent as it is drawn carries:
+/// a band of the widest picture, packed (192,000 bytes).
+pub const MAX_PART_PACKED: usize = BAND_LINES * PICTURE_WIDTH / 2;
+const _: () = assert!(BAND_LINES < PICTURE_HEIGHT, "a whole picture is more than one band, so the band path is always used");
 /// The most detectable drawings whose origins go with a pick record. A
 /// picture with more has no pick record sent.
 pub const MAX_PICK_ORIGINS: usize = 1024;
@@ -42,9 +58,15 @@ const AREA_BYTES: usize = 2 + 2 + 2 + 2;
 const ORIGIN_BYTES: usize = 2 + 4 + 4;
 /// A run's bytes: the drawing and its length.
 const RUN_BYTES: usize = 2 + 2;
-// The largest picture, the largest pick record and the page it is of fit
-// one message.
-const _: () = assert!(16 + PICTURE_FIXED + REGIS_PACKED + 2 + MAX_PICK_ORIGINS * ORIGIN_BYTES + 2 + MAX_PICK_RUNS * RUN_BYTES <= MAX_PAYLOAD);
+/// The bytes of the largest pick record.
+const MAX_PICK_BYTES: usize = 2 + MAX_PICK_ORIGINS * ORIGIN_BYTES + 2 + MAX_PICK_RUNS * RUN_BYTES;
+// The largest part, the largest pick record and the page it is of fit one
+// message; a whole picture with the largest pick record does not, which is
+// why a picture is sent in bands.
+const _: () = assert!(16 + PICTURE_FIXED + MAX_PART_PACKED + MAX_PICK_BYTES <= MAX_PAYLOAD);
+const _: () = assert!(16 + PICTURE_FIXED + PICTURE_PACKED + MAX_PICK_BYTES > MAX_PAYLOAD);
+// A snapshot's whole picture, with no pick record, fits one message.
+const _: () = assert!(16 + PICTURE_FIXED + PICTURE_PACKED <= MAX_PAYLOAD);
 
 /// A rectangle of a picture, in the picture's own pixels. Pixels travel
 /// two to a byte, so its left edge and its width are even.
@@ -67,6 +89,33 @@ impl RegisArea {
         Self { x: 0, y: 0, width: language.width(), height: language.height() }
     }
 
+    /// The first band of a whole picture drawn in `language`: its first
+    /// [`BAND_LINES`] lines, which a whole picture sent as it is drawn
+    /// begins with.
+    #[must_use]
+    pub const fn first_band(language: PictureLanguage) -> Self {
+        #[allow(clippy::cast_possible_truncation, reason = "BAND_LINES is less than a picture's height, a u16")]
+        Self { x: 0, y: 0, width: language.width(), height: BAND_LINES as u16 }
+    }
+
+    /// Its rows split into bands of at most [`BAND_LINES`], top first:
+    /// itself when it is no taller.
+    #[must_use]
+    pub fn bands(self) -> Vec<Self> {
+        #[allow(clippy::cast_possible_truncation, reason = "BAND_LINES is less than a picture's height, a u16")]
+        let band = BAND_LINES as u16;
+        let mut bands = Vec::with_capacity(usize::from(self.height).div_ceil(BAND_LINES).max(1));
+        let mut top = 0_u16;
+        loop {
+            let height = self.height.saturating_sub(top).min(band);
+            bands.push(Self { y: self.y.saturating_add(top), height, ..self });
+            top = top.saturating_add(height);
+            if top >= self.height {
+                return bands;
+            }
+        }
+    }
+
     /// Its pixels.
     #[must_use]
     pub fn pixels(self) -> usize {
@@ -84,8 +133,8 @@ impl RegisArea {
     }
 }
 
-// A row of a picture of either language is whole bytes.
-const _: () = assert!(PictureLanguage::Regis.width().is_multiple_of(2) && PictureLanguage::Naplps.width().is_multiple_of(2));
+// A row of a picture is whole bytes.
+const _: () = assert!(PICTURE_WIDTH.is_multiple_of(2));
 
 pub use interface_core::canvas::PictureLanguage;
 
@@ -107,9 +156,11 @@ pub struct RegisPicture {
     /// The number of the picture this is a part of, to be laid over it;
     /// 0 for a whole picture, which needs none before it.
     pub base: u32,
-    /// The rectangle of the picture the pixels are of: [`RegisArea::whole`]
-    /// for a whole picture; for a part, where it changed, which may be
-    /// nowhere.
+    /// The rectangle of the picture the pixels are of: for a whole
+    /// picture sent as it is drawn its first band
+    /// ([`RegisArea::first_band`]), the rest following as parts; for a
+    /// snapshot's picture [`RegisArea::whole`]; for a part, where it
+    /// changed, which may be nowhere.
     pub area: RegisArea,
     /// The area's pixels: row by row from its top left, two to a byte, the
     /// left one in the high half.
@@ -117,19 +168,33 @@ pub struct RegisPicture {
 }
 
 impl RegisPicture {
-    /// Whether it is a whole picture, not a part of one.
+    /// Whether it begins a whole picture, not a part of one: it has no
+    /// base. Sent as a picture is drawn, it is the whole picture's first
+    /// band; a snapshot's is the whole picture.
     #[must_use]
     pub const fn whole(&self) -> bool {
         self.base == 0
     }
 
-    /// What both ends hold a picture to.
-    fn check(&self) -> Result<(), ProtocolError> {
+    /// Whether it is a whole picture in one, as a snapshot's is.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.whole() && self.area == RegisArea::whole(self.language)
+    }
+
+    /// What both ends hold a picture to: a part, or the first band of a
+    /// whole picture, within [`MAX_PART_PACKED`] (`whole_allowed` false),
+    /// or a snapshot's whole picture (`whole_allowed` true).
+    fn check(&self, whole_allowed: bool) -> Result<(), ProtocolError> {
         if !self.area.fits(self.language) || self.packed.len() != self.area.pixels() / 2 {
             return Err(ProtocolError::BadValue("regis picture size"));
         }
-        if self.number == 0 || (self.whole() && self.area != RegisArea::whole(self.language)) {
+        let begins = if whole_allowed { RegisArea::whole(self.language) } else { RegisArea::first_band(self.language) };
+        if self.number == 0 || (self.whole() && self.area != begins) {
             return Err(ProtocolError::BadValue("regis picture number"));
+        }
+        if !whole_allowed && self.packed.len() > MAX_PART_PACKED {
+            return Err(ProtocolError::BadValue("regis picture part over a band"));
         }
         Ok(())
     }
@@ -310,13 +375,27 @@ impl RegisPick {
     }
 }
 
-/// Writes a picture or a part of one.
+/// Writes a part of a picture, or the first band of a whole one, as it is
+/// sent when drawn.
 ///
 /// # Errors
-/// When its area does not fit the picture, its pixels are not its area's,
-/// or its numbers are not a whole picture's or a part's.
+/// When its area does not fit the picture, its pixels are not its area's
+/// or more than a band's, or its numbers are not a whole picture's first
+/// band's or a part's.
 pub(crate) fn push_picture(payload: &mut Vec<u8>, picture: &RegisPicture) -> Result<(), ProtocolError> {
-    picture.check()?;
+    push_checked(payload, picture, false)
+}
+
+/// Writes a snapshot's whole picture.
+///
+/// # Errors
+/// When it is not a whole picture of its language.
+pub(crate) fn push_whole_picture(payload: &mut Vec<u8>, picture: &RegisPicture) -> Result<(), ProtocolError> {
+    push_checked(payload, picture, true)
+}
+
+fn push_checked(payload: &mut Vec<u8>, picture: &RegisPicture, whole_allowed: bool) -> Result<(), ProtocolError> {
+    picture.check(whole_allowed)?;
     payload.reserve_exact(PICTURE_FIXED.saturating_add(picture.packed.len()));
     payload.extend_from_slice(&picture.commits.to_be_bytes());
     payload.extend_from_slice(&picture.work.to_be_bytes());
@@ -333,9 +412,19 @@ pub(crate) fn push_picture(payload: &mut Vec<u8>, picture: &RegisPicture) -> Res
     Ok(())
 }
 
-/// Reads a picture or a part of one. Any byte is two pixels below
+/// Reads a part of a picture, or the first band of a whole one, as it is
+/// sent when drawn: a larger part is refused. Any byte is two pixels below
 /// sixteen, so the pixels need no check beyond their count.
 pub(crate) fn read_picture(fields: &mut Fields<'_>) -> Result<RegisPicture, ProtocolError> {
+    read_checked(fields, false)
+}
+
+/// Reads a snapshot's whole picture.
+pub(crate) fn read_whole_picture(fields: &mut Fields<'_>) -> Result<RegisPicture, ProtocolError> {
+    read_checked(fields, true)
+}
+
+fn read_checked(fields: &mut Fields<'_>, whole_allowed: bool) -> Result<RegisPicture, ProtocolError> {
     let commits = fields.u32()?;
     let work = u64::from_be_bytes(fields.array()?);
     let language = if fields.flag("a picture's language")? { PictureLanguage::Naplps } else { PictureLanguage::Regis };
@@ -350,7 +439,7 @@ pub(crate) fn read_picture(fields: &mut Fields<'_>) -> Result<RegisPicture, Prot
     }
     let packed = fields.take(area.pixels() / 2)?.to_vec();
     let picture = RegisPicture { commits, work, language, palette, number, base, area, packed };
-    picture.check()?;
+    picture.check(whole_allowed)?;
     Ok(picture)
 }
 
@@ -434,12 +523,12 @@ mod tests {
 
     #[test]
     fn pixels_pack_two_to_a_byte_and_unpack_as_they_were() {
-        let mut pixels = vec![0_u8; REGIS_PIXELS];
+        let mut pixels = vec![0_u8; PICTURE_PIXELS];
         pixels[0] = 15;
         pixels[1] = 3;
-        pixels[REGIS_PIXELS - 1] = 9;
+        pixels[PICTURE_PIXELS - 1] = 9;
         let packed = pack(&pixels, PictureLanguage::Regis).unwrap();
-        assert_eq!((packed.len(), packed[0], packed[REGIS_PACKED - 1]), (REGIS_PACKED, 0xF3, 0x09));
+        assert_eq!((packed.len(), packed[0], packed[PICTURE_PACKED - 1]), (PICTURE_PACKED, 0xF3, 0x09));
         assert_eq!(unpack(&packed), pixels);
         pixels[5] = 16;
         assert_eq!(pack(&pixels, PictureLanguage::Regis), None, "a colour above fifteen");
@@ -449,16 +538,20 @@ mod tests {
 
     #[test]
     fn a_pick_record_in_runs_finds_the_drawing_and_the_place_in_it() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for x in 100..120 {
-            record[50 * REGIS_WIDTH + x] = 7;
+            record[50 * PICTURE_WIDTH + x] = 7;
         }
         let pick = RegisPick::of(&record, [(7, 100, 40)].into_iter(), PictureLanguage::Regis);
-        assert_eq!(pick.runs.len(), 8, "runs of nothing are cut at 65,535 pixels");
+        // Nothing before the drawing, the drawing, and nothing after it,
+        // each run of nothing cut at MAX_RUN pixels.
+        let (before, drawn) = (50 * PICTURE_WIDTH + 100, 20);
+        let runs = before.div_ceil(MAX_RUN) + 1 + (PICTURE_PIXELS - before - drawn).div_ceil(MAX_RUN);
+        assert_eq!(pick.runs.len(), runs, "runs of nothing are cut at 65,535 pixels");
         assert_eq!(pick.at(PictureLanguage::Regis, 105, 50), Picked { drawing: 7, x: 5, y: 10 });
         assert_eq!(pick.at(PictureLanguage::Regis, 99, 50), Picked::default());
         assert_eq!(pick.at(PictureLanguage::Regis, 120, 50), Picked::default());
-        assert_eq!(pick.at(PictureLanguage::Regis, REGIS_WIDTH, 50), Picked::default());
+        assert_eq!(pick.at(PictureLanguage::Regis, PICTURE_WIDTH, 50), Picked::default());
         let mut bytes = Vec::new();
         push_pick(&mut bytes, &pick, PictureLanguage::Regis).unwrap();
         let mut fields = Fields::new(&bytes);
@@ -469,7 +562,7 @@ mod tests {
     #[test]
     fn a_pick_record_too_long_to_send_picks_nothing() {
         // Every other pixel a drawing: far more runs than are sent.
-        let record: Vec<u16> = (0..REGIS_PIXELS).map(|pixel| u16::from(pixel % 2 == 0)).collect();
+        let record: Vec<u16> = (0..PICTURE_PIXELS).map(|pixel| u16::from(pixel % 2 == 0)).collect();
         assert_eq!(RegisPick::of(&record, [(1, 0, 0)].into_iter(), PictureLanguage::Regis), RegisPick::default());
         assert_eq!(RegisPick::of(&[], core::iter::empty(), PictureLanguage::Regis), RegisPick::default());
     }
@@ -487,65 +580,96 @@ mod tests {
         assert!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Regis).is_err());
     }
 
-    /// REQ-5819: the pointer on a NAPLPS picture may be on any dot of the
-    /// teletext raster, down to line 499, which no ReGIS picture has; a
-    /// pixel beyond every picture is refused.
+    /// DEC-7716 item 7, DEC-7789: the pointer may be on any pixel of a
+    /// picture, 960 by 540 in either language, down to its last line and
+    /// across to its last column; a pixel beyond it is refused.
     #[test]
-    fn a_pointer_may_be_on_the_rasters_last_line() {
+    fn a_pointer_may_be_on_the_pictures_last_line_and_column() {
         let key = interface_core::canvas::PageKey { channel: 1, page: 0x100 };
-        for (at, accepted) in [((479, 499), true), ((799, 479), true), ((800, 0), false), ((0, 500), false)] {
+        for (at, accepted) in [((959, 539), true), ((0, 539), true), ((960, 0), false), ((0, 540), false)] {
             let mut bytes = Vec::new();
             push_pointer(&mut bytes, &RegisPointer { key, at: Some(at), pressed: false, finger: false, span: 1 });
             assert_eq!(read_pointer(&mut Fields::new(&bytes)).is_ok(), accepted, "{at:?}");
         }
     }
 
-    /// REQ-5819, DEC-6667: a NAPLPS picture is the teletext raster, 480 by
-    /// 500: it packs, is written and is read at that size, and a part or a
-    /// whole of a ReGIS picture's size is refused for it, as a NAPLPS
-    /// picture's size is for a ReGIS one; its pick record covers the
-    /// raster's pixels.
+    /// A picture of either language with its fields, numbered 1 with no
+    /// base: `area` of it, `packed` its pixels.
+    fn picture(language: PictureLanguage, area: RegisArea, packed: Vec<u8>) -> RegisPicture {
+        RegisPicture { commits: 1, work: 2, language, palette: [[0; 3]; REGIS_COLOURS], number: 1, base: 0, area, packed }
+    }
+
+    /// DEC-7715, DEC-7789: a NAPLPS picture is the 960 by 540 raster, the
+    /// ReGIS screen's size: it packs at that size, and its pick record
+    /// covers the raster's pixels down to line 539.
     #[test]
-    fn a_naplps_picture_is_the_teletext_raster() {
-        assert_eq!((PictureLanguage::Naplps.width(), PictureLanguage::Naplps.height()), (480, 500));
+    fn a_naplps_picture_is_the_960_by_540_raster() {
+        for language in [PictureLanguage::Naplps, PictureLanguage::Regis] {
+            assert_eq!((usize::from(language.width()), usize::from(language.height())), (960, 540));
+        }
         let mut pixels = vec![2_u8; PictureLanguage::Naplps.pixels()];
-        pixels[479] = 5;
+        pixels[PICTURE_PIXELS - 1] = 5;
         let packed = pack(&pixels, PictureLanguage::Naplps).unwrap();
-        assert_eq!(packed.len(), 120_000);
-        let picture = |language, area: RegisArea, packed: Vec<u8>| RegisPicture {
-            commits: 1,
-            work: 2,
-            language,
-            palette: [[0; 3]; REGIS_COLOURS],
-            number: 1,
-            base: 0,
-            area,
-            packed,
-        };
-        let naplps = picture(PictureLanguage::Naplps, RegisArea::whole(PictureLanguage::Naplps), packed.clone());
-        let mut bytes = Vec::new();
-        push_picture(&mut bytes, &naplps).unwrap();
-        let mut fields = Fields::new(&bytes);
-        assert_eq!(read_picture(&mut fields).unwrap(), naplps);
-        fields.end().unwrap();
-        assert!(
-            push_picture(&mut Vec::new(), &picture(PictureLanguage::Naplps, RegisArea::whole(PictureLanguage::Regis), vec![0; REGIS_PACKED])).is_err(),
-            "a ReGIS size for NAPLPS"
-        );
-        assert!(
-            push_picture(&mut Vec::new(), &picture(PictureLanguage::Regis, RegisArea::whole(PictureLanguage::Naplps), packed)).is_err(),
-            "a NAPLPS size for ReGIS"
-        );
-        let tall = RegisArea { x: 0, y: 499, width: 2, height: 1 };
-        assert!(tall.fits(PictureLanguage::Naplps) && !tall.fits(PictureLanguage::Regis), "line 499 is the raster's");
+        assert_eq!((packed.len(), packed[PICTURE_PACKED - 1]), (259_200, 0x25));
+        let foot = RegisArea { x: 958, y: 539, width: 2, height: 1 };
+        assert!(foot.fits(PictureLanguage::Naplps) && !RegisArea { y: 540, ..foot }.fits(PictureLanguage::Naplps), "line 539 is the raster's last");
         let mut record = vec![0_u16; PictureLanguage::Naplps.pixels()];
-        record[499 * 480 + 10] = 3;
-        let pick = RegisPick::of(&record, [(3, 10, 499)].into_iter(), PictureLanguage::Naplps);
-        assert_eq!(pick.at(PictureLanguage::Naplps, 10, 499), Picked { drawing: 3, x: 0, y: 0 });
+        record[539 * PICTURE_WIDTH + 10] = 3;
+        let pick = RegisPick::of(&record, [(3, 10, 539)].into_iter(), PictureLanguage::Naplps);
+        assert_eq!(pick.at(PictureLanguage::Naplps, 10, 539), Picked { drawing: 3, x: 0, y: 0 });
         let mut bytes = Vec::new();
         push_pick(&mut bytes, &pick, PictureLanguage::Naplps).unwrap();
         assert_eq!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Naplps).unwrap(), pick);
-        assert!(read_pick(&mut Fields::new(&bytes), PictureLanguage::Regis).is_err(), "it does not cover a ReGIS picture");
+    }
+
+    /// DEC-7716 item 12, DEC-7792 item 12: a whole picture sent as it is
+    /// drawn begins with its first band, lines 0 to 399 across its width,
+    /// which is written and read; a whole picture in one, or any other
+    /// rectangle with no base, is refused on that path, and a part over a
+    /// band's bytes is refused. A snapshot's picture is whole in one, and
+    /// a first band is refused on its path.
+    #[test]
+    fn a_picture_sent_as_it_is_drawn_is_held_to_a_band() {
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            let band = RegisArea::first_band(language);
+            assert_eq!(band, RegisArea { x: 0, y: 0, width: 960, height: 400 });
+            let first = picture(language, band, vec![0x12; MAX_PART_PACKED]);
+            let mut bytes = Vec::new();
+            push_picture(&mut bytes, &first).unwrap();
+            let mut fields = Fields::new(&bytes);
+            assert_eq!(read_picture(&mut fields).unwrap(), first);
+            fields.end().unwrap();
+            assert!(!first.complete(), "a first band is not the whole picture");
+            let whole = picture(language, RegisArea::whole(language), vec![0x12; PICTURE_PACKED]);
+            assert!(whole.complete());
+            assert!(push_picture(&mut Vec::new(), &whole).is_err(), "a whole picture in one, as it is drawn");
+            let lower = RegisArea { y: 1, ..band };
+            assert!(push_picture(&mut Vec::new(), &picture(language, lower, vec![0; MAX_PART_PACKED])).is_err(), "no base, not the first band");
+            let tall = RegisArea { x: 0, y: 0, width: 960, height: 402 };
+            let over = RegisPicture { number: 2, base: 1, ..picture(language, tall, vec![0; tall.pixels() / 2]) };
+            assert!(push_picture(&mut Vec::new(), &over).is_err(), "a part over a band");
+            let mut bytes = Vec::new();
+            push_whole_picture(&mut bytes, &whole).unwrap();
+            assert_eq!(read_whole_picture(&mut Fields::new(&bytes)).unwrap(), whole);
+            assert!(push_whole_picture(&mut Vec::new(), &first).is_err(), "a snapshot's picture is whole");
+        }
+    }
+
+    /// DEC-7716 item 12: a rectangle splits into bands of at most 400
+    /// lines, top first, which together are it; the whole picture is its
+    /// first band and lines 400 to 539.
+    #[test]
+    fn an_area_splits_into_bands_of_400_lines() {
+        let whole = RegisArea::whole(PictureLanguage::Regis);
+        assert_eq!(whole.bands(), [RegisArea::first_band(PictureLanguage::Regis), RegisArea { x: 0, y: 400, width: 960, height: 140 }]);
+        let short = RegisArea { x: 10, y: 20, width: 30, height: 40 };
+        assert_eq!(short.bands(), [short]);
+        let exactly = RegisArea { x: 2, y: 100, width: 4, height: 400 };
+        assert_eq!(exactly.bands(), [exactly]);
+        let tall = RegisArea { x: 2, y: 100, width: 4, height: 401 };
+        assert_eq!(tall.bands(), [RegisArea { height: 400, ..tall }, RegisArea { y: 500, height: 1, ..tall }]);
+        let empty = RegisArea::default();
+        assert_eq!(empty.bands(), [empty], "nowhere changed is one empty part");
     }
 }
 
@@ -578,10 +702,9 @@ pub(crate) fn read_pointer(fields: &mut Fields<'_>) -> Result<RegisPointer, Prot
         None
     } else {
         let (x, y) = (fields.u16()?, fields.u16()?);
-        // The interface is not trusted to say a pixel no picture has; the
-        // trusted core holds it to the picture of its page (REQ-5819: a
-        // NAPLPS picture is 480 by 500, a ReGIS picture 800 by 480).
-        if x >= interface_core::canvas::PICTURE_MAX_WIDTH || y >= interface_core::canvas::PICTURE_MAX_HEIGHT {
+        // The interface is not trusted to say a pixel no picture has
+        // (both languages' pictures are 960 by 540, DEC-7716 item 11).
+        if usize::from(x) >= PICTURE_WIDTH || usize::from(y) >= PICTURE_HEIGHT {
             return Err(ProtocolError::BadValue("a ReGIS pointer outside the picture"));
         }
         Some((x, y))
@@ -800,11 +923,11 @@ pub(crate) fn read_targets(fields: &mut Fields<'_>) -> Result<Vec<PictureTarget>
 }
 
 /// A target names a drawing and a rectangle of at least one pixel inside
-/// the widest and tallest picture.
+/// the picture.
 fn check_target(target: PictureTarget) -> Result<(), ProtocolError> {
     let right = u32::from(target.x).saturating_add(u32::from(target.width));
     let bottom = u32::from(target.y).saturating_add(u32::from(target.height));
-    let inside = right <= u32::from(interface_core::canvas::PICTURE_MAX_WIDTH) && bottom <= u32::from(interface_core::canvas::PICTURE_MAX_HEIGHT);
+    let inside = right <= u32::from(interface_core::canvas::PICTURE_WIDTH) && bottom <= u32::from(interface_core::canvas::PICTURE_HEIGHT);
     if target.number == 0 || target.width == 0 || target.height == 0 || !inside {
         return Err(ProtocolError::BadValue("a picture target"));
     }

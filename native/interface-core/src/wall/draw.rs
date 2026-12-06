@@ -100,9 +100,9 @@ impl Wall {
         // Whether a page is a picture is learnt only from its first
         // picture, so a picture page seen for the first time stands in as
         // any other page does until then.
-        if let Some(language) = self.picture_language(key).filter(|_| canvas.screen(key).is_none()) {
+        if self.picture_language(key).is_some() && canvas.screen(key).is_none() {
             let image = image_within(rect);
-            let picture = picture_layout(language, image, self.pictures.contains(&key), self.keyed.contains(&key)).picture;
+            let picture = picture_layout(image, self.pictures.contains(&key), self.keyed.contains(&key)).picture;
             canvas.fill(picture, 0.0, BLACK);
             self.drawn.push(Drawn { key, rect, image });
             return image;

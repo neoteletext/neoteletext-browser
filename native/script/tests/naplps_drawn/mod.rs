@@ -1,7 +1,7 @@
 //! What the NAPLPS tests share: painter programs built call by call, and
 //! the NAPLPS renderer at the pinned commit set up as the browser's
 //! decoder sets it up (`decoder/src/naplps.rs`): the receiver's canvas of
-//! 480 by 460, a colour map of sixteen entries, and the engine's 55
+//! 960 by 540, a colour map of sixteen entries, and the engine's 55
 //! character sets from its Noto Teletext glyphs with the joining data of
 //! the plain Arabic-script sets.
 #![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::indexing_slicing, reason = "each test file uses its own part of this; tests")]
@@ -79,7 +79,7 @@ pub fn terminal() -> Terminal {
 
 /// A blank canvas.
 pub fn canvas() -> Canvas {
-    Canvas::new(WIDTH, HEIGHT).unwrap()
+    Canvas::new(WIDTH, HEIGHT, naplps::UnitScreenView::NEOTELETEXT).unwrap()
 }
 
 /// `bytes` drawn whole, every WAIT passed over.
@@ -333,7 +333,7 @@ impl Receiver {
 /// The version of the kept pictures' format: raised, with the pictures
 /// regenerated in the same commit, by any change to what is drawn
 /// (DEVELOPMENT.md section 8).
-pub const PICTURE_FORMAT: u32 = 3;
+pub const PICTURE_FORMAT: u32 = 4;
 
 /// A picture as the text a kept picture is: the format's version, the
 /// size, the colour map as it shows, and each line of the canvas as runs

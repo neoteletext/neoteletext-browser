@@ -8,12 +8,15 @@
 
 /// The screen's width and height in pixels as the API gives them,
 /// default addressing x 0 to 959 and y 0 to 539 (DEC-7789 items 1 and 3;
-/// script-api.md section 6.1). The renderer's own `SCREEN_WIDTH` and
-/// `SCREEN_HEIGHT` are still the manual's 800 by 480 until DEC-7789 is
-/// built there.
-pub const API_SCREEN_WIDTH: i32 = 960;
+/// script-api.md section 6.1): the renderer's own `SCREEN_WIDTH` and
+/// `SCREEN_HEIGHT`, by name.
+#[expect(clippy::cast_possible_wrap, reason = "the assertion below holds the screen within i16")]
+pub const API_SCREEN_WIDTH: i32 = regis::SCREEN_WIDTH as i32;
 /// See [`API_SCREEN_WIDTH`].
-pub const API_SCREEN_HEIGHT: i32 = 540;
+#[expect(clippy::cast_possible_wrap, reason = "the assertion below holds the screen within i16")]
+pub const API_SCREEN_HEIGHT: i32 = regis::SCREEN_HEIGHT as i32;
+const _: () = assert!(regis::SCREEN_WIDTH <= i16::MAX as u32);
+const _: () = assert!(regis::SCREEN_HEIGHT <= i16::MAX as u32);
 /// The output-map locations `outputMap.define` allocates, 8 to 14
 /// (script-api.md section 6.3; DEC-7732 version 5 item 3).
 pub const DEFINABLE_LOCATIONS: usize = 7;

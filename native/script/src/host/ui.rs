@@ -16,7 +16,7 @@ use super::{Host, Ints, Payload, Reply, no_payload, text_of, type_error};
 use crate::limits::{MAX_KEY_NAME_BYTES, MAX_LABEL_BYTES, MAX_TEXT_EVENT_BYTES, TICKS_PER_SECOND};
 use crate::ops::{EventKind, KeyBit, Op, PointerAction};
 use crate::teletext::Slot;
-use crate::ui::limits::{GRID_COLUMNS, GRID_FIRST_ROW, GRID_LAST_ROW, MAX_UI_OPTION_BYTES};
+use crate::ui::limits::{Grid, MAX_UI_OPTION_BYTES, NAPLPS_GRID, REGIS_GRID, TELETEXT_GRID};
 use crate::ui::options::Area;
 use crate::ui::{Kind, Painter, Time, Ui, What, keys_json};
 
@@ -42,7 +42,8 @@ fn required(painter: Option<&mut dyn Painter>) -> Result<&mut dyn Painter, Reply
 
 /// The numbers the prelude's component part shares with the host, written
 /// in front of the prelude as the table `UI` (section 10.1: defined once,
-/// in Rust): each kind by its name in capitals, each event, and the grid.
+/// in Rust): each kind by its name in capitals, each event, and each
+/// renderer's grid, which `nt.ui.grid` gives for the page's renderer.
 #[must_use]
 pub fn ui_prelude_numbers() -> Vec<(&'static str, i64)> {
     const KINDS: [&str; 13] = ["FRAME", "TEXT", "PARAGRAPH", "BAND", "LINK", "BUTTON", "MENU", "TABLE", "FIELD", "TOGGLE", "SLIDER", "PROGRESS", "CLOCK"];
@@ -55,10 +56,15 @@ pub fn ui_prelude_numbers() -> Vec<(&'static str, i64)> {
         ("PAGE", What::Page as i64),
         ("SUBMIT", What::Submit as i64),
         ("CANCEL", What::Cancel as i64),
-        ("GRID_COLUMNS", i64::from(GRID_COLUMNS)),
-        ("GRID_FIRST_ROW", i64::from(GRID_FIRST_ROW)),
-        ("GRID_LAST_ROW", i64::from(GRID_LAST_ROW)),
     ]);
+    let numbers_of = |grid: Grid| [i64::from(grid.columns), i64::from(grid.first_row), i64::from(grid.last_row)];
+    for (names, grid) in [
+        (["TELETEXT_COLUMNS", "TELETEXT_FIRST_ROW", "TELETEXT_LAST_ROW"], TELETEXT_GRID),
+        (["NAPLPS_COLUMNS", "NAPLPS_FIRST_ROW", "NAPLPS_LAST_ROW"], NAPLPS_GRID),
+        (["REGIS_COLUMNS", "REGIS_FIRST_ROW", "REGIS_LAST_ROW"], REGIS_GRID),
+    ] {
+        numbers.extend(names.into_iter().zip(numbers_of(grid)));
+    }
     numbers
 }
 
@@ -135,7 +141,6 @@ impl Host {
                 let [kind, row, column, columns, rows] = ints.exactly()?;
                 let options = options(payload)?;
                 let kind = Kind::of(kind).ok_or_else(|| type_error("no such kind of component"))?;
-                let at = Area::new(i64::from(row), i64::from(column), i64::from(columns), i64::from(rows))?;
                 // What a component makes the host keep is its options,
                 // and a label may wait to leave.
                 self.room(MAX_UI_OPTION_BYTES.saturating_mul(2), MAX_LABEL_BYTES)?;
@@ -143,7 +148,9 @@ impl Host {
                 let time = self.ui_time();
                 self.ui_drawn(context, |ui, painter| {
                     ui.set_time(None, time);
-                    ui.create(required(painter)?, context, scope, kind, at, options).map(Reply::Int)
+                    let painter = required(painter)?;
+                    let at = Area::new(painter.grid(), i64::from(row), i64::from(column), i64::from(columns), i64::from(rows))?;
+                    ui.create(painter, context, scope, kind, at, options).map(Reply::Int)
                 })
             }
             Op::UI_SET => {

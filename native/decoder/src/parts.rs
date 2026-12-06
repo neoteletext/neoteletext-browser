@@ -114,7 +114,11 @@ pub(crate) struct Figures {
 /// and `pick` record are given, and whether its pick record differs from
 /// the one last sent: the areas that changed since `sent`, each a part of
 /// the one before it; or the whole picture when nothing was sent or the
-/// receiver holds another sub-page's (`same_sub` false). A picture that
+/// receiver holds another sub-page's (`same_sub` false). An area taller
+/// than a band, the whole picture included, is sent as its bands, each
+/// a part of the one before, so that no part is larger than a message
+/// holds with the pick record (DEC-7716 item 12, DEC-7792 item 12): a
+/// whole picture's first band has no base. A picture that
 /// changed nowhere is a part of no pixels, which carries its new figures
 /// and its colours: new colours alone send no pixels (ANIM-5). `sent` is brought up to date. `None` when the
 /// pixels are not a whole picture of colours below sixteen.
@@ -157,9 +161,10 @@ pub(crate) fn parts_to_send(
         }
         None => (vec![RegisArea::whole(language)], 0, true),
     };
-    let mut parts = Vec::with_capacity(areas.len().max(1));
+    let areas: Vec<RegisArea> = if areas.is_empty() { vec![RegisArea::default()] } else { areas.into_iter().flat_map(RegisArea::bands).collect() };
+    let mut parts = Vec::with_capacity(areas.len());
     let mut number = base_number;
-    for area in if areas.is_empty() { vec![RegisArea::default()] } else { areas } {
+    for area in areas {
         let Some(packed) = pack_area(pixels, area, language) else {
             // What was sent is no longer known: the next picture goes whole.
             *sent = None;
@@ -208,7 +213,7 @@ pub(crate) enum Changed {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test")]
 mod tests {
     use super::*;
-    use protocol::regis::{REGIS_HEIGHT, REGIS_WIDTH};
+    use protocol::regis::{PICTURE_HEIGHT, PICTURE_WIDTH};
 
     /// ANIM-5: a picture whose colours alone changed, as a NAPLPS BLINK
     /// makes, is sent as a part of no pixels carrying the new colours.
@@ -233,7 +238,7 @@ mod tests {
     /// sends one part of no pixels.
     #[test]
     fn the_changed_rows_give_the_parts_the_whole_comparison_gives() {
-        let mut pixels = vec![1_u8; REGIS_WIDTH * REGIS_HEIGHT];
+        let mut pixels = vec![1_u8; PICTURE_WIDTH * PICTURE_HEIGHT];
         let palette = [[0_u8; 3]; REGIS_COLOURS];
         let figures = Figures { commits: 0, work: 0, language: PictureLanguage::Regis };
         let (mut whole, mut hinted) = (None, None);
@@ -241,8 +246,8 @@ mod tests {
             parts_to_send(sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
         }
         for row in 100..=110 {
-            pixels[row * REGIS_WIDTH + 30] = 2;
-            pixels[row * REGIS_WIDTH + 700] = 3;
+            pixels[row * PICTURE_WIDTH + 30] = 2;
+            pixels[row * PICTURE_WIDTH + 700] = 3;
         }
         let (all, _) = parts_to_send(&mut whole, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
         let (rows, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Rows(100, 110), figures).unwrap();
@@ -254,5 +259,37 @@ mod tests {
         assert_eq!(nothing[0].packed, [] as [u8; 0]);
         let (again, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
         assert_eq!(again[0].packed, [] as [u8; 0], "what the rows kept is the picture sent");
+    }
+
+    /// DEC-7716 item 12, DEC-7792 item 12: a whole picture is sent as its
+    /// first band, lines 0 to 399 with no base, and a part of lines 400 to
+    /// 539 laid over it, each within the band's bytes; a changed rectangle
+    /// taller than a band is sent as bands of it, each laid over the last.
+    #[test]
+    fn a_whole_picture_and_a_tall_change_are_sent_in_bands() {
+        use protocol::regis::{BAND_LINES, MAX_PART_PACKED};
+        for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+            let mut pixels: Vec<u8> = (0..language.pixels()).map(|pixel| u8::try_from(pixel / PICTURE_WIDTH % 16).unwrap()).collect();
+            let palette = [[0_u8; 3]; REGIS_COLOURS];
+            let figures = Figures { commits: 0, work: 0, language };
+            let mut sent = None;
+            let (parts, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let shape: Vec<_> = parts.iter().map(|part| (part.number, part.base, part.area)).collect();
+            assert_eq!(shape, [(1, 0, RegisArea::first_band(language)), (2, 1, RegisArea { x: 0, y: 400, width: 960, height: 140 })]);
+            assert!(parts.iter().all(|part| part.packed.len() <= MAX_PART_PACKED));
+            let mut laid = vec![0_u8; language.pixels()];
+            for part in &parts {
+                let start = usize::from(part.area.y) * PICTURE_WIDTH;
+                laid[start..start + part.area.pixels()].copy_from_slice(&protocol::regis::unpack(&part.packed));
+            }
+            assert_eq!(laid, pixels, "the bands together are the picture");
+            // A column changed from line 10 to line 529: 520 lines.
+            for row in 10..530 {
+                pixels[row * PICTURE_WIDTH + 40] = 15 - pixels[row * PICTURE_WIDTH + 40];
+            }
+            let (tall, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let shape: Vec<_> = tall.iter().map(|part| (part.number, part.base, part.area.y, part.area.height)).collect();
+            assert_eq!(shape, [(3, 2, 10, u16::try_from(BAND_LINES).unwrap()), (4, 3, 410, 120)]);
+        }
     }
 }

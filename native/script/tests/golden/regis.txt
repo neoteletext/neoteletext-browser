@@ -1,10 +1,10 @@
 # The kept pictures of tests/regis.rs: each a name and the SHA-256 of the
-# picture's 800 by 480 colour-map addresses followed by its sixteen
+# picture's 960 by 540 colour-map addresses followed by its sixteen
 # colours, three bytes each. The format's version is raised with any
 # change to what is painted.
-format 1
-example-01-hello-picture c5df6bad5ccf953c484875c9cede1363f11b6f2ff84fcc2805f8b89e21302d6f
-example-page-at-first e9b51a7df623f3553512b0483e0f526eece42c36d1d0e90db89a38dbea0507bb
-example-page-painted 26e95d76bcf72dd9fdad93c5bd04904787a0857665b7247025fb1ae01a4bdb21
-example-page-hovered f5459b6306b71eeb71d0e71eee098e67ceebe743c1de02fbe74cdfb19ff669d9
-example-game-after-400-steps 48eb5f81113f5b708bfa5057bb4a232f6dda6662398d05e4bbcba612b651642e
+format 2
+example-01-hello-picture 36cf565273f119478ce007403226814146a44ece49ca0f74305602a6be6a4f0e
+example-page-at-first 1ef28664b9f6d1d989a76e0b814720045295cb3d1ad0cc6c60b2847a2d078797
+example-page-painted 52cc8ffc11466f85dfbb55833fe418902023098c306094461740312b898bd817
+example-page-hovered 545f47065cd91fd2b05fa7a202d0e2f9119168b71ab62d6a3462e010dc8cac96
+example-game-after-400-steps 15dc06d6180eb29316ad5e8e27e5d981fd8288b7d9d2748d4b1d76df707cba0a

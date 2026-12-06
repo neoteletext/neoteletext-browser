@@ -10,8 +10,8 @@
 //! are written and nothing else, so a script cannot desynchronise the
 //! stream and no state is written twice.
 //!
-//! Places are dots of the 480 by 460 canvas, origin top left, y down
-//! (DEC-6853, DEC-6857). A dot is written as the six-byte operand of
+//! Places are dots of the 960 by 540 raster, origin top left, y down
+//! (DEC-7716 item 1). A dot is written as the six-byte operand of
 //! neoteletext-common's `docs/naplps-raster.md` RAS-2 and RAS-6, by the
 //! renderer's own `dot_steps`, so every absolute place is exact. A
 //! relative form's step is the difference between the operand of the
@@ -19,15 +19,15 @@
 //! point is, so a chain of steps lands on its dots as exactly as
 //! absolute places do, however long it is.
 
-use naplps::limits::{DISPLAY_LINES, RASTER_WIDTH};
+use naplps::limits::{RASTER_HEIGHT, RASTER_WIDTH};
 use naplps::{Rounding, dot_steps, multi_value_operand, unit_steps};
 use neoteletext_formats::picture_text::{self, PictureTextError, Stretch};
 
 use super::Fault;
 use super::limits::{
-    CANVAS_HEIGHT, CANVAS_TOP_LINE, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, FIRST_TEXT_ROW, GRID_COLUMNS, LAST_TEXT_ROW, MAX_MASK_DOTS, MAX_POINTS,
-    MAX_POLYGON_VERTICES, MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK,
-    NAPLPS_MAX_IMAGE_HEIGHT, NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
+    CANVAS_HEIGHT, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, FIRST_TEXT_ROW, GRID_COLUMNS, LAST_TEXT_ROW, MAX_MASK_DOTS, MAX_POINTS, MAX_POLYGON_VERTICES,
+    MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_IMAGE_HEIGHT,
+    NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
 };
 use super::program::{Paint, Words};
 
@@ -107,10 +107,11 @@ const AXIS_MAX: i64 = (1 << (3 * OPERAND_BYTES as u32 - 1)) - 1;
 const AXIS_MIN: i64 = -(1 << (3 * OPERAND_BYTES as u32 - 1));
 /// WAIT's fixed-format byte (section 5.3.2.8.2).
 const WAIT_FORMAT: u8 = 0x5C;
-/// The share of the unit screen's height the canvas's lines span, 25/32
-/// (the renderer's surface, after ANSI X3.110-1983 Appendix B).
-const DISPLAY_HEIGHT_NUMERATOR: i64 = 25;
-const DISPLAY_HEIGHT_DENOMINATOR: i64 = 32;
+/// The share of the unit screen's height the canvas's lines span: the
+/// renderer's view for NeoTeletext's canvas, 9/16 (DEC-7716 item 3).
+const DISPLAY_HEIGHT: (i64, i64) = naplps::UnitScreenView::NEOTELETEXT.height();
+const DISPLAY_HEIGHT_NUMERATOR: i64 = DISPLAY_HEIGHT.0;
+const DISPLAY_HEIGHT_DENOMINATOR: i64 = DISPLAY_HEIGHT.1;
 /// The bits of a colour-map entry in a single-value operand's six: an
 /// entry is the operand's most significant bits (section 5.3.2.6.2).
 const ENTRY_SHIFT: u8 = OPERAND_DATA_BITS - PALETTE_BITS;
@@ -344,10 +345,11 @@ enum Space {
 impl Space {
     /// One dot across and one line up, each as a fraction of the unit.
     fn ratios(self) -> ((i64, i64), (i64, i64)) {
-        // A canvas dot is 1/480 of the unit across; a line 25/(32 x 460) up.
-        let line = (DISPLAY_HEIGHT_NUMERATOR.saturating_mul(i64::from(RASTER_WIDTH)), DISPLAY_HEIGHT_DENOMINATOR.saturating_mul(i64::from(DISPLAY_LINES)));
+        // A canvas dot is 1/960 of the unit across; a line 9/(16 x 540) up,
+        // which is also 1/960: the units are square (DEC-7716 item 2).
+        let line = (DISPLAY_HEIGHT_NUMERATOR.saturating_mul(i64::from(RASTER_WIDTH)), DISPLAY_HEIGHT_DENOMINATOR.saturating_mul(i64::from(RASTER_HEIGHT)));
         match self {
-            Self::Canvas => ((1, i64::from(RASTER_WIDTH)), (DISPLAY_HEIGHT_NUMERATOR, DISPLAY_HEIGHT_DENOMINATOR.saturating_mul(i64::from(DISPLAY_LINES)))),
+            Self::Canvas => ((1, i64::from(RASTER_WIDTH)), (DISPLAY_HEIGHT_NUMERATOR, DISPLAY_HEIGHT_DENOMINATOR.saturating_mul(i64::from(RASTER_HEIGHT)))),
             Self::Pattern { width, height } => {
                 let (width, height) = (i64::from(width.max(1)), i64::from(height.max(1)));
                 // Which side is the longer, in the unit's own lengths.
@@ -376,7 +378,7 @@ impl Space {
     /// canvas by RAS-2; in a pattern from its lower left.
     fn steps(self, x: i32, y: i32, rounding: Rounding) -> (i64, i64) {
         match self {
-            Self::Canvas => dot_steps(i64::from(x), i64::from(y).saturating_add(i64::from(CANVAS_TOP_LINE)), 1, OPERAND_BYTES, rounding),
+            Self::Canvas => dot_steps(i64::from(x), i64::from(y), 1, OPERAND_BYTES, rounding),
             // A pel hangs down from its point (the painter's DOMAIN), so a
             // dot's point is the top line of its share of the bitmap: the
             // dot's top edge, less one of the bitmap's own pixels.
@@ -974,7 +976,9 @@ impl Painter {
                     0 => (1, 1),
                     1 => (1, 2),
                     2 => (2, 2),
-                    _ => return Err(kind("a text size is normal (0), double-height (1) or double-size (2)")),
+                    // Double width, as `gridText` has it (DEC-7716 item 5).
+                    3 => (2, 1),
+                    _ => return Err(kind("a text size is normal (0), double-height (1), double-size (2) or double-width (3)")),
                 };
                 let row = within(row, FIRST_TEXT_ROW, LAST_TEXT_ROW.saturating_sub(tall).saturating_add(1), "LAST_TEXT_ROW", "a text row")?;
                 let column = within(column, 0, GRID_COLUMNS.saturating_sub(1), "GRID_COLUMNS", "a text column")?;
@@ -984,7 +988,7 @@ impl Painter {
                     return Err(range("GRID_COLUMNS", "the text passes the row's last column"));
                 }
                 let form = TextForm { width: CELL_DOTS.saturating_mul(wide), height: CELL_LINES.saturating_mul(tall), ..GRID_TEXT };
-                let y = row.saturating_sub(FIRST_TEXT_ROW).saturating_mul(CELL_LINES);
+                let y = row.saturating_mul(CELL_LINES);
                 self.write_text(form, column.saturating_mul(CELL_DOTS), y, false, false, &runs, out)?;
             }
             Paint::TEXT_AT => {
@@ -1214,11 +1218,42 @@ impl Painter {
             return Err(kind("an image has exactly width times height pels"));
         }
         let (x, y) = Self::named(x, y)?;
+        // A pel is a whole number of operand steps, a hair under a dot,
+        // and a dot is 1/960 of the unit both ways (DEC-7716 item 2), so
+        // a field lays at most NAPLPS_MAX_IMAGE_HEIGHT pels along either
+        // axis before its last pel drifts half a dot. A wider image is
+        // laid as strips that wide, each a field of its own from its own
+        // first dot (DEC-7716 item 7).
+        let strip = usize::try_from(NAPLPS_MAX_IMAGE_HEIGHT).unwrap_or(1).max(1);
+        let mut bottom = None;
+        for first in (0..wide).step_by(strip) {
+            let across = strip.min(wide.saturating_sub(first));
+            let rows = pels.chunks(wide.max(1)).map(|row| row.get(first..first.saturating_add(across)).unwrap_or_default());
+            let left = x.saturating_add(i32::try_from(first).unwrap_or(i32::MAX));
+            bottom = Some(self.image_field(left, y, i32::try_from(across).unwrap_or(1), height, rows, out)?);
+        }
+        // Section 5.3.3.6.3: the drawing point is left at the field's origin.
+        self.sent.point = bottom;
+        Ok(())
+    }
+
+    /// One field of an image: `rows` of `width` pels from the dot (`x`,
+    /// `y`) down, `height` of them, laid by INCREMENTAL POINT. Gives the
+    /// field's origin, where the drawing point is left.
+    fn image_field<'p>(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        rows: impl Iterator<Item = &'p [i32]>,
+        out: &mut Vec<u8>,
+    ) -> Result<(i64, i64), Fault> {
         // One operand byte's six bits at a time; a row's last byte is
         // padded, because the receiver discards the rest of the byte at
         // a row's end.
-        let mut data: Vec<u8> = Vec::with_capacity(pels.len());
-        for row in pels.chunks(wide.max(1)) {
+        let mut data: Vec<u8> = Vec::new();
+        for row in rows {
             let (mut held, mut bits) = (0_u32, 0_u32);
             for pel in row {
                 held = held.checked_shl(u32::from(PEL_BITS)).unwrap_or(0) | u32::from(entry(*pel)?);
@@ -1234,7 +1269,7 @@ impl Painter {
             }
         }
         // The pels are one dot across and one line down each, laid from
-        // the image's top left: a field exactly its pels wide, and one
+        // the field's top left: a field exactly its pels wide, and one
         // step taller than its pels, so that the first row lies inside it.
         let (pel_x, pel_y) = (self.across(1), self.up(1));
         let start = self.steps(x, y, Rounding::Nearest);
@@ -1254,9 +1289,8 @@ impl Painter {
         self.pdi(opcode::INCREMENTAL_POINT, out);
         out.push(OPERAND | PEL_BITS);
         out.extend_from_slice(&data);
-        // Section 5.3.3.6.3: the drawing point is left at the field's origin.
         self.sent.point = Some(bottom);
-        Ok(())
+        Ok(bottom)
     }
 }
 

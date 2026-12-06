@@ -80,8 +80,8 @@ impl PickRecords {
 
     /// Whether `pixel` lies in the picture held for `key`, if one is: the
     /// interface is not trusted to say a pixel the picture has not
-    /// (REQ-6377 item 2), and a NAPLPS picture (480 by 500, REQ-5819) and a
-    /// ReGIS picture (800 by 480) have different pixels.
+    /// (REQ-6377 item 2): a picture of either language is 960 by 540
+    /// (DEC-7715, DEC-7789).
     #[must_use]
     pub fn has_pixel(&self, key: PageKey, pixel: (u16, u16)) -> bool {
         self.pages.get(&key).is_none_or(|held| pixel.0 < held.language.width() && pixel.1 < held.language.height())
@@ -177,7 +177,7 @@ impl PickRecords {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test reports a failure by panicking, and indexes data it built to a known size")]
 
-    use protocol::regis::{REGIS_PIXELS, REGIS_WIDTH};
+    use protocol::regis::{PICTURE_PIXELS, PICTURE_WIDTH};
 
     use super::*;
 
@@ -187,8 +187,8 @@ mod tests {
     /// kept with the picture shown, for the sub-page shown only.
     #[test]
     fn the_drawing_under_a_pixel_is_read_from_the_record_kept() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
-        record[240 * REGIS_WIDTH + 400] = 9;
+        let mut record = vec![0_u16; PICTURE_PIXELS];
+        record[240 * PICTURE_WIDTH + 400] = 9;
         let mut records = PickRecords::default();
         assert_eq!(records.under(KEY, 0, (400, 240)), None, "not a page drawn in ReGIS");
         records.hold(KEY, 0, 7, PictureLanguage::Regis, Some(RegisPick::of(&record, [(9, 390, 200)].into_iter(), PictureLanguage::Regis)));
@@ -207,21 +207,21 @@ mod tests {
     /// wraps onto the next row spanning the picture's width.
     #[test]
     fn a_pick_records_targets_are_its_drawings_rectangles_in_reading_order() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for row in 100..110 {
-            record[row * REGIS_WIDTH + 300..row * REGIS_WIDTH + 320].fill(4);
-            record[row * REGIS_WIDTH + 10..row * REGIS_WIDTH + 20].fill(9);
+            record[row * PICTURE_WIDTH + 300..row * PICTURE_WIDTH + 320].fill(4);
+            record[row * PICTURE_WIDTH + 10..row * PICTURE_WIDTH + 20].fill(9);
         }
-        record[50 * REGIS_WIDTH + 700] = 2;
+        record[50 * PICTURE_WIDTH + 700] = 2;
         // Drawing 6 ends one row and begins the next.
-        record[(200 * REGIS_WIDTH) - 3..(200 * REGIS_WIDTH) + 2].fill(6);
+        record[(200 * PICTURE_WIDTH) - 3..(200 * PICTURE_WIDTH) + 2].fill(6);
         let mut records = PickRecords::default();
         assert_eq!(records.targets(KEY), None);
         let origins = [(4, 0, 0), (9, 0, 0), (2, 0, 0), (6, 0, 0)];
         records.hold(KEY, 3, 1, PictureLanguage::Regis, Some(RegisPick::of(&record, origins.into_iter(), PictureLanguage::Regis)));
         let (sub, targets) = records.targets(KEY).unwrap();
         assert_eq!(sub, 3);
-        assert_eq!(targets, [(2, 700, 50, 1, 1), (9, 10, 100, 10, 10), (4, 300, 100, 20, 10), (6, 0, 199, 800, 2)]);
+        assert_eq!(targets, [(2, 700, 50, 1, 1), (9, 10, 100, 10, 10), (4, 300, 100, 20, 10), (6, 0, 199, 960, 2)]);
     }
 
     /// REQ-6377: a drawing one pixel wide is under its own column and not
@@ -229,9 +229,9 @@ mod tests {
     /// column 401 of the picture could not be named at all.
     #[test]
     fn a_drawing_one_pixel_wide_is_hit_at_its_column_and_missed_beside_it() {
-        let mut record = vec![0_u16; REGIS_PIXELS];
+        let mut record = vec![0_u16; PICTURE_PIXELS];
         for row in 100..200 {
-            record[row * REGIS_WIDTH + 401] = 5;
+            record[row * PICTURE_WIDTH + 401] = 5;
         }
         let mut records = PickRecords::default();
         records.hold(KEY, 0, 1, PictureLanguage::Regis, Some(RegisPick::of(&record, [(5, 401, 100)].into_iter(), PictureLanguage::Regis)));
@@ -239,24 +239,22 @@ mod tests {
         assert_eq!((drawing(400), drawing(401), drawing(402)), (0, 5, 0));
     }
 
-    /// REQ-5819, DEC-6667: a NAPLPS page's pick record is of the teletext
-    /// raster, 480 by 500: an object on line 499 is under its dot there;
-    /// that dot is the picture's, where a ReGIS picture has no line 499; and
-    /// a picture of another language with no record of its own picks
-    /// nothing.
+    /// DEC-7715, DEC-7716 item 7: a NAPLPS page's pick record is of the
+    /// 960 by 540 raster: an object on line 539 is under its dot there,
+    /// the raster's last dot is the picture's and the next is not; and a
+    /// picture that replaces it with no record of its own picks nothing.
     #[test]
-    fn a_naplps_pick_record_is_of_the_teletext_raster() {
+    fn a_naplps_pick_record_is_of_the_960_by_540_raster() {
         let width = usize::from(PictureLanguage::Naplps.width());
         let mut record = vec![0_u16; PictureLanguage::Naplps.pixels()];
-        record[499 * width + 12] = 6;
+        record[539 * width + 12] = 6;
         let mut records = PickRecords::default();
-        assert!(records.has_pixel(KEY, (12, 499)), "no picture held: the reader's bounds hold");
-        records.hold(KEY, 0, 1, PictureLanguage::Naplps, Some(RegisPick::of(&record, [(6, 12, 480)].into_iter(), PictureLanguage::Naplps)));
-        let under = records.under(KEY, 0, (12, 499)).unwrap();
+        records.hold(KEY, 0, 1, PictureLanguage::Naplps, Some(RegisPick::of(&record, [(6, 12, 520)].into_iter(), PictureLanguage::Naplps)));
+        let under = records.under(KEY, 0, (12, 539)).unwrap();
         assert_eq!((under.drawing, under.x, under.y), (6, 0, 19));
-        assert!(records.has_pixel(KEY, (479, 499)) && !records.has_pixel(KEY, (480, 0)));
+        assert!(records.has_pixel(KEY, (959, 539)) && !records.has_pixel(KEY, (960, 0)) && !records.has_pixel(KEY, (0, 540)));
         records.hold(KEY, 0, 2, PictureLanguage::Regis, None);
-        assert!(!records.has_pixel(KEY, (12, 499)) && records.has_pixel(KEY, (799, 479)), "a ReGIS picture now");
-        assert_eq!(records.under(KEY, 0, (12, 10)).unwrap().drawing, 0, "nothing picked until its record comes");
+        assert!(records.has_pixel(KEY, (959, 539)), "a ReGIS picture is the same size");
+        assert_eq!(records.under(KEY, 0, (12, 539)).unwrap().drawing, 0, "nothing picked until its record comes");
     }
 }

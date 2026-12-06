@@ -46,7 +46,7 @@ impl Browser {
         let (key, image) = self.wall.open()?;
         let language = self.picture_language(key)?;
         let keyed = self.regis_keyed().contains(&key);
-        Some((key, language, picture_layout(language, image, self.regis_contained(), keyed).picture))
+        Some((key, language, picture_layout(image, self.regis_contained(), keyed).picture))
     }
 
     /// The pointer pressed (`true`) or let go on `pixel` of the open page's
@@ -156,7 +156,7 @@ mod tests {
         browser.set_regis(key, 0, 1, PictureLanguage::Regis);
         browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
         let (_, image) = browser.wall.open().unwrap();
-        let picture = picture_layout(PictureLanguage::Regis, image, contain, false).picture;
+        let picture = picture_layout(image, contain, false).picture;
         let _ = browser.take_outputs();
         (browser, key, picture)
     }
@@ -200,7 +200,7 @@ mod tests {
             browser.pointer_moved(picture.x0 + 0.25, picture.y0 + 0.25, 0);
             assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((0, 0)), pressed: false, finger: false, span: 1 }], "contain {contain}");
             browser.pointer_moved(picture.x1 - 0.25, picture.y1 - 0.25, 0);
-            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((799, 479)), pressed: false, finger: false, span: 1 }], "contain {contain}");
+            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((959, 539)), pressed: false, finger: false, span: 1 }], "contain {contain}");
             // The same pixel again says nothing.
             browser.pointer_moved(picture.x1 - 0.2, picture.y1 - 0.2, 0);
             assert_eq!(told(&mut browser), []);
@@ -245,12 +245,12 @@ mod tests {
         assert_eq!(browser.cursor(), before);
     }
 
-    /// REQ-5819, DEC-6667: on a page drawn in NAPLPS, in either fit, the
-    /// pointer is told as a dot of the teletext raster the picture fills,
-    /// the whole page image, so its cell is the teletext page's: no
-    /// 80-pixel offset, and the image's corners are the raster's.
+    /// DEC-7716 items 7 and 11: on a page drawn in NAPLPS, in either fit,
+    /// the picture is laid as a ReGIS picture is, and the pointer is told
+    /// as a dot of the 960 by 540 raster: the picture's corners are the
+    /// raster's, and its middle is the raster's middle.
     #[test]
-    fn the_pointer_on_a_naplps_picture_is_a_dot_of_the_teletext_raster() {
+    fn the_pointer_on_a_naplps_picture_is_a_dot_of_the_960_by_540_raster() {
         for contain in [true, false] {
             let (mut browser, mut canvas) = browser();
             let mut settings = crate::browser::fixture::settings();
@@ -262,16 +262,16 @@ mod tests {
             browser.set_regis(key, 0, 1, PictureLanguage::Naplps);
             browser.draw(&mut canvas, WIDTH, HEIGHT, 0);
             let (_, image) = browser.wall.open().unwrap();
+            let picture = picture_layout(image, contain, false).picture;
             let _ = browser.take_outputs();
-            browser.pointer_moved(image.x0 + 0.25, image.y0 + 0.25, 0);
+            browser.pointer_moved(picture.x0 + 0.25, picture.y0 + 0.25, 0);
             assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((0, 0)), pressed: false, finger: false, span: 1 }], "contain {contain}");
-            browser.pointer_moved(image.x1 - 0.25, image.y1 - 0.25, 0);
-            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((479, 499)), pressed: false, finger: false, span: 1 }], "contain {contain}");
-            // The middle of cell (10, 12): column 10's dots are 120 to 131.
-            let dot = |across: f64, down: f64| Point::new(image.x0 + across * image.width() / 480.0, image.y0 + down * image.height() / 500.0);
-            let middle = dot(10.0 * 12.0 + 6.0, 12.0 * 20.0 + 10.0);
+            browser.pointer_moved(picture.x1 - 0.25, picture.y1 - 0.25, 0);
+            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((959, 539)), pressed: false, finger: false, span: 1 }], "contain {contain}");
+            let dot = |across: f64, down: f64| Point::new(picture.x0 + across * picture.width() / 960.0, picture.y0 + down * picture.height() / 540.0);
+            let middle = dot(480.5, 270.5);
             browser.pointer_moved(middle.x, middle.y, 0);
-            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((126, 250)), pressed: false, finger: false, span: 1 }], "contain {contain}");
+            assert_eq!(told(&mut browser), [RegisPointer { key, at: Some((480, 270)), pressed: false, finger: false, span: 1 }], "contain {contain}");
         }
     }
 
