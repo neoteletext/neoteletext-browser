@@ -417,6 +417,32 @@ fn the_decoder_wakes_for_the_earliest_timer_and_a_stopped_context_claims_nothing
     assert!(fixture.scripts.due_us(&fixture.engine).is_none(), "no timer, no tick, nothing waits: the loop sleeps");
 }
 
+/// DEC-7939: a web answer the trusted core gave the script host is kept
+/// for its next step, so the decoder, told of it, asks one at once when
+/// nothing else would wake it, and at a tick already stepped waits for
+/// the next.
+#[test]
+fn a_web_answer_given_the_script_host_is_followed_by_a_step() {
+    let mut fixture = Fixture::new();
+    fixture.order(source(ContextId::Channel, 0x100, "channel.js", CHANNEL));
+    fixture.show(Some(0x100));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    written(&mut fixture.out);
+    let idle = vec![ContextState { context: ContextId::Channel, stopped: None, failures: 0, next_due: None }];
+    fixture.answer(Batch { state: Some(idle.clone()), ..Batch::new(0) });
+    fixture.at_tick(5);
+    assert!(fixture.steps().is_empty(), "no timer, no event: nothing is stepped");
+    assert!(fixture.scripts.due_us(&fixture.engine).is_none(), "and the loop sleeps");
+    fixture.order(ScriptOrder::NetworkAnswered);
+    assert_eq!(fixture.steps().iter().map(|step| step.tick).collect::<Vec<_>>(), vec![5], "the answer is stepped at once");
+    fixture.answer(Batch { state: Some(idle), ..Batch::new(1) });
+    fixture.order(ScriptOrder::NetworkAnswered);
+    assert!(fixture.steps().is_empty(), "one step a tick");
+    assert_eq!(fixture.scripts.due_us(&fixture.engine), Some(due_after(5)), "the next answer waits for the next tick");
+    fixture.at_tick(6);
+    assert_eq!(fixture.steps().iter().map(|step| step.tick).collect::<Vec<_>>(), vec![6]);
+}
+
 /// Section 12.5 and TODO-7331: a script arrives in pieces, in order; the
 /// same bytes arriving again leave the running script running; other
 /// bytes end its context and start the new script's; and a script longer

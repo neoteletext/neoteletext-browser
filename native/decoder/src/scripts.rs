@@ -430,6 +430,10 @@ impl Scripts {
                 self.owed |= self.sound.any();
             }
             ScriptOrder::PageQuery(query) => self.query = query,
+            // The script host holds a web answer for its next step: one
+            // is owed, as for any report, at the next tick it may run
+            // (DEC-7939).
+            ScriptOrder::NetworkAnswered => self.owed |= self.running(),
         }
         self.settle(engine, out)
     }
