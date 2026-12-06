@@ -858,6 +858,56 @@ fn opus_sounds_are_decoded_into_samples_for_the_sound_helper() {
     assert_eq!(streamed, 4 * OPUS_FRAME_SAMPLES, "four 20 ms frames");
 }
 
+/// A stored sound longer than the browser plays (`MAX_SOUND_SAMPLES`, two
+/// minutes at 48 kHz) is one the receiver holds: its block count allows
+/// 65,535 Opus frames, 21.8 minutes. Its definition, its samples and its
+/// start are refused here, and nothing else changes: every message the
+/// decoder gives the trusted core is one the core's reader takes, since
+/// one it refused on writing ended the decoder (`send_sounds`), with the
+/// page and every other sound of its channel (design section 1.5 fault 1,
+/// TODO-7650 B5). A sound within the bound still plays beside it.
+#[test]
+fn a_stored_sound_longer_than_the_browser_plays_is_refused_and_the_decoder_goes_on() {
+    use neoteletext_audio::encode::{Command, Sound as Writer, packets};
+    use protocol::audio::MAX_SOUND_SAMPLES;
+    use protocol::decoder::{FromDecoder, write_to_core};
+    const LONG: u8 = 7;
+    const SHORT: u8 = 8;
+    let frames = usize::try_from(MAX_SOUND_SAMPLES).unwrap() / OPUS_FRAME_SAMPLES + 1;
+    let samples = u32::try_from(frames * OPUS_FRAME_SAMPLES).unwrap();
+    assert!(samples > MAX_SOUND_SAMPLES);
+    let long = Writer::opus(LONG, 1, OPUS_PACKET, &opus_frames(frames), samples).unwrap();
+    let short = Writer::opus(SHORT, 1, OPUS_PACKET, &opus_frames(10), 9_000).unwrap();
+    let play = |channel: u8, handle: u8| {
+        Command { channel, sequence: u16::from(handle), operation: 1, handle, generation: 1, gain: 90, fade_ms: 0, flags: 0, duck: 0, page: None, music: None }
+            .record()
+    };
+    let mut records = vec![long.object_record().unwrap()];
+    records.extend(long.data_records());
+    records.push(play(2, LONG));
+    records.push(short.object_record().unwrap());
+    records.extend(short.data_records());
+    records.push(play(3, SHORT));
+    let mut engine = Engine::new();
+    engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
+    engine.finish();
+    let sounds = engine.take_sounds();
+    for audio in &sounds {
+        let message = FromDecoder::Audio(audio.clone());
+        assert!(write_to_core(&mut std::io::sink(), &message).is_ok(), "the trusted core refuses {:?}", Audio::clone(audio));
+    }
+    let long = Sound { handle: LONG, generation: 1 };
+    let of_long = |audio: &Audio| match audio {
+        Audio::Define { sound, .. } | Audio::Samples { sound, .. } | Audio::Forget(sound) | Audio::Start { sound, .. } => *sound == long,
+        _ => false,
+    };
+    assert_eq!(sounds.iter().filter(|audio| of_long(audio)).count(), 0, "nothing of the long sound reaches the sound helper");
+    let short = Sound { handle: SHORT, generation: 1 };
+    assert!(sounds.contains(&Audio::Define { sound: short, rate_hz: 48_000, samples: 9_000 }), "{sounds:?}");
+    assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: 3, sound, .. } if *sound == short)));
+    assert!(!engine.heard.state(2).playing, "a page's rules do not hear the refused sound play");
+}
+
 /// Decision 42: in NeoTeletext only links are underlined, so the page's
 /// own underline (a Level 2.5 Display Attribute) is not drawn.
 #[test]
