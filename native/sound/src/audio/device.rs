@@ -143,16 +143,6 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
         let started = std::time::Instant::now();
         let loudest = render(&mixers, data, CHANNELS, &mut scratch);
         peak.fetch_max(loudest, Ordering::Relaxed);
-        // RULE-66: the first sample of a note that is not silence is handed
-        // to the device as this returns; and the size the device fills,
-        // which RULE-64's bound follows.
-        #[cfg(feature = "timed-test")]
-        {
-            let frames = data.len().checked_div(CHANNELS).unwrap_or(0);
-            if super::local::NOTE_SOUNDED.swap(false, Ordering::Relaxed) {
-                protocol::timed_test::mark("sound", "sample", std::time::Instant::now(), format_args!("{frames}"));
-            }
-        }
         // RULE-97 item 3: a buffer that took longer to fill than its own
         // time is an overrun, told without waiting.
         let frames = u128::try_from(data.len().checked_div(CHANNELS).unwrap_or(0)).unwrap_or(u128::MAX);
@@ -188,6 +178,14 @@ pub fn render(mixers: &Mutex<Mixers>, data: &mut [i16], channels: usize, scratch
             loudest = loudest.max(sample.unsigned_abs());
             frame.fill(sample);
         }
+    }
+    // RULE-66: the first sample of a note that is not silence is in `data`,
+    // handed to the device as this returns; and the size the device fills,
+    // which RULE-64's bound follows.
+    #[cfg(feature = "timed-test")]
+    if mixers.take_note_handed() {
+        let frames = data.len().checked_div(channels).unwrap_or(0);
+        protocol::timed_test::mark("sound", "sample", std::time::Instant::now(), format_args!("{frames}"));
     }
     loudest
 }

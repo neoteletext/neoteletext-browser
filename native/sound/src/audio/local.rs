@@ -42,11 +42,6 @@ pub const LOCAL_OVERRUN_BUFFERS: u32 = 8;
 /// The audio channels of a view, as a count of voices.
 pub(super) const VOICES: usize = CHANNELS as usize;
 
-/// The timed test's word from the audio thread (RULE-66): a note began
-/// and its first sample that is not silence has been rendered, to be
-/// marked as its buffer is handed to the device.
-#[cfg(feature = "timed-test")]
-pub(super) static NOTE_SOUNDED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// A MIDI note-on's status, its channel in the low four bits.
 #[cfg(feature = "timed-test")]
 const NOTE_ON: u8 = 0x90;
@@ -80,10 +75,22 @@ pub(super) struct LocalVoice {
     /// What its last block asked of the mixer: an effect's channels to
     /// read and to take; none for an instrument.
     masks: ChannelMasks,
-    /// A note-on was sent and its first sample that is not silence is
-    /// still to come (RULE-66).
+    /// Where a note's first sample that is not silence stands (RULE-66).
     #[cfg(feature = "timed-test")]
-    awaiting_note: bool,
+    note: NoteWatch,
+}
+
+/// The timed test's watch for a note's first sample that is not silence
+/// (RULE-66).
+#[cfg(feature = "timed-test")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteWatch {
+    /// No note-on waits for its first sample.
+    Idle,
+    /// A note-on was sent and its first sample is still to come.
+    Awaiting,
+    /// The block just rendered holds it.
+    Sounded,
 }
 
 impl LocalVoice {
@@ -106,7 +113,7 @@ impl LocalVoice {
             meters: [PartMeter::default(); METER_PARTS],
             masks: ChannelMasks::default(),
             #[cfg(feature = "timed-test")]
-            awaiting_note: false,
+            note: NoteWatch::Idle,
         }))
     }
 
@@ -160,10 +167,11 @@ impl LocalVoice {
         }
         #[cfg(feature = "timed-test")]
         {
-            self.awaiting_note |= note_began && rendered != Rendered::Busy;
-            if self.awaiting_note && block.iter().any(|sample| *sample != 0) {
-                self.awaiting_note = false;
-                NOTE_SOUNDED.store(true, core::sync::atomic::Ordering::Relaxed);
+            if note_began && rendered != Rendered::Busy {
+                self.note = NoteWatch::Awaiting;
+            }
+            if self.note == NoteWatch::Awaiting && block.iter().any(|sample| *sample != 0) {
+                self.note = NoteWatch::Sounded;
             }
         }
     }
@@ -220,6 +228,14 @@ pub(super) struct Locals {
     /// RULE-62): nothing is rendered for them, their notes released and
     /// their instruments kept.
     pub(super) paused: bool,
+    /// The timed test's word (RULE-66): a local sound's instrument gave the
+    /// first block of a note that is not silence, and the mixer has yet to
+    /// play its first such sample.
+    #[cfg(feature = "timed-test")]
+    pub(super) note_pulled: bool,
+    /// Where in the block of the mix just rendered that first sample is.
+    #[cfg(feature = "timed-test")]
+    pub(super) note_in_block: Option<usize>,
 }
 
 impl Locals {
@@ -293,7 +309,16 @@ impl Pull for Locals {
     // is given the taps its last block asked for (effects.md section 2).
     fn pull(&mut self, voice: usize, key: SoundKey, taps: &Taps<'_>, block: &mut [i16]) {
         match self.voices.get_mut(voice).and_then(Option::as_mut).filter(|local| local.key == key && !self.paused) {
-            Some(local) => local.render(taps, block),
+            Some(local) => {
+                local.render(taps, block);
+                #[cfg(feature = "timed-test")]
+                {
+                    if local.note == NoteWatch::Sounded {
+                        local.note = NoteWatch::Idle;
+                        self.note_pulled = true;
+                    }
+                }
+            }
             None => block.fill(0),
         }
     }

@@ -88,6 +88,11 @@ pub struct Resampler {
     step_fraction: u32,
     /// The device runs at the mix's rate: samples pass as they are.
     passes: bool,
+    /// The number of the mix's sample `held[0]` holds, counted from the
+    /// first; below zero for the silence before it. For the timed test's
+    /// mark of a note's first sample (RULE-66).
+    #[cfg(feature = "timed-test")]
+    first_held: i64,
 }
 
 impl Resampler {
@@ -106,6 +111,8 @@ impl Resampler {
             step_whole: usize::try_from(step >> FRACTION_BITS).unwrap_or(usize::MAX),
             step_fraction: u32::try_from(step & u64::from(u32::MAX)).unwrap_or(0),
             passes,
+            #[cfg(feature = "timed-test")]
+            first_held: 0_i64.saturating_sub(i64::try_from(before).unwrap_or(0)),
         }
     }
 
@@ -136,6 +143,10 @@ impl Resampler {
         let (before, _) = self.reach();
         let unread = self.whole.saturating_sub(before).min(self.length);
         self.held.copy_within(unread..self.length, 0);
+        #[cfg(feature = "timed-test")]
+        {
+            self.first_held = self.first_held.saturating_add(i64::try_from(unread).unwrap_or(i64::MAX));
+        }
         self.length = self.length.saturating_sub(unread);
         self.whole = self.whole.saturating_sub(unread);
         let end = self.length.saturating_add(BLOCK_SAMPLES);
@@ -146,6 +157,23 @@ impl Resampler {
             block(room);
             self.length = end;
         }
+    }
+
+    /// The number of the mix's sample the next block asked for begins
+    /// with, counted from the first (RULE-66's mark).
+    #[cfg(feature = "timed-test")]
+    #[must_use]
+    pub fn next_block(&self) -> i64 {
+        self.first_held.saturating_add(i64::try_from(self.length).unwrap_or(i64::MAX))
+    }
+
+    /// How many of the mix's samples the device's samples have played
+    /// up to: the number of the sample at the next output sample's
+    /// position (RULE-66's mark).
+    #[cfg(feature = "timed-test")]
+    #[must_use]
+    pub fn played(&self) -> i64 {
+        self.first_held.saturating_add(i64::try_from(self.whole).unwrap_or(i64::MAX))
     }
 
     /// Whether anything but silence is held still to be played: the mix

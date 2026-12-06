@@ -670,3 +670,58 @@ fn an_effect_sounds_the_same_however_the_device_cuts_its_pulls() {
         assert_eq!(differs, None, "at {rate_hz} Hz, the first sample that differs with the device's pulls cut otherwise");
     }
 }
+
+/// One device buffer of `frames` mono frames as the mixers render it,
+/// and whether the timed test's mark of a note's first sample is to be
+/// written with it (RULE-66), which the device's `render` would take
+/// and write.
+#[cfg(feature = "timed-test")]
+fn buffer_and_mark(mixers: &Mutex<Mixers>, frames: usize) -> (Vec<i32>, bool) {
+    let mut data = vec![0_i32; frames];
+    let mut mixers = mixers.lock().unwrap();
+    mixers.render(&mut data);
+    (data, mixers.take_note_handed())
+}
+
+/// RULE-66 (REQ-6535 item 7): the timed test marks a note's first sample
+/// as the device buffer that holds it is handed over, not earlier. The
+/// sound helper renders blocks of 128 samples ahead of the device and the
+/// limiter delays what it passes, so the block that holds the note's
+/// first sample may be rendered one or more buffers before that sample
+/// goes out; for buffers of several sizes, after several numbers of
+/// buffers before the note, the mark comes with the first buffer that is
+/// not silence. Fails on the code before it, which marked the buffer in
+/// which the instrument's block was rendered.
+#[cfg(feature = "timed-test")]
+#[test]
+fn the_timed_tests_mark_comes_with_the_buffer_that_hands_the_notes_first_sample() {
+    /// Device buffers, in frames at 48 kHz, none a multiple of a block.
+    const PIECES: [usize; 3] = [64, 100, 200];
+    /// Buffers rendered before the note, so that what a block leaves over
+    /// differs.
+    const BEFORE: [usize; 4] = [1, 2, 3, 5];
+    /// Buffers looked at after the note.
+    const AFTER: usize = 64;
+    for frames in PIECES {
+        for before in BEFORE {
+            let (mixers, _told) = mixers();
+            start(&mixers, FAMILIES[0].1, FAMILIES[0].2);
+            for _ in 0..before {
+                buffer_and_mark(&mixers, frames);
+            }
+            midi(&mixers, 0x90, test_key(FAMILIES[0].1), 127);
+            let (mut marked, mut sounded) = (None, None);
+            for index in 0..AFTER {
+                let (data, mark) = buffer_and_mark(&mixers, frames);
+                if marked.is_none() && mark {
+                    marked = Some(index);
+                }
+                if sounded.is_none() && data.iter().any(|&sample| sample != 0) {
+                    sounded = Some(index);
+                }
+            }
+            assert!(sounded.is_some(), "{frames} frames, {before} before: the note is heard");
+            assert_eq!(marked, sounded, "{frames} frames, {before} before: the buffer marked, and the first not silent");
+        }
+    }
+}

@@ -243,6 +243,13 @@ pub struct Mixers {
     /// (DEC-7605); with none, a local sound is refused as one of a family
     /// with no instrument is.
     link: Option<Arc<Link>>,
+    /// The timed test's mark (RULE-66): the number of the mix's sample that
+    /// is a note's first not silent, until the device is handed it; and
+    /// that it has been, until the mark is written.
+    #[cfg(feature = "timed-test")]
+    note_at: Option<i64>,
+    #[cfg(feature = "timed-test")]
+    note_handed: bool,
 }
 
 impl Mixers {
@@ -265,7 +272,18 @@ impl Mixers {
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
             link: None,
             resampler: Resampler::new(rate_hz),
+            #[cfg(feature = "timed-test")]
+            note_at: None,
+            #[cfg(feature = "timed-test")]
+            note_handed: false,
         }
+    }
+
+    /// Whether the buffer just rendered hands the device a note's first
+    /// sample that is not silence (RULE-66), told once.
+    #[cfg(feature = "timed-test")]
+    pub fn take_note_handed(&mut self) -> bool {
+        core::mem::take(&mut self.note_handed)
     }
 
     /// Gives the local sounds their instrument process (DEC-7605).
@@ -442,9 +460,37 @@ impl Mixers {
         // 512 frames: 117 milliseconds a second of audio against 30, debug
         // build, chunko under load, 6 December 2026).
         if sounding {
-            resampler.fill(out, &mut |block| mix_block(channels, told.as_ref(), block));
+            // The number of the mix's sample each block begins with, for
+            // the timed test's mark (RULE-66).
+            #[cfg(feature = "timed-test")]
+            let (mut first, note_at) = (resampler.next_block(), &mut self.note_at);
+            resampler.fill(out, &mut |block| {
+                mix_block(channels, told.as_ref(), block);
+                #[cfg(feature = "timed-test")]
+                {
+                    for locals in channels.values_mut().map(|channel| &mut channel.locals) {
+                        if let Some(index) = locals.note_in_block.take() {
+                            let _ = note_at.get_or_insert(first.saturating_add(i64::try_from(index).unwrap_or(i64::MAX)));
+                        }
+                    }
+                    first = first.saturating_add(i64::try_from(BLOCK_SAMPLES).unwrap_or(i64::MAX));
+                }
+            });
         } else {
             resampler.fill(out, &mut |block| block.fill(0));
+        }
+        // RULE-66: a note's first sample is handed to the device once the
+        // device's samples have played past it and the limiter has let it
+        // out, its look-ahead later (here in the mix's samples, rounded up).
+        #[cfg(feature = "timed-test")]
+        {
+            let lookahead = u64::try_from(self.limiter.lookahead()).unwrap_or(u64::MAX);
+            let delay = lookahead.saturating_mul(u64::from(MIX_RATE_HZ)).div_ceil(u64::from(self.rate_hz.max(1)));
+            let delay = i64::try_from(delay).unwrap_or(i64::MAX);
+            if self.note_at.is_some_and(|at| self.resampler.played() > at.saturating_add(delay)) {
+                self.note_at = None;
+                self.note_handed = true;
+            }
         }
         let mut overran = None;
         // Local sounds are held to their buffers' time only where a device
@@ -508,6 +554,17 @@ fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Tol
             });
         }
         *spent_us = spent_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+        // RULE-66: the instrument gave a note's first block that is not
+        // silence, and the first sample of the view's mix that is not
+        // silence from then on is taken as the note's (the mixer reads a
+        // pulled voice ahead, so it may come in the next block).
+        #[cfg(feature = "timed-test")]
+        if locals.note_pulled
+            && let Some(index) = part.iter().position(|&sample| sample != 0)
+        {
+            locals.note_pulled = false;
+            locals.note_in_block = Some(index);
+        }
         if locals.any() {
             if part.iter().any(|&sample| sample != 0) {
                 *heard = true;
