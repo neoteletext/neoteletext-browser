@@ -76,7 +76,7 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     // and the focus ring. Of its 80 symbols: the colour the page
     // defined takes none; two outlines (the menu's and the table's
     // rows differ in width), the thumb, and the ring's two frames.
-    assert_eq!(lines(&first), ["made 13 components, 16 objects, 5 symbols; focus on story"]);
+    assert_eq!(lines(&first), ["made 13 components, 16 objects, 5 macros; focus on story"]);
     receiver.take_batch(&first);
     let record = first.naplps_objects.as_ref().expect("the components' objects");
     assert_eq!(record.objects.len(), 16);

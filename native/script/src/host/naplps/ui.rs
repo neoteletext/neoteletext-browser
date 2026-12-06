@@ -669,7 +669,7 @@ impl Naplps {
         if program.is_empty() {
             return Ok(());
         }
-        let mut live = self.begin();
+        let mut live = self.components_painter();
         let (_, second) = self.rooms();
         let room = second.min(MAX_BATCH_BYTES.saturating_sub(self.staged_bytes()));
         let mut out = Vec::new();
@@ -690,8 +690,8 @@ impl Naplps {
         let mut painter = StreamPainter::symbol(height);
         painter.run(&shape_program(shape, width, height), "", &writer::NoDefinitions, &mut body, super::limits::MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
         painter.close(&mut body);
-        let slot = self.cast.ui_symbol(width, height, body)?;
-        let mut live = self.begin();
+        let slot = self.cast.ui_symbol(height, body)?;
+        let mut live = self.components_painter();
         let mut out = Vec::new();
         live.end(&mut out);
         self.cast.symbol_definition(slot, &mut out);

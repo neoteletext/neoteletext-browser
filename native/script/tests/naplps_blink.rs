@@ -12,29 +12,28 @@ mod common;
 use common::{Opens as _, assert_checks, container, lines, opening, script, tick};
 use protocol::script::{ContextId, Renderer};
 
-/// A page context on a NAPLPS page that defines two colours, then asks for
-/// blinks between them: too fast ones refused, the slowest allowed one and
-/// the forms that only end a blink taken.
+/// A page context on a NAPLPS page that defines two colours, then paints
+/// blinks between them through version 3's `blink` instruction (section
+/// 7.9): too fast ones refused whole, the slowest allowed one and the
+/// forms that only end a blink taken.
 #[test]
 fn a_blink_faster_than_three_flashes_a_second_is_refused() {
     let source = script(
-        r##"
+        r#"
         const n = nt.naplps;
-        n.colours.define("dark", "#000");
-        n.colours.define("light", "#fff");
-        throws("one tenth on and one off", RangeError, "MIN_BLINK_CYCLE_TENTHS", () => n.colours.blink("dark", { to: "light", on: 1, off: 1 }));
-        throws("three tenths in all", RangeError, "MIN_BLINK_CYCLE_TENTHS", () => n.colours.blink("dark", { to: "light", on: 2, off: 1 }));
-        equal("nothing started", nt.budget().blinks.used, 0);
-        n.colours.blink("dark", { to: "light", on: 2, off: 2 });
-        equal("four tenths in all is three flashes a second or fewer", nt.budget().blinks.used, 1);
-        n.colours.blink("dark", { to: "light", on: 0, off: 1 });
-        equal("an interval of nothing only ends it", nt.budget().blinks.used, 0);
+        const dark = n.colorMap.define("dark", { green: 0, red: 0, blue: 0 });
+        const light = n.colorMap.define("light", { green: 1, red: 1, blue: 1 });
+        const blink = (on, off) => n.paint([{ op: "selectColor", entry: dark }, { op: "blink", groups: [{ to: light, on, off }] }]);
+        throws("one tenth on and one off", RangeError, "MIN_BLINK_CYCLE_TENTHS", () => blink(1, 1));
+        throws("three tenths in all", RangeError, "MIN_BLINK_CYCLE_TENTHS", () => blink(2, 1));
+        equal("four tenths in all is three flashes a second or fewer", blink(2, 2), undefined);
+        equal("an interval of nothing only ends it", blink(0, 1), undefined);
         done();
-    "##,
+    "#,
     );
     let mut container = container();
     let mut open = opening(ContextId::Page);
     open.renderer = Renderer::Naplps;
     container.open_with(open, source.as_bytes()).expect("the page opens");
-    assert_checks(&lines(&container.step(&tick(0, 0)).unwrap()), 5);
+    assert_checks(&lines(&container.step(&tick(0, 0)).unwrap()), 4);
 }

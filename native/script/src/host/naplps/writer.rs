@@ -549,6 +549,21 @@ impl Painter {
         }
     }
 
+    /// A painter of the components over a version 3 picture stream, whose
+    /// state this painter does not know: the PDI set, its six-byte DOMAIN
+    /// with a logical pel of one dot, and everything else forgotten, so
+    /// that each call writes the state it needs in full.
+    pub fn for_components(out: &mut Vec<u8>) -> Self {
+        out.push(SO);
+        domain(Space::Canvas, (1, 1), out);
+        let mut painter = Self::backdrop();
+        painter.forget();
+        painter.sent.pel = Some((1, 1));
+        painter.sent.drawing = true;
+        painter.sent.open = true;
+        painter
+    }
+
     fn pdi(&mut self, opcode: u8, out: &mut Vec<u8>) {
         if !self.sent.drawing {
             out.push(SO);
@@ -1025,7 +1040,10 @@ impl Painter {
                 // piece of state this painter tracks is forgotten, so that
                 // its next call writes the state in full.
                 let fragment = words.list(NAPLPS_MAX_BYTES_PER_CALLBACK, "NAPLPS_MAX_BYTES_PER_CALLBACK", "a raw fragment")?;
-                let (bytes, read) = super::raw::check(fragment, self.target == Target::Backdrop, definitions)?;
+                let bytes: Vec<u8> = fragment.iter().map(|word| u8::try_from(*word).unwrap_or(u8::MAX)).collect();
+                let calls = |code: u8| definitions.calls(code).then_some(true);
+                let lengths = super::stream::Lengths { multi: OPERAND_BYTES, single: 1 };
+                let read = super::raw::check(&bytes, self.target == Target::Backdrop, lengths, &calls)?;
                 self.end(out);
                 out.extend_from_slice(&super::raw::ENTRY);
                 out.extend_from_slice(&bytes);

@@ -1143,18 +1143,20 @@ impl Host {
             | Op::WS_CLOSE
             | Op::URL_SET
             | Op::DECODE => self.web_operation(context, op, ints, payload),
-            Op::NP_COLOUR_DEFINE
-            | Op::NP_COLOUR_SET
-            | Op::NP_BLINK
+            Op::NP_COLOR_DEFINE
+            | Op::NP_COLOR_SET
             | Op::NP_PAINT
             | Op::NP_REPAINT
-            | Op::NP_SYMBOL
-            | Op::NP_DRCS
-            | Op::NP_TEXTURE
-            | Op::NP_ACTOR
-            | Op::NP_LABEL
+            | Op::NP_DEFINE_MACRO
+            | Op::NP_DEFINE_CHARACTER
+            | Op::NP_DEFINE_TEXTURE
+            | Op::NP_OBJECT
             | Op::NP_ANIMATE
             | Op::NP_REMOVE
+            | Op::NP_SET
+            | Op::NP_BOUNDS
+            | Op::NP_OVERLAPS
+            | Op::NP_HITS
             | Op::NP_MEASURE => self.naplps_operation(context, op, ints, payload),
             Op::TT_PUT
             | Op::TT_CODES

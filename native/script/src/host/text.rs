@@ -42,14 +42,16 @@ const RENDERERS: [&str; 3] = ["teletext", "regis", "naplps"];
 struct Measure<'v> {
     renderer: Renderer,
     language: String,
-    #[allow(dead_code, reason = "the ReGIS and NAPLPS measures read their renderer's text options")]
+    /// The manifest's language, which a measure without a `language` uses.
+    page_language: String,
     options: Option<(&'v Value, Path)>,
     languages: Languages,
 }
 
 impl Measure<'_> {
-    /// The width of `text` in the renderer's unit.
-    fn width(&self, text: &str) -> Result<f64, Reply> {
+    /// The width of `text`, found at `at` in the call, in the renderer's
+    /// unit.
+    fn width(&self, text: &str, at: &Path) -> Result<f64, Reply> {
         match self.renderer {
             Renderer::Teletext => {
                 let language = self.languages.index_of(&self.language)?;
@@ -59,9 +61,12 @@ impl Measure<'_> {
                 #[allow(clippy::cast_precision_loss, reason = "a cell count far below 2^53")]
                 Ok(cells as f64)
             }
-            Renderer::Regis | Renderer::Naplps => {
-                Err(Reply::Type(format!("nt.text: measuring for {} is not built yet (TODO-7734)", renderer_name(self.renderer))))
+            Renderer::Naplps => {
+                let language = if self.language.is_empty() { &self.page_language } else { &self.language };
+                let attributes = self.options.as_ref().map(|(value, path)| (*value, path.clone()));
+                Ok(super::naplps::measure_text(text, at, attributes, language)?.0)
             }
+            Renderer::Regis => Err(Reply::Type(format!("nt.text: measuring for {} is not built yet (TODO-7734)", renderer_name(self.renderer)))),
         }
     }
 
@@ -95,7 +100,8 @@ impl Host {
             }
             let mut out = Vec::with_capacity(strings.len().saturating_mul(size_of::<f64>()));
             for (index, string) in strings.iter().enumerate() {
-                let width = measure.width(json::text(string, &at.item(index))?)?;
+                let item = at.item(index);
+                let width = measure.width(json::text(string, &item)?, &item)?;
                 out.extend_from_slice(&width.to_le_bytes());
             }
             Ok(Reply::Bytes(out))
@@ -108,7 +114,7 @@ impl Host {
             if width <= 0.0 {
                 return Err(width_at.range("TEXT_WRAP_WIDTH", "a width is above 0"));
             }
-            let lines = wrap(text, width, &measure)?;
+            let lines = wrap(text, &text_at, width, &measure)?;
             let mut out = Vec::with_capacity(lines.len().saturating_mul(2).saturating_mul(size_of::<i32>()));
             for (start, end) in lines {
                 for offset in [start, end] {
@@ -149,7 +155,7 @@ fn read_options<'v>(given: Option<(&'v Value, Path)>, page_renderer: Renderer, p
             (_, _, _) => return Err(at.type_error("only the renderer measured with takes its own text options")),
         };
     }
-    Ok(Measure { renderer, language, options, languages: Languages::new(page_language) })
+    Ok(Measure { renderer, language, page_language: page_language.to_owned(), options, languages: Languages::new(page_language) })
 }
 
 /// One piece of the text that a line may end after: a word with the
@@ -198,8 +204,8 @@ fn trimmed(text: &str, start: usize, end: usize) -> usize {
 /// piece by piece; a piece wider than a line alone is cut at the width,
 /// character by character, and a single character wider than the line
 /// takes a line of its own.
-fn byte_lines(text: &str, width: f64, measure: &Measure<'_>) -> Result<Vec<(usize, usize)>, Reply> {
-    let fits = |start: usize, end: usize| -> Result<bool, Reply> { Ok(measure.width(text.get(start..end).unwrap_or(""))? <= width) };
+fn byte_lines(text: &str, at: &Path, width: f64, measure: &Measure<'_>) -> Result<Vec<(usize, usize)>, Reply> {
+    let fits = |start: usize, end: usize| -> Result<bool, Reply> { Ok(measure.width(text.get(start..end).unwrap_or(""), at)? <= width) };
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut line: Option<(usize, usize)> = None;
     for piece in pieces(text) {
@@ -247,8 +253,8 @@ fn check_lines(count: usize) -> Result<(), Reply> {
 }
 
 /// `text` wrapped to `width`, as line starts and ends in UTF-16 code units.
-fn wrap(text: &str, width: f64, measure: &Measure<'_>) -> Result<Vec<(usize, usize)>, Reply> {
-    let lines = byte_lines(text, width, measure)?;
+fn wrap(text: &str, at: &Path, width: f64, measure: &Measure<'_>) -> Result<Vec<(usize, usize)>, Reply> {
+    let lines = byte_lines(text, at, width, measure)?;
     // Byte offsets to UTF-16 offsets, in one pass over the text.
     let mut units = Vec::with_capacity(text.len().saturating_add(1));
     let mut count = 0_usize;
@@ -267,11 +273,11 @@ mod tests {
     use super::*;
 
     fn teletext() -> Measure<'static> {
-        Measure { renderer: Renderer::Teletext, language: String::new(), options: None, languages: Languages::new("en") }
+        Measure { renderer: Renderer::Teletext, language: String::new(), page_language: "en".to_owned(), options: None, languages: Languages::new("en") }
     }
 
     fn lines(text: &str, width: f64) -> Vec<(usize, usize)> {
-        wrap(text, width, &teletext()).unwrap()
+        wrap(text, &Path::root("test"), width, &teletext()).unwrap()
     }
 
     #[test]

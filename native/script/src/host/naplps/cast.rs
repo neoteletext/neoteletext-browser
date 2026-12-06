@@ -17,21 +17,23 @@
 
 use std::fmt::Write as _;
 
-use neoteletext_rules::animate::{Operation, OperationKind, code};
+use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::batch::{MAX_WHEEL_THINGS, NaplpsObject, NaplpsObjectKind, NaplpsObjects};
 use protocol::script::{Batch, ContextId};
 
 use super::limits::{
-    CANVAS_HEIGHT, CANVAS_TOP_LINE, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES,
-    MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD, MAX_CYCLING_OBJECTS, MAX_FRAME, MAX_MACRO_BYTES, MAX_MASK_DOTS, MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS,
-    NAPLPS_MAX_PATTERN_BYTES, TEXTURE_MASKS,
+    CANVAS_HEIGHT, CANVAS_TOP_LINE, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_ANIMATE_OPERATIONS,
+    MAX_CYCLE_PERIOD, MAX_CYCLING_OBJECTS, MAX_MACRO_BYTES, MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS, TEXTURE_MASKS,
 };
-use super::writer::{Definitions, Painter};
-use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL, KIND_TEXTURE, program_of};
-use crate::host::{Host, Ints, Payload, Reply, range, text_of, type_error};
-use crate::limits::MAX_LABEL_BYTES;
+use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
+use super::writer::Definitions;
+use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL};
+use crate::host::{Host, Ints, Payload, Reply, has_control, range, text_of, type_error};
+use crate::json::{self, Fields, Path, Value};
+use crate::limits::{MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::ops::Op;
+use crate::ui::limits::MAX_UI_ID_BYTES;
 
 const ESC: u8 = 0x1B;
 /// The C1 definitions as the final byte after ESC (ANSI X3.110-1983
@@ -44,32 +46,25 @@ const END: u8 = 0x45;
 const FIRST_CODE: u8 = 0x20;
 /// The byte that names programmable pattern A in DEF TEXTURE, 4/1 (section 6.2.4).
 const FIRST_TEXTURE: u8 = 0x41;
-/// The bytes a definition adds around its contents: ESC, the definition,
-/// its code, and ESC, END.
-const DEFINITION_BYTES: usize = 5;
-/// The most bytes written before DEF DRCS or DEF TEXTURE to give the
-/// bitmap its shape: SO, DOMAIN (8), TEXT or TEXTURE with a size (9).
-const BEFORE_PATTERN_BYTES: usize = 18;
 /// The bits of a symbol's handle that hold its slot; those above, below
 /// the kind, count the symbols the slot has held, so that the handle of a
 /// symbol removed does not name the one that takes its place.
 const SLOT_BITS: u32 = 8;
 const SLOT_MASK: i32 = (1 << SLOT_BITS) - 1;
 const COUNT_MASK: i32 = (1 << (HANDLE_KIND_SHIFT - SLOT_BITS)) - 1;
-/// The kinds of object `NP_ACTOR` takes: the record's own numbers.
-const KIND_MACRO_OBJECT: i32 = 1;
-const KIND_REGION_OBJECT: i32 = 2;
-/// The bits of `NP_ACTOR`'s flags.
-const FLAG_SHOWN: i32 = 1;
-const FLAG_DETECTABLE: i32 = 2;
-const FLAG_WHEEL: i32 = 4;
-const ALL_FLAGS: i32 = FLAG_SHOWN | FLAG_DETECTABLE | FLAG_WHEEL;
+/// The kinds of object `NP_OBJECT` takes: the record's own numbers.
+pub(super) const KIND_MACRO_OBJECT: i32 = 1;
+pub(super) const KIND_REGION_OBJECT: i32 = 2;
 /// The looks an object has beside its frames: hover, pressed, alternative.
 const LOOKS: usize = protocol::script::batch::LOOKS;
-/// The forced looks: 0 normal, 1 hover, 2 pressed, 3 alternative (ANIM-6).
-const LAST_LOOK: i32 = 3;
-/// `order`'s layer byte for "the layer in force" (ANIM-6).
-pub(super) const KEEP_LAYER: u8 = 255;
+/// The look names (ANIM-11), in the record's order: hover, pressed, alternative.
+const LOOK_NAMES: [&str; LOOKS] = ["hover", "pressed", "alternative"];
+/// The longest id (script-api.md section 3.9: `MAX_ID_BYTES`, as `MAX_UI_ID_BYTES`).
+pub(super) const MAX_ID_BYTES: usize = MAX_UI_ID_BYTES;
+/// The dots of the display across the unit screen's width, and the lines
+/// down its displayed height (script-api.md section 7.10; DEC-7716 item 1).
+const DOTS_ACROSS: f64 = 960.0;
+const DOTS_DOWN: f64 = 540.0;
 /// The first and last layers a script's object may lie in (ANIM-12:
 /// layer 0 is the stream's own picture).
 const FIRST_LAYER: i32 = 1;
@@ -88,22 +83,53 @@ const PAGE_SYMBOLS: usize = DEFINABLE_CODES - CHANNEL_SHARE_SYMBOLS;
 /// The objects a page context may hold.
 const PAGE_ACTORS: usize = MAX_OBJECTS - CHANNEL_SHARE_ACTORS;
 
-/// A symbol: a macro of the stream.
+/// A symbol: a macro of the stream, the components' or the script's.
 #[derive(Clone, Debug)]
 struct Symbol {
-    width: i32,
     height: i32,
     /// The macro's contents.
     body: Vec<u8>,
     /// The scope it was made in, or 0.
     scope: i32,
+    /// The script's macro this is, by id (section 7.6), or none for a
+    /// component's.
+    script: Option<ScriptMacro>,
 }
 
-/// A texture: one of the programmable patterns.
+/// A macro the script defined with `defineMacro` (section 7.6).
+#[derive(Clone, Debug)]
+pub(super) struct ScriptMacro {
+    /// Its id.
+    pub id: String,
+    /// The DOMAIN lengths its contents were encoded at (section 7.2).
+    pub entry: Lengths,
+    /// What its contents leave.
+    pub effect: stream::Effect,
+    /// Whether it was defined at the power-up lengths, so an object may
+    /// run it (section 7.2).
+    pub default_domain: bool,
+    /// How deep its calls nest, itself counted.
+    pub depth: usize,
+}
+
+/// A DRCS character the script defined (section 7.6; clause 6.2.3).
+#[derive(Clone, Debug)]
+struct Character {
+    id: String,
+    /// The DOMAIN lengths and the character field in force when it was
+    /// defined, which `repaint` writes again before it (the field gives
+    /// the buffer its aspect).
+    lengths: Lengths,
+    field: Option<Tracked>,
+    body: Vec<u8>,
+}
+
+/// A programmable texture mask (section 7.6; clause 6.2.4).
 #[derive(Clone, Debug)]
 struct Texture {
-    width: i32,
-    height: i32,
+    /// The DOMAIN lengths in force, and the mask size in their steps.
+    lengths: Lengths,
+    size: (i64, i64),
     body: Vec<u8>,
 }
 
@@ -121,6 +147,18 @@ struct Cycle {
 #[expect(clippy::struct_excessive_bools, reason = "four facts of the record's object, each a field of its own there")]
 struct Actor {
     number: u16,
+    /// The script's id, or none for a component's.
+    id: Option<String>,
+    /// Its class (section 3.9), or none.
+    class: Option<String>,
+    /// Its rectangle in the unit screen, x, y, width and height, for a
+    /// script's object (section 7.10); a component's is in canvas dots.
+    unit: Option<[f64; 4]>,
+    /// Where its macro puts the rectangle's top left, in the record's
+    /// dots, for a script's object (section 7.10).
+    unit_origin: (i16, i16),
+    /// The macro's own point put at the rectangle's lower left, unit screen.
+    origin_unit: (f64, f64),
     context: ContextId,
     scope: i32,
     region: bool,
@@ -154,9 +192,12 @@ pub struct Cast {
     symbols: Vec<Option<Symbol>>,
     /// How many symbols each slot has held.
     counts: Vec<u16>,
-    /// The DRCS characters' contents, by code from 2/0.
-    drcs: Vec<Vec<u8>>,
-    textures: Vec<Texture>,
+    /// The DRCS characters, by code from 2/0.
+    drcs: Vec<Option<Character>>,
+    /// The programmable masks A to D.
+    textures: Vec<Option<Texture>>,
+    /// Each script object as it was made, for `animation.reset`.
+    originals: Vec<Actor>,
     actors: Vec<Actor>,
     next_number: u16,
     /// Every object must be sent again.
@@ -173,8 +214,9 @@ impl Default for Cast {
         Self {
             symbols: vec![None; DEFINABLE_CODES],
             counts: vec![0; DEFINABLE_CODES],
-            drcs: Vec::new(),
-            textures: Vec::new(),
+            drcs: vec![None; DEFINABLE_CODES],
+            textures: vec![None; TEXTURE_MASKS],
+            originals: Vec::new(),
             actors: Vec::new(),
             next_number: 1,
             whole: false,
@@ -186,7 +228,7 @@ impl Default for Cast {
 }
 
 /// A slot's code: 2/0 and the slot.
-fn code_of(slot: usize) -> u8 {
+pub(super) fn code_of(slot: usize) -> u8 {
     FIRST_CODE.saturating_add(u8::try_from(slot).unwrap_or(0))
 }
 
@@ -228,11 +270,6 @@ impl Cast {
         (kind == KIND_SYMBOL && self.symbols.get(slot)?.is_some() && self.symbol_handle(slot) == handle).then_some(slot)
     }
 
-    /// The slot of `context`'s own live symbol `handle` names.
-    fn own_symbol(&self, context: ContextId, handle: i32) -> Result<usize, Reply> {
-        self.symbol_slot(handle).filter(|slot| pool(context).contains(slot)).ok_or_else(|| type_error("no such symbol"))
-    }
-
     /// The place in the cast of `context`'s own actor or region `handle` names.
     fn own_actor(&self, context: ContextId, handle: i32) -> Result<usize, Reply> {
         let (kind, number) = parts(handle);
@@ -254,8 +291,8 @@ impl Cast {
 
     /// The bytes of every DRCS character's and texture's contents.
     fn pattern_bytes(&self) -> usize {
-        let drcs = self.drcs.iter().fold(0_usize, |sum, body| sum.saturating_add(body.len()));
-        self.textures.iter().fold(drcs, |sum, texture| sum.saturating_add(texture.body.len()))
+        let drcs = self.drcs.iter().flatten().fold(0_usize, |sum, character| sum.saturating_add(character.body.len()).saturating_add(character.id.len()));
+        self.textures.iter().flatten().fold(drcs, |sum, texture| sum.saturating_add(texture.body.len()))
     }
 
     /// The bytes held.
@@ -266,8 +303,9 @@ impl Cast {
         self.symbol_bytes()
             .saturating_add(self.pattern_bytes())
             .saturating_add(self.symbols.len().saturating_mul(size_of::<Option<Symbol>>()))
-            .saturating_add(self.drcs.len().saturating_mul(size_of::<Vec<u8>>()))
-            .saturating_add(self.textures.len().saturating_mul(size_of::<Texture>()))
+            .saturating_add(self.drcs.len().saturating_mul(size_of::<Option<Character>>()))
+            .saturating_add(self.textures.len().saturating_mul(size_of::<Option<Texture>>()))
+            .saturating_add(self.originals.len().saturating_mul(size_of::<Actor>()))
             .saturating_add(actors)
             .saturating_add(self.staged_bytes())
     }
@@ -281,25 +319,43 @@ impl Cast {
     }
 
     /// Every definition, written again for a new generation (section
-    /// 7.2): the receiver's RESET deleted them. The objects are then sent
-    /// again too.
-    pub(super) fn resend(&mut self, painter: &mut Painter, out: &mut Vec<u8>) {
-        painter.end(out);
+    /// 7.3, `repaint`): the receiver's RESET deleted them. Macros as DEF
+    /// MACRO (what a DEFP MACRO drew belonged to the old generation); a
+    /// DRCS character after DOMAIN and TEXT as they were when it was
+    /// defined; a texture after DOMAIN and TEXTURE with its mask size.
+    pub(super) fn resend(&self, encoder: &mut Encoder<'_>) {
+        encoder.end();
         for (slot, symbol) in self.symbols.iter().enumerate() {
-            if let Some(symbol) = symbol {
-                definition(DEF_MACRO, code_of(slot), &symbol.body, out);
+            if let Some(symbol) = symbol
+                && !symbol.body.is_empty()
+            {
+                encoder.control(&[]);
+                definition(DEF_MACRO, code_of(slot), &symbol.body, &mut encoder.out);
             }
         }
-        for (slot, body) in self.drcs.iter().enumerate() {
-            painter.before_drcs(out);
-            definition(DEF_DRCS, code_of(slot), body, out);
-            painter.forget();
+        for (slot, character) in self.drcs.iter().enumerate() {
+            let Some(character) = character else { continue };
+            encoder.lengths_to(character.lengths);
+            if let Some(field) = character.field {
+                let attributes = TextAttributes { field, rotation: 0, path: 0, spacing: 0, rows: 0, motion: 0 };
+                encoder.write_text_attributes(attributes);
+            }
+            encoder.control(&[]);
+            definition(DEF_DRCS, code_of(slot), &character.body, &mut encoder.out);
+            encoder.state.point = Some((0, 0));
         }
         for (slot, texture) in self.textures.iter().enumerate() {
-            painter.before_texture(texture.width, texture.height, out);
-            definition(DEF_TEXTURE, FIRST_TEXTURE.saturating_add(u8::try_from(slot).unwrap_or(0)), &texture.body, out);
-            painter.forget();
+            let Some(texture) = texture else { continue };
+            encoder.lengths_to(texture.lengths);
+            encoder.write_texture(0, 0, false, Some(texture.size));
+            encoder.control(&[]);
+            definition(DEF_TEXTURE, FIRST_TEXTURE.saturating_add(u8::try_from(slot).unwrap_or(0)), &texture.body, &mut encoder.out);
+            encoder.state.point = Some((0, 0));
         }
+    }
+
+    /// Every object is to be sent again (a new generation).
+    pub(super) fn send_all(&mut self) {
         self.whole = !self.actors.is_empty() || self.whole;
     }
 
@@ -316,6 +372,12 @@ impl Cast {
             let down = RASTER_FOOT.saturating_sub(tall).saturating_add(actor.origin.1);
             (i16::try_from(actor.origin.0).unwrap_or(0), i16::try_from(down).unwrap_or(0))
         };
+        let (y, origin) = if actor.unit.is_some() {
+            // A script's object is in the record's dots already (section 7.10).
+            (actor.y, if actor.region { (0, 0) } else { actor.unit_origin })
+        } else {
+            (actor.y.saturating_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)), origin)
+        };
         NaplpsObject {
             number: actor.number,
             kind: if actor.region { NaplpsObjectKind::Region } else { NaplpsObjectKind::Macro },
@@ -324,7 +386,7 @@ impl Cast {
             layer: actor.layer,
             order: actor.order,
             x: actor.x,
-            y: actor.y.saturating_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)),
+            y,
             width: actor.width,
             height: actor.height,
             origin,
@@ -415,13 +477,15 @@ impl Cast {
     pub(super) fn budget(&self, context: ContextId, out: &mut String) {
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         let symbols = pool(context).filter(|slot| self.symbols.get(*slot).is_some_and(Option::is_some)).count();
+        let drcs = self.drcs.iter().flatten().count();
+        let textures = self.textures.iter().flatten().count();
         let actors = self.actors.iter().filter(|actor| actor.context == context).count();
         let entries: [(&str, u64, u64); 5] = [
-            ("symbols", count(symbols), count(pool(context).len())),
-            ("symbolBytes", count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
-            ("drcs", count(self.drcs.len()), count(DEFINABLE_CODES)),
-            ("textures", count(self.textures.len()), count(TEXTURE_MASKS)),
-            ("actors", count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
+            ("macros", count(symbols), count(pool(context).len())),
+            ("macroBytes", count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
+            ("characters", count(drcs), count(DEFINABLE_CODES)),
+            ("textures", count(textures), count(TEXTURE_MASKS)),
+            ("objects", count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
         ];
         for (name, used, limit) in entries {
             let _ = write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
@@ -452,7 +516,7 @@ pub(super) struct UiObject {
 impl Cast {
     /// A symbol of the components' own, in the page context's share:
     /// its slot. The caller appends its definition to the stream.
-    pub(super) fn ui_symbol(&mut self, width: i32, height: i32, body: Vec<u8>) -> Result<usize, Reply> {
+    pub(super) fn ui_symbol(&mut self, height: i32, body: Vec<u8>) -> Result<usize, Reply> {
         let slot = pool(ContextId::Page)
             .find(|slot| self.symbols.get(*slot).is_some_and(Option::is_none))
             .ok_or_else(|| range("DEFINABLE_CODES", "the page has as many symbols as it may, and a component needs one for its highlight, caret or thumb"))?;
@@ -460,7 +524,7 @@ impl Cast {
             return Err(range("MAX_ALL_MACRO_BYTES", "the symbols together are too long"));
         }
         if let Some(held) = self.symbols.get_mut(slot) {
-            *held = Some(Symbol { width, height, body, scope: 0 });
+            *held = Some(Symbol { height, body, scope: 0, script: None });
         }
         Ok(slot)
     }
@@ -508,6 +572,11 @@ impl Cast {
         };
         let actor = Actor {
             number,
+            id: None,
+            class: None,
+            unit: None,
+            unit_origin: (0, 0),
+            origin_unit: (0.0, 0.0),
             context: ContextId::Page,
             scope: 0,
             region: object.region,
@@ -576,14 +645,14 @@ impl Definitions for Defined<'_> {
 
     fn drcs(&self, handle: i32) -> Option<u8> {
         let (kind, slot) = parts(handle);
-        let slot = usize::try_from(slot).ok().filter(|slot| *slot < self.0.drcs.len())?;
+        let slot = usize::try_from(slot).ok().filter(|slot| self.0.drcs.get(*slot).is_some_and(Option::is_some))?;
         (kind == KIND_DRCS).then(|| code_of(slot))
     }
 
-    fn texture(&self, handle: i32) -> Option<(u8, i32, i32)> {
-        let (kind, slot) = parts(handle);
-        let texture = self.0.textures.get(usize::try_from(slot).ok()?)?;
-        (kind == KIND_TEXTURE).then(|| (u8::try_from(slot).unwrap_or(0), texture.width, texture.height))
+    /// The components draw with no texture of their own; the script's are
+    /// named by version 3's instructions only.
+    fn texture(&self, _: i32) -> Option<(u8, i32, i32)> {
+        None
     }
 
     fn calls(&self, code: u8) -> bool {
@@ -592,436 +661,726 @@ impl Definitions for Defined<'_> {
     }
 }
 
-/// `value` when it is from `low` to `high`, else a `RangeError` naming `bound`.
-fn within(value: i32, low: i32, high: i32, bound: &str, what: &str) -> Result<i32, Reply> {
-    if (low..=high).contains(&value) { Ok(value) } else { Err(Reply::Range(format!("{bound}: {what} is {low} to {high}, not {value}"))) }
+/// A thing's id (script-api.md section 3.9, `NtId`): 1 to `MAX_ID_BYTES`
+/// bytes, not starting with a full stop, which names a class.
+///
+/// # Errors
+/// A `TypeError` or a `RangeError` naming the rule or bound.
+pub(super) fn id_of<'v>(value: &'v Value, path: &Path) -> Result<&'v str, Reply> {
+    let id = json::text(value, path)?;
+    if id.is_empty() || id.len() > MAX_ID_BYTES {
+        return Err(path.range("MAX_ID_BYTES", &format!("an id is 1 to {MAX_ID_BYTES} bytes")));
+    }
+    if id.starts_with('.') || has_control(id) {
+        return Err(path.rule("script-api.md section 3.9", "an id does not start with a full stop, which names a class, and holds no control character"));
+    }
+    Ok(id)
 }
 
-/// What `NP_ACTOR` asks for, checked.
-struct Asked {
-    region: bool,
-    x: i16,
-    y: i16,
-    width: u16,
-    height: u16,
-    origin: (i32, i32),
-    layer: u8,
-    order: i8,
-    flags: i32,
-    cover: u8,
-    looks: [Option<usize>; LOOKS],
-    frames: Vec<usize>,
+/// A host call's JSON document.
+fn parse(op: Op, call: &'static str, payload: Payload<'_>) -> Result<(Value, Path), Reply> {
+    let text = text_of(op, payload)?;
+    Ok((json::parse(call, text.as_bytes())?, Path::root(call)))
 }
 
-impl Host {
-    /// The operations of definitions and the cast (section 10.2, 305 to 311).
-    pub(super) fn naplps_cast_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
-        match op {
-            Op::NP_SYMBOL => {
-                let [existing, width, height] = ints.exactly()?;
-                self.naplps_symbol(context, existing, width, height, &program_of(payload)?)
-            }
-            Op::NP_DRCS => {
-                let [] = ints.exactly()?;
-                self.naplps_pattern(context, None, &program_of(payload)?)
-            }
-            Op::NP_TEXTURE => {
-                let [width, height] = ints.exactly()?;
-                let width = within(width, 1, MAX_MASK_DOTS, "MASK_SIDE", "a texture's width")?;
-                let height = within(height, 1, MAX_MASK_DOTS, "MASK_SIDE", "a texture's height")?;
-                self.naplps_pattern(context, Some((width, height)), &program_of(payload)?)
-            }
-            Op::NP_ACTOR => {
-                let numbers: [i32; 15] = ints.exactly()?;
-                let frames = match payload {
-                    Payload::None => Vec::new(),
-                    other => program_of(other)?,
-                };
-                self.naplps_actor(context, numbers, &frames)
-            }
-            Op::NP_LABEL => {
-                let [thing] = ints.exactly()?;
-                let label = text_of(op, payload)?;
-                if label.len() > MAX_LABEL_BYTES {
-                    return Err(range("MAX_LABEL_BYTES", "a label is too long"));
-                }
-                if super::has_control(label) {
-                    return Err(type_error("a label holds no control character"));
-                }
-                let place = self.naplps.cast.own_actor(context, thing)?;
-                self.room(label.len().saturating_add(size_of::<u16>()), size_of::<u16>())?;
-                if let Some(actor) = self.naplps.cast.actors.get_mut(place) {
-                    label.clone_into(&mut actor.label);
-                    self.naplps.cast.changed.push(actor.number);
-                }
-                Ok(Reply::Undefined)
-            }
-            Op::NP_ANIMATE => {
-                let [thing, operation, a, b, c, d] = ints.exactly()?;
-                super::no_payload(op, payload)?;
-                self.naplps_animate(context, thing, operation, [a, b, c, d])
-            }
-            _ => {
-                let [thing] = ints.exactly()?;
-                super::no_payload(op, payload)?;
-                self.naplps_remove(context, thing)
-            }
+/// What a target names (section 3.9, `NtTarget`): one id, or a class
+/// after a full stop.
+enum Target<'t> {
+    Id(&'t str),
+    Class(&'t str),
+}
+
+fn target_of<'t>(text: &'t str, path: &Path) -> Result<Target<'t>, Reply> {
+    if text.is_empty() || text.len() > MAX_ID_BYTES.saturating_add(1) {
+        return Err(path.range("MAX_ID_BYTES", "a target is an id, or a full stop and a class"));
+    }
+    Ok(text.strip_prefix('.').map_or(Target::Id(text), Target::Class))
+}
+
+impl Actor {
+    fn matches(&self, target: &Target<'_>) -> bool {
+        match target {
+            Target::Id(id) => self.id.as_deref() == Some(*id),
+            Target::Class(class) => self.class.as_deref() == Some(*class),
         }
     }
 
-    /// Room for `bytes` more of NAPLPS that a definition appends, with the
-    /// generation's opening if this begins it, and for `held` more bytes kept.
-    fn naplps_definition_room(&mut self, bytes: usize, held: usize) -> Result<(), Reply> {
-        let opening = if self.naplps.started { 0 } else { self.naplps_opening_bytes() };
-        let (_, second) = self.naplps.rooms();
-        if opening.saturating_add(bytes) > second {
-            return Err(range("NAPLPS_MAX_BYTES_PER_SECOND", "no more NAPLPS may be appended now"));
-        }
-        self.room(opening.saturating_add(bytes).saturating_add(held), opening.saturating_add(bytes))
+    /// Its rectangle in the record's dots: left, top, right, bottom, exclusive.
+    fn dots(&self) -> (i32, i32, i32, i32) {
+        let (x, y) = (i32::from(self.x), i32::from(self.y));
+        (x, y, x.saturating_add(i32::from(self.width)), y.saturating_add(i32::from(self.height)))
     }
 
-    /// `symbol` and `symbol.redefine` (section 7.4): DEF MACRO.
-    fn naplps_symbol(&mut self, context: ContextId, existing: i32, width: i32, height: i32, program: &[i32]) -> Result<Reply, Reply> {
-        let width = within(width, 1, CANVAS_WIDTH, "CANVAS_WIDTH", "a symbol's width")?;
-        let height = within(height, 1, CANVAS_HEIGHT, "CANVAS_HEIGHT", "a symbol's height")?;
-        let cast = &self.naplps.cast;
-        let slot = if existing == 0 {
-            let (bound, what) = if context == ContextId::Page {
-                ("DEFINABLE_CODES", "the page has as many symbols as it may")
-            } else {
-                ("CHANNEL_SHARE_SYMBOLS", "the channel context has as many symbols as it may")
-            };
-            pool(context).find(|slot| cast.symbols.get(*slot).is_some_and(Option::is_none)).ok_or_else(|| range(bound, what))?
-        } else {
-            let slot = cast.own_symbol(context, existing)?;
-            // An actor's frames are symbols of one height, which is where its origin is counted from.
-            if cast.in_use(slot) && cast.symbols.get(slot).and_then(Option::as_ref).is_some_and(|symbol| symbol.height != height) {
-                return Err(type_error("a symbol an actor draws with keeps its height"));
-            }
-            slot
-        };
-        let mut body = Vec::new();
-        let mut painter = Painter::symbol(height);
-        let language = self.naplps.language.clone();
-        painter.run(program, &language, &Defined(cast, context), &mut body, MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
-        painter.close(&mut body);
-        if body.len() > MAX_MACRO_BYTES {
-            return Err(range("MAX_MACRO_BYTES", "the symbol's contents are too long"));
-        }
-        let before = cast.symbols.get(slot).and_then(Option::as_ref).map_or(0, |symbol| symbol.body.len());
-        if cast.symbol_bytes().saturating_sub(before).saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
-            return Err(range("MAX_ALL_MACRO_BYTES", "the symbols together are too long"));
-        }
-        self.naplps_definition_room(body.len().saturating_add(DEFINITION_BYTES), body.len().saturating_add(size_of::<Symbol>()))?;
-        // The generation's opening first, if this begins it: it sends
-        // the symbols there are, and this one follows.
-        let mut live = self.naplps.begin();
-        let mut out = Vec::new();
-        live.end(&mut out);
-        definition(DEF_MACRO, code_of(slot), &body, &mut out);
-        // A macro's contents are recorded, not executed: the receiver's
-        // state is what it was (TODO-7367 item 3).
-        self.naplps.append_owed(live, &out);
-        let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
-        let cast = &mut self.naplps.cast;
-        let kept = cast.symbols.get(slot).and_then(Option::as_ref).map(|symbol| symbol.scope);
-        if let Some(held) = cast.symbols.get_mut(slot) {
-            *held = Some(Symbol { width, height, body, scope: kept.unwrap_or(scope) });
-        }
-        Ok(Reply::Int(cast.symbol_handle(slot)))
+    fn overlaps(&self, other: &Self) -> bool {
+        let (a, b) = (self.dots(), other.dots());
+        a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
     }
+}
 
-    /// `drcs` (no size: DEF DRCS, a bitmap the shape of one teletext
-    /// cell) and `texture` (a size: DEF TEXTURE), section 7.4.
-    fn naplps_pattern(&mut self, context: ContextId, texture: Option<(i32, i32)>, program: &[i32]) -> Result<Reply, Reply> {
-        if context != ContextId::Page {
-            return Err(type_error("DRCS characters and textures are the page context's"));
-        }
-        let cast = &self.naplps.cast;
-        if texture.is_some() && cast.textures.len() >= TEXTURE_MASKS {
-            return Err(range("TEXTURE_MASKS", "the four programmable patterns are defined"));
-        }
-        if texture.is_none() && cast.drcs.len() >= DEFINABLE_CODES {
-            return Err(range("DEFINABLE_CODES", "every DRCS character is defined"));
-        }
-        let (width, height) = texture.unwrap_or((CELL_DOTS, CELL_LINES));
-        let mut body = Vec::new();
-        let mut painter = Painter::pattern(width, height);
-        let language = self.naplps.language.clone();
-        painter.run(program, &language, &Defined(cast, context), &mut body, MAX_MACRO_BYTES, "MAX_MACRO_BYTES")?;
-        painter.close(&mut body);
-        if body.len() > MAX_MACRO_BYTES {
-            return Err(range("MAX_MACRO_BYTES", "the definition's contents are too long"));
-        }
-        if cast.pattern_bytes().saturating_add(body.len()) > NAPLPS_MAX_PATTERN_BYTES {
-            return Err(range("NAPLPS_MAX_PATTERN_BYTES", "the DRCS characters and textures together are too long"));
-        }
-        let bytes = body.len().saturating_add(DEFINITION_BYTES).saturating_add(BEFORE_PATTERN_BYTES);
-        self.naplps_definition_room(bytes, body.len().saturating_add(size_of::<Texture>()))?;
-        let mut live = self.naplps.begin();
-        let mut out = Vec::new();
-        let reply = if texture.is_some() {
-            let slot = self.naplps.cast.textures.len();
-            live.before_texture(width, height, &mut out);
-            definition(DEF_TEXTURE, FIRST_TEXTURE.saturating_add(u8::try_from(slot).unwrap_or(0)), &body, &mut out);
-            self.naplps.cast.textures.push(Texture { width, height, body });
-            handle(KIND_TEXTURE, i32::try_from(slot).unwrap_or(0))
-        } else {
-            let slot = self.naplps.cast.drcs.len();
-            live.before_drcs(&mut out);
-            definition(DEF_DRCS, code_of(slot), &body, &mut out);
-            self.naplps.cast.drcs.push(body);
-            handle(KIND_DRCS, i32::try_from(slot).unwrap_or(0))
-        };
-        // The receiver drew the contents as it read them, in its own
-        // state: the backdrop's painter takes nothing it sent before as
-        // still so, and writes each thing again when next it is needed
-        // (TODO-7367 item 3).
-        live.forget();
-        self.naplps.append_owed(live, &out);
-        Ok(Reply::Int(reply))
-    }
+/// The definitions the stream encoder names, by id, in one context's pool.
+pub(super) struct Known<'a>(pub &'a Cast, pub ContextId);
 
-    /// Checks what `NP_ACTOR` asks for.
-    fn naplps_asked(&self, context: ContextId, numbers: [i32; 15], frames: &[i32]) -> Result<Asked, Reply> {
-        let [_, kind, x, y, width, height, origin_x, origin_y, layer, order, flags, cover, hover, pressed, alternative] = numbers;
-        let cast = &self.naplps.cast;
-        let region = match kind {
-            KIND_MACRO_OBJECT => false,
-            KIND_REGION_OBJECT => true,
-            _ => return Err(type_error("an object is an actor (1) or a region (2)")),
-        };
-        // The record holds a place as sixteen bits, in raster lines.
-        let x = i16::try_from(x).map_err(|_| range("MAX_X", "an object's place is sixteen bits across"))?;
-        let y = i16::try_from(y).ok().filter(|y| y.checked_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)).is_some());
-        let y = y.ok_or_else(|| range("MAX_Y", "an object's place is sixteen bits down"))?;
-        if frames.len() > MAX_OBJECT_FRAMES {
-            return Err(range("MAX_OBJECT_FRAMES", "an actor has at most 16 frames"));
-        }
-        let frames = frames.iter().map(|frame| cast.own_symbol(context, *frame)).collect::<Result<Vec<usize>, Reply>>()?;
-        if region != frames.is_empty() {
-            return Err(type_error("an actor has 1 to 16 frames and a region none"));
-        }
-        let look = |look: i32| if look == 0 { Ok(None) } else { cast.own_symbol(context, look).map(Some) };
-        let looks = [look(hover)?, look(pressed)?, look(alternative)?];
-        let size = |slot: &usize| cast.symbols.get(*slot).and_then(Option::as_ref).map_or((0, 0), |symbol| (symbol.width, symbol.height));
-        let first = frames.first().map_or((0, 0), size);
-        // The rectangle is the first frame's size unless it is given.
-        let width = within(if width == 0 { first.0 } else { width }, 1, CANVAS_WIDTH, "CANVAS_WIDTH", "an object's width")?;
-        let height = within(if height == 0 { first.1 } else { height }, 1, CANVAS_HEIGHT, "CANVAS_HEIGHT", "an object's height")?;
-        if !region && frames.iter().chain(looks.iter().flatten()).any(|slot| size(slot).1 != first.1) {
-            return Err(type_error("an actor's frames and looks are symbols of one height"));
-        }
-        let origin_x = within(origin_x, -CANVAS_WIDTH, CANVAS_WIDTH, "CANVAS_WIDTH", "an actor's origin across")?;
-        let origin_y = within(origin_y, -CANVAS_HEIGHT, CANVAS_HEIGHT, "CANVAS_HEIGHT", "an actor's origin down")?;
-        let layer = within(layer, FIRST_LAYER, LAST_LAYER, "LAYERS", "an object's layer")?;
-        if context == ContextId::Channel && layer != LAST_LAYER {
-            return Err(type_error("the channel context's objects lie in layer 3, the overlay"));
-        }
-        let order = i8::try_from(order).map_err(|_| range("MAX_ORDER", "an object's order is -128 to 127"))?;
-        if flags & !ALL_FLAGS != 0 {
-            return Err(type_error("no such flag of an object"));
-        }
-        let cover = within(cover, 0, NAPLPS_COLOURS.saturating_sub(1), "NAPLPS_COLOURS", "a region's cover")?;
-        Ok(Asked {
-            region,
-            x,
-            y,
-            width: u16::try_from(width).unwrap_or(1),
-            height: u16::try_from(height).unwrap_or(1),
-            origin: (origin_x, origin_y),
-            layer: u8::try_from(layer).unwrap_or(1),
-            order,
-            flags,
-            cover: u8::try_from(cover).unwrap_or(0),
-            looks,
-            frames,
+impl stream::Definitions for Known<'_> {
+    fn macro_named(&self, id: &str) -> Option<MacroUse> {
+        pool(self.1).find_map(|slot| {
+            let symbol = self.0.symbols.get(slot)?.as_ref()?;
+            let script = symbol.script.as_ref().filter(|script| script.id == id)?;
+            Some(MacroUse { code: code_of(slot), entry: script.entry, effect: script.effect.clone(), depth: script.depth })
         })
     }
 
-    /// `actor`, `region` and `redefine` (section 7.5): an object of the
-    /// `NAPLPS_OBJECTS` record, sent alone by the record's `ONE` flag.
-    fn naplps_actor(&mut self, context: ContextId, numbers: [i32; 15], frames: &[i32]) -> Result<Reply, Reply> {
-        let asked = self.naplps_asked(context, numbers, frames)?;
-        let existing = numbers.first().copied().unwrap_or(0);
-        let cast = &self.naplps.cast;
-        let place = if existing == 0 { None } else { Some(cast.own_actor(context, existing)?) };
-        if place.is_none() {
-            let (most, bound) = if context == ContextId::Page { (PAGE_ACTORS, "MAX_OBJECTS") } else { (CHANNEL_SHARE_ACTORS, "CHANNEL_SHARE_ACTORS") };
-            if cast.actors.iter().filter(|actor| actor.context == context).count() >= most {
-                return Err(range(bound, "the context has as many actors and regions as it may"));
+    fn macro_coded(&self, code: u8) -> Option<MacroUse> {
+        let slot = usize::from(code.checked_sub(FIRST_CODE)?);
+        if !pool(self.1).contains(&slot) {
+            return None;
+        }
+        let symbol = self.0.symbols.get(slot)?.as_ref()?;
+        let script = symbol.script.as_ref()?;
+        Some(MacroUse { code, entry: script.entry, effect: script.effect.clone(), depth: script.depth })
+    }
+
+    fn character(&self, id: &str) -> Option<u8> {
+        self.0.drcs.iter().position(|character| character.as_ref().is_some_and(|character| character.id == id)).map(code_of)
+    }
+}
+
+/// A rectangle of the unit screen as the record's whole dots (section
+/// 7.10): left round(x × 960), top round(540 − (y + height) × 960), width
+/// round(width × 960), height round(height × 960).
+fn record_dots([x, y, width, height]: [f64; 4]) -> (f64, f64, f64, f64) {
+    ((x * DOTS_ACROSS).round(), (DOTS_DOWN - (y + height) * DOTS_ACROSS).round(), (width * DOTS_ACROSS).round(), (height * DOTS_ACROSS).round())
+}
+
+/// A whole number of dots as the record's signed field, or a `RangeError`.
+fn signed_dots(value: f64, path: &Path, what: &str) -> Result<i16, Reply> {
+    if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&value) {
+        return Err(path.range("RASTER_WIDTH", &format!("the {what} lies too far off the display for the objects record")));
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "a whole number within i16's range, checked above")]
+    let value = value as i16;
+    Ok(value)
+}
+
+/// The record's side of `dots`, 1 to `most`, or a `RangeError` naming the
+/// protocol's bound.
+fn side_dots(value: f64, most: u16, bound: &str, path: &Path) -> Result<u16, Reply> {
+    if !(1.0..=f64::from(most)).contains(&value) {
+        return Err(path.range(bound, &format!("the objects record's side is 1 to {most} dots, and this is {value}")));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a whole number from 1 to u16's range, checked above")]
+    let value = value as u16;
+    Ok(value)
+}
+
+impl Cast {
+    /// The slot `made`'s id has in `context`'s pool, or a free one, and
+    /// whether its body is unchanged (section 7.6: an unchanged DEF MACRO
+    /// body sends nothing).
+    pub(super) fn macro_slot(&self, context: ContextId, made: &ScriptMacro, body: &[u8], path: &Path) -> Result<(usize, bool), Reply> {
+        if body.len() > MAX_MACRO_BYTES {
+            return Err(path.range("MAX_MACRO_BYTES", "the macro's contents are more than one macro holds"));
+        }
+        let held = pool(context)
+            .find(|slot| self.symbols.get(*slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.id == made.id));
+        let old = held.and_then(|slot| self.symbols.get(slot)?.as_ref()).map_or(0, |symbol| symbol.body.len());
+        if self.symbol_bytes().saturating_sub(old).saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
+            return Err(path.range("MAX_ALL_MACRO_BYTES", "the macros together are more than the receiver holds"));
+        }
+        if let Some(slot) = held {
+            let unchanged = self
+                .symbols
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|symbol| symbol.body == body && symbol.script.as_ref().is_some_and(|script| script.entry == made.entry));
+            return Ok((slot, unchanged));
+        }
+        let slot = pool(context)
+            .find(|slot| self.symbols.get(*slot).is_some_and(Option::is_none))
+            .ok_or_else(|| path.range("DEFINABLE_CODES", "every code of the macro set this context may use holds a macro"))?;
+        Ok((slot, false))
+    }
+
+    /// Keeps a script's macro in `slot`. An empty body is the null
+    /// definition: the id keeps its code (section 7.6).
+    pub(super) fn store_macro(&mut self, context: ContextId, slot: usize, made: ScriptMacro, body: Vec<u8>) {
+        let _ = context;
+        if let Some(held) = self.symbols.get_mut(slot) {
+            *held = Some(Symbol { height: 0, body, scope: 0, script: Some(made) });
+        }
+        // Every object drawn by it changes (section 7.6): the receiver
+        // runs the new contents; the record is unchanged.
+    }
+
+    /// RESET's macro bit cleared every macro: the script's ids are
+    /// forgotten (section 7.4, RESET).
+    pub(super) fn clear_script_macros(&mut self) {
+        for slot in 0..self.symbols.len() {
+            if self.symbols.get(slot).and_then(Option::as_ref).is_some_and(|symbol| symbol.script.is_some()) {
+                self.free_symbol(slot);
             }
         }
-        let wheel = asked.flags & FLAG_WHEEL != 0;
-        let wheels = cast.actors.iter().enumerate().filter(|(index, actor)| actor.wheel && Some(*index) != place).count();
-        if wheel && wheels >= MAX_WHEEL_THINGS {
-            return Err(range("MAX_WHEEL_THINGS", "as many things take the wheel as may"));
+    }
+
+    /// The components' own macros, defined again after a RESET cleared
+    /// them.
+    pub(super) fn component_definitions(&self, out: &mut Vec<u8>) {
+        for (slot, symbol) in self.symbols.iter().enumerate() {
+            if let Some(symbol) = symbol
+                && symbol.script.is_none()
+            {
+                definition(DEF_MACRO, code_of(slot), &symbol.body, out);
+            }
         }
-        self.naplps_definition_room(
-            0,
-            size_of::<Actor>().saturating_add(asked.frames.len().saturating_mul(size_of::<usize>())).saturating_add(MAX_LABEL_BYTES),
-        )?;
-        // The objects are a generation's: the page's first object begins it.
-        let live = self.naplps.begin();
-        self.naplps.append_owed(live, &[]);
-        let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
-        let cast = &mut self.naplps.cast;
-        let (number, scope, label) = if let Some(actor) = place.and_then(|place| cast.actors.get(place)) {
-            (actor.number, actor.scope, actor.label.clone())
+    }
+
+    /// RESET's DRCS bit cleared every character: their ids are forgotten.
+    pub(super) fn clear_characters(&mut self) {
+        self.drcs.iter_mut().for_each(|character| *character = None);
+    }
+
+    /// The code `id`'s character has, or the first free one.
+    pub(super) fn character_code(&self, id: &str) -> Option<u8> {
+        let held = self.drcs.iter().position(|character| character.as_ref().is_some_and(|character| character.id == id));
+        held.or_else(|| self.drcs.iter().position(Option::is_none)).map(code_of)
+    }
+
+    /// Frees `id`'s character: an empty definition (clause 5.6).
+    pub(super) fn free_character(&mut self, id: &str) {
+        for character in &mut self.drcs {
+            if character.as_ref().is_some_and(|character| character.id == id) {
+                *character = None;
+            }
+        }
+    }
+
+    /// Keeps a DRCS character for `repaint`.
+    pub(super) fn keep_character(&mut self, id: &str, code: u8, lengths: Lengths, field: Option<Tracked>, body: Vec<u8>) {
+        if let Some(slot) = self.drcs.get_mut(usize::from(code.saturating_sub(FIRST_CODE))) {
+            *slot = Some(Character { id: id.to_owned(), lengths, field, body });
+        }
+    }
+
+    /// Keeps a programmable mask for `repaint`.
+    pub(super) fn keep_texture(&mut self, index: usize, lengths: Lengths, size: (i64, i64), body: Vec<u8>) {
+        if let Some(slot) = self.textures.get_mut(index) {
+            *slot = Some(Texture { lengths, size, body });
+        }
+    }
+
+    /// The slot of `context`'s script macro `id` that an object may run:
+    /// one defined at the power-up lengths (section 7.2).
+    fn object_macro(&self, context: ContextId, id: &str, path: &Path) -> Result<usize, Reply> {
+        let slot = pool(context)
+            .find(|slot| self.symbols.get(*slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.id == id))
+            .ok_or_else(|| path.type_error(&format!("no macro has the id {}; defineMacro makes one", json::quote(id))))?;
+        let default = self.symbols.get(slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.default_domain);
+        if !default {
+            return Err(path.rule(
+                &format!("{} clauses 5.3.2.2 and 6.2.2", stream::STANDARD),
+                "an object runs its macros in the power-up state, and this macro was defined with other DOMAIN lengths (script-api.md section 7.2)",
+            ));
+        }
+        Ok(slot)
+    }
+
+    /// The place of `context`'s object `id`.
+    fn object_place(&self, context: ContextId, id: &str) -> Option<usize> {
+        self.actors.iter().position(|actor| actor.context == context && actor.id.as_deref() == Some(id))
+    }
+
+    /// Reads an object's or a region's fields into `actor`, each one given
+    /// replacing the actor's (section 7.10); `whole` when every required
+    /// field must be given (`object`, `region`) rather than some (`set`).
+    /// Whether the objects record, with `changed` in place of the objects
+    /// of the same numbers, has at most [`MAX_WHEEL_THINGS`] that take the
+    /// wheel: the most a batch's watch section carries.
+    fn wheel_room(&self, changed: &[Actor]) -> Result<(), Reply> {
+        let kept = self.actors.iter().filter(|actor| actor.wheel && !changed.iter().any(|other| other.number == actor.number)).count();
+        let wheels = kept.saturating_add(changed.iter().filter(|actor| actor.wheel).count());
+        if wheels > MAX_WHEEL_THINGS {
+            return Err(range("MAX_WHEEL_THINGS", &format!("at most {MAX_WHEEL_THINGS} objects and regions take the wheel")));
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one closed object's fields, each read in turn as the schema lists them")]
+    fn read_fields(&self, context: ContextId, actor: &mut Actor, value: &Value, path: &Path, whole: bool) -> Result<(), Reply> {
+        let mut fields = Fields::of(value, path)?;
+        let mut rectangle = actor.unit.unwrap_or([0.0; 4]);
+        let mut origin_unit: Option<(f64, f64)> = None;
+        for (index, name) in ["x", "y", "width", "height"].iter().enumerate() {
+            let given = if whole { Some(fields.required(name)?) } else { fields.optional(name) };
+            if let Some((value, path)) = given {
+                let number = match value {
+                    Value::Number(number) if number.is_finite() => *number,
+                    _ => return Err(path.expected("a number", value)),
+                };
+                if index >= 2 && number <= 0.0 {
+                    return Err(path.range("RASTER_WIDTH", "a width or height is more than 0"));
+                }
+                if let Some(slot) = rectangle.get_mut(index) {
+                    *slot = number;
+                }
+            }
+        }
+        if let Some((value, path)) = fields.optional("layer") {
+            actor.layer = u8::try_from(json::integer(value, &path, i64::from(FIRST_LAYER), i64::from(LAST_LAYER), "ANIM-12 (layers 1 to 3)")?).unwrap_or(1);
+        }
+        if let Some((value, path)) = fields.optional("order") {
+            actor.order = i8::try_from(json::integer(value, &path, i64::from(i8::MIN), i64::from(i8::MAX), "ANIM-6 (order -128 to 127)")?).unwrap_or(0);
+        }
+        if let Some((value, path)) = fields.optional("shown") {
+            actor.shown = json::boolean(value, &path)?;
+        }
+        if let Some((value, path)) = fields.optional("detectable") {
+            actor.detectable = json::boolean(value, &path)?;
+        }
+        if let Some((value, path)) = fields.optional("wheel") {
+            actor.wheel = json::boolean(value, &path)?;
+        }
+        for (look, name) in LOOK_NAMES.iter().enumerate() {
+            if let Some((value, path)) = fields.optional(name) {
+                let slot = match value {
+                    Value::Null => None,
+                    _ => Some(self.object_macro(context, id_of(value, &path)?, &path)?),
+                };
+                if let Some(held) = actor.looks.get_mut(look) {
+                    *held = slot;
+                }
+            }
+        }
+        if let Some((value, path)) = fields.optional("label") {
+            actor.label = if matches!(value, Value::Null) {
+                String::new()
+            } else {
+                let label = json::text(value, &path)?;
+                if label.len() > MAX_LABEL_BYTES {
+                    return Err(path.range("MAX_LABEL_BYTES", &format!("a label is at most {MAX_LABEL_BYTES} bytes")));
+                }
+                label.to_owned()
+            };
+        }
+        if let Some((value, path)) = fields.optional("class") {
+            let class = json::text(value, &path)?;
+            if class.is_empty() || class.len() > MAX_ID_BYTES || has_control(class) {
+                return Err(path.range("MAX_ID_BYTES", "a class is 1 to MAX_ID_BYTES bytes with no control character"));
+            }
+            actor.class = Some(class.to_owned());
+        }
+        if actor.region {
+            let given = if whole { Some(fields.required("cover")?) } else { fields.optional("cover") };
+            if let Some((value, path)) = given {
+                actor.cover =
+                    u8::try_from(json::integer(value, &path, 0, i64::from(NAPLPS_COLOURS).saturating_sub(1), "DEC-5767 (16 colour-map entries)")?).unwrap_or(0);
+            }
+            fields.finish(&[
+                "x",
+                "y",
+                "width",
+                "height",
+                "layer",
+                "order",
+                "shown",
+                "detectable",
+                "hover",
+                "pressed",
+                "alternative",
+                "label",
+                "class",
+                "wheel",
+                "cover",
+            ])?;
         } else {
-            // A number no object has; numbers go round after 65,535.
+            let given = if whole { Some(fields.required("frames")?) } else { fields.optional("frames") };
+            if let Some((value, path)) = given {
+                let items = json::list(value, &path)?;
+                if items.is_empty() || items.len() > MAX_OBJECT_FRAMES {
+                    return Err(path.range("MAX_OBJECT_FRAMES", &format!("an object has 1 to {MAX_OBJECT_FRAMES} frames")));
+                }
+                actor.frames = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let at = path.item(index);
+                        self.object_macro(context, id_of(item, &at)?, &at)
+                    })
+                    .collect::<Result<_, Reply>>()?;
+                actor.frame = 0;
+                actor.cycle = None;
+            }
+            let mut origin = actor.unit_origin_unit();
+            for (index, name) in ["originX", "originY"].iter().enumerate() {
+                if let Some((value, path)) = fields.optional(name) {
+                    let number = match value {
+                        Value::Number(number) if number.is_finite() => *number,
+                        _ => return Err(path.expected("a number", value)),
+                    };
+                    if index == 0 {
+                        origin.0 = number;
+                    } else {
+                        origin.1 = number;
+                    }
+                    origin_unit = Some(origin);
+                }
+            }
+            fields.finish(&[
+                "x",
+                "y",
+                "width",
+                "height",
+                "layer",
+                "order",
+                "shown",
+                "detectable",
+                "hover",
+                "pressed",
+                "alternative",
+                "label",
+                "class",
+                "wheel",
+                "frames",
+                "originX",
+                "originY",
+            ])?;
+        }
+        // The record's dots (section 7.10), within the protocol's bounds.
+        let (left, top, width, height) = record_dots(rectangle);
+        actor.x = signed_dots(left, path, "left edge")?;
+        actor.y = signed_dots(top, path, "top edge")?;
+        actor.width = side_dots(width, protocol::script::batch::RASTER_WIDTH, "RASTER_WIDTH", path)?;
+        actor.height = side_dots(height, protocol::script::batch::RASTER_HEIGHT, "RASTER_HEIGHT", path)?;
+        actor.unit = Some(rectangle);
+        if let Some((x, y)) = origin_unit.or_else(|| actor.unit.map(|_| actor.unit_origin_unit())) {
+            // The macro's own point (x, y) lies at the rectangle's lower
+            // left, so the dot of the macro at the rectangle's top left is
+            // (x, y + height) in the macro's own unit screen.
+            let [_, _, width, height] = rectangle;
+            let (origin_left, origin_top, _, _) = record_dots([x, y, width, height]);
+            actor.unit_origin = (signed_dots(origin_left, path, "origin")?, signed_dots(origin_top, path, "origin")?);
+            actor.origin_unit = (x, y);
+        }
+        Ok(())
+    }
+}
+
+impl Actor {
+    /// The macro point an object puts at its rectangle's lower left.
+    const fn unit_origin_unit(&self) -> (f64, f64) {
+        self.origin_unit
+    }
+}
+
+impl Host {
+    /// The objects record's operations (section 7.10, 7.11): 308, 310,
+    /// 311, 313, 317, 318 and 319.
+    pub(super) fn naplps_object_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
+        match op {
+            Op::NP_OBJECT => {
+                let [kind] = ints.exactly()?;
+                let call = if kind == KIND_REGION_OBJECT { "nt.naplps.region" } else { "nt.naplps.object" };
+                let (value, path) = parse(op, call, payload)?;
+                self.naplps_object(context, kind, &value, &path)
+            }
+            Op::NP_ANIMATE => {
+                let [] = ints.exactly()?;
+                let (value, path) = parse(op, "nt.naplps.animation", payload)?;
+                self.naplps_animate(context, &value, &path)
+            }
+            Op::NP_REMOVE => {
+                let [] = ints.exactly()?;
+                let path = Path::root("nt.naplps.remove");
+                let target = target_of(text_of(op, payload)?, &path)?;
+                let cast = &mut self.naplps.cast;
+                let before = cast.actors.len();
+                let gone: Vec<u16> = cast.actors.iter().filter(|actor| actor.context == context && actor.matches(&target)).map(|actor| actor.number).collect();
+                cast.actors.retain(|actor| !gone.contains(&actor.number));
+                cast.originals.retain(|actor| !gone.contains(&actor.number));
+                cast.whole |= cast.actors.len() != before;
+                cast.wheel_changed = true;
+                Ok(Reply::Int(i32::try_from(gone.len()).unwrap_or(i32::MAX)))
+            }
+            Op::NP_SET => {
+                let [] = ints.exactly()?;
+                let (value, path) = parse(op, "nt.naplps.set", payload)?;
+                self.naplps_set(context, &value, &path)
+            }
+            Op::NP_BOUNDS => {
+                let [] = ints.exactly()?;
+                let path = Path::root("nt.naplps.bounds");
+                let id = text_of(op, payload)?;
+                let place = self
+                    .naplps
+                    .cast
+                    .object_place(context, id)
+                    .ok_or_else(|| path.type_error(&format!("no object or region has the id {}", json::quote(id))))?;
+                let actor = self.naplps.cast.actors.get(place).ok_or_else(|| type_error("no such object"))?;
+                Ok(Reply::Text(match (actor.shown, actor.unit) {
+                    (true, Some([x, y, width, height])) => format!("{{\"x\":{x},\"y\":{y},\"width\":{width},\"height\":{height}}}"),
+                    _ => "null".to_owned(),
+                }))
+            }
+            Op::NP_OVERLAPS => {
+                let [] = ints.exactly()?;
+                let (value, path) = parse(op, "nt.naplps.overlaps", payload)?;
+                let mut fields = Fields::of(&value, &path)?;
+                let (a, a_path) = fields.required("a")?;
+                let (b, b_path) = fields.required("b")?;
+                fields.finish(&["a", "b"])?;
+                let cast = &self.naplps.cast;
+                let find = |value: &Value, path: &Path| -> Result<&Actor, Reply> {
+                    let id = id_of(value, path)?;
+                    cast.object_place(context, id).and_then(|place| cast.actors.get(place)).ok_or_else(|| path.type_error("no object or region has the id"))
+                };
+                let (a, b) = (find(a, &a_path)?, find(b, &b_path)?);
+                Ok(Reply::Int(i32::from(a.shown && b.shown && a.overlaps(b))))
+            }
+            Op::NP_HITS => {
+                let [] = ints.exactly()?;
+                let (value, path) = parse(op, "nt.naplps.hits", payload)?;
+                let mut fields = Fields::of(&value, &path)?;
+                let (id, id_path) = fields.required("id")?;
+                let id = id_of(id, &id_path)?;
+                let (target, target_path) = fields.required("target")?;
+                let target = target_of(json::text(target, &target_path)?, &target_path)?;
+                fields.finish(&["id", "target"])?;
+                let cast = &self.naplps.cast;
+                let one = cast
+                    .object_place(context, id)
+                    .and_then(|place| cast.actors.get(place))
+                    .ok_or_else(|| id_path.type_error("no object or region has the id"))?;
+                let mut hits: Vec<&Actor> = cast
+                    .actors
+                    .iter()
+                    .filter(|actor| actor.context == context && actor.number != one.number && actor.shown && actor.matches(&target) && one.overlaps(actor))
+                    .collect();
+                // Topmost first: the higher layer, then the higher order,
+                // then the later made (ANIM-12).
+                hits.sort_by_key(|actor| core::cmp::Reverse((actor.layer, actor.order, actor.number)));
+                let ids: Vec<String> = hits.iter().take(MAX_POINTER_OBJECTS).filter_map(|actor| actor.id.as_deref()).map(json::quote).collect();
+                Ok(Reply::Text(format!("[{}]", ids.join(","))))
+            }
+            _ => Err(type_error("no such NAPLPS object operation")),
+        }
+    }
+
+    /// `object` and `region` (section 7.10): made, or replaced whole; its
+    /// handle, which the prelude keeps for pointer events.
+    fn naplps_object(&mut self, context: ContextId, kind: i32, value: &Value, path: &Path) -> Result<Reply, Reply> {
+        let region = match kind {
+            KIND_MACRO_OBJECT => false,
+            KIND_REGION_OBJECT => true,
+            _ => return Err(type_error("an object's kind is 1, a macro object, or 2, a region")),
+        };
+        let mut fields = Fields::of(value, path)?;
+        let (id, id_path) = fields.required("id")?;
+        let id = id_of(id, &id_path)?.to_owned();
+        let member = if region { "region" } else { "object" };
+        let (body, body_path) = fields.required(member)?;
+        fields.finish(&["id", member])?;
+        let cast = &self.naplps.cast;
+        let place = cast.object_place(context, &id);
+        let share = if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS };
+        if place.is_none() && cast.actors.iter().filter(|actor| actor.context == context).count() >= share {
+            return Err(path.range("MAX_OBJECTS", "the context has as many objects and regions as it may"));
+        }
+        let number = if let Some(actor) = place.and_then(|place| cast.actors.get(place)) {
+            actor.number
+        } else {
             let mut number = cast.next_number.max(1);
             while cast.actors.iter().any(|actor| actor.number == number) {
                 number = number.checked_add(1).unwrap_or(1);
             }
-            cast.next_number = number.checked_add(1).unwrap_or(1);
-            (number, scope, String::new())
+            number
         };
-        let actor = Actor {
+        let mut actor = Actor {
             number,
+            id: Some(id),
+            class: None,
+            unit: None,
+            unit_origin: (0, 0),
+            origin_unit: (0.0, 0.0),
             context,
-            scope,
-            region: asked.region,
-            x: asked.x,
-            y: asked.y,
-            width: asked.width,
-            height: asked.height,
-            origin: asked.origin,
-            layer: asked.layer,
-            order: asked.order,
-            shown: asked.flags & FLAG_SHOWN != 0,
-            detectable: asked.flags & FLAG_DETECTABLE != 0,
-            wheel,
-            cover: asked.cover,
-            looks: asked.looks,
-            frames: asked.frames,
-            label,
-            // The object's animation state is forgotten with its definition (ANIM-11).
+            scope: self.scope_of(context),
+            region,
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            origin: (0, 0),
+            layer: u8::try_from(FIRST_LAYER).unwrap_or(1),
+            order: 0,
+            shown: true,
+            detectable: false,
+            wheel: false,
+            cover: 0,
+            looks: [None; LOOKS],
+            frames: Vec::new(),
+            label: String::new(),
             frame: 0,
             cycle: None,
             look: 0,
         };
+        cast.read_fields(context, &mut actor, body, &body_path, true)?;
+        cast.wheel_room(core::slice::from_ref(&actor))?;
+        let more = size_of::<Actor>().saturating_mul(2).saturating_add(actor.label.len());
+        self.room(more, OBJECT_RECORD_BYTES)?;
+        let handle = handle(KIND_ACTOR, i32::from(number));
+        let cast = &mut self.naplps.cast;
+        cast.next_number = number.checked_add(1).unwrap_or(1);
+        cast.wheel_changed |= actor.wheel;
+        cast.originals.retain(|held| held.number != number);
+        cast.originals.push(actor.clone());
         match place.and_then(|place| cast.actors.get_mut(place)) {
             Some(held) => *held = actor,
             None => cast.actors.push(actor),
         }
         cast.changed.push(number);
-        cast.wheel_changed = true;
-        Ok(Reply::Int(handle(KIND_ACTOR, i32::from(number))))
+        Ok(Reply::Int(handle))
     }
 
-    /// An `ANIMATE` operation on an actor or a region (section 7.5,
-    /// ANIM-6): the codes 5, 6, 7 and 15 to 19.
-    fn naplps_animate(&mut self, context: ContextId, thing: i32, operation: i32, [first, second, third, fourth]: [i32; 4]) -> Result<Reply, Reply> {
+    /// `set` (section 7.10): the fields given, on every object of the
+    /// target; how many. Each is sent again whole.
+    fn naplps_set(&mut self, context: ContextId, value: &Value, path: &Path) -> Result<Reply, Reply> {
+        let mut fields = Fields::of(value, path)?;
+        let (target, target_path) = fields.required("target")?;
+        let target = target_of(json::text(target, &target_path)?, &target_path)?;
+        let (changes, changes_path) = fields.required("changes")?;
+        fields.finish(&["target", "changes"])?;
         let cast = &self.naplps.cast;
-        let place = cast.own_actor(context, thing)?;
-        let actor = cast.actors.get(place).ok_or_else(|| type_error("no such actor or region"))?;
-        let frame = |frame: i32| within(frame, 0, MAX_FRAME, "MAX_FRAME", "a frame").map(|frame| u8::try_from(frame).unwrap_or(0));
-        let frames_only = |kind: OperationKind| if actor.region { Err(type_error("a region has no frames")) } else { Ok(kind) };
-        let kind = match u8::try_from(operation).unwrap_or(0) {
-            code::SHOW => OperationKind::Show,
-            code::HIDE => OperationKind::Hide,
-            code::LOOK => OperationKind::Look(u8::try_from(within(first, 0, LAST_LOOK, "LOOKS", "a look")?).unwrap_or(0)),
-            code::MOVE => {
-                let relative = match first {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(type_error("a move is to a place (0) or by an amount (1)")),
-                };
-                let x = i16::try_from(second).map_err(|_| range("MAX_X", "a move is sixteen bits across"))?;
-                let y = i16::try_from(third).map_err(|_| range("MAX_Y", "a move is sixteen bits down"))?;
-                OperationKind::Move { relative, x, y }
-            }
-            code::ORDER => {
-                let layer = if first == i32::from(KEEP_LAYER) { first } else { within(first, FIRST_LAYER, LAST_LAYER, "LAYERS", "an object's layer")? };
-                if context == ContextId::Channel && layer != i32::from(KEEP_LAYER) && layer != LAST_LAYER {
-                    return Err(type_error("the channel context's objects lie in layer 3, the overlay"));
-                }
-                let order = i8::try_from(second).map_err(|_| range("MAX_ORDER", "an object's order is -128 to 127"))?;
-                OperationKind::Order { layer: u8::try_from(layer).unwrap_or(KEEP_LAYER), order }
-            }
-            code::FRAME => frames_only(OperationKind::Frame(frame(first)?))?,
-            code::CYCLE => {
-                let (from, last) = (frame(first)?, frame(second)?);
-                if from > last {
-                    return Err(type_error("a cycle's first frame is not after its last"));
-                }
-                let period = u16::try_from(within(third, 1, MAX_CYCLE_PERIOD, "MAX_CYCLE_PERIOD", "a cycle's period in ticks")?).unwrap_or(1);
-                let once = match fourth {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(type_error("a cycle loops (0) or runs once (1)")),
-                };
-                // ANIM-14: a seventeenth cycling object would do nothing.
-                if actor.cycle.is_none() && cast.actors.iter().filter(|actor| actor.cycle.is_some()).count() >= MAX_CYCLING_OBJECTS {
-                    return Err(range("MAX_CYCLING_OBJECTS", "as many objects cycle as may"));
-                }
-                frames_only(OperationKind::Cycle { first: from, last, period, once })?
-            }
-            code::STOP_CYCLE => frames_only(OperationKind::StopCycle)?,
-            _ => return Err(type_error("no such animation operation")),
-        };
-        if cast.operations.len() >= MAX_ANIMATE_OPERATIONS {
-            return Err(range("MAX_ANIMATE_OPERATIONS", "the step has as many animation operations as it may"));
+        let mut updated = Vec::new();
+        for actor in cast.actors.iter().filter(|actor| actor.context == context && actor.matches(&target)) {
+            let mut actor = actor.clone();
+            cast.read_fields(context, &mut actor, changes, &changes_path, false)?;
+            updated.push(actor);
         }
-        self.room(size_of::<Operation>(), size_of::<Operation>())?;
+        cast.wheel_room(&updated)?;
+        let count = updated.len();
         let cast = &mut self.naplps.cast;
-        let Some(actor) = cast.actors.get_mut(place) else { return Ok(Reply::Undefined) };
-        match kind {
-            OperationKind::Show => actor.shown = true,
-            OperationKind::Hide => actor.shown = false,
-            OperationKind::Look(look) => actor.look = look,
-            OperationKind::Move { relative: false, x, y } => (actor.x, actor.y) = (x, y),
-            // A relative move stops at the ends of sixteen bits, as the receiver's does (ANIM-6).
-            OperationKind::Move { relative: true, x, y } => (actor.x, actor.y) = (actor.x.saturating_add(x), actor.y.saturating_add(y)),
-            OperationKind::Order { layer, order } => {
-                if layer != KEEP_LAYER {
-                    actor.layer = layer;
-                }
-                actor.order = order;
+        for actor in updated {
+            cast.wheel_changed = true;
+            cast.changed.push(actor.number);
+            if let Some(held) = cast.actors.iter_mut().find(|held| held.number == actor.number) {
+                *held = actor;
             }
-            OperationKind::Frame(frame) => (actor.frame, actor.cycle) = (frame, None),
-            OperationKind::Cycle { first, last, period, once } => (actor.frame, actor.cycle) = (first, Some(Cycle { first, last, period, once })),
-            OperationKind::StopCycle => actor.cycle = None,
-            OperationKind::Reset => {}
         }
-        // A move to a place is written in the record's lines.
-        let kind = match kind {
-            OperationKind::Move { relative: false, x, y } => {
-                OperationKind::Move { relative: false, x, y: y.saturating_add(i16::try_from(CANVAS_TOP_LINE).unwrap_or(0)) }
+        Ok(Reply::Int(i32::try_from(count).unwrap_or(i32::MAX)))
+    }
+
+    /// One ANIMATE operation (section 7.11; ANIM-6), JSON
+    /// `NtAnimateOperation` or `NaplpsMove`.
+    #[expect(clippy::too_many_lines, reason = "one arm for each ANIMATE operation of the schema, each reading its own fields")]
+    fn naplps_animate(&mut self, context: ContextId, value: &Value, path: &Path) -> Result<Reply, Reply> {
+        let mut fields = Fields::of(value, path)?;
+        let (operation, operation_path) = fields.required("operation")?;
+        let operation = json::one_of(operation, &operation_path, &["show", "hide", "order", "frame", "cycle", "stopCycle", "look", "reset", "move"])?;
+        let (id, id_path) = fields.required("id")?;
+        let id = id_of(id, &id_path)?;
+        let cast = &self.naplps.cast;
+        let place = cast.object_place(context, id).ok_or_else(|| id_path.type_error(&format!("no object or region has the id {}", json::quote(id))))?;
+        let mut actor = cast.actors.get(place).cloned().ok_or_else(|| type_error("no such object"))?;
+        let frame_limit = i64::try_from(actor.frames.len()).unwrap_or(0).saturating_sub(1).max(0);
+        let kind = match operation {
+            "show" | "hide" => {
+                fields.finish(&["operation", "id"])?;
+                actor.shown = operation == "show";
+                Some(if actor.shown { OperationKind::Show } else { OperationKind::Hide })
             }
-            other => other,
+            "order" => {
+                let (value, at) = fields.required("layer")?;
+                let layer = u8::try_from(json::integer(value, &at, i64::from(FIRST_LAYER), i64::from(LAST_LAYER), "ANIM-12 (layers 1 to 3)")?).unwrap_or(1);
+                let (value, at) = fields.required("order")?;
+                let order = i8::try_from(json::integer(value, &at, i64::from(i8::MIN), i64::from(i8::MAX), "ANIM-6 (order -128 to 127)")?).unwrap_or(0);
+                fields.finish(&["operation", "id", "layer", "order"])?;
+                (actor.layer, actor.order) = (layer, order);
+                Some(OperationKind::Order { layer, order })
+            }
+            "frame" => {
+                let (value, at) = fields.required("frame")?;
+                let frame = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                fields.finish(&["operation", "id", "frame"])?;
+                (actor.frame, actor.cycle) = (frame, None);
+                Some(OperationKind::Frame(frame))
+            }
+            "cycle" => {
+                let (value, at) = fields.required("first")?;
+                let first = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                let (value, at) = fields.required("last")?;
+                let last = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                let (value, at) = fields.required("periodTicks")?;
+                let period = u16::try_from(json::integer(value, &at, 1, i64::from(MAX_CYCLE_PERIOD), "MAX_CYCLE_PERIOD")?).unwrap_or(1);
+                let once = fields.optional("once").map(|(value, at)| json::boolean(value, &at)).transpose()?.unwrap_or(false);
+                fields.finish(&["operation", "id", "first", "last", "periodTicks", "once"])?;
+                if actor.cycle.is_none() && cast.actors.iter().filter(|actor| actor.cycle.is_some()).count() >= MAX_CYCLING_OBJECTS {
+                    return Err(path.range("MAX_CYCLING_OBJECTS", "as many objects cycle as may"));
+                }
+                actor.cycle = Some(Cycle { first, last, period, once });
+                Some(OperationKind::Cycle { first, last, period, once })
+            }
+            "stopCycle" => {
+                fields.finish(&["operation", "id"])?;
+                actor.cycle = None;
+                Some(OperationKind::StopCycle)
+            }
+            "look" => {
+                let (value, at) = fields.required("look")?;
+                let look = if matches!(value, Value::Null) {
+                    0
+                } else {
+                    let name = json::one_of(value, &at, &LOOK_NAMES)?;
+                    LOOK_NAMES.iter().position(|known| *known == name).map_or(0, |index| u8::try_from(index).unwrap_or(0).saturating_add(1))
+                };
+                fields.finish(&["operation", "id", "look"])?;
+                actor.look = look;
+                Some(OperationKind::Look(look))
+            }
+            "reset" => {
+                fields.finish(&["operation", "id"])?;
+                // Every value the script set is forgotten: the object as
+                // it was made, sent again whole.
+                if let Some(original) = cast.originals.iter().find(|held| held.number == actor.number) {
+                    actor = original.clone();
+                }
+                None
+            }
+            _ => {
+                // `NaplpsMove`: the rectangle's lower-left corner to (x, y).
+                let mut corner = [0.0_f64; 2];
+                for (slot, name) in corner.iter_mut().zip(["x", "y"]) {
+                    let (value, at) = fields.required(name)?;
+                    *slot = match value {
+                        Value::Number(number) if number.is_finite() => *number,
+                        _ => return Err(at.expected("a number", value)),
+                    };
+                }
+                fields.finish(&["operation", "id", "x", "y"])?;
+                let [_, _, width, height] = actor.unit.unwrap_or([0.0; 4]);
+                let rectangle = [corner[0], corner[1], width, height];
+                let (left, top, _, _) = record_dots(rectangle);
+                actor.x = signed_dots(left, path, "left edge")?;
+                actor.y = signed_dots(top, path, "top edge")?;
+                actor.unit = Some(rectangle);
+                Some(OperationKind::Move { relative: false, x: actor.x, y: actor.y })
+            }
         };
-        cast.operations.push(Operation { target: AnimateTarget::object(actor.number), kind });
+        let cast = &mut self.naplps.cast;
+        match kind {
+            Some(kind) => {
+                if cast.operations.len() >= MAX_ANIMATE_OPERATIONS {
+                    return Err(path.range("MAX_ANIMATE_OPERATIONS", "the step has as many animation operations as it may"));
+                }
+                cast.operations.push(Operation { target: AnimateTarget::object(actor.number), kind });
+            }
+            None => cast.changed.push(actor.number),
+        }
+        if let Some(held) = cast.actors.get_mut(place) {
+            *held = actor;
+        }
         Ok(Reply::Undefined)
     }
 
-    /// `remove` of an actor, a region or a symbol.
-    fn naplps_remove(&mut self, context: ContextId, thing: i32) -> Result<Reply, Reply> {
-        let (kind, _) = parts(thing);
-        if kind == KIND_SYMBOL {
-            let slot = self.naplps.cast.own_symbol(context, thing)?;
-            if self.naplps.cast.in_use(slot) {
-                return Err(type_error("an actor draws with the symbol"));
-            }
-            // A macro defined with no contents is deleted (section 6.2.2).
-            self.naplps_definition_room(DEFINITION_BYTES, 0)?;
-            let mut live = self.naplps.begin();
-            let mut out = Vec::new();
-            live.end(&mut out);
-            definition(DEF_MACRO, code_of(slot), &[], &mut out);
-            self.naplps.append_owed(live, &out);
-            self.naplps.cast.free_symbol(slot);
-            return Ok(Reply::Undefined);
-        }
-        let place = self.naplps.cast.own_actor(context, thing)?;
-        self.naplps.cast.actors.remove(place);
-        self.naplps.cast.whole = true;
-        self.naplps.cast.wheel_changed = true;
-        if let Some(held) = self.context_mut(context) {
-            held.listens.retain(|(listened, _)| *listened != thing);
-        }
-        Ok(Reply::Undefined)
+    /// The scope the context is in now, which its objects are made in.
+    fn scope_of(&self, context: ContextId) -> i32 {
+        self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0)
     }
 
     /// A scope of `context` ends: the actors, regions and symbols made in

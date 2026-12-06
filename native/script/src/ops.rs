@@ -234,32 +234,36 @@ numbered! {
     RG_GET = 214,
     /// ReGIS: sets one property of many drawings: the drawings' handles, then as many values.
     RG_SET_MANY = 215,
-    /// NAPLPS: defines a colour; its 24 bits and its name; gives its entry.
-    NP_COLOUR_DEFINE = 300,
-    /// NAPLPS: redefines a colour entry.
-    NP_COLOUR_SET = 301,
-    /// NAPLPS: an entry blinks to another, or (to -1) is steady.
-    NP_BLINK = 302,
-    /// NAPLPS: appends a painter program to the backdrop.
+    /// NAPLPS: allocates and sets a colour-map entry, JSON `{ name, color }`; gives the entry.
+    NP_COLOR_DEFINE = 300,
+    /// NAPLPS: sets a colour-map entry, JSON `{ entry, color }`.
+    NP_COLOR_SET = 301,
+    /// NAPLPS: appends instructions to the picture stream, JSON `NaplpsInstruction[]`.
     NP_PAINT = 303,
-    /// NAPLPS: starts a new generation with a painter program.
+    /// NAPLPS: a new generation, then instructions, JSON `NaplpsInstruction[]`.
     NP_REPAINT = 304,
-    /// NAPLPS: defines or redefines a symbol from a painter program; gives its handle.
-    NP_SYMBOL = 305,
-    /// NAPLPS: defines a DRCS character from a painter program; gives its handle.
-    NP_DRCS = 306,
-    /// NAPLPS: defines a texture from a painter program; gives its handle.
-    NP_TEXTURE = 307,
-    /// NAPLPS: makes or redefines an actor or a region; gives its handle.
-    NP_ACTOR = 308,
-    /// NAPLPS: labels an actor or a region.
-    NP_LABEL = 309,
-    /// NAPLPS: an animation operation on an actor or a region.
+    /// NAPLPS: defines a macro, JSON `{ id, instructions, options? }`.
+    NP_DEFINE_MACRO = 305,
+    /// NAPLPS: defines a DRCS character, JSON `{ id, instructions }`.
+    NP_DEFINE_CHARACTER = 306,
+    /// NAPLPS: defines a programmable texture mask, JSON `{ pattern, mask, instructions }`.
+    NP_DEFINE_TEXTURE = 307,
+    /// NAPLPS: makes or replaces a macro object (kind 1) or a region (kind 2), JSON `{ id, object }` or `{ id, region }`.
+    NP_OBJECT = 308,
+    /// NAPLPS: an ANIMATE operation, JSON `NtAnimateOperation` or `NaplpsMove`.
     NP_ANIMATE = 310,
-    /// NAPLPS: removes an actor, a region or a symbol.
+    /// NAPLPS: removes objects and regions by id or class; gives how many.
     NP_REMOVE = 311,
-    /// NAPLPS: measures text; gives `width,height` in dots.
+    /// NAPLPS: measures text, JSON `{ text, attributes? }`; gives JSON `{ width, height }` in the unit screen.
     NP_MEASURE = 312,
+    /// NAPLPS: changes objects or regions, JSON `{ target, changes }`; gives how many.
+    NP_SET = 313,
+    /// NAPLPS: an object's or region's rectangle in the unit screen, or null.
+    NP_BOUNDS = 317,
+    /// NAPLPS: whether two objects' rectangles overlap, JSON `{ a, b }`.
+    NP_OVERLAPS = 318,
+    /// NAPLPS: the objects matching a target whose rectangles overlap one's, JSON `{ id, target }`.
+    NP_HITS = 319,
     /// The text tools (section 3.10): each string's width in the
     /// renderer's own unit, as a `Float64Array`'s bytes.
     TEXT_MEASURE = 401,
@@ -717,7 +721,6 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "BOUND", &mut bounds.iter().copied());
     out.push_str(include_str!("prelude.js"));
     if parts.naplps {
-        table(&mut out, "NP", &mut crate::host::naplps::program::table());
         table(&mut out, "NP_BOUND", &mut crate::host::naplps::prelude_bounds().into_iter());
         out.push_str(include_str!("host/naplps/prelude.js"));
     } else {

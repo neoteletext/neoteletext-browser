@@ -4,7 +4,7 @@
 */
 // The thirteen first kinds of component on one NAPLPS page (script-api.md section 8; work package U3): the page of work package U1, on NAPLPS, with what NAPLPS adds: a colour of the page's own behind the band and a heading drawn narrower to fit. Every event a component reports is logged, and two listeners show a default action cancelled and one replaced.
 const ui = nt.ui;
-const dusk = nt.naplps.colours.define("dusk", "#324");
+const dusk = nt.naplps.colorMap.define("dusk", { green: 2 / 15, red: 3 / 15, blue: 4 / 15 });
 ui.frame({ id: "frame", at: { row: 1, column: 0, columns: 40, rows: 23 }, title: "HARBOUR CONTROL", hint: "Tab moves, Enter chooses", prompts: ["News", "Tides", "Wind", "Help"] });
 ui.text({ id: "heading", at: { row: 3, column: 0, columns: 40 }, text: "Thirteen kinds of component on one NAPLPS page, drawn narrower to fit", fit: "shrink", ink: "green" });
 ui.band({ id: "band", at: { row: 4, column: 0, columns: 40 }, text: "STATUS", paper: dusk });
@@ -29,4 +29,4 @@ volume.addEventListener("change", (e) => { if (e.value > 6) e.preventDefault(); 
 refresh.addEventListener("activate", () => loading.set({ value: 100, text: "Charts loaded" }));
 nt.addEventListener("keydown", (e) => { if (e.key === "Escape" && e.target !== name) { console.log("escape at " + (e.target === nt ? "nt" : e.target.id)); } });
 const used = nt.budget();
-console.log("made " + used.components.used + " components, " + used.actors.used + " objects, " + used.symbols.used + " symbols; focus on " + story.id);
+console.log("made " + used.components.used + " components, " + used.objects.used + " objects, " + used.macros.used + " macros; focus on " + story.id);

@@ -650,9 +650,13 @@ fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
         throws("an unknown option named", TypeError, "nt.text.measure: $.options: no member \"langauge\" here; did you mean \"language\"?", () => nt.text.measure(["x"], { langauge: "en" }));
         throws("a width of 0", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 0));
         throws("a width past the page", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 41));
+        // NAPLPS measures in the unit screen: the default character field
+        // is 1/40 wide (ANSI X3.110 clause 5.3.2.3).
+        equal("NAPLPS widths", Array.from(nt.text.measure(["ab"], { renderer: "naplps" })).join(), "0.05");
+        equal("NAPLPS lines", Array.from(nt.text.wrap("ab cd", 0.1, { renderer: "naplps" })).join(), "0,2,3,5");
         done();
         "#,
     ));
     let batch = container.step(&tick(1, 0)).unwrap();
-    assert_checks(&lines(&batch), 8);
+    assert_checks(&lines(&batch), 10);
 }

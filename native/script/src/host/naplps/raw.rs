@@ -21,7 +21,7 @@ use naplps::limits::{MAX_PDI_BYTES, MAX_PROCESSED_BYTES, MAX_VERTICES, WORK_CAP}
 use naplps::{Act, CharSet, Event, Refusal, Validator};
 
 use super::Fault;
-use super::writer::Definitions;
+use super::stream::Lengths;
 
 const ESC: u8 = 0x1B;
 const SI: u8 = 0x0F;
@@ -82,19 +82,36 @@ const SET_COLOR: u8 = 0x3C;
 const WAIT: u8 = 0x3D;
 const BLINK: u8 = 0x3F;
 
+/// DOMAIN's opcode and NSR: what changes the operand lengths (section
+/// 5.3.2.2; section 6.1.6.5).
+const DOMAIN: u8 = 0x21;
+const NSR: u8 = 0x1F;
+/// SO, which the prefix giving the validator the stream's lengths uses.
+const SO: u8 = 0x0E;
+
 /// What an accepted fragment did beside drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     /// The tenths of a second of WAIT it holds.
     pub wait_tenths: u32,
+    /// Whether it may have changed DOMAIN's lengths: it holds DOMAIN, NSR
+    /// or a macro call.
+    pub lengths_changed: bool,
+    /// Whether it may have changed the colour map: SET COLOR or a macro call.
+    pub colour_map: bool,
 }
+
+/// How a fragment's macro call stands: `None` for a code no macro of the
+/// context has, `Some(false)` for one encoded at other lengths than those
+/// in force (section 7.12 rule 7).
+pub type Calls<'a> = &'a dyn Fn(u8) -> Option<bool>;
 
 fn refuse(what: &str, why: &str) -> Fault {
     Fault::Type(format!("raw: the command {what} {why}"))
 }
 
 /// What one act says about the fragment: nothing when it is allowed.
-fn judge(act: Act, backdrop: bool, definitions: &dyn Definitions) -> Option<Fault> {
+fn judge(act: Act, backdrop: bool, calls: Calls<'_>) -> Option<Fault> {
     match act {
         Act::Control0(code) => refused_control0(code).map(|name| refuse(&format!("{name} (0x{code:02X})"), "is not written raw")),
         Act::Control1(code) => refused_control1(code).map(|name| {
@@ -111,14 +128,19 @@ fn judge(act: Act, backdrop: bool, definitions: &dyn Definitions) -> Option<Faul
         Act::Opcode(BLINK) => Some(refuse("BLINK", "is not written raw: blinks are made with colours.blink")),
         Act::Opcode(code @ (SET_COLOR | WAIT)) if !backdrop => Some(refuse(
             if code == WAIT { "WAIT" } else { "SET COLOR" },
-            "is written in the backdrop only: a symbol or definition cannot change the colour map or wait",
+            "is written in the picture stream only: a macro, a DRCS character or a texture cannot change the colour map or wait (script-api.md section 7.12 rule 5)",
         )),
         Act::Designation { set: CharSet::Null, slot } => Some(refuse(&format!("ESC designating G{slot}"), "names a set the renderer does not hold")),
         Act::OtherEscape => Some(refuse("ESC", "begins a sequence that designates and shifts nothing")),
-        Act::MacroCall(code) if !definitions.calls(code) => {
-            Some(refuse(&format!("macro 0x{code:02X}"), "calls a macro that is not one of this context's symbols"))
-        }
-        Act::Opcode(_) | Act::Designation { .. } | Act::LockingShift { .. } | Act::Character { .. } | Act::MacroCall(_) => None,
+        Act::MacroCall(code) => match calls(code) {
+            None => Some(refuse(&format!("macro 0x{code:02X}"), "calls a macro this context has not defined (section 7.12 rule 7)")),
+            Some(false) => Some(refuse(
+                &format!("macro 0x{code:02X}"),
+                "calls a macro encoded at other DOMAIN lengths than those in force (section 7.12 rule 7; clauses 5.3.2.2 and 6.2.2)",
+            )),
+            Some(true) => None,
+        },
+        Act::Opcode(_) | Act::Designation { .. } | Act::LockingShift { .. } | Act::Character { .. } => None,
         // An act this host does not know is refused: the check fails
         // closed when the renderer's reading learns something new.
         _ => Some(Fault::Type("raw: the fragment holds something the host does not check".to_owned())),
@@ -138,32 +160,48 @@ const fn bound_of(refusal: Refusal) -> &'static str {
 // The bounds a refusal names are the renderer's own.
 const _: () = assert!(MAX_PDI_BYTES > 0 && MAX_VERTICES > 0 && MAX_PROCESSED_BYTES > 0 && WORK_CAP > 0);
 
-/// Checks `words` as a raw fragment's bytes, for the backdrop
-/// (`backdrop`) or a symbol or definition, whose macro calls
-/// `definitions` answers; gives the bytes.
+/// Checks `bytes` as a raw fragment (section 7.12), written where
+/// `lengths` are in force, in the picture stream (`stream`) or a
+/// definition, whose macro calls `calls` answers.
+///
+/// The renderer's validator starts at the power-up lengths; where others
+/// are in force it is first given DOMAIN's fixed byte for them, so that it
+/// reads the fragment's operands as the receiver will.
 ///
 /// # Errors
 ///
 /// A `TypeError` naming the command, or a `RangeError` naming the bound,
 /// for the first rule the fragment breaks.
-pub fn check(words: &[i32], backdrop: bool, definitions: &dyn Definitions) -> Result<(Vec<u8>, Read), Fault> {
-    let mut bytes = Vec::with_capacity(words.len().saturating_add(1));
-    for (at, word) in words.iter().enumerate() {
-        match u8::try_from(*word) {
-            Ok(byte) if byte < EIGHT_BIT => bytes.push(byte),
-            _ => return Err(Fault::Type(format!("raw: raw NAPLPS is seven-bit codes, 0 to 127, and {word} at {at} is not"))),
-        }
+pub fn check(bytes: &[u8], stream: bool, lengths: Lengths, calls: Calls<'_>) -> Result<Read, Fault> {
+    if let Some((at, byte)) = bytes.iter().enumerate().find(|(_, byte)| **byte >= EIGHT_BIT) {
+        return Err(Fault::Type(format!("raw: raw NAPLPS is seven-bit codes, 0 to 127 (section 7.12 rule 1), and {byte} at {at} is not")));
     }
+    let prefix: Vec<u8> = if lengths == Lengths::POWER_UP { Vec::new() } else { vec![SO, DOMAIN, lengths.domain_byte(), SUB, SI] };
     // The validator reads what the receiver reads: the fragment, then the
     // SUB that ends it.
-    bytes.push(SUB);
+    let mut read_bytes = Vec::with_capacity(prefix.len().saturating_add(bytes.len()).saturating_add(1));
+    read_bytes.extend_from_slice(&prefix);
+    read_bytes.extend_from_slice(bytes);
+    read_bytes.push(SUB);
     let mut validator = Validator::new();
-    let (events, acts) = validator.feed_reading(&bytes);
-    bytes.pop();
-    if let Some(fault) = acts.into_iter().find_map(|act| judge(act, backdrop, definitions)) {
-        return Err(fault);
-    }
+    let (events, acts) = validator.feed_reading(&read_bytes);
     let mut read = Read::default();
+    // The prefix's own acts are the host's: DOMAIN, SUB and the shifts.
+    let prefix_acts = if prefix.is_empty() { 0 } else { PREFIX_ACTS };
+    for act in acts.into_iter().skip(prefix_acts) {
+        if let Some(fault) = judge(act, stream, calls) {
+            return Err(fault);
+        }
+        match act {
+            Act::Opcode(DOMAIN) | Act::Control0(NSR) => read.lengths_changed = true,
+            Act::Opcode(SET_COLOR) => read.colour_map = true,
+            Act::MacroCall(_) => {
+                read.lengths_changed = true;
+                read.colour_map = true;
+            }
+            _ => {}
+        }
+    }
     for event in events {
         match event {
             Event::Wait(tenths) => read.wait_tenths = read.wait_tenths.saturating_add(tenths),
@@ -175,13 +213,17 @@ pub fn check(words: &[i32], backdrop: bool, definitions: &dyn Definitions) -> Re
     }
     let diagnostics = validator.diagnostics();
     if let Some(offset) = diagnostics.first_passed_over {
-        return Err(Fault::Type(format!("raw: the byte at {offset} means nothing to the renderer, which passes it over")));
+        let offset = offset.saturating_sub(prefix.len());
+        return Err(Fault::Type(format!("raw: the byte at {offset} means nothing to the renderer, which passes it over (section 7.12 rule 8)")));
     }
     if let Some(refusal) = Refusal::ALL.into_iter().find(|refusal| diagnostics.count(*refusal) > 0) {
         return Err(Fault::Range(format!("{}: the renderer refused part of the fragment ({})", bound_of(refusal), refusal.name())));
     }
-    Ok((bytes, read))
+    Ok(read)
 }
+
+/// The acts the validator reports for the prefix: SO, DOMAIN, SUB and SI.
+const PREFIX_ACTS: usize = 4;
 
 #[cfg(test)]
 mod tests {

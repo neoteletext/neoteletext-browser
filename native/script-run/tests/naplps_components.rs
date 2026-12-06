@@ -55,7 +55,7 @@ fn the_naplps_page_of_all_thirteen_kinds_matches_its_kept_run() {
     let log = std::fs::read_to_string(kept.join("expect/log.txt")).unwrap();
     let events: Vec<&str> = log.lines().filter_map(|line| line.split_once("] ").map_or(Some(line), |(_, rest)| Some(rest))).collect();
     for line in [
-        "made 13 components, 16 objects, 5 symbols; focus on story",
+        "made 13 components, 16 objects, 5 macros; focus on story",
         "move menu 1",
         "move menu 3",
         "move tides 1",
