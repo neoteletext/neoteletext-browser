@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use decoder::Engine;
 use libfuzzer_sys::fuzz_target;
 use neoteletext_core::types::SoundName;
+use protocol::audio::Audio;
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::SOUND_COMMAND_BUDGET;
 use protocol::script::batch::{SOUND_COMMANDS, SoundOperation, WatchItem, WatchTarget};
@@ -145,7 +146,10 @@ fn carried(operations: Vec<SoundOperation>) -> Option<Vec<SoundOperation>> {
     }
 }
 
-/// Holds what the decoder made to the trusted core's reader.
+/// Holds what the decoder made to the trusted core's reader, and gives how
+/// many of its operations act on a sound: the step's anchor, which goes
+/// before any timed operation whether or not that operation is then
+/// dropped, acts on none (script-api.md section 3.5.3).
 fn told(engine: &mut Engine) -> usize {
     let sounds = engine.take_sounds();
     for audio in &sounds {
@@ -154,7 +158,7 @@ fn told(engine: &mut Engine) -> usize {
         assert!(write_to_core(&mut written, &message).is_ok(), "the trusted core's reader refuses {audio:?}");
         assert_eq!(read_from_decoder(&mut written.as_slice()).ok().flatten().as_ref(), Some(&message));
     }
-    sounds.len()
+    sounds.iter().filter(|audio| !matches!(audio, Audio::Anchor)).count()
 }
 
 fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
