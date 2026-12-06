@@ -38,6 +38,7 @@
 pub mod clock;
 pub mod container;
 pub mod host;
+pub mod json;
 pub mod limits;
 pub mod link;
 pub mod machine;
