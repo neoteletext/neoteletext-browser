@@ -24,10 +24,10 @@ use neoteletext_core::consts::{
 };
 use neoteletext_core::ecc::with_odd_parity;
 use neoteletext_core::packet::{
-    CompositionalLink, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Packet, PacketMeta, PageFormat, Triplet, TripletFunction, encode,
+    CompositionalLink, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Packet, PacketMeta, PageEnhancement, PageFormat, Triplet, TripletFunction, encode,
 };
 use neoteletext_core::types::{ControlBits, DefaultColourFields, Designations, PageAddress, PageNumber, PresentationFields, Rgb12, SubCode};
-use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, NaplpsObject, NaplpsObjectKind, TeletextSettings};
+use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_SCRIPT_ROWS, NaplpsObject, NaplpsObjectKind, TeletextSettings};
 use protocol::script::sprites::{SCRIPT_OBJECT_PAGE, object_place};
 use protocol::script::{Batch, Renderer};
 
@@ -49,6 +49,31 @@ const HEADER_DISPLAY_COLUMN: usize = COLUMNS - HEADER_DISPLAY_BYTES;
 /// The page function and coding of an ordinary page (EN 300 706 Table 4:
 /// a basic Level 1 page, 7 bits with odd parity).
 const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
+
+/// The most sub-pages whose page file's look is kept for a new page
+/// context to start on: one for each page a channel can name a script for
+/// (the engine's `MAX_SCRIPT_PAGES`), the oldest let go of first. Each is
+/// about two kilobytes, so the whole is bounded near 1.6 MB.
+pub const MAX_PAGE_FILE_LOOKS: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
+
+/// What a teletext sub-page showed as its page file gave it, in the parts
+/// a script's frame writes (section 11.2): rows 1 to 23, its packet X/28/0
+/// and its local enhancement data, X/26. A JavaScript page's is the blank
+/// page it opened with (section 12.3).
+#[derive(Clone, Debug)]
+pub struct PageFileLook {
+    /// Rows [`FIRST_SCRIPT_ROW`] to [`LAST_SCRIPT_ROW`], raw with parity,
+    /// as the store holds them.
+    rows: [[u8; COLUMNS]; MAX_SCRIPT_ROWS],
+    /// Its packet X/28/0, when it had one.
+    page_data: Option<PageEnhancement>,
+    /// Its packets X/26 in order of designation code, each a whole one.
+    enhancement: Vec<Triplet>,
+}
+
+/// An X/28/0 with no field: what the page's own header bits and the
+/// receiver's defaults give, as a page with no packet X/28/0 has.
+const NO_FIELDS: PresentationFields = PresentationFields { designations: None, side_panels: None, colour_words: None, colours: None };
 /// A sound a script plays is at the fade the audio profile allows at
 /// least, in milliseconds (EN 300 708 Table 19 has no shorter).
 pub(super) const SCRIPT_FADE_MS: u16 = 5;
@@ -174,9 +199,9 @@ fn naplps_object(object: &NaplpsObject) -> naplps::Object {
 /// of the marker alone, so that the page has no enhancement and whatever
 /// its page file gave is no longer read: a receiver stops at the marker
 /// (clause 12.3.1).
-fn enhancement_packets(magazine: neoteletext_core::types::Magazine, triplets: &[protocol::script::batch::Triplet]) -> Vec<Packet> {
+fn enhancement_packets(magazine: neoteletext_core::types::Magazine, triplets: impl IntoIterator<Item = Triplet>) -> Vec<Packet> {
     let end = TripletFunction::Termination { kind: TERMINATION_END }.to_triplet();
-    let mut all: Vec<Triplet> = triplets.iter().map(|triplet| Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }).collect();
+    let mut all: Vec<Triplet> = triplets.into_iter().collect();
     if all.last() != Some(&end) {
         all.push(end);
     }
@@ -299,7 +324,10 @@ impl Engine {
             packets.push(self.script_page_data(at, address, batch.teletext_settings.as_ref()));
         }
         if let Some(triplets) = &batch.teletext_enhancement {
-            packets.extend(enhancement_packets(address.magazine, triplets));
+            packets.extend(enhancement_packets(
+                address.magazine,
+                triplets.iter().map(|triplet| Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }),
+            ));
         }
         for row in batch.teletext_rows.iter().flatten() {
             let mut bytes = [with_odd_parity(SPACE); DATA_BYTES];
@@ -355,6 +383,79 @@ impl Engine {
         self.arrivals()
     }
 
+    /// A page context opens on the teletext sub-page `at`: what a script
+    /// wrote on it since its page file came is undone, and the sub-page
+    /// shows its page file's rows, packet X/28/0 and local enhancement
+    /// data again, so that the new context's frames draw over the page
+    /// file, as on its first visit, and not over an earlier visit's
+    /// picture. The page file is shown first, exactly as with no script
+    /// (section 12.3); the script host's copy of the plane starts blank
+    /// and sends only the rows that differ from it (section 5.1), so a row
+    /// the new script leaves blank would otherwise go on showing what an
+    /// earlier context wrote there (TODO-7902: page 126's article lines
+    /// twice, two rows apart). A JavaScript page goes back to the blank
+    /// page it opened with. Gives the pages that arrived.
+    pub fn script_page_file_again(&mut self, at: ScriptPage) -> Vec<(u16, String)> {
+        if at.renderer != Renderer::Teletext {
+            return Vec::new();
+        }
+        let Some(look) = self.page_file_looks.remove(&(at.page, at.sub)) else { return Vec::new() };
+        let Some(address) = PageAddress::from_mpp(at.page) else { return Vec::new() };
+        let Some(header) = self.script_header(address, at.sub) else { return Vec::new() };
+        let magazine = address.magazine;
+        let mut packets = vec![header];
+        let (format, fields) = look.page_data.map_or((BASIC_PAGE, NO_FIELDS), |data| (data.format.unwrap_or(BASIC_PAGE), data.fields));
+        packets.push(encode::page_enhancement(magazine, 0, format, &fields));
+        packets.extend(enhancement_packets(magazine, look.enhancement.iter().copied()));
+        for (row, bytes) in (FIRST_SCRIPT_ROW..=LAST_SCRIPT_ROW).zip(&look.rows) {
+            packets.push(encode::row(magazine, row, bytes));
+        }
+        let packets: Vec<(Packet, PacketMeta)> = packets.into_iter().map(|packet| (packet, PacketMeta::default())).collect();
+        self.push_all(&packets);
+        self.complete();
+        self.arrivals()
+    }
+
+    /// Keeps what the sub-page `at` shows before a script's frame first
+    /// writes on it since its page file came ([`PageFileLook`]).
+    fn keep_page_file_look(&mut self, at: ScriptPage, address: PageAddress) {
+        let key = (at.page, at.sub);
+        if self.page_file_looks.contains_key(&key) {
+            return;
+        }
+        let Some(stored) = self.decoder.store().get(address, SubCode::new(at.sub)) else { return };
+        let mut rows = [[with_odd_parity(SPACE); COLUMNS]; MAX_SCRIPT_ROWS];
+        for (kept, held) in rows.iter_mut().zip(stored.cells.iter().skip(usize::from(FIRST_SCRIPT_ROW))) {
+            *kept = *held;
+        }
+        // The designation codes received, in order; a triplet that did not
+        // decode is left out.
+        let present = |code: &u32| 1_u16.checked_shl(*code).is_some_and(|bit| stored.enhancements_present & bit != 0);
+        let enhancement = (0_u32..)
+            .zip(stored.enhancements.iter().take(DESIGNATION_CODES))
+            .filter(|(code, _)| present(code))
+            .flat_map(|(_, packet)| packet.iter().flatten().copied())
+            .collect();
+        let look = PageFileLook { rows, page_data: stored.page_data, enhancement };
+        while self.page_file_looks.len() >= MAX_PAGE_FILE_LOOKS {
+            self.page_file_looks.pop_first();
+        }
+        self.page_file_looks.insert(key, Box::new(look));
+    }
+
+    /// The page files of these packets came: what their sub-pages showed
+    /// is theirs now, and a look kept from before is let go of.
+    pub(super) fn page_files_came(&mut self, packets: &[(Packet, PacketMeta)]) {
+        if self.page_file_looks.is_empty() {
+            return;
+        }
+        for (packet, _) in packets {
+            if let Some(key) = super::feed::header_key(packet) {
+                self.page_file_looks.remove(&key);
+            }
+        }
+    }
+
     /// Applies `batch` to the page `at` as one atomic frame, and gives
     /// the pages that arrived. With `designate`, the page's packet X/28/0
     /// is written with the page context's language even when the batch
@@ -396,6 +497,7 @@ impl Engine {
             }
             let packets: Vec<(Packet, PacketMeta)> =
                 self.script_packets(at, address, batch, designate).into_iter().chain(objects).map(|packet| (packet, PacketMeta::default())).collect();
+            self.keep_page_file_look(at, address);
             self.push_all(&packets);
             self.complete();
         }

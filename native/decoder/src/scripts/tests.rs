@@ -851,3 +851,49 @@ fn a_page_file_fetched_again_does_not_overwrite_what_its_script_drew() {
     let outcome = fixture.scripts.page_file_names(at(0x101), None, &mut fixture.engine, &mut fixture.out).unwrap();
     assert!(!outcome.applied);
 }
+
+/// Section 12.3 (the page file is shown first, exactly as with no
+/// script) and TODO-7902: a page context that opens again on a page
+/// starts on the page's file, not on what an earlier context drew. The
+/// script host sends only the rows that differ from its blank copy
+/// (section 5.1), so a row the new context leaves blank, as page 126 left
+/// the row its article line had moved from, showed the earlier visit's.
+#[test]
+fn a_page_opened_again_starts_on_its_file_and_not_on_an_earlier_visits_picture() {
+    let row = |row: u8, text: &str| {
+        let mut codes = [b' '; 40];
+        codes[..text.len()].copy_from_slice(text.as_bytes());
+        TeletextRow { row, codes }
+    };
+    let shown = |fixture: &Fixture, row: usize| {
+        let pages = fixture.engine.export();
+        let held = pages.iter().find(|held| held.page == 0x100).unwrap();
+        held.rows[row].iter().map(|code| char::from(code & 0x7F)).collect::<String>().trim().to_owned()
+    };
+    // Answers the steps asked until one draws on the open page.
+    let draw = |fixture: &mut Fixture, rows: Vec<TeletextRow>| {
+        for sequence in 0..8 {
+            if fixture.answer(Batch { teletext_rows: Some(rows.clone()), ..Batch::new(sequence) }).applied {
+                return;
+            }
+        }
+        panic!("no step drew on the open page");
+    };
+    let (mut fixture, _, _) = Fixture::started();
+    // The first visit: a story plays, and the article line is two rows down.
+    draw(&mut fixture, vec![row(1, "SCRIPT TITLE"), row(3, "PLAYING"), row(5, "ARTICLE")]);
+    assert_eq!((shown(&fixture, 3), shown(&fixture, 5)), ("PLAYING".to_owned(), "ARTICLE".to_owned()));
+    // Away, and back once the story stopped: the new context draws the
+    // article line where nothing plays, and leaves row 5 and row 1 blank,
+    // which its blank copy holds already and so does not send.
+    fixture.show(Some(0x101));
+    written(&mut fixture.out);
+    fixture.show(Some(0x100));
+    assert_eq!((shown(&fixture, 1), shown(&fixture, 3), shown(&fixture, 5)), ("FILE ROW ONE".to_owned(), String::new(), String::new()), "the page file again");
+    draw(&mut fixture, vec![row(3, "ARTICLE")]);
+    assert_eq!(
+        (shown(&fixture, 1), shown(&fixture, 3), shown(&fixture, 5)),
+        ("FILE ROW ONE".to_owned(), "ARTICLE".to_owned(), String::new()),
+        "no row of the earlier visit's picture"
+    );
+}

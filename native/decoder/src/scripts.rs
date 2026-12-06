@@ -677,6 +677,9 @@ impl Scripts {
                     engine.script_begins_again(at);
                 }
                 outcome.arrived = engine.script_blank_page(at);
+                // Section 12.3: the page file first, as with no script, and
+                // not what an earlier context drew on it (TODO-7902).
+                outcome.arrived.extend(engine.script_page_file_again(at));
                 self.page = Some(PageContext { context, at, script: open, designated: false, drawn: Drawn::default(), stale: false });
                 self.pages.insert(open, script);
                 self.epoch = self.epoch.wrapping_add(1);
