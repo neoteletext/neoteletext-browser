@@ -6,7 +6,7 @@
 //!     [--network none|live] [--network mock|replay|record FILE] [--serve DIR]
 //!     [--out DIR] [--png-every N] [--png-at TICK,...] [--wav FILE]
 //!     [--expect DIR] [--bless] [--report FILE]
-//!     [--channel-url URL] [--sound-allowed] [--strict-time] [--watch] [--unconfined]
+//!     [--channel-url URL] [--query TEXT] [--sound-allowed] [--strict-time] [--watch] [--unconfined]
 //! ```
 //!
 //! `CHANNEL_OR_FILE` is a channel's folder, a page file (`.tti`, `.t42`)
@@ -21,7 +21,7 @@ use crate::limits::{DEFAULT_CHANNEL_URL, DEFAULT_SEED, DEFAULT_TICKS, MAX_ARGUME
 pub const USAGE: &str = "usage: neoteletext-script-run run CHANNEL_OR_FILE [--page NNN[/SSSS]] \
 [--ticks N] [--pace] [--seed TEXT] [--input FILE] [--network none|live | --network mock|replay|record FILE] [--serve DIR] \
 [--out DIR] [--png-every N] [--png-at TICK,...] [--wav FILE] [--expect DIR] [--bless] [--report FILE] \
-[--channel-url URL] [--sound-allowed] [--strict-time] [--watch] [--unconfined]";
+[--channel-url URL] [--query TEXT] [--sound-allowed] [--strict-time] [--watch] [--unconfined]";
 
 /// Where a run's network answers come from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -84,6 +84,10 @@ pub struct Options {
     pub report: Option<PathBuf>,
     /// The address the scripts are told their channel has.
     pub channel_url: String,
+    /// The query of the address the page is opened at, without its `?`,
+    /// as `nt.page.query` gives it (script-api.md section 3.3); empty for
+    /// none.
+    pub query: String,
     /// Sound is allowed from the start, as if the viewer had pressed a key.
     pub sound_allowed: bool,
     /// Hold the scripts to the browser's time limits on the wall clock.
@@ -183,6 +187,13 @@ fn valued(options: &mut Options, flag: &str, value: &String, rest: &mut core::sl
             }
             options.channel_url.clone_from(value);
         }
+        "--query" => {
+            // An address's query, as the browser carries one: visible ASCII.
+            if value.is_empty() || value.starts_with('?') || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(usage("--query takes the query of the page's address without its `?`, such as language=ru"));
+            }
+            options.query.clone_from(value);
+        }
         _ => return Err(usage(&format!("`{flag}` is not an option"))),
     }
     Ok(())
@@ -217,6 +228,7 @@ pub fn parse(arguments: &[String]) -> Result<Options, Failure> {
         bless: false,
         report: None,
         channel_url: DEFAULT_CHANNEL_URL.to_owned(),
+        query: String::new(),
         sound_allowed: false,
         strict_time: false,
         watch: false,

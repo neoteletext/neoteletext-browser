@@ -22,6 +22,17 @@ const MAX_DECODER_RESTARTS: usize = 5;
 const DECODER_RESTART_WINDOW: std::time::Duration = super::SLEEP_CHECK;
 
 impl Core {
+    /// The order giving the scripts of `page`, about to open in
+    /// `channel`'s tab, the query of the address it was opened at (the
+    /// script API's section 3.3; TODO-7851): none past what the protocol
+    /// carries, which an address the core keeps never is.
+    pub(super) fn page_query(&self, channel: u32, page: protocol::rules::PageSub) -> ToDecoder {
+        let tab = self.session.all_tabs().find(|tab| tab.channel.id == channel);
+        let query = tab.and_then(|tab| tab.address()).map_or("", |address| address.query_of_page(page.page, page.sub));
+        let carried = query.len() <= protocol::web::MAX_URL_BYTES && query.bytes().all(|byte| byte.is_ascii_graphic());
+        ToDecoder::Script(protocol::decoder::script::ScriptOrder::PageQuery(if carried { query.to_owned() } else { String::new() }))
+    }
+
     pub(super) fn tell(&mut self, channel: u32, message: ToDecoder) {
         // A decoder forgets the frames of pages it stops showing, and sends
         // them whole when shown again: so does this (ANIM-5).
@@ -113,6 +124,7 @@ impl Core {
                 // of the active tab, whose table it evaluates (RULE-58).
                 #[cfg(feature = "interaction")]
                 if let Some(page) = self.typing.rules_open(*id) {
+                    let _ = decoder.tell(&self.page_query(*id, page));
                     let _ = decoder.tell(&ToDecoder::RulesPage(Some(page)));
                 }
                 // And how the viewer has drawings painted, when not as a

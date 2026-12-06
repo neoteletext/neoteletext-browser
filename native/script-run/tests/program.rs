@@ -173,6 +173,13 @@ fn a_channel_folder_runs_with_one_command() {
     for member in ["\"stepMicroseconds\"", "\"ninthDecile\"", "\"outputBytes\"", "\"network\"", "\"events\"", "\"budget\"", "\"heapBytes\"", "\"most\""] {
         assert!(report.contains(member), "no {member} in {report}");
     }
+    // The query the page was opened at is the page's (TODO-7851).
+    let output = runner(&[folder.to_str().unwrap(), "--ticks", "1", "--query", "language=ru"]);
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert!(said(&output).contains("page log tides on 101 of Harbour https://channel.test/ https://channel.test/101?language=ru"), "{}", said(&output));
+    for refused in ["?language=ru", "a b"] {
+        assert_eq!(runner(&[folder.to_str().unwrap(), "--query", refused]).status.code(), Some(4), "{refused}");
+    }
     // The page file's own reference wins over the channel file's entry.
     let output = runner(&[folder.to_str().unwrap(), "--page", "102", "--ticks", "1"]);
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));

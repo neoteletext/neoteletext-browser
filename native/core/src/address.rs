@@ -134,6 +134,18 @@ impl Address {
         self.parameters().filter(|_| named).unwrap_or_default()
     }
 
+    /// The query the scripts of `page` are given, with sub-page `sub` of it
+    /// shown (the script API's section 3.3, `nt.page.query`; TODO-7851):
+    /// the parameters of an address that names the page, unless it names
+    /// another of its sub-pages, or of the channel's own address, which go
+    /// with the page it arrives at (DEC-1730). Unlike SELECT's, a page that
+    /// names no sub-page has them whichever sub-page is shown.
+    #[must_use]
+    pub fn query_of_page(&self, page: u16, sub: u16) -> &str {
+        let named = self.is_bare() || (self.page == Some(page) && self.subpage.is_none_or(|named| named == sub));
+        self.parameters().filter(|_| named).unwrap_or_default()
+    }
+
     /// This channel at what `shown` names inside its own: a redirect of a
     /// channel keeps the place being opened (DEC-1694 rule 8).
     ///

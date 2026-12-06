@@ -139,6 +139,22 @@ fn an_address_holds_its_query_and_contents() {
     assert_eq!(bare.parameters_of(0x100, SUBCODE_ANY), "city=x", "DEC-1730: it goes with the arrival");
 }
 
+/// The script API's section 3.3 (TODO-7851): a page's scripts are given
+/// the query of the address that names it, whichever sub-page is shown
+/// unless the address names one, and the channel's own query on arrival.
+#[test]
+fn a_pages_scripts_are_given_its_query() {
+    let channel = "https://demo.invalid/demosite/";
+    let page = parse(&format!("{channel}899?language=ru")).unwrap();
+    assert_eq!(page.query_of_page(0x899, 0), "language=ru");
+    assert_eq!(page.query_of_page(0x899, 3), "language=ru", "any sub-page it shows");
+    assert_eq!(page.query_of_page(0x100, 0), "", "another page has none");
+    let sub = parse(&format!("{channel}899/0002?a=1")).unwrap();
+    assert_eq!((sub.query_of_page(0x899, 2), sub.query_of_page(0x899, 1)), ("a=1", ""), "the sub-page it names alone");
+    assert_eq!(parse(&format!("{channel}?city=x")).unwrap().query_of_page(0x100, 0), "city=x", "DEC-1730: it goes with the arrival");
+    assert_eq!(parse(&format!("{channel}899")).unwrap().query_of_page(0x899, 0), "");
+}
+
 /// REQ-1693 and REQ-1690: the map's forms, written and read in one place.
 #[test]
 fn an_address_writes_and_reads_the_maps_forms() {

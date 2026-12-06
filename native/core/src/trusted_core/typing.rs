@@ -181,6 +181,11 @@ impl Core {
                     // section 3.1; TODO-7405).
                     let shown = page.is_some() || self.active_channel() == Some(channel);
                     self.tell(channel, protocol::decoder::ToDecoder::Script(protocol::decoder::script::ScriptOrder::TabShown(shown)));
+                    // Its scripts are given the query it was opened at first.
+                    if let Some(next) = page {
+                        let query = self.page_query(channel, next);
+                        self.tell(channel, query);
+                    }
                     self.tell(channel, protocol::decoder::ToDecoder::RulesPage(page));
                     // A page opening is told the interface's frames again,
                     // for its tick 0 (RULE-98 item 2).
