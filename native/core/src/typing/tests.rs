@@ -125,8 +125,10 @@ fn a_session_starts_with_hello_and_waits_for_welcome() {
     let opened = typing.input(PAGE.channel, true, true, 0);
     let offered = OFFERED | RESUME_CAP;
     assert_eq!(items(&opened), [format!("Event(Hello {{ version: {VERSION}, caps: {offered}, agent: None }})")]);
-    // Renderer parity PAR-36 item 3 (PAR-1): both picture languages are offered.
-    assert_eq!(offered & (REGIS_CAP | NAPLPS_CAP), (1 << 23) | (1 << 24));
+    // Renderer parity PAR-36 item 3 (PAR-1): ReGIS is offered; bit 24,
+    // once NAPLPS's, is retired and not (DEC-7716 item 8).
+    assert_eq!(offered & ((1 << 23) | (1 << 24)), REGIS_CAP);
+    assert_eq!(REGIS_CAP, 1 << 23);
     typing.opened(Some(PAGE.channel), Some(PAGE), 0);
     assert_eq!(items(&typing.input_intent(&key('a'), 0)), [] as [String; 0], "nothing before WELCOME");
     let welcomed = typing.control(PAGE.channel, &welcome(SELECT_CAP | CURSOR_CAP), 5);
@@ -142,7 +144,8 @@ fn a_session_starts_with_hello_and_waits_for_welcome() {
 }
 
 /// Renderer parity PAR-1, PAR-44: the browser offers every capability of
-/// the shared HELLO `hello_pictures` (both picture languages among them),
+/// the shared HELLO `hello_pictures` (`REGIS_CAP` among them, and not the
+/// retired bit 24, DEC-7716 item 8),
 /// and the shared WELCOME `welcome_pictures`, read from its packet, starts
 /// the session as any WELCOME does.
 #[test]
@@ -161,7 +164,7 @@ fn the_shared_hello_and_welcome_of_the_picture_languages_hold() {
     })
     .unwrap();
     let caps = caps.unwrap();
-    assert_eq!(caps & (REGIS_CAP | NAPLPS_CAP), REGIS_CAP | NAPLPS_CAP);
+    assert_eq!(caps & (REGIS_CAP | (1 << 24)), REGIS_CAP);
     assert_eq!(caps & !OFFERED, 0, "the browser offers every bit the shared HELLO offers");
     let packet = neoteletext_core::packet::Packet { bytes: row("record", "welcome_pictures").try_into().unwrap() };
     let mut buffer = [0_u8; neoteletext_input::control::FRAGMENT_DATA];
