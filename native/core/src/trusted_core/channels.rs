@@ -25,7 +25,10 @@ impl Core {
     /// The order giving the scripts of `page`, about to open in
     /// `channel`'s tab, the query of the address it was opened at (the
     /// script API's section 3.3; TODO-7851): none past what the protocol
-    /// carries, which an address the core keeps never is.
+    /// carries, which an address the core keeps never is. Told only where
+    /// a page is told open to the scripts, which typing does: a build
+    /// without it opens no page to them (the `RulesPage` it goes before).
+    #[cfg(feature = "interaction")]
     pub(super) fn page_query(&self, channel: u32, page: protocol::rules::PageSub) -> ToDecoder {
         let tab = self.session.all_tabs().find(|tab| tab.channel.id == channel);
         let query = tab.and_then(|tab| tab.address()).map_or("", |address| address.query_of_page(page.page, page.sub));
