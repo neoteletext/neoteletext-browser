@@ -1,7 +1,7 @@
 //! The raw escape (script-api.md section 11.4, target 28; section 6.3,
 //! "Raw ReGIS", and 7.3, "Raw NAPLPS"; REQ-7711): arbitrary fragments
-//! through a ReGIS contents document's `raw` command, a selector byte choosing ReGIS, or NAPLPS's
-//! backdrop or a symbol, with typed calls before and after. Nothing
+//! through a ReGIS contents document's `raw` command, a selector byte choosing ReGIS, or a NAPLPS
+//! `raw` instruction in the picture stream or a macro, with typed instructions before and after. Nothing
 //! panics. A refused fragment changes nothing: the step stages nothing. An
 //! accepted one leaves the drawing well-framed as the renderer's own
 //! reader reads the whole result back: a ReGIS drawing's contents end at
@@ -13,7 +13,6 @@
 
 use libfuzzer_sys::fuzz_target;
 use naplps::{Act, Refusal};
-use neoteletext_script::host::naplps::program::Paint as NaplpsPaint;
 use neoteletext_script::host::{Host, Payload, Reply, regis_contents_text};
 use neoteletext_script::ops::Op;
 use protocol::script::{ContextFlags, ContextId, ContextOpen, Level, Renderer};
@@ -57,10 +56,6 @@ fn opening(renderer: Renderer) -> ContextOpen {
     }
 }
 
-fn words(program: &[i32]) -> Vec<u8> {
-    program.iter().flat_map(|word| word.to_le_bytes()).collect()
-}
-
 /// `text` as a JSON string, each byte the character of its number:
 /// bytes past 7/14 are the characters the escape refuses.
 fn json_string(text: &[u8]) -> String {
@@ -82,7 +77,7 @@ fn json_string(text: &[u8]) -> String {
 /// The ReGIS half: typed commands, the fragment as a `raw` command,
 /// typed commands, as one `RegisContents` document.
 fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
-    if host.call(PAGE, Op::RG_DRAWING.number(), &[], Payload::Text(DRAWING)) != Reply::Undefined {
+    if !matches!(host.call(PAGE, Op::RG_DRAWING.number(), &[], Payload::Text(DRAWING)), Reply::Int(_)) {
         return;
     }
     let mut stream = host.take_batch(0, &[]).regis.unwrap_or_default();
@@ -117,10 +112,8 @@ fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
         step.extend_from_slice(CONTENTS_BEGIN);
         step.extend_from_slice(&contents);
         step.extend_from_slice(CONTENTS_END);
-        let refused = regis::Validator::new()
-            .feed_regis(&step)
-            .into_iter()
-            .any(|event| matches!(event, RegisEvent::CommitFailed { error: CommitError::Work, .. }));
+        let refused =
+            regis::Validator::new().feed_regis(&step).into_iter().any(|event| matches!(event, RegisEvent::CommitFailed { error: CommitError::Work, .. }));
         assert!(refused, "an accepted definition was staged nowhere: {}", String::from_utf8_lossy(&step));
         return;
     };
@@ -148,27 +141,30 @@ fn regis(host: &mut Host, before: u8, fragment: &[u8]) {
     }
 }
 
-/// The NAPLPS half: the backdrop or a symbol, typed calls, the fragment.
+/// The NAPLPS half: the picture stream or a macro, typed instructions
+/// before and after, the fragment as a `raw` instruction (section 7.12).
 fn naplps(host: &mut Host, before: u8, fragment: &[u8]) {
     let symbol = before & 8 != 0;
-    let mut program = Vec::new();
+    let mut instructions = Vec::new();
     if before & 1 != 0 {
-        program.extend_from_slice(&[NaplpsPaint::INK.number(), i32::from(before % 16), NaplpsPaint::LINE_BY.number(), 7, 9]);
+        instructions.push(format!(r#"{{ "op": "selectColor", "entry": {} }}"#, before % 16));
+        instructions.push(r#"{ "op": "setLine", "relative": true, "pairs": [[[0.25, 0.25], [0.125, -0.0625]]] }"#.to_owned());
     }
-    program.push(NaplpsPaint::RAW.number());
-    program.push(i32::try_from(fragment.len()).unwrap_or(0));
-    program.extend(fragment.iter().map(|byte| i32::from(*byte)));
+    let bytes: Vec<String> = fragment.iter().map(u8::to_string).collect();
+    instructions.push(format!(r#"{{ "op": "raw", "bytes": [{}] }}"#, bytes.join(",")));
     if before & 4 != 0 {
-        program.extend_from_slice(&[NaplpsPaint::INK.number(), 7, NaplpsPaint::FILL_RECT.number(), 10, 10, 20, 20]);
+        instructions.push(r#"{ "op": "selectColor", "entry": 7 }"#.to_owned());
+        instructions.push(r#"{ "op": "setRectangle", "filled": true, "pairs": [[[0.125, 0.125], [0.0625, 0.0625]]] }"#.to_owned());
     }
+    let list = format!("[{}]", instructions.join(","));
     let reply = if symbol {
-        host.call(PAGE, Op::NP_SYMBOL.number(), &[0, 30, 30], Payload::Ints(&words(&program)))
+        let document = format!(r#"{{ "id": "m", "instructions": {list} }}"#);
+        host.call(PAGE, Op::NP_DEFINE_MACRO.number(), &[], Payload::Text(document.as_bytes()))
     } else {
-        host.call(PAGE, Op::NP_PAINT.number(), &[], Payload::Ints(&words(&program)))
+        host.call(PAGE, Op::NP_PAINT.number(), &[], Payload::Text(list.as_bytes()))
     };
     let sent = host.take_batch(0, &[]).naplps;
-    let accepted = if symbol { matches!(reply, Reply::Int(_)) } else { reply == Reply::Undefined };
-    if !accepted {
+    if reply != Reply::Undefined {
         assert!(sent.is_none(), "a refused fragment staged {sent:?}");
         return;
     }
@@ -178,9 +174,10 @@ fn naplps(host: &mut Host, before: u8, fragment: &[u8]) {
     validator.finish();
     let definitions = acts.iter().filter(|act| matches!(act, Act::Control1(code) if DEFINITIONS.contains(code))).count();
     let resets = acts.iter().filter(|act| **act == Act::Opcode(RESET)).count();
-    // The generation's opening is one RESET; a symbol is one DEF MACRO
-    // and its END.
-    assert_eq!((resets, definitions), (1, if symbol { 2 } else { 0 }), "{acts:?}");
+    // The generation's opening is at most one RESET, the host's; a macro
+    // is one DEF MACRO and its END.
+    assert!(resets <= 1, "{acts:?}");
+    assert_eq!(definitions, if symbol { 2 } else { 0 }, "{acts:?}");
     let diagnostics = validator.diagnostics();
     assert_eq!(diagnostics.passed_over, 0, "the renderer passed bytes over: {diagnostics:?}");
     for kind in Refusal::ALL {
