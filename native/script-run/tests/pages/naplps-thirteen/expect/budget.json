@@ -1,6 +1,6 @@
 {
   "page": {
-    "scriptBytes": {"used": 4019, "limit": 1048576, "most": 4019},
+    "scriptBytes": {"used": 3975, "limit": 1048576, "most": 3975},
     "timers": {"used": 0, "limit": null, "most": 0},
     "listeners": {"used": 1, "limit": null, "most": 1},
     "requests": {"used": 0, "limit": 40, "most": 0},
@@ -14,8 +14,6 @@
     "macroBytes": {"used": 112, "limit": 65536, "most": 133},
     "drcsCodes": {"used": 0, "limit": 96, "most": 0},
     "textures": {"used": 0, "limit": 4, "most": 0},
-    "objects": {"used": 16, "limit": 56, "most": 17},
-    "appendedBytesThisSecond": {"used": 1156, "limit": 262144, "most": 3374},
     "waitTicks": {"used": 0, "limit": null, "most": 0},
     "colorMapNames": {"used": 1, "limit": 16, "most": 1},
     "components": {"used": 13, "limit": 64, "most": 13},

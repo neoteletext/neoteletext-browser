@@ -530,13 +530,11 @@ impl Cast {
         let symbols = pool(context).filter(|slot| self.symbols.get(*slot).is_some_and(Option::is_some)).count();
         let drcs = self.drcs.iter().flatten().count();
         let textures = self.textures.iter().flatten().count();
-        let actors = self.actors.iter().filter(|actor| actor.context == context).count();
-        let entries: [(budget::Entry, u64, u64); 5] = [
+        let entries: [(budget::Entry, u64, u64); 4] = [
             (budget::DEFINABLE_CODES, count(symbols), count(pool(context).len())),
             (budget::MACRO_BYTES, count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
             (budget::DRCS_CODES, count(drcs), count(DEFINABLE_CODES)),
             (budget::TEXTURES, count(textures), count(TEXTURE_MASKS)),
-            (budget::OBJECTS, count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
         ];
         for (entry, used, limit) in entries {
             report.add(entry, used, Some(limit));

@@ -107,6 +107,9 @@ pub const CALLBACK_PERCENT_MAX: Entry = entry("callbackPercentMax", "per cent", 
 pub const STEP_PERCENT_MAX: Entry = entry("stepPercentMax", "per cent", Group::Top, Kind::Host, "STEP_TIME_BUDGET");
 /// The share of the second's budget used over the last second.
 pub const SECOND_PERCENT: Entry = entry("secondPercent", "per cent", Group::Top, Kind::Host, "SECOND_TIME_BUDGET");
+/// The steps slowed because the scripts were over their share of the
+/// window: a count, not a bound, since slowing stops nothing (REQ-7744).
+pub const SLOWED_STEPS: Entry = entry("slowedSteps", "steps", Group::Top, Kind::Host, "REQ-7744: SECOND_TIME_BUDGET's window");
 /// The last step's output.
 pub const BATCH_BYTES: Entry = entry("batchBytes", "bytes", Group::Top, Kind::Host, "MAX_BATCH_BYTES");
 /// What the host holds for the container.
@@ -166,11 +169,9 @@ pub const MACRO_BYTES: Entry = entry("macroBytes", "bytes", Group::Renderer, Kin
 pub const DRCS_CODES: Entry = entry("drcsCodes", "codes", Group::Renderer, Kind::Standard, "ANSI X3.110 clause 5.5");
 /// The texture masks defined.
 pub const TEXTURES: Entry = entry("textures", "entries", Group::Renderer, Kind::Receiver, "naplps::limits::TEXTURE_MASKS");
-/// This context's objects and regions, of its share of what the objects
-/// record carries (REQ-7743 item 4).
-pub const OBJECTS: Entry = entry("objects", "objects", Group::Renderer, Kind::Record, "neoteletext_web::records::naplps_objects::MAX_OBJECTS");
-/// The NAPLPS appended in the last second of ticks.
-pub const APPENDED_BYTES_THIS_SECOND: Entry = entry("appendedBytesThisSecond", "bytes", Group::Renderer, Kind::Host, "NAPLPS_MAX_BYTES_PER_SECOND");
+/// The renderer's memory the page's objects and regions hold, with their
+/// frames and labels, of what the renderer holds for them.
+pub const OBJECT_STATE_BYTES: Entry = entry("objectStateBytes", "bytes", Group::Renderer, Kind::Receiver, "naplps::limits::MAX_OBJECT_STATE_BYTES");
 /// The WAITs the picture holds: they play whole, with no budget of their own.
 pub const WAIT_TICKS: Entry = entry("waitTicks", "ticks", Group::Renderer, Kind::Receiver, "none: the renderer withdrew its WAIT budget");
 /// The colour map's entries named by `colorMap.define`.

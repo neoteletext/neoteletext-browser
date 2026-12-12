@@ -369,12 +369,9 @@ impl Naplps {
         }
         self.cast.budget(context, report);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let second =
-            self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > self.tick).fold(0_usize, |sum, (_, bytes)| sum.saturating_add(*bytes));
         // A figure with no bound of its own is reported with a null
         // limit: WAITs play whole (the renderer withdrew its WAIT budget).
-        let entries: [(budget::Entry, u64, Option<u64>); 3] = [
-            (budget::APPENDED_BYTES_THIS_SECOND, count(second), Some(count(NAPLPS_MAX_BYTES_PER_SECOND))),
+        let entries: [(budget::Entry, u64, Option<u64>); 2] = [
             (budget::WAIT_TICKS, u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), None),
             (budget::COLOR_MAP_NAMES, count(self.names.iter().flatten().count()), Some(u64::from(ENTRIES))),
         ];

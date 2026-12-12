@@ -1,4 +1,4 @@
-000000 page log made 13 components, 16 objects, 5 macros; focus on story
+000000 page log made 13 components, 5 macros; focus on story
 000005 runner note verdicts C-
 000008 runner note verdicts C-
 000008 page log move menu 1
