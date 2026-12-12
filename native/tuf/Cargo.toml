@@ -45,10 +45,10 @@ rustls = { version = "=0.23.46", default-features = false, features = ["std", "a
 webpki-roots = "=1.0.10"
 # The engine's HTTP reader and proxy handshake (requirement 2.1), at the
 # browser's pin.
-neoteletext-web = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "14b088bd952220073bf152059cd97ce90f00d697", default-features = false, features = ["std"] }
+neoteletext-web = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70", default-features = false, features = ["std"] }
 # The engine's one local access rule (DEC-7470): the updater reaches the
 # update host, which is on the internet, and nothing local.
-neoteletext-local-access = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "14b088bd952220073bf152059cd97ce90f00d697" }
+neoteletext-local-access = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70" }
 # The release tool's own keys and signatures: Ed25519, as the browser's.
 ring = { version = "=0.17.14", default-features = false }
 
