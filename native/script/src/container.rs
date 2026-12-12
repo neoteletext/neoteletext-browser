@@ -12,11 +12,14 @@
 //! inside a host call is the script's time. Only the first stops
 //! anything; the others slow the scripts (REQ-7744, DEC-7745 item 2):
 //!
-//! - [`RUNAWAY_TIME_LIMIT`] for any one entry, a context's top level, a
-//!   callback with its microtasks or the handling of `close`: an entry
-//!   that runs past it without returning, an infinite loop, is
-//!   interrupted and the container stopped for good, since the module's
-//!   state after a trap is not trusted;
+//! - [`INTERRUPT_TIME_LIMIT`] for a page's top level and any one
+//!   callback with its microtasks: an entry that runs past it without
+//!   returning, an infinite loop, is interrupted inside QuickJS, the
+//!   callback abandoned with an error in the page's log, and the context
+//!   goes on (REQ-7744 item 3). [`RUNAWAY_TIME_LIMIT`] stands behind it
+//!   for every entry, the handling of `close` included: one QuickJS did
+//!   not stop by then is trapped and the container stopped for good,
+//!   since the module's state after a trap is not trusted;
 //! - [`STEP_TIME_BUDGET`] for everything a step runs: once it is used no
 //!   further callback of the step starts, and the rest waits for the next
 //!   step (lost releases are not held back by it);
@@ -50,11 +53,11 @@ use protocol::web::{FromWebClient, ToWebClient};
 use crate::host::{Host, percent};
 use crate::host::{Input, InputPayload};
 use crate::limits::{
-    CALLBACK_TIME_LIMIT, MAX_EVENTS_PER_TICK, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_NETWORK_EVENTS_PER_STEP, MAX_POINTER_OBJECTS, MAX_QUEUED_EVENTS,
-    MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES, RUNAWAY_TIME_LIMIT, SECOND_TIME_BUDGET, STEP_TIME_BUDGET, TICK_TIME, TICKS_PER_SECOND,
+    CALLBACK_TIME_LIMIT, INTERRUPT_TIME_LIMIT, MAX_EVENTS_PER_TICK, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_NETWORK_EVENTS_PER_STEP, MAX_POINTER_OBJECTS,
+    MAX_QUEUED_EVENTS, MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES, RUNAWAY_TIME_LIMIT, SECOND_TIME_BUDGET, STEP_TIME_BUDGET, TICK_TIME, TICKS_PER_SECOND,
 };
 use crate::link::{Context as _, DISPATCH_ORDER, LinkError, check_open};
-use crate::machine::{Engine, Entry, Given, Machine, Stop};
+use crate::machine::{Deadlines, Engine, Entry, Given, Machine, Stop};
 use crate::ops::{DispatchBit, EventKind, Handle, KeyBit, NavigateCause, Parts, PointerAction};
 use crate::random::math_seed;
 use crate::watchdog::Watchdog;
@@ -85,7 +88,10 @@ const UNHURRIED: Duration = Duration::from_secs(3600);
 /// default, which is the named constants and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeLimits {
-    /// Any one entry, after which it is interrupted and the container
+    /// A script's top level or callback, after which QuickJS interrupts
+    /// it and the context goes on: [`INTERRUPT_TIME_LIMIT`].
+    pub interrupt: Duration,
+    /// Any one entry, after which it is trapped and the container
     /// stopped: [`RUNAWAY_TIME_LIMIT`].
     pub runaway: Duration,
     /// The figure one callback's time is reported against:
@@ -100,7 +106,7 @@ pub struct TimeLimits {
 
 impl Default for TimeLimits {
     fn default() -> Self {
-        Self { runaway: RUNAWAY_TIME_LIMIT, callback: CALLBACK_TIME_LIMIT, step: STEP_TIME_BUDGET, second: SECOND_TIME_BUDGET }
+        Self { interrupt: INTERRUPT_TIME_LIMIT, runaway: RUNAWAY_TIME_LIMIT, callback: CALLBACK_TIME_LIMIT, step: STEP_TIME_BUDGET, second: SECOND_TIME_BUDGET }
     }
 }
 
@@ -113,7 +119,7 @@ impl TimeLimits {
     /// Never for a script that is not the author's own.
     #[must_use]
     pub const fn unhurried() -> Self {
-        Self { runaway: UNHURRIED, callback: UNHURRIED, step: UNHURRIED, second: UNHURRIED }
+        Self { interrupt: UNHURRIED, runaway: UNHURRIED, callback: UNHURRIED, step: UNHURRIED, second: UNHURRIED }
     }
 }
 
@@ -431,7 +437,9 @@ impl Container {
     }
 
     /// Opens a context and runs `source`'s top level in it, interrupted
-    /// only past [`RUNAWAY_TIME_LIMIT`]. A top level that throws is logged
+    /// by QuickJS past [`INTERRUPT_TIME_LIMIT`] (the context stays open,
+    /// as after a throw) and the container stopped past
+    /// [`RUNAWAY_TIME_LIMIT`] (REQ-7744 item 3). A top level that throws is logged
     /// and counted as a failure of the context, which stays open with
     /// whatever it had set up, as on the web. While the scripts are slowed
     /// the opening waits, with its source, and its top level runs at the
@@ -487,7 +495,11 @@ impl Container {
         // The opening's wall-clock time is its cost, for the measurements;
         // its limit is counted on the scripts' clock.
         let began = Instant::now();
-        let deadline = crate::clock::after(self.time.runaway);
+        // One pair of deadlines for the whole opening: the page's top level
+        // is interrupted at the interrupt bound counted from here; the
+        // prelude, the browser's own code, never is.
+        let deadlines = Deadlines::after(self.time.interrupt, self.time.runaway);
+        let deadline = deadlines.backstop;
         let name = if open.script_url.is_empty() { UNNAMED_SCRIPT.to_owned() } else { open.script_url.clone() };
         let seed = math_seed(&open.seed);
         let result = (|| {
@@ -517,7 +529,7 @@ impl Container {
                     return Err(Stop::Container(format!("the prelude failed: {}", ran.error.unwrap_or_default())));
                 }
             }
-            self.machine.eval(context, source, &name, true, deadline)
+            self.machine.eval(context, source, &name, true, deadlines)
         })();
         self.machine.host().end_callback();
         self.costs.opens.push(began.elapsed());
@@ -636,8 +648,12 @@ impl Container {
         host.figures.callback_percent_max = host.figures.callback_percent_max.max(host.figures.callback_percent);
         let failed = entry.threw || entry.rejected || entry.dispatch & DispatchBit::THREW.number() != 0;
         if let Some(error) = &entry.error {
-            let what = if entry.threw { "uncaught" } else { "unhandled rejection" };
-            host.log_line(LEVEL_ERROR, Some(context), &format!("{what}: {error}"));
+            if entry.interrupted {
+                host.log_line(LEVEL_ERROR, Some(context), error);
+            } else {
+                let what = if entry.threw { "uncaught" } else { "unhandled rejection" };
+                host.log_line(LEVEL_ERROR, Some(context), &format!("{what}: {error}"));
+            }
         }
         if host.count_failure(context, failed) {
             host.release_sound(context);
@@ -645,8 +661,9 @@ impl Container {
         }
     }
 
-    /// Gives `context` one event as a callback, interrupted only past the
-    /// runaway bound, unless the context is not running or has no
+    /// Gives `context` one event as a callback, interrupted by QuickJS and
+    /// abandoned past the interrupt bound, the container stopped only past
+    /// the runaway bound, unless the context is not running or has no
     /// listener for the kind (a timer always has one). The entry, or none
     /// when the context was not entered.
     ///
@@ -669,14 +686,15 @@ impl Container {
         if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
-        // An entry's deadline is the runaway bound alone (REQ-7744): what
-        // is left of the second's budget no longer cuts it, as it did
-        // (DEC-7699 item 6), since passing the budget slows the scripts
-        // and the bound's derivation holds them to their share with an
-        // entry of any length up to it.
+        // An entry's deadlines are the interrupt bound and, behind it, the
+        // runaway bound alone (REQ-7744): what is left of the second's
+        // budget no longer cuts them, as it did (DEC-7699 item 6), since
+        // passing the budget slows the scripts and the runaway bound's
+        // derivation holds them to their share with an entry of any length
+        // up to it.
         self.machine.host().begin_callback(context, Some(kind), numbers[0]);
         let began = crate::clock::now();
-        let result = self.machine.event(context, kind.number(), numbers, payload, crate::clock::after(self.time.runaway));
+        let result = self.machine.event(context, kind.number(), numbers, payload, Deadlines::after(self.time.interrupt, self.time.runaway));
         self.machine.host().end_callback();
         if result.is_err() {
             // A callback that was stopped used its time as one that

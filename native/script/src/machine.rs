@@ -6,7 +6,7 @@
 //! (`neoteletext-script-code`), under a memory cap and time limits.
 //!
 //! The module's only ways out are the host call `nt.call`, the clock check
-//! `nt.check`, and the few system calls of WASI preview 1 that the C
+//! `nt.check`, the interrupt question `nt.interrupt`, and the few system calls of WASI preview 1 that the C
 //! library's start-up, clock and standard streams import. Each is provided
 //! here by hand and no other import exists, so a module that asked for any
 //! other would fail to link and never run.
@@ -26,6 +26,15 @@
 //! so no single instruction does unbounded work between two epoch checks.
 //! The watchdog ending the process stands behind all of this, for time
 //! spent in the host's own code.
+//!
+//! **Interrupts** (REQ-7744 item 3). An entry that runs a script has an
+//! earlier deadline too, [`crate::limits::INTERRUPT_TIME_LIMIT`]. QuickJS
+//! asks the host at its own checks whether it has passed
+//! (`nt.interrupt`), and once it has, throws the script an uncatchable
+//! error that unwinds it to the shim: the entry returns as one that threw,
+//! marked [`Entry::interrupted`], the module's state whole, and the
+//! context goes on. The deadline above, the runaway bound, stays behind it
+//! for a script QuickJS does not stop.
 //!
 //! **Traps** (rule 5 of section 10.1; finding S-09, TODO-7275). Every
 //! call into the module, the small ones that allocate and free included,
@@ -55,8 +64,16 @@ const NT: &str = "nt";
 const WASI: &str = "wasi_snapshot_preview1";
 /// The module's imports, each by its module and name: the closed list
 /// (the crate's tests compare the module with it).
-pub const IMPORTS: [(&str, &str); 7] =
-    [(NT, "call"), (NT, "check"), (WASI, "clock_time_get"), (WASI, "fd_write"), (WASI, "fd_close"), (WASI, "fd_seek"), (WASI, "fd_fdstat_get")];
+pub const IMPORTS: [(&str, &str); 8] = [
+    (NT, "call"),
+    (NT, "check"),
+    (NT, "interrupt"),
+    (WASI, "clock_time_get"),
+    (WASI, "fd_write"),
+    (WASI, "fd_close"),
+    (WASI, "fd_seek"),
+    (WASI, "fd_fdstat_get"),
+];
 /// WASI's error numbers (wasi-libc `__wasi_errno_t`): success, a bad file
 /// descriptor.
 const ERRNO_SUCCESS: i32 = 0;
@@ -96,6 +113,9 @@ pub const ENTRY_THREW: i32 = 1 << 8;
 pub const ENTRY_REJECTED: i32 = 1 << 9;
 /// See [`ENTRY_THREW`].
 pub const ENTRY_MEMORY: i32 = 1 << 10;
+/// What the page's log says of an entry QuickJS interrupted, before where
+/// the script stood.
+pub const INTERRUPTED: &str = "INTERRUPT_TIME_LIMIT: the script ran past its time limit without returning and was interrupted; that callback or top level was abandoned and the page goes on";
 /// The shim's `nt_limit` questions, and what each must answer.
 const SHIM_LIMITS: [(i32, usize, &str); 5] = [
     (1, MAX_HOST_INTS + 1, "MAX_HOST_INTS"),
@@ -121,8 +141,10 @@ const WASM_PAGE_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
     /// An entry ran past its time limit without returning: for a
-    /// script's own code the runaway bound, `RUNAWAY_TIME_LIMIT` (REQ-7744
-    /// item 3). Budgets of time slow the scripts and never stop them.
+    /// script's own code the runaway bound, `RUNAWAY_TIME_LIMIT`, which
+    /// QuickJS's interrupt at `INTERRUPT_TIME_LIMIT` did not end first
+    /// (REQ-7744 item 3). Budgets of time slow the scripts and never stop
+    /// them.
     Time,
     /// QuickJS's heap was full, or the container's memory was refused.
     Memory,
@@ -183,6 +205,11 @@ pub struct State {
     limits: StoreLimits,
     /// When the entry running now must have ended.
     deadline: Option<Instant>,
+    /// When QuickJS is to interrupt the script the entry running now runs;
+    /// none for an entry that runs no script.
+    interrupt: Option<Instant>,
+    /// Whether QuickJS was told to interrupt it.
+    interrupted: bool,
     /// Where the shim keeps QuickJS's heap count in the module's memory.
     heap_address: Option<usize>,
 }
@@ -194,6 +221,18 @@ impl State {
             Some(deadline) if crate::clock::passed(deadline) => Err(wasmtime::Error::new(TimeUp)),
             _ => Ok(()),
         }
+    }
+
+    /// QuickJS's question at its checks: whether to interrupt the script
+    /// (1) or let it run on (0). A trap instead when the entry's own
+    /// deadline has passed too.
+    fn interrupt_now(&mut self) -> Result<i32, wasmtime::Error> {
+        self.check_time()?;
+        if self.interrupt.is_some_and(crate::clock::passed) {
+            self.interrupted = true;
+            return Ok(1);
+        }
+        Ok(0)
     }
 }
 
@@ -392,6 +431,7 @@ fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     }
     linker.func_wrap(NT, "call", call)?;
     linker.func_wrap(NT, "check", |caller: Caller<'_, State>| -> Result<(), wasmtime::Error> { caller.data().check_time() })?;
+    linker.func_wrap(NT, "interrupt", |mut caller: Caller<'_, State>| -> Result<i32, wasmtime::Error> { caller.data_mut().interrupt_now() })?;
     linker.func_wrap(WASI, "clock_time_get", |mut caller: Caller<'_, State>, clock: i32, _precision: i64, time: i32| -> Result<i32, wasmtime::Error> {
         clock_time_get(&mut caller, clock, time)
     })?;
@@ -621,6 +661,37 @@ pub struct Entry {
     pub error: Option<String>,
     /// How long it ran on the monotonic clock, host calls included.
     pub elapsed: Duration,
+    /// QuickJS interrupted it at its interrupt deadline: the script was
+    /// abandoned where it stood, and `threw` is set.
+    pub interrupted: bool,
+}
+
+/// An entry's two deadlines: when QuickJS is to interrupt the script it
+/// runs, and when the entry is stopped whatever it is doing, which stops
+/// the container.
+#[derive(Clone, Copy, Debug)]
+pub struct Deadlines {
+    /// When QuickJS interrupts the script; none for no interrupt.
+    pub interrupt: Option<Instant>,
+    /// When the entry is trapped and the container stopped.
+    pub backstop: Option<Instant>,
+}
+
+impl Deadlines {
+    /// The interrupt `interrupt` from now and the backstop `backstop` from
+    /// now, on the scripts' clock.
+    #[must_use]
+    pub fn after(interrupt: Duration, backstop: Duration) -> Self {
+        let now = crate::clock::now();
+        Self { interrupt: now.checked_add(interrupt), backstop: now.checked_add(backstop) }
+    }
+}
+
+impl From<Option<Instant>> for Deadlines {
+    /// A backstop alone: the script is never interrupted before it.
+    fn from(backstop: Option<Instant>) -> Self {
+        Self { interrupt: None, backstop }
+    }
 }
 
 /// One container: an instance of the module, with its store.
@@ -692,7 +763,8 @@ impl Machine {
         // module has no instruction that grows it (`table.grow` is theirs).
         let limits = StoreLimitsBuilder::new().memory_size(WASM_MEMORY_BYTES).instances(1).memories(1).tables(1).trap_on_grow_failure(false).build();
         let deadline = began.checked_add(CONTAINER_START_LIMIT);
-        let mut store = Store::new(engine.instantiable.module().engine(), State { host, limits, deadline, heap_address: None });
+        let mut store =
+            Store::new(engine.instantiable.module().engine(), State { host, limits, deadline, interrupt: None, interrupted: false, heap_address: None });
         store.limiter(|state| &mut state.limits);
         store.epoch_deadline_callback(|hook| at_epoch_deadline(hook.data()));
         // Instantiating is an entry like any other: without a copy-on-write
@@ -889,6 +961,19 @@ impl Machine {
         result
     }
 
+    /// [`Self::enter`] for an entry that runs a script: QuickJS is told to
+    /// interrupt it at `deadlines.interrupt`. Whether it was, beside the
+    /// result.
+    fn enter_script<P: WasmParams, R: WasmResults>(&mut self, function: &TypedFunc<P, R>, parameters: P, deadlines: Deadlines) -> (Result<R, Stop>, bool) {
+        let state = self.store.data_mut();
+        state.interrupt = deadlines.interrupt;
+        state.interrupted = false;
+        let result = self.enter(function, parameters, deadlines.backstop);
+        let state = self.store.data_mut();
+        state.interrupt = None;
+        (result, core::mem::take(&mut state.interrupted))
+    }
+
     fn bounded<P: WasmParams, R: WasmResults>(&mut self, function: &TypedFunc<P, R>, parameters: P, deadline: Option<Instant>) -> Result<R, Stop> {
         let Some(deadline) = deadline else { return Err(Stop::Time) };
         if crate::clock::passed(deadline) {
@@ -973,19 +1058,32 @@ impl Machine {
     }
 
     /// Reads an entry's result: its bits, and the error the shim kept.
-    fn finish(&mut self, bits: i32, began: Instant, deadline: Option<Instant>) -> Result<Entry, Stop> {
+    fn finish(&mut self, bits: i32, began: Instant, interrupted: bool, deadline: Option<Instant>) -> Result<Entry, Stop> {
         if bits < 0 {
             let stop = Stop::Trap(format!("the module refused the entry ({bits})"));
             self.stopped = Some(stop.clone());
             return Err(stop);
         }
-        let mut entry =
-            Entry { dispatch: bits & 0xFF, threw: bits & ENTRY_THREW != 0, rejected: bits & ENTRY_REJECTED != 0, error: None, elapsed: Duration::ZERO };
+        let mut entry = Entry {
+            dispatch: bits & 0xFF,
+            threw: bits & ENTRY_THREW != 0,
+            rejected: bits & ENTRY_REJECTED != 0,
+            error: None,
+            elapsed: Duration::ZERO,
+            interrupted,
+        };
         if entry.threw || entry.rejected {
             let capacity = i32::try_from(MAX_ERROR_BYTES.min(SCRATCH_BYTES)).unwrap_or(0);
             let length = self.enter(&self.exports.error.clone(), (self.scratch, capacity), deadline)?;
             let length = usize::try_from(length).unwrap_or(0).min(MAX_ERROR_BYTES);
             entry.error = read(self.memory.data(&self.store), self.scratch, length).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        }
+        if interrupted {
+            // What QuickJS threw names no limit: the log says which, with
+            // where the script stood.
+            entry.threw = true;
+            let at = entry.error.take().unwrap_or_default();
+            entry.error = Some(format!("{INTERRUPTED}\n{at}"));
         }
         entry.elapsed = crate::clock::since(began);
         if bits & ENTRY_MEMORY != 0 {
@@ -1003,7 +1101,9 @@ impl Machine {
     /// # Errors
     /// The stop, when the container is or becomes stopped. A script that
     /// throws is not a stop: the entry says so.
-    pub fn eval(&mut self, context: ContextId, source: &[u8], name: &str, strict: bool, deadline: Option<Instant>) -> Result<Entry, Stop> {
+    pub fn eval(&mut self, context: ContextId, source: &[u8], name: &str, strict: bool, deadlines: impl Into<Deadlines>) -> Result<Entry, Stop> {
+        let deadlines = deadlines.into();
+        let deadline = deadlines.backstop;
         let began = crate::clock::now();
         if source.len() > MAX_SCRIPT_BYTES {
             return Err(Stop::Trap("a script longer than MAX_SCRIPT_BYTES was given to the container".into()));
@@ -1022,10 +1122,11 @@ impl Machine {
         self.put(code.saturating_add(length), &[0])?;
         self.put(label, name.as_bytes())?;
         self.put(label.saturating_add(name_length), &[0])?;
-        let bits = self.enter(&self.exports.eval.clone(), (context.number(), code, length, label, i32::from(strict)), deadline)?;
+        let (bits, interrupted) = self.enter_script(&self.exports.eval.clone(), (context.number(), code, length, label, i32::from(strict)), deadlines);
+        let bits = bits?;
         self.enter(&self.exports.free.clone(), code, deadline)?;
         self.enter(&self.exports.free.clone(), label, deadline)?;
-        self.finish(bits, began, deadline)
+        self.finish(bits, began, interrupted, deadline)
     }
 
     /// Compiles `source` in `context` as a classic script named `name`,
@@ -1061,7 +1162,9 @@ impl Machine {
     /// before `deadline`. The crate's own: QuickJS does not check the
     /// bytecode it reads, so nothing but what the engine compiled itself
     /// is ever given to it.
-    pub(crate) fn run(&mut self, context: ContextId, bytecode: &[u8], deadline: Option<Instant>) -> Result<Entry, Stop> {
+    pub(crate) fn run(&mut self, context: ContextId, bytecode: &[u8], deadlines: impl Into<Deadlines>) -> Result<Entry, Stop> {
+        let deadlines = deadlines.into();
+        let deadline = deadlines.backstop;
         let began = crate::clock::now();
         let length = i32::try_from(bytecode.len()).map_err(|_| Stop::Container("the prelude's bytecode is too long".into()))?;
         let code = self.enter(&self.exports.alloc.clone(), length, deadline)?;
@@ -1070,9 +1173,10 @@ impl Machine {
             return Err(Stop::Memory);
         }
         self.put(code, bytecode)?;
-        let bits = self.enter(&self.exports.run.clone(), (context.number(), code, length), deadline)?;
+        let (bits, interrupted) = self.enter_script(&self.exports.run.clone(), (context.number(), code, length), deadlines);
+        let bits = bits?;
         self.enter(&self.exports.free.clone(), code, deadline)?;
-        self.finish(bits, began, deadline)
+        self.finish(bits, began, interrupted, deadline)
     }
 
     /// Gives `context` one event, to end before `deadline`.
@@ -1080,7 +1184,8 @@ impl Machine {
     /// # Errors
     /// The stop, when the container is or becomes stopped. A handler that
     /// throws is not a stop: the entry says so.
-    pub fn event(&mut self, context: ContextId, kind: i32, numbers: [i32; 4], payload: Given<'_>, deadline: Option<Instant>) -> Result<Entry, Stop> {
+    pub fn event(&mut self, context: ContextId, kind: i32, numbers: [i32; 4], payload: Given<'_>, deadlines: impl Into<Deadlines>) -> Result<Entry, Stop> {
+        let deadlines = deadlines.into();
         let began = crate::clock::now();
         let mut words = Vec::new();
         let (bytes, payload_kind): (&[u8], i32) = match payload {
@@ -1098,8 +1203,9 @@ impl Machine {
         self.put(self.scratch, bytes)?;
         let [a, b, c, d] = numbers;
         let length = i32::try_from(bytes.len()).unwrap_or(0);
-        let bits = self.enter(&self.exports.event.clone(), (context.number(), kind, a, b, c, d, self.scratch, length, payload_kind), deadline)?;
-        self.finish(bits, began, deadline)
+        let (bits, interrupted) =
+            self.enter_script(&self.exports.event.clone(), (context.number(), kind, a, b, c, d, self.scratch, length, payload_kind), deadlines);
+        self.finish(bits?, began, interrupted, deadlines.backstop)
     }
 }
 
@@ -1151,7 +1257,7 @@ impl Probe {
         let container = |error: wasmtime::Error| Stop::Container(format!("{error:#}"));
         let module = compile(&crate::probe::forwarder(image, pages))?;
         let limits = StoreLimitsBuilder::new().memory_size(WASM_MEMORY_BYTES).instances(1).memories(1).tables(1).build();
-        let mut store = Store::new(module.engine(), State { host, limits, deadline: None, heap_address: None });
+        let mut store = Store::new(module.engine(), State { host, limits, deadline: None, interrupt: None, interrupted: false, heap_address: None });
         store.limiter(|state| &mut state.limits);
         // The forwarder has no loop: its calls are bounded by the imports'
         // own clock checks, and this engine's epoch is never advanced.

@@ -1174,6 +1174,11 @@ function dispatch(kind, a, b, c, d, payload) {
 
 setDispatch(function (kind, a, b, c, d, payload) {
   dispatching = { handled: false, threw: false };
+  // Between callbacks no scope is open and no error is being reported. A
+  // callback QuickJS interrupted (INTERRUPT_TIME_LIMIT, REQ-7744) ran no
+  // `finally`, so what one would have put back is put back here.
+  currentScope = null;
+  reporting = false;
   return dispatch(kind, a, b, c, d, payload);
 });
 
