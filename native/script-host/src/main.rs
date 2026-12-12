@@ -35,28 +35,12 @@
 use std::io::{BufReader, BufWriter};
 use std::process::ExitCode;
 
+use neoteletext_script::limits::SCRIPT_STACK_BYTES;
 use neoteletext_script::watchdog::WATCHDOG_EXIT_STATUS;
 use neoteletext_script::{Engine, Settings, TimeLimits, Watchdog};
 use ring::rand::{SecureRandom, SystemRandom};
 use script_host::{End, serve};
 
-/// The stack of the thread the scripts run on. The module's compiled code
-/// runs on it, bounded by the engine's `MAX_WASM_STACK_BYTES`, with the
-/// host's own frames beside (DEC-7699 item 7). 8 MiB is the main
-/// thread's usual size on Linux and macOS, given here by name so that
-/// the scripts' thread has it on every platform, Windows' 1 MiB main
-/// thread included, and so that it is counted once in the process's
-/// memory limit.
-const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
-// The engine's bound on the compiled code's stack is reached before the
-// thread's own end, so deep recursion is a trap and never a fault.
-const _: () = assert!(neoteletext_script::limits::MAX_WASM_STACK_BYTES < SCRIPT_STACK_BYTES);
-// The stack is part of what the process may hold beside a container's
-// memory at its largest.
-const _: () = assert!(
-    SCRIPT_STACK_BYTES + neoteletext_script::limits::WASM_MEMORY_BYTES + neoteletext_script::limits::MAX_HOST_STATE_BYTES
-        < neoteletext_script::limits::SCRIPT_PROCESS_MEMORY_BYTES
-);
 // The watchdog's status is no status the program gives for anything else.
 const _: () = assert!(WATCHDOG_EXIT_STATUS != 0 && WATCHDOG_EXIT_STATUS != 1);
 
