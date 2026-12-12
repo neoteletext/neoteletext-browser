@@ -244,8 +244,14 @@ fn a18_the_sid_player_sounds() {
 /// M5) are taken, and S swaps a07's second tone for another preset.
 #[test]
 fn a07_and_a17_the_cs80_from_its_preset_tones() {
-    assert!(heard(include_str!("pages/audio-examples/a07.js"), None).energy(1, 180) > 0);
-    assert!(heard(include_str!("pages/audio-examples/a07.js"), Some("60 key s\n")).energy(61, 180) > 0, "the preset tone swapped");
+    let unswapped = heard(include_str!("pages/audio-examples/a07.js"), None);
+    let swapped = heard(include_str!("pages/audio-examples/a07.js"), Some("60 key s\n"));
+    assert!(unswapped.energy(1, 180) > 0);
+    assert!(swapped.energy(61, 180) > 0, "the preset tone swapped");
+    // Tone II is heard only once MIX I-II leaves channel I alone, so the
+    // swap must change the samples after it (TODO-7989).
+    let after = 61 * SAMPLES_PER_TICK..180 * SAMPLES_PER_TICK;
+    assert!(unswapped.samples.get(after.clone()) != swapped.samples.get(after), "S's swap of tone II is heard");
     assert!(heard(include_str!("pages/audio-examples/a17.js"), None).energy(1, 60) > 0);
 }
 
