@@ -632,12 +632,42 @@ impl Engine {
     /// its own, as many as the bound leaves.
     fn extend_watch(&mut self, open: &mut RulesOpen) {
         let room = MAX_WATCH_SLOTS.saturating_sub(open.watch.len());
+        let slots = self.scripts_watch(room);
+        open.watch.extend_from_slice(&slots);
+    }
+
+    /// The scripts' metered slots, at most `room`, as they are told to
+    /// the sound helper; a list unlike the last told drops the values
+    /// metered for that one.
+    fn scripts_watch(&mut self, room: usize) -> Vec<WatchSlot> {
         let slots = self.script_audio.metered_slots(room);
         if slots != self.script_audio.told {
             self.script_audio.metered.clear();
         }
-        open.watch.extend_from_slice(&slots);
-        self.script_audio.told = slots;
+        self.script_audio.told.clone_from(&slots);
+        slots
+    }
+
+    /// For a host that evaluates no rule table, the standalone runner:
+    /// when the scripts' watch lists changed, the watch list the sound
+    /// helper is to meter, which is theirs alone (section 3.5.7), as
+    /// [`Self::merge_script_watch`] gives it after a table's none; else
+    /// `None`. An empty list tells the sound helper to meter nothing.
+    pub fn script_watch_alone(&mut self) -> Option<Vec<WatchSlot>> {
+        if !core::mem::take(&mut self.script_audio.changed) {
+            return None;
+        }
+        Some(self.scripts_watch(MAX_WATCH_SLOTS))
+    }
+
+    /// For the same host: the sound helper's metered report of that list
+    /// (RULE-33 item 4), the values a step then reads (section 3.5.8). A
+    /// report of another length than the list told is dropped, as the
+    /// trusted core drops it.
+    pub fn script_metered_alone(&mut self, values: &[u8]) {
+        if values.len() == self.script_audio.told.len() {
+            self.script_audio.metered = values.to_vec();
+        }
     }
 
     /// Splits the sound helper's metered report of the merged list: the

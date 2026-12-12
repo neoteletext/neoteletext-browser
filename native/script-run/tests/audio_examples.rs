@@ -10,8 +10,9 @@
 //! The examples that load a sound file or play a stream (a02, a05, a11,
 //! a12 and a14) are given the files beside them in `pages/audio-examples/`,
 //! which the runner serves as the trusted core and the fetcher would
-//! (TODO-7650 step B6). The runner has no sound helper to meter, so a
-//! watched level, envelope or voice count reads 0.
+//! (TODO-7650 step B6). The runner's mixer meters what it renders, as
+//! the sound helper does, so a watched level, envelope or voice count
+//! follows the sound tick by tick (TODO-7991).
 //!
 //! # The sound files
 //!
@@ -66,6 +67,19 @@ impl Heard {
     fn silent(&self) -> bool {
         self.samples.iter().all(|&sample| sample == 0)
     }
+
+    /// The values the page logged after `label` each tick, by tick.
+    fn logged(&self, label: &str) -> Vec<(usize, i32)> {
+        let marker = format!(" page log {label}");
+        self.log
+            .iter()
+            .filter_map(|line| {
+                let (tick, rest) = line.split_once(' ')?;
+                let value = rest.strip_prefix(marker.trim_start())?.trim();
+                Some((tick.parse().ok()?, value.parse().ok()?))
+            })
+            .collect()
+    }
 }
 
 /// The channel's sound files and streams the examples load and play.
@@ -110,8 +124,11 @@ fn a01_the_chip_sounds_from_its_own_words() {
     let gated = heard(source, Some("10 keydown \\s\n120 keyup \\s\n"));
     let (tone, step) = (gated.energy(12, 120), ungated.energy(12, 120));
     assert!(tone > step.saturating_mul(10), "the gated voice holds {tone}, the chip ungated {step}");
-    let logged: Vec<&String> = gated.log.iter().filter(|line| line.contains(" page log ")).collect();
-    assert!(!logged.is_empty() && logged.iter().all(|line| line.ends_with(" 0")), "the runner meters nothing: {logged:?}");
+    // The envelope's level, as the mixer meters it (TODO-7991): above 0
+    // while the gate is open, and 0 with the gate never opened.
+    let (open, shut) = (gated.logged(""), ungated.logged(""));
+    assert!(open.iter().any(|&(tick, value)| (12..120).contains(&tick) && value > 0), "the gated envelope is metered: {open:?}");
+    assert!(!shut.is_empty() && shut.iter().all(|&(_, value)| value == 0), "the closed envelope reads 0: {shut:?}");
 }
 
 /// a03: synth106's held note and synth60's timed one sound at once, their
@@ -191,6 +208,12 @@ fn a13_two_devices_share_a_channel_and_escape_stops_them() {
     let played = heard(include_str!("pages/audio-examples/a13.js"), Some("150 key Escape\n"));
     assert!(played.energy(1, 60) > 0, "the chain sounds before any input");
     assert_eq!(played.energy(180, 240), 0, "every channel stopped");
+    // The hall's level, as the mixer meters it (TODO-7991): above 0 while
+    // the chain sounds, 0 once it is silent.
+    let hall = played.logged("hall ");
+    assert!(hall.iter().any(|&(tick, value)| tick < 150 && value > 0), "the hall's level is metered while it sounds: {hall:?}");
+    assert!(hall.iter().filter(|&&(tick, _)| tick >= 181).all(|&(_, value)| value == 0), "and reads 0 when silent: {hall:?}");
+    assert!(hall.iter().any(|&(tick, _)| tick >= 181), "{hall:?}");
 }
 
 /// a15: the TB-303's own pattern, with its fill, sounds; Escape stops the

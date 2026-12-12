@@ -5,10 +5,16 @@
 //! tick's samples at a time into a WAV file (script-api.md section 16).
 //! No device is opened and no clock read: a tick is always
 //! [`SAMPLES_PER_TICK`] samples.
+//!
+//! The mixer meters what it renders as it does in the sound helper: a
+//! watch list given it is read once a tick's samples are rendered, and
+//! its report is what the scripts' watched values read at the next step
+//! (script-api.md section 3.5.8, RULE-33).
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
-use protocol::audio::Audio;
+use protocol::audio::{Audio, WatchSlot};
+use protocol::sound::FromSound;
 use sound::audio::{Deadlines, Link, Mixers, apply, render};
 
 use crate::limits::{BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, SAMPLES_PER_TICK, WAV_HEADER_BYTES};
@@ -90,6 +96,25 @@ impl Speaker {
     pub fn voice(&mut self, audio: Audio) -> Option<(u8, u16, protocol::script::Refusal)> {
         self.operations = self.operations.saturating_add(1);
         apply(&self.mixers, VIEW, audio)
+    }
+
+    /// The watch list the mixer meters, replacing the one before, as the
+    /// trusted core gives the sound helper the open page's (RULE-33 item
+    /// 2). It is no voice operation, so it is not counted as one.
+    pub fn watch(&mut self, slots: Vec<WatchSlot>) {
+        let _refused = apply(&self.mixers, VIEW, Audio::Watch(slots));
+    }
+
+    /// The mixer's metered report since the last call, if one is due: the
+    /// values of its watch list in order, each 0 to 255 as the sound
+    /// helper meters it (RULE-33 item 3). Its other reports have no
+    /// receiver in the runner.
+    pub fn metered(&mut self) -> Option<Vec<u8>> {
+        let reports = self.mixers.lock().unwrap_or_else(PoisonError::into_inner).take_reports();
+        reports.into_iter().rev().find_map(|report| match report {
+            FromSound::Metered { channel: VIEW, values } => Some(values),
+            _ => None,
+        })
     }
 
     /// Renders one tick's samples; gives them and their loudest.

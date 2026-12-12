@@ -405,6 +405,11 @@ impl Running {
                 self.screen.sound_refused(channel, device, what);
             }
         }
+        // After the voice operations, as the decoder's watch list follows
+        // its batch to the sound helper.
+        if let Some(slots) = self.screen.watch_changed() {
+            self.speaker.watch(slots);
+        }
     }
 
     /// What was served of the scripts' sound files, in the log.
@@ -737,6 +742,11 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
         let (block, peak) = running.speaker.tick();
         if rendering && let Err(why) = outside.sound(block) {
             return Err(Failure::usage(format!("the sound could not be kept: {why}")));
+        }
+        // What the mixer metered of the tick just rendered: the scripts'
+        // watched values at the next step (section 3.5.8).
+        if let Some(values) = running.speaker.metered() {
+            running.screen.metered(&values);
         }
         if snapshot_ticks.binary_search(&tick).is_ok() {
             match running.screen.snapshot() {

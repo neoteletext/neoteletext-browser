@@ -357,11 +357,25 @@ impl Screen {
         self.engine.script_device_refused(channel, device, what);
     }
 
+    /// The watch list the mixer is to meter, when the scripts' lists
+    /// changed (section 3.5.7): theirs alone, since the runner evaluates
+    /// no rule table.
+    pub fn watch_changed(&mut self) -> Option<Vec<protocol::audio::WatchSlot>> {
+        self.engine.script_watch_alone()
+    }
+
+    /// The mixer's metered report of that list, which the scripts' next
+    /// step reads, as the trusted core gives the decoder the sound
+    /// helper's (RULE-33 item 4).
+    pub fn metered(&mut self, values: &[u8]) {
+        self.engine.script_metered_alone(values);
+    }
+
     /// What a step tells the scripts of their sound: each context's
     /// watched values (section 3.5.7) and the refusals since the last
-    /// step, at most `room` of them. The runner has no sound helper to
-    /// meter, so a metered value (a level, an envelope's stage or level,
-    /// the voices sounding) reads 0 here.
+    /// step, at most `room` of them. A metered value (a level, an
+    /// envelope's stage or level, the voices sounding) is the mixer's
+    /// report after the last tick rendered ([`Self::metered`]).
     pub fn step_sound(&mut self, room: usize) -> (Vec<protocol::script::AudioValues>, Vec<protocol::script::SoundReport>) {
         let values = [ContextId::Page, ContextId::Channel].into_iter().filter_map(|context| self.engine.script_audio_values(context)).collect();
         let mut reports = self.engine.script_sound_state().take_refusals(room);

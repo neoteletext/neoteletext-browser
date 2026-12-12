@@ -289,15 +289,6 @@ fn kind_of(code: u8, variant: u8) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.code == code && kind.variant == variant)
 }
 
-/// Why a block could not hold a setup's message, as the bound it names.
-fn block_error(error: WriteError) -> Reply {
-    match error {
-        WriteError::TooManyEvents => range("MOST_EVENTS", "a setup holds too many messages for one block"),
-        WriteError::Full => range("MOST_BLOCK_BYTES", "a setup holds more than one block's bytes"),
-        _ => type_error("a setup's message cannot be carried in a block"),
-    }
-}
-
 /// ASID register data from `pairs` of ID and value, as the bytes after
 /// its `0xF0`: the chip's own encoder (S6581-10 to S6581-13).
 fn register_message(pairs: &[u8]) -> Result<Vec<u8>, Reply> {
@@ -411,17 +402,25 @@ impl SetupReader<'_> {
     }
 }
 
+/// One message of a start's setup, and whether a setting that only a
+/// start sets gave it (TE-3), so that it must be in the setup block.
+struct SetupMessage {
+    message: Owned,
+    start_only: bool,
+}
+
 /// A start's setup list as the messages it stands for, in order.
-fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Reply> {
+fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<SetupMessage>, Reply> {
     let mut reader = SetupReader { rest: list };
     let mut messages = Vec::new();
+    let mut any = |owned: Vec<Owned>, start_only: bool| messages.extend(owned.into_iter().map(|message| SetupMessage { message, start_only }));
     while !reader.rest.is_empty() {
         match reader.byte()? {
             SETUP_PATCH => {
                 let channel = reader.byte()?;
                 let length = usize::from(u16::from_be_bytes([reader.byte()?, reader.byte()?]));
                 let bytes = reader.take(length)?;
-                messages.extend(patch_of(code, variant, bytes, channel)?);
+                any(patch_of(code, variant, bytes, channel)?, false);
             }
             SETUP_CONTROL => {
                 let channel = reader.byte()?;
@@ -429,7 +428,7 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Repl
                 if channel > CHANNEL_MASK {
                     return Err(type_error("a setup's control is on MIDI channel 1 to 16"));
                 }
-                messages.push(Owned::Channel(ChannelMessage { status: status::CONTROL_CHANGE | channel, data1: controller, data2: value }));
+                any(vec![Owned::Channel(ChannelMessage { status: status::CONTROL_CHANGE | channel, data1: controller, data2: value })], false);
             }
             // Section 10.2, operation 32's kind 3: a field number and a
             // value, each two bytes, as form 3 of operation 23, on the
@@ -437,7 +436,7 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Repl
             SETUP_SETTING => {
                 let number = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
                 let value = i32::from(u16::from_be_bytes([reader.byte()?, reader.byte()?]));
-                messages.extend(settings::set_field(code, variant, 0, number, value, true)?);
+                any(settings::set_field(code, variant, 0, number, value, true)?, settings::start_only(code, variant, number));
             }
             SETUP_REGISTERS => {
                 let count = usize::from(reader.byte()?);
@@ -445,7 +444,7 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<Owned>, Repl
                 if code != SYNTH6581 {
                     return Err(type_error("only a chip takes register writes"));
                 }
-                messages.push(Owned::SystemExclusive(register_message(pairs)?));
+                any(vec![Owned::SystemExclusive(register_message(pairs)?)], false);
             }
             _ => return Err(type_error("a start's setup list holds an entry of no known kind")),
         }
@@ -887,6 +886,14 @@ impl Host {
     /// into the setup block (MIDI-23 at tick 0), every message checked. No
     /// count of devices (`MOST_LOCAL_SOUNDS` withdrawn, DEC-7904 item 14):
     /// only the instrument process refuses a start, as event 25.
+    ///
+    /// Section 3.5.5's `start` and section 16's `MOST_BLOCK_BYTES`: the
+    /// setup block holds as many of the setup's messages as fit in one
+    /// block's bytes and events, in order, and what does not fit follows
+    /// the start as the ordinary messages it is, at the start's own time,
+    /// each a sound command. A message of a setting only a start sets
+    /// (TE-3) is in the block or the start is refused, since sent after it
+    /// the device would not take it.
     fn plan_start(&self, context: ContextId, ints: &Ints<'_>, list: &[u8]) -> Result<Planned, Reply> {
         let [channel, code, variant, gain, fade, duck, option, split, at] = ints.exactly()?;
         let channel = within(channel, 0, AUDIO_CHANNELS.saturating_sub(1), "AUDIO_CHANNELS", "an audio channel")?;
@@ -909,18 +916,37 @@ impl Host {
         let messages = setup_messages(kind.code, kind.variant, list)?;
         let mut buffer = vec![0_u8; crate::limits::MOST_BLOCK_BYTES];
         let mut block = BlockWriter::new(&mut buffer);
-        for message in &messages {
+        let mut beyond = Vec::new();
+        for SetupMessage { message, start_only } in messages {
             if !watch::accepts(kind.code, kind.variant, &message.message()) {
                 return Err(type_error("the family does not take a message of the setup (its document lists what it takes)"));
             }
-            block.push(0, &message.message()).map_err(block_error)?;
+            // Once one message has not fit, every later one follows it, so
+            // that the setup's order is kept.
+            if beyond.is_empty() {
+                match block.push(0, &message.message()) {
+                    Ok(()) => continue,
+                    Err(WriteError::Full | WriteError::TooManyEvents) => {}
+                    Err(_) => return Err(type_error("a setup's message cannot be carried in a block")),
+                }
+            }
+            if start_only {
+                return Err(range("MOST_BLOCK_BYTES", "a setting only a start sets falls beyond the setup block's bytes"));
+            }
+            if let Owned::SystemExclusive(bytes) = &message
+                && !protocol::script::batch::whole_system_exclusive(bytes)
+            {
+                return Err(range("MOST_MESSAGE_BYTES", "a setup's system exclusive message beyond the setup block is longer than an ordinary message"));
+            }
+            beyond.push(message);
         }
         let setup = block.bytes().to_vec();
         let id = self.audio.next_id();
-        let operation =
+        let start =
             SoundOperation::LocalStart { context, local: id, channel, code: kind.code, variant: kind.variant, gain, fade_ms, duck, option, split, setup, at };
+        let operations = core::iter::once(start).chain(beyond.into_iter().map(|message| message.operation(id, at))).collect();
         let made = ScriptLocal { id, context, channel, code: kind.code, variant: kind.variant };
-        Ok(Planned { operations: vec![operation], reply: Reply::Int(i32::from(id)), made: Some(made), note: None })
+        Ok(Planned { operations, reply: Reply::Int(i32::from(id)), made: Some(made), note: None })
     }
 
     /// Operation 24's list read whole: RULE-27's and RULE-28's values, at
