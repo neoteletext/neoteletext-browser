@@ -9,7 +9,7 @@
 // nothing of the prelude around it, so that the same model can drive the
 // instruments over another port, such as the page runner's. The port is:
 //   kinds, midi, bounds          the tables: KINDS (section 3.5.6), MIDI's numbers, the bounds it names
-//   cs80Presets, deviceBands     the CS-80's preset tones (S80-42), synth8's selector bands (S8-21) and the CS-80's glide bands (S80-27)
+//   cs80Presets                  the CS-80's preset tones (S80-42)
 //   play(channel, sound, gain, flags, fade, duck, at) => local id or 0
 //   stop(channel, fade, at)      gain(channel, gain, fade, at)
 //   start(channel, code, variant, gain, fade, duck, option, split, at, setup) => local id
@@ -77,9 +77,10 @@ function soundDevices(port) {
   // S8-15: the Jupiter-8's portamento mode controller.
   const JUPITER_PORTAMENTO_MODE = 118;
   const JUPITER_PORTAMENTO_MODES = { off: 0, upper: 1, on: 2 };
-  // S8-19 and synth8.md's band table (n = 4, byte 37): each assign mode's
-  // canonical value, Poly-1, Solo, Unison and Poly-2 in that order.
-  const JUPITER_ASSIGN = { "poly-1": 0, solo: 32, unison: 64, "poly-2": 96 };
+  // S8-19: each assign mode as the API names it, and the position of the
+  // setting `assign_mode` it is, which the host sends at its canonical
+  // value (S8-21 item 4).
+  const JUPITER_ASSIGN = { "poly-1": "poly_1", solo: "solo", unison: "unison", "poly-2": "poly_2" };
   // S80-47: the CS-80's coarse and fine tune.
   const CS80_TUNE = [93, 94];
   // S80-36's bank select values, and S53-13's: user groups 1 to 5 are 1 to
@@ -116,9 +117,6 @@ function soundDevices(port) {
   // S80-42: the preset tones in their order, each its tone's settings.
   const CS80_PRESET_TONES = port.cs80Presets;
   const CS80_PRESETS = Object.freeze(CS80_PRESET_TONES.map((preset) => preset.name));
-  // The value of each position of synth8's selectors (S8-21 item 4) and of
-  // the CS-80's GLIDE MODE (S80-27).
-  const BANDS = port.deviceBands;
 
   // ------------------------------------------------------------ values
 
@@ -233,6 +231,8 @@ function soundDevices(port) {
     });
   }
   Object.freeze(KINDS);
+  // A position named by a whole number in decimal (section 3.5.4).
+  const NUMBER_NAME = /^(?:0|[1-9][0-9]*)$/u;
   function positionValue(field, index) {
     const name = field.values[index];
     if (name === "false") return false;
@@ -258,6 +258,12 @@ function soundDevices(port) {
       const index = field.values.indexOf(String(value));
       if (index >= 0) return index;
       if (typeof value !== "number") throw new TypeError(field.name + " is one of " + field.values.join(", "));
+      // Section 3.5.4: a selector whose positions are named by numbers
+      // (the vocoder's band counts) takes no number but its names, so
+      // that a place is never read as a count (`set("bands", 5)`).
+      if (field.values.every((name) => NUMBER_NAME.test(name))) {
+        throw new RangeError("FIELD_RANGE: " + field.name + " is one of " + field.values.join(", ") + ", not " + value);
+      }
     }
     // A number in the field's own scale is taken to its nearest step, as a
     // knob turned to it is: a time computed from a tempo is rarely whole.
@@ -511,6 +517,8 @@ function soundDevices(port) {
   // order of synth60's positions; synth8 has random besides.
   const ARPEGGIO_MODE_NAMES = ["up", "up and down", "down", "random"];
   const ARPEGGIO_MODES = ["up", "up_and_down", "down"];
+  // synth8's positions of `arpeggio_mode`, in its order (S8-32).
+  const SYNTH8_ARPEGGIO_MODES = ["up", "down", "up_and_down", "random"];
   // synth8's ARPEGGIO_CLOCKS order (S8-33), and synth60's positions.
   const ARPEGGIO_CLOCK_NAMES = ["internal", "eighths", "eighth_triplets", "sixteenths"];
   // A mode's place in the family's own order: synth60's up, up and down,
@@ -780,9 +788,9 @@ function soundDevices(port) {
       extra.modulation = (amount, options) => control(device, part, CC.MODULATION, amount, options);
     } else {
       extra.assign = (mode, options) => {
-        const value = JUPITER_ASSIGN[mode];
-        if (value === undefined) throw new TypeError("an assign mode is poly-1, poly-2, solo or unison");
-        setSettings(device, part, "", "assign_mode", value, options);
+        const position = JUPITER_ASSIGN[mode];
+        if (position === undefined) throw new TypeError("an assign mode is poly-1, poly-2, solo or unison");
+        setSettings(device, part, "", "assign_mode", position, options);
       };
     }
     return Object.freeze(mix({ set: surface.set, watch: surface.watch, describe: surface.describe }, keysCapability(device, part, WITH_VELOCITY.includes(device.kind)), bendOf(device, part), programOf(device, part), extra));
@@ -912,10 +920,9 @@ function soundDevices(port) {
         // S8-18 and S8-32: whole, dual or split, live, with the split's
         // key.
         keyMode(mode, options) {
-          const position = KEY_MODES[mode];
-          if (position === undefined) throw new TypeError("synth8's key mode is whole, dual or split");
+          if (KEY_MODES[mode] === undefined) throw new TypeError("synth8's key mode is whole, dual or split");
           const o = options || {};
-          const settings = { key_mode: BANDS.keyMode[position] };
+          const settings = { key_mode: mode };
           if (o.split !== undefined) settings.split_point = keyOf(o.split);
           setSettings(device, 0, "", settings, o);
         },
@@ -938,13 +945,10 @@ function soundDevices(port) {
             return;
           }
           const a = arpeggio || {};
-          const settings = { arpeggio: true, arpeggio_clock: BANDS.arpeggioClock[ARPEGGIO_CLOCK_NAMES.indexOf(divisionOf(a))] };
-          if (a.mode !== undefined) settings.arpeggio_mode = BANDS.arpeggioMode[arpeggioMode(a.mode, 4)];
-          if (a.range !== undefined) {
-            const range = int(a.range, undefined, "an arpeggio's range");
-            if (range < 1 || range > BANDS.arpeggioRange.length) throw new RangeError("FIELD_RANGE: the arpeggio's range is 1 to " + BANDS.arpeggioRange.length + " octaves");
-            settings.arpeggio_range = BANDS.arpeggioRange[range - 1];
-          }
+          // The positions of the settings, by their names (S8-32).
+          const settings = { arpeggio: true, arpeggio_clock: divisionOf(a) };
+          if (a.mode !== undefined) settings.arpeggio_mode = SYNTH8_ARPEGGIO_MODES[arpeggioMode(a.mode, 4)];
+          if (a.range !== undefined) settings.arpeggio_range = int(a.range, undefined, "an arpeggio's range");
           if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
           setSettings(device, 0, "", settings, options);
           jupiterClock.follow(a.clock, options);
@@ -982,11 +986,10 @@ function soundDevices(port) {
           if (mode !== "I" && mode !== "II") throw new TypeError("the CS-80's sustain is I or II");
           setSettings(device, 0, "", "sustain_mode", mode === "II", options);
         },
-        // S80-27: GLIDE MODE's bands, portamento, off and glissando.
+        // S80-27: GLIDE MODE's positions, portamento, off and glissando.
         glide(mode, speed, options) {
-          const band = ["portamento", "off", "glissando"].indexOf(mode);
-          if (band < 0) throw new TypeError("the CS-80's glide is portamento, off or glissando");
-          const settings = { glide_mode: BANDS.cs80Glide[band] };
+          if (!["portamento", "off", "glissando"].includes(mode)) throw new TypeError("the CS-80's glide is portamento, off or glissando");
+          const settings = { glide_mode: mode };
           if (speed !== undefined) settings.glide_speed = speed;
           setSettings(device, 0, "", settings, options);
         },

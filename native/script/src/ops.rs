@@ -1042,11 +1042,10 @@ fn kinds(out: &mut String, tables: &[KindTable]) {
 /// with its code, variant, family document and every setting (name, least,
 /// greatest, positions, start, settable, inert, group, priority, unit and
 /// law), the CS-80's preset tones with their tone settings (S80-42), the
-/// TR-808's drums (S808-3), and the selector bands the prelude's
-/// `DEVICE_BANDS` holds. `engine` is the commit of the engine,
+/// TR-808's drums (S808-3). `engine` is the commit of the engine,
 /// neoteletext-renderer-teletext, the tables are read from, which the
-/// document names. It is written from [`kind_tables`], [`preset_tones`]
-/// and [`device_bands`], which also write the prelude, so the export and
+/// document names. It is written from [`kind_tables`] and
+/// [`preset_tones`], which also write the prelude, so the export and
 /// the prelude cannot differ. One setting, preset or drum is one line, so
 /// that a change to one is one changed line.
 #[must_use]
@@ -1126,11 +1125,10 @@ pub fn sound_tables(engine: &str) -> String {
             kind
         })
         .collect();
-    let bands: Vec<String> = device_bands().iter().map(|(name, values)| format!("{}: [{}]", text(name), numbers(values, ", "))).collect();
     let mut out =
         format!("{{\n{MEMBER_INDENT}\"$comment\": {},\n{MEMBER_INDENT}\"engine\": {},\n{MEMBER_INDENT}\"kinds\": ", text(TABLES_COMMENT), text(engine));
     json_lines(&mut out, &kinds, MEMBER_INDENT);
-    let _ = write!(out, ",\n{MEMBER_INDENT}\"bands\": {{{}}}\n}}\n", bands.join(", "));
+    out.push_str("\n}\n");
     out
 }
 
@@ -1170,11 +1168,6 @@ fn json_lines(out: &mut String, items: &[String], indent: &str) {
     out.push(']');
 }
 
-/// `values` written as decimal numbers, separated by `separator`.
-fn numbers(values: &[u8], separator: &str) -> String {
-    values.iter().map(u8::to_string).collect::<Vec<_>>().join(separator)
-}
-
 /// A linear law as `describe` shows it: the amount in its unit from the
 /// value `v`, as the devices' core's `Linear::amount` computes it.
 fn law_text(law: &neoteletext_audio_instruments::midi::Linear) -> String {
@@ -1198,8 +1191,7 @@ fn bound(value: i32) -> String {
     if value == i32::MIN || value == i32::MAX { "null".to_owned() } else { value.to_string() }
 }
 
-/// Writes `CS80_PRESET_TONES`, the CS-80's preset tones ([`preset_tones`]),
-/// and `DEVICE_BANDS`, the selectors' bands ([`device_bands`]).
+/// Writes `CS80_PRESET_TONES`, the CS-80's preset tones ([`preset_tones`]).
 fn device_tables(out: &mut String) {
     use core::fmt::Write as _;
     out.push_str("const CS80_PRESET_TONES = Object.freeze([");
@@ -1211,8 +1203,6 @@ fn device_tables(out: &mut String) {
         out.push_str("}) }),");
     }
     out.push_str("]);\n");
-    let bands: Vec<String> = device_bands().iter().map(|(name, values)| format!("{name}: Object.freeze([{}])", numbers(values, ","))).collect();
-    let _ = writeln!(out, "const DEVICE_BANDS = Object.freeze({{ {} }});", bands.join(", "));
 }
 
 /// The CS-80's 22 preset tones in S80-42's order, each its name and its
@@ -1233,26 +1223,6 @@ fn preset_tones() -> Vec<(&'static str, Vec<(&'static str, i32)>)> {
             (*name, tone)
         })
         .collect()
-}
-
-/// The value of each position of synth8's banded selectors that no patch
-/// holds (S8-21 item 4, the family's own `canonical`) and of the CS-80's
-/// GLIDE MODE (S80-27, its `GLIDE_BANDS`), each by the name the prelude's
-/// `DEVICE_BANDS` gives it.
-fn device_bands() -> [(&'static str, Vec<u8>); 5] {
-    use neoteletext_audio_instruments::synth8::interface::{ARPEGGIO_CLOCKS, ARPEGGIO_MODES, ARPEGGIO_OCTAVES, KEY_MODES, canonical};
-    use neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS;
-    let bands = |positions: usize| -> Vec<u8> {
-        let positions = u8::try_from(positions).unwrap_or(u8::MAX);
-        (0..positions).map(|position| canonical(position, positions)).collect()
-    };
-    [
-        ("keyMode", bands(usize::from(KEY_MODES))),
-        ("arpeggioMode", bands(ARPEGGIO_MODES.len())),
-        ("arpeggioRange", bands(usize::from(ARPEGGIO_OCTAVES))),
-        ("arpeggioClock", bands(ARPEGGIO_CLOCKS.len())),
-        ("cs80Glide", GLIDE_BANDS.to_vec()),
-    ]
 }
 
 /// The TR-808's drums in the API's words, each with the first of its keys
