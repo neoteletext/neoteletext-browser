@@ -19,6 +19,7 @@ use protocol::script::{ContextFlags, ContextId, ContextOpen, Event, EventKind, F
 /// The limits the inputs run under: the browser's shapes, a tenth to a
 /// twentieth of their lengths.
 const LIMITS: TimeLimits = TimeLimits {
+    interrupt: Duration::from_millis(50),
     runaway: Duration::from_millis(60),
     callback: Duration::from_millis(10),
     step: Duration::from_millis(12),
@@ -64,7 +65,7 @@ fn prepared() -> &'static Prepared {
             prelude = began.elapsed();
             container.close(ContextId::Page);
         }
-        Prepared { engine, limits: TimeLimits { runaway: LIMITS.runaway + prelude * 2, ..LIMITS }, margin: MARGIN + prelude }
+        Prepared { engine, limits: TimeLimits { interrupt: LIMITS.interrupt + prelude * 2, runaway: LIMITS.runaway + prelude * 2, ..LIMITS }, margin: MARGIN + prelude }
     })
 }
 

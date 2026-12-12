@@ -74,9 +74,12 @@ const _: () = assert!(STEP_TIME_BUDGET.as_nanos() < TICK_TIME.as_nanos() && DECO
 pub const SECOND_TIME_BUDGET: Duration = Duration::from_millis(500);
 /// The runaway bound: the longest any one entry into the scripts (a
 /// context's top level, a callback with its microtasks, the handling of
-/// `close`) may run without returning before it is interrupted and the
-/// container stopped for good (REQ-7744 item 3). It is what stops an
-/// infinite loop; every other time limit slows.
+/// `close`) may run without returning. QuickJS interrupts an entry at
+/// [`INTERRUPT_TIME_LIMIT`], before it, and the context goes on; this is
+/// the backstop for a script QuickJS failed to stop, where the epoch trap
+/// ends the entry and the container is stopped for good, and the watchdog
+/// ends the process [`WATCHDOG_GRACE`] after it (REQ-7744 item 3). Every
+/// other time limit slows.
 ///
 /// Derivation: the largest entry for which slowing still holds the
 /// scripts to their share, B / W, of the processor, where B is
@@ -95,6 +98,40 @@ pub const SECOND_TIME_BUDGET: Duration = Duration::from_millis(500);
 pub const RUNAWAY_TIME_LIMIT: Duration = runaway_limit();
 const _: () = assert!(RUNAWAY_TIME_LIMIT.as_nanos() >= 10 * CALLBACK_TIME_LIMIT.as_nanos(), "the runaway bound is far past the callback figure");
 const _: () = assert!(SECOND_TIME_BUDGET.as_nanos() < SECOND_WINDOW.as_nanos(), "the share is less than the whole processor");
+
+/// The time QuickJS is given, once asked to interrupt an entry, to reach
+/// its next check, stop it and free what the abandoned callback left,
+/// before [`RUNAWAY_TIME_LIMIT`] ends the container instead. QuickJS
+/// checks once in `JS_INTERRUPT_COUNTER_INIT` (10,000) function calls and
+/// backward jumps of a script and inside a regular expression's search
+/// (quickjs-ng 0.18.0 quickjs.c, `__js_poll_interrupts`,
+/// `lre_check_timeout`), and the shim after each host call. Ten thousand
+/// plain operations take well under a millisecond; what can take longer
+/// between two checks is one builtin's own loop (a sort, a join, a copy),
+/// whose work the heap bounds ([`QUICKJS_HEAP_BYTES`]). Freeing what is
+/// left takes time too: after `promises.js` (tests/hostile) had made
+/// promises for 400 ms, 37 ms passed between the interrupt and the
+/// entry's end (debug build, 13 December 2026). A fifth of the runaway
+/// bound, ten times [`TIME_CHECK_MARGIN`]: chosen, not measured. The
+/// longest a script can make the time between two checks or the freeing
+/// under the heap limit is to be measured on oldvga (TODO-8024); one
+/// longer than this still ends only its own container, at the runaway
+/// bound.
+pub const INTERRUPT_MARGIN: Duration = Duration::from_millis(100);
+/// The interrupt bound: an entry into the scripts that has run this long
+/// without returning is interrupted inside QuickJS (REQ-7744 item 3). The
+/// script gets an uncatchable error that unwinds it past every `catch` and
+/// `finally`, the callback is abandoned with an error in the page's log,
+/// and the context goes on with its next callback: the module never
+/// trapped, so its state is whole. [`RUNAWAY_TIME_LIMIT`] stands behind
+/// it, [`INTERRUPT_MARGIN`] later, for a script QuickJS does not stop.
+pub const INTERRUPT_TIME_LIMIT: Duration = RUNAWAY_TIME_LIMIT.saturating_sub(INTERRUPT_MARGIN);
+/// The longest first render REQ-7744's verification asks to complete: a
+/// page whose top level takes 300 ms of processor time is not interrupted.
+const LONGEST_FIRST_RENDER: Duration = Duration::from_millis(300);
+const _: () = assert!(INTERRUPT_TIME_LIMIT.as_nanos() >= LONGEST_FIRST_RENDER.as_nanos(), "a first render of 300 ms completes");
+const _: () = assert!(INTERRUPT_MARGIN.as_nanos() >= 10 * TIME_CHECK_MARGIN.as_nanos(), "QuickJS has many checks' time to stop");
+const _: () = assert!(INTERRUPT_TIME_LIMIT.as_nanos() < RUNAWAY_TIME_LIMIT.as_nanos(), "the backstop comes after the interrupt");
 
 /// [`RUNAWAY_TIME_LIMIT`]'s derivation, B * B / (W - B), in nanoseconds.
 #[allow(clippy::cast_possible_truncation, reason = "half a second squared over half a second is far below u64's range; the assertion above checks the result")]

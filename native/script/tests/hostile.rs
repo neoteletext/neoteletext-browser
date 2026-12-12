@@ -13,7 +13,10 @@ mod common;
 use std::time::Duration;
 
 use common::{Opens as _, Took, all_lines, limited, lines, opening, tick, timed, view};
-use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, RUNAWAY_TIME_LIMIT, SOUND_COMMAND_BUDGET, TIME_CHECK_MARGIN, WASM_MEMORY_BYTES};
+use neoteletext_script::limits::{
+    CALLBACK_TIME_LIMIT, INTERRUPT_MARGIN, INTERRUPT_TIME_LIMIT, RUNAWAY_TIME_LIMIT, SOUND_COMMAND_BUDGET, TICKS_PER_SECOND, TIME_CHECK_MARGIN,
+    WASM_MEMORY_BYTES,
+};
 use neoteletext_script::{Container, LinkError};
 use protocol::script::batch::SoundOperation;
 use protocol::script::{Batch, ContextId, FailReason};
@@ -63,6 +66,23 @@ fn assert_within(took: Took, limit: Duration, what: &str) {
     assert!(took.running <= limit + TIME_CHECK_MARGIN, "{what} ran {:?} under a limit of {limit:?}: more than {TIME_CHECK_MARGIN:?} past it", took.running);
 }
 
+/// Asserts a run was interrupted by QuickJS: no sooner than
+/// [`INTERRUPT_TIME_LIMIT`] on the wall clock, and, its waits for a
+/// processor left out, within [`INTERRUPT_MARGIN`] past it, the time the
+/// runaway bound leaves for the script to unwind. QuickJS notices the
+/// interrupt within microseconds; what an abandoned callback leaves is
+/// freed after, which for `promises.js`'s chain of 400 ms of promises
+/// was measured at 37 ms (debug build, 13 December 2026).
+#[track_caller]
+fn assert_interrupted_within(took: Took, what: &str) {
+    assert!(took.wall >= INTERRUPT_TIME_LIMIT, "{what} was interrupted after {:?}, before its limit of {INTERRUPT_TIME_LIMIT:?}", took.wall);
+    assert!(
+        took.running <= INTERRUPT_TIME_LIMIT + INTERRUPT_MARGIN,
+        "{what} ran {:?} under an interrupt limit of {INTERRUPT_TIME_LIMIT:?}: more than {INTERRUPT_MARGIN:?} past it",
+        took.running
+    );
+}
+
 /// Asserts the container is stopped for good for `reason`: its state says
 /// so, and it is never entered again.
 #[track_caller]
@@ -76,8 +96,36 @@ fn assert_stopped_for_good(container: &mut Container, reason: FailReason) {
     assert_eq!(container.costs().callbacks, callbacks, "a stopped container was entered again");
 }
 
-/// Runs a script whose top level never ends: it must be stopped by the
-/// runaway bound (REQ-7744 item 3).
+/// The start of the line the page's log has for an entry QuickJS
+/// interrupted.
+const INTERRUPTED: &str = "INTERRUPT_TIME_LIMIT:";
+
+/// Asserts the container still runs scripts: a channel script opened in it
+/// logs at its top level.
+#[track_caller]
+fn assert_goes_on(container: &mut Container, name: &str) {
+    assert_eq!(container.stop_reason(), None, "{name}");
+    container.open_with(opening(ContextId::Channel), b"nt.log('the channel script ran')").unwrap_or_else(|error| panic!("{name}: {error}"));
+    let batch = container.step(&tick(900, 900)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert!(lines(&batch).iter().any(|line| line == "the channel script ran"), "{name}: {:?}", lines(&batch));
+}
+
+/// Runs a script whose top level never ends: QuickJS interrupts it at the
+/// interrupt bound, its opening ends as a top level that threw, the log
+/// says so, and the container goes on (REQ-7744 item 3).
+#[track_caller]
+fn interrupted_at_its_top_level(name: &str, source: &str) {
+    let (mut container, opened, took) = open(source);
+    opened.unwrap_or_else(|error| panic!("{name} was not interrupted but stopped: {error}"));
+    assert_interrupted_within(took, name);
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert!(lines(&batch).iter().any(|line| line.starts_with(INTERRUPTED)), "{name}: {:?}", lines(&batch));
+    assert_goes_on(&mut container, name);
+}
+
+/// Runs a script whose top level never ends inside one builtin's own
+/// loop, where QuickJS has no check: the runaway bound stops it, and the
+/// container for good (REQ-7744 item 3's backstop).
 #[track_caller]
 fn stopped_at_its_top_level(name: &str, source: &str) {
     let (mut container, opened, took) = open(source);
@@ -87,9 +135,49 @@ fn stopped_at_its_top_level(name: &str, source: &str) {
 }
 
 /// Runs a script that sets a timer for the next tick whose callback never
-/// ends: the first step runs nothing, the second must be stopped by the
-/// runaway bound, not the callback figure (REQ-7744 item 3), and its
-/// batch must still be answered and say so.
+/// ends: the first step runs nothing, and in the second QuickJS
+/// interrupts it at the interrupt bound, not the callback figure; the
+/// batch says so, and the container goes on (REQ-7744 item 3).
+#[track_caller]
+fn interrupted_in_its_callback(name: &str, source: &str) {
+    let mut container = opened(name, source);
+    container.step(&tick(1, 0)).unwrap();
+    let (batch, took) = timed(|| container.step(&tick(2, 1)));
+    let batch = batch.unwrap_or_else(|error| panic!("{name} was not interrupted but stopped: {error}"));
+    assert_interrupted_within(took, name);
+    assert!(view(&batch).states.iter().all(|state| state.stopped.is_none()), "{name}: {:?}", lines(&batch));
+    assert!(view(&batch).log.iter().any(|line| line.level == 4 && line.text.starts_with(INTERRUPTED)), "{name}: {:?}", lines(&batch));
+    assert_goes_on(&mut container, name);
+}
+
+/// Runs `promises.js`, whose callback makes a chain of promises that never
+/// ends and holds every one: interrupted as [`interrupted_in_its_callback`]
+/// says, or, where the heap fills first, stopped for good for memory
+/// (section 3.1's table), within the same time. On chunko on 13 December
+/// 2026 the heap was full 433 ms into the callback, in the time between
+/// the interrupt and the entry's end; on a slower machine the interrupt
+/// comes first. Either way it is bounded.
+#[track_caller]
+fn interrupted_or_out_of_memory_in_its_callback(name: &str, source: &str) {
+    let mut container = opened(name, source);
+    container.step(&tick(1, 0)).unwrap();
+    let (batch, took) = timed(|| container.step(&tick(2, 1)));
+    let batch = batch.unwrap_or_else(|error| panic!("{name}: the step in which it ended was not answered: {error}"));
+    assert!(took.running <= INTERRUPT_TIME_LIMIT + INTERRUPT_MARGIN, "{name} ran {took:?}");
+    if container.stop_reason() == Some(FailReason::Memory) {
+        assert_stopped_for_good(&mut container, FailReason::Memory);
+        return;
+    }
+    assert_interrupted_within(took, name);
+    assert!(view(&batch).log.iter().any(|line| line.level == 4 && line.text.starts_with(INTERRUPTED)), "{name}: {:?}", lines(&batch));
+    assert_goes_on(&mut container, name);
+}
+
+/// Runs a script that sets a timer for the next tick whose callback never
+/// ends inside one builtin's own loop, where QuickJS has no check: the
+/// first step runs nothing, the second must be stopped by the runaway
+/// bound (REQ-7744 item 3's backstop), and its batch must still be
+/// answered and say so.
 #[track_caller]
 fn stopped_in_its_callback(name: &str, source: &str) -> Batch {
     let mut container = opened(name, source);
@@ -113,31 +201,64 @@ fn after_its_callback(source: &str) -> (Container, Batch, Took) {
 }
 
 /// S-04 (TODO-7270): the review measured 3.07 s under the 1 s start limit
-/// for the copy at the top level. The runaway bound replaced that limit
-/// (REQ-7744 item 4).
+/// for the copy at the top level. The interrupt bound replaced that limit
+/// (REQ-7744 items 3 and 4): a loop of the script's own is interrupted and
+/// the container goes on; a loop of 40 MiB copies, each one builtin call
+/// that QuickJS cannot interrupt inside, reaches the runaway bound.
 #[test]
-fn a_top_level_that_never_ends_is_stopped_at_the_runaway_bound() {
+fn a_top_level_that_never_ends_is_interrupted_or_stopped_at_the_runaway_bound() {
     common::unless_starved(|| {
-        stopped_at_its_top_level("toploop.js", hostile!("toploop"));
+        interrupted_at_its_top_level("toploop.js", hostile!("toploop"));
         stopped_at_its_top_level("copy_top.js", hostile!("copy_top"));
-        // The promise chain that never ends: microtasks run to exhaustion
-        // inside the limit of the entry that made them.
-        stopped_at_its_top_level("jobs_carry.js", hostile!("jobs_carry"));
+        // The promise chain that never ends: microtasks run inside the
+        // entry that made them, and are interrupted with it.
+        interrupted_at_its_top_level("jobs_carry.js", hostile!("jobs_carry"));
     });
 }
 
 /// S-04 (TODO-7270): under the 50 ms callback limit the review measured
 /// 3.03 s for `copyWithin` over 40 MiB, 1.94 s for `fill` and 208 ms for a
-/// loop of host calls. The runaway bound, not the callback figure, stops
-/// each now (REQ-7744 items 2 and 3).
+/// loop of host calls. The interrupt bound, not the callback figure, ends
+/// a callback's own loop and a loop of host calls, and the container goes
+/// on; a promise chain is interrupted or fills the heap; the copies and
+/// fills, whose 40 MiB each is one builtin call, reach the runaway bound
+/// (REQ-7744 items 2 and 3).
 #[test]
-fn a_callback_that_never_ends_is_stopped_at_the_runaway_bound() {
+fn a_callback_that_never_ends_is_interrupted_or_stopped_at_the_runaway_bound() {
     common::unless_starved(|| {
-        stopped_in_its_callback("loop.js", hostile!("loop"));
+        interrupted_in_its_callback("loop.js", hostile!("loop"));
         stopped_in_its_callback("copy_cb.js", hostile!("copy_cb"));
         stopped_in_its_callback("fill_cb.js", hostile!("fill_cb"));
-        stopped_in_its_callback("budget.js", hostile!("budget"));
-        stopped_in_its_callback("promises.js", hostile!("promises"));
+        interrupted_in_its_callback("budget.js", hostile!("budget"));
+        interrupted_or_out_of_memory_in_its_callback("promises.js", hostile!("promises"));
+    });
+}
+
+/// REQ-7744 item 3: a page timer's callback that never returns is
+/// interrupted at the interrupt bound and abandoned, with a line in the
+/// page's log; the page's next timer still runs, and the channel script
+/// beside it runs on unaffected. Before, the runaway bound stopped the
+/// whole container for good, both contexts with it.
+#[test]
+fn an_endless_callback_is_interrupted_and_its_context_and_the_other_go_on() {
+    common::unless_starved(|| {
+        let mut container = limited();
+        container.open_with(opening(ContextId::Channel), b"setInterval(() => nt.log('the channel ran'), 0);").unwrap();
+        container.open_with(opening(ContextId::Page), b"setTimeout(() => { for (;;) {} }, 0); setTimeout(() => nt.log('the later timer ran'), 0);").unwrap();
+        let mut log = Vec::new();
+        // The step with the endless callback, then enough for the slowed
+        // window to have room again.
+        for at in 0..2 * TICKS_PER_SECOND {
+            let batch = container.step(&tick(u32::try_from(at).unwrap(), at)).unwrap_or_else(|error| panic!("tick {at}: {error}"));
+            log.extend(view(&batch).log.iter().map(|line| (line.context, line.text.clone())));
+        }
+        assert_eq!(container.stop_reason(), None, "{log:?}");
+        let interrupted = log.iter().position(|(context, text)| *context == ContextId::Page && text.starts_with(INTERRUPTED));
+        let interrupted = interrupted.unwrap_or_else(|| panic!("the endless callback was not interrupted: {log:?}"));
+        let later = log.iter().position(|(context, text)| *context == ContextId::Page && text == "the later timer ran");
+        assert!(later.is_some_and(|later| later > interrupted), "the page's later timer did not run after the interrupt: {log:?}");
+        let channel_after = log.iter().skip(interrupted).filter(|(context, text)| *context == ContextId::Channel && text == "the channel ran").count();
+        assert!(channel_after > 0, "the channel script did not run after the page's callback was interrupted: {log:?}");
     });
 }
 
@@ -164,7 +285,7 @@ fn the_stop_for_a_time_limit_is_logged_under_the_context_that_passed_it() {
 /// callback, the prelude describes it within the callback's own time: an
 /// object is described as JSON, so its `toString` never runs; a `stack`
 /// getter that never returns is the callback never returning, and is
-/// stopped at the runaway bound.
+/// interrupted at the interrupt bound.
 #[test]
 fn describing_what_was_thrown_runs_no_page_code_after_the_callback() {
     common::unless_starved(|| {
@@ -172,7 +293,7 @@ fn describing_what_was_thrown_runs_no_page_code_after_the_callback() {
         assert!(took.running < CALLBACK_TIME_LIMIT, "throwobj.js ran {took:?}: its toString was called");
         assert_eq!(lines(&batch), vec!["uncaught: {}"]);
         assert_eq!(container.stop_reason(), None);
-        stopped_in_its_callback("throwstack.js", hostile!("throwstack"));
+        interrupted_in_its_callback("throwstack.js", hostile!("throwstack"));
         // Thrown at the top level, where the shim describes it after the
         // script has returned: neither the toString nor the getter is called.
         for (source, expected) in [

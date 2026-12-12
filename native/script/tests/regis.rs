@@ -363,10 +363,11 @@ const MOST_SENT_BY_A_RUN: usize = 4 * 1024 * 1024;
 /// is the host's own bounds: a definition that does not fit the step's
 /// output is a `RangeError` naming `MAX_BATCH_BYTES`, and the failures in
 /// a row stop the context, whose staged step is then never committed.
-/// Under the browser's limits they are stopped for good by time: a step
-/// whose drawings would cost more than one repaint may is refused whole
-/// by the renderer's validator and never sent, and the validator's time
-/// is the script's.
+/// Under the browser's limits time holds them: a step whose drawings
+/// would cost more than one repaint may is refused whole by the
+/// renderer's validator and never sent, and the validator's time is the
+/// script's, so that they are slowed to their share of the processor, or
+/// stopped for good when one entry passes the runaway bound (REQ-7744).
 #[test]
 fn the_reviews_regis_scripts_are_held_to_the_hosts_bounds() {
     for (name, source) in [("regismem.js", hostile!("regismem")), ("regisstage.js", hostile!("regisstage"))] {
@@ -378,11 +379,12 @@ fn the_reviews_regis_scripts_are_held_to_the_hosts_bounds() {
         assert!(cost.regis_bytes <= MOST_SENT_BY_A_RUN, "{name}: {cost:?}");
         assert!(log_unhurried.iter().any(|line| line.starts_with("uncaught: RangeError: MAX_BATCH_BYTES: ")), "{name}: {log_unhurried:?}");
         assert!(log_unhurried.iter().any(|line| line.starts_with("MAX_CONSECUTIVE_FAILURES: ")), "{name}: {log_unhurried:?}");
-        // Under the limits it is stopped for good: by a callback's time,
-        // or by the second's budget once the validator's time to refuse
-        // its commit has been charged to it (section 3.2: host time is
-        // the script's time).
-        assert!(cost_limited.steps < 120, "{name} was not stopped: {log:?}");
+        // Under the limits time holds it: the second's budget slows it
+        // once the validator's time to refuse its commits has been charged
+        // to it (section 3.2: host time is the script's time), or an entry
+        // past the runaway bound stops it for good.
+        let slowed = log.iter().any(|line| line.starts_with("SECOND_TIME_BUDGET: "));
+        assert!(slowed || cost_limited.steps < 120, "{name} was neither slowed nor stopped: {log:?}");
     }
 }
 

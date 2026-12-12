@@ -18,8 +18,16 @@ use crate::machine::IMPORTS;
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
 /// Each import's parameters and results, in the order of [`IMPORTS`].
-pub const SIGNATURES: [(&[u8], &[u8]); 7] =
-    [(&[I32; 10], &[]), (&[], &[]), (&[I32, I64, I32], &[I32]), (&[I32; 4], &[I32]), (&[I32], &[I32]), (&[I32, I64, I32, I32], &[I32]), (&[I32, I32], &[I32])];
+pub const SIGNATURES: [(&[u8], &[u8]); IMPORTS.len()] = [
+    (&[I32; 10], &[]),
+    (&[], &[]),
+    (&[], &[I32]),
+    (&[I32, I64, I32], &[I32]),
+    (&[I32; 4], &[I32]),
+    (&[I32], &[I32]),
+    (&[I32, I64, I32, I32], &[I32]),
+    (&[I32, I32], &[I32]),
+];
 /// Whether each parameter of each import is 64 bits wide.
 #[must_use]
 pub fn is_wide(import: usize, parameter: usize) -> bool {

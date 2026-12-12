@@ -146,6 +146,8 @@ fn make_snapshot(module: &[u8], prelude: &[u8]) -> Result<Vec<u8>, String> {
     let mut linker = Linker::<()>::new(&engine);
     linker.func_wrap("nt", "call", refuse_host_call).expect("linked");
     linker.func_wrap("nt", "check", || {}).expect("linked");
+    // The prelude is never interrupted while the snapshot is made.
+    linker.func_wrap("nt", "interrupt", || 0_i32).expect("linked");
     linker
         .func_wrap("wasi_snapshot_preview1", "clock_time_get", |_: i32, _: i64, _: i32| -> wasmtime::Result<i32> {
             Err(wasmtime::format_err!("the prelude's top level read the clock"))

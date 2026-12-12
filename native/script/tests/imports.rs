@@ -19,8 +19,9 @@ use protocol::script::ContextId;
 
 const CALL: usize = 0;
 const CHECK: usize = 1;
-const CLOCK: usize = 2;
-const WRITE: usize = 3;
+const INTERRUPT: usize = 2;
+const CLOCK: usize = 3;
+const WRITE: usize = 4;
 const LIMIT: Duration = Duration::from_secs(1);
 /// 16 MiB of memory.
 const PAGES: usize = 256;
@@ -38,7 +39,7 @@ fn word(memory: &[u8], at: usize) -> i32 {
 
 #[test]
 fn the_probe_names_the_imports_the_container_links() {
-    assert_eq!(IMPORTS.map(|(_, name)| name), ["call", "check", "clock_time_get", "fd_write", "fd_close", "fd_seek", "fd_fdstat_get"]);
+    assert_eq!(IMPORTS.map(|(_, name)| name), ["call", "check", "interrupt", "clock_time_get", "fd_write", "fd_close", "fd_seek", "fd_fdstat_get"]);
 }
 
 /// TODO-7275 item 1: the spike's `fd_write` copied every buffer it was
@@ -140,6 +141,8 @@ fn the_host_call_bounds_before_it_reads_and_traps_outside_the_memory() {
 fn every_import_reads_the_clock_and_the_clock_given_is_the_ticks() {
     let mut probe = probe(1);
     assert_eq!(probe.call(CHECK, &[], LIMIT), Ok(None));
+    // With no interrupt deadline set, the handler QuickJS polls says go on.
+    assert_eq!(probe.call(INTERRUPT, &[], LIMIT), Ok(Some(0)));
     for (import, name) in IMPORTS.iter().enumerate() {
         std::thread::sleep(Duration::from_millis(1));
         assert_eq!(probe.call(import, &[2, 2, 0, 0, 0, 0, 0, 1024, 2048, 1024], Duration::ZERO), Err(Stop::Time), "{name:?} did not read the clock");
@@ -154,7 +157,7 @@ fn every_import_reads_the_clock_and_the_clock_given_is_the_ticks() {
     assert_eq!(u64::from_le_bytes(probe.memory()[64..72].try_into().unwrap()), 1_000_000_000);
     assert!(matches!(probe.call(CLOCK, &[0, 0, i64::try_from(PAGE_BYTES).unwrap() - 4], LIMIT), Err(Stop::Trap(_))));
     // fd_close, fd_seek and fd_fdstat_get: a bad descriptor (8), always.
-    for import in 4..7 {
+    for import in WRITE + 1..IMPORTS.len() {
         assert_eq!(probe.call(import, &[1, 0, 0, 0], LIMIT), Ok(Some(8)));
     }
 }

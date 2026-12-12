@@ -2,9 +2,10 @@
  * The host boundary of a channel's scripts (script-api.md sections 3.1,
  * 10.1 and 10.3; DEC-7246, DEC-7256, DEC-7287 item 3): QuickJS compiled to
  * WebAssembly, holding one runtime with at most two contexts (the channel
- * context and the page context), with two ways out, the imports `nt.call`
- * (the one host call) and `nt.check` (a clock check, mem.c), and the entry
- * points below.
+ * context and the page context), with three ways out, the imports
+ * `nt.call` (the one host call), `nt.check` (a clock check, mem.c) and
+ * `nt.interrupt` (whether QuickJS is to interrupt the script running), and
+ * the entry points below.
  *
  * The boundary is flat: a script's `__host(op, ...)` takes whole numbers
  * and at most one payload that is already a string, a Uint8Array or an
@@ -59,6 +60,42 @@ int32_t nt_context_close(int32_t number);
 NT_IMPORT("call")
 void nt_host_call(int32_t context, int32_t op, const int32_t *ints, int32_t n_ints, const uint8_t *payload, int32_t n_payload, int32_t payload_kind,
                   int32_t *result, uint8_t *out, int32_t out_capacity);
+
+/* Whether the entry running has passed the time after which QuickJS is to
+ * interrupt it (INTERRUPT_TIME_LIMIT; REQ-7744 item 3): not 0 when it has.
+ * The host traps here instead when the entry's last deadline
+ * (RUNAWAY_TIME_LIMIT) has passed too. */
+NT_IMPORT("interrupt")
+int32_t nt_interrupt(void);
+
+/* QuickJS asks this every JS_INTERRUPT_COUNTER_INIT counted operations of
+ * the script, and in a regular expression's search (quickjs-ng 0.18.0
+ * quickjs.c, __js_poll_interrupts and lre_check_timeout). Saying yes
+ * throws an uncatchable error, "interrupted", which unwinds the script to
+ * the entry point that called it, past every catch and finally: the
+ * callback is abandoned, the module's state stays whole, and the context
+ * goes on with its next callback. */
+static int interrupt_handler(JSContext *ctx, void *opaque) {
+    (void)ctx;
+    (void)opaque;
+    return nt_interrupt() != 0;
+}
+
+/* Whether the entry running was interrupted: an uncatchable error was
+ * taken from it, which only an interrupt throws. run_jobs then drops the
+ * promise jobs left, which are the abandoned callback's own, and clears
+ * it. */
+static bool interrupted;
+/* The stack the runtime is given (nt_init, nt_resume), put back once the
+ * jobs of an interrupted entry are dropped. */
+static size_t stack_bytes;
+
+/* Takes the pending exception of `ctx`, noting an interrupt. */
+static JSValue take_exception(JSContext *ctx) {
+    JSValue exception = JS_GetException(ctx);
+    if (JS_IsUncatchableError(exception)) interrupted = true;
+    return exception;
+}
 
 /* What a payload is, to the host and from it. */
 enum { PAYLOAD_NONE = 0, PAYLOAD_STRING = 1, PAYLOAD_BYTES = 2, PAYLOAD_INTS = 3 };
@@ -331,7 +368,7 @@ static void keep_thrown(JSContext *ctx, JSValueConst thrown) {
 /* Takes the pending exception of `ctx` and keeps its description, leaving
  * none pending. */
 static void keep_exception(JSContext *ctx) {
-    JSValue exception = JS_GetException(ctx);
+    JSValue exception = take_exception(ctx);
     keep_thrown(ctx, exception);
     JS_FreeValue(ctx, exception);
 }
@@ -425,6 +462,17 @@ static JSValue js_host(JSContext *ctx, JSValueConst this_value, int argc, JSValu
                  OUT_CAPACITY);
     if (string) JS_FreeCString(ctx, string);
     JS_FreeValue(ctx, buffer);
+    /* QuickJS polls its interrupt handler once in JS_INTERRUPT_COUNTER_INIT
+       operations, and a loop of host calls can take far longer than the
+       margin behind the interrupt bound over that many (REQ-7744 item 3):
+       the deadline is asked after each host call too, and passed, the call
+       ends as QuickJS's own interrupt does, uncatchable. */
+    if (nt_interrupt() != 0) {
+        JS_ThrowInternalError(ctx, "interrupted");
+        JSValue error = JS_GetException(ctx);
+        JS_SetUncatchableError(ctx, error);
+        return JS_Throw(ctx, error);
+    }
     int32_t length = result[RESULT_LENGTH];
     if (length < 0) length = 0;
     if (length > OUT_CAPACITY) length = OUT_CAPACITY;
@@ -573,8 +621,11 @@ int32_t nt_init(int32_t memory_limit, int32_t stack_limit, int32_t zone) {
     heap_limit = memory_limit > 0 ? (size_t)memory_limit : 0;
     runtime = JS_NewRuntime2(&counted_allocator, NULL);
     if (!runtime) return -1;
-    JS_SetMaxStackSize(runtime, (size_t)stack_limit);
+    stack_bytes = (size_t)stack_limit;
+    interrupted = false;
+    JS_SetMaxStackSize(runtime, stack_bytes);
     JS_SetHostPromiseRejectionTracker(runtime, rejection_tracker, NULL);
+    JS_SetInterruptHandler(runtime, interrupt_handler, NULL);
     zone_minutes = zone;
     for (int index = 0; index < CONTEXTS; index++) {
         contexts[index] = NULL;
@@ -596,7 +647,10 @@ NT_EXPORT("nt_resume")
 int32_t nt_resume(int32_t memory_limit, int32_t stack_limit, int32_t zone) {
     if (!runtime) return -1;
     heap_limit = memory_limit > 0 ? (size_t)memory_limit : 0;
-    JS_SetMaxStackSize(runtime, (size_t)stack_limit);
+    stack_bytes = (size_t)stack_limit;
+    interrupted = false;
+    JS_SetMaxStackSize(runtime, stack_bytes);
+    JS_SetInterruptHandler(runtime, interrupt_handler, NULL);
     zone_minutes = zone;
     return 0;
 }
@@ -793,6 +847,26 @@ void *nt_alloc(int32_t size) { return malloc(size > 0 ? (size_t)size : 1); }
 NT_EXPORT("nt_free")
 void nt_free(void *pointer) { free(pointer); }
 
+/* Drops the promise jobs and the rejections an interrupted entry left
+ * (REQ-7744 item 3): they are its callback's, which was abandoned, and
+ * run later they would run in another callback's time, perhaps another
+ * context's. QuickJS has no call that empties its job queue, so each job
+ * is run with a stack of one byte: the first function it calls, the
+ * page's handler or a promise's resolving function, fails its stack check
+ * before running anything, and no job is made from a job that fails. */
+static void drop_jobs(void) {
+    JS_SetMaxStackSize(runtime, 1);
+    for (;;) {
+        JSContext *job_context = NULL;
+        int ran = JS_ExecutePendingJob(runtime, &job_context);
+        if (ran == 0) break;
+        if (ran < 0 && job_context) JS_FreeValue(job_context, JS_GetException(job_context));
+    }
+    JS_SetMaxStackSize(runtime, stack_bytes);
+    while (rejected_count > 0) drop_rejection(0);
+    interrupted = false;
+}
+
 /* Runs every promise job waiting, of either context, to exhaustion (the
  * time limit is the host's). A promise rejected with no handler by then
  * is the page's failure (script-api.md sections 3.8 and 4.2): its
@@ -805,6 +879,10 @@ static int32_t run_jobs(bool threw) {
     int32_t bits = 0;
     for (;;) {
         for (;;) {
+            if (interrupted) {
+                drop_jobs();
+                break;
+            }
             JSContext *job_context = NULL;
             int ran = JS_ExecutePendingJob(runtime, &job_context);
             if (ran == 0) break;
@@ -813,7 +891,7 @@ static int32_t run_jobs(bool threw) {
                     keep_exception(job_context);
                     threw = true;
                 } else if (job_context) {
-                    JS_FreeValue(job_context, JS_GetException(job_context));
+                    JS_FreeValue(job_context, take_exception(job_context));
                 }
                 bits |= ENTRY_THREW;
             }
@@ -829,7 +907,7 @@ static int32_t run_jobs(bool threw) {
         if (context_of(number) == ctx && JS_IsFunction(ctx, rejection_functions[number - 1])) {
             JSValueConst arguments[2] = { promise, reason };
             JSValue cancelled = JS_Call(ctx, rejection_functions[number - 1], JS_UNDEFINED, 2, arguments);
-            if (JS_IsException(cancelled)) JS_FreeValue(ctx, JS_GetException(ctx));
+            if (JS_IsException(cancelled)) JS_FreeValue(ctx, take_exception(ctx));
             else quiet = JS_VALUE_GET_TAG(cancelled) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(cancelled);
             JS_FreeValue(ctx, cancelled);
         }

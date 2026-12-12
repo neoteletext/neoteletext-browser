@@ -98,11 +98,14 @@ fn each_exit_status() {
     assert_eq!(run(&["--bless"]).status.code(), Some(0));
     assert!(std::fs::read_to_string(kept.join("expect.json")).unwrap().contains("\"version\": 2"));
     // 2: stopped. Sixteen failures in a row; and under the browser's
-    // time limits, a top level that never returns.
+    // time limits, a top level that never returns from one builtin's own
+    // loop, which QuickJS cannot interrupt inside and the runaway bound
+    // stops (a loop of the script's own is interrupted and the run goes
+    // on: REQ-7744 item 3).
     write(&format!("{manifest}\nnt.addEventListener('tick', () => {{ throw new Error('no'); }});"));
     let output = run(&[]);
     assert_eq!(output.status.code(), Some(2), "{}", said(&output));
-    write(&format!("{manifest}\nfor (;;) {{}}"));
+    write(&format!("{manifest}\nconst a = new Uint8Array(40 * 1024 * 1024); for (;;) {{ a.copyWithin(0, 1); }}"));
     let output = run(&["--strict-time"]);
     assert_eq!(output.status.code(), Some(2), "{}", said(&output));
     // 3: refused.
@@ -254,8 +257,10 @@ fn the_confined_worker_gives_the_same_run() {
 /// run by the program under the browser's time limits (`--strict-time`):
 /// the runner's own part of them is that every one ends as a run or as a
 /// stop, exit status 0 or 2, with its log, and never hangs the runner,
-/// crashes it or passes as bad arguments; and that the two that never
-/// return are told as stopped.
+/// crashes it or passes as bad arguments; that the two that never return
+/// from a 40 MiB copy are told as stopped, at the runaway bound; and that
+/// the two whose own loops never return are interrupted and run on
+/// (REQ-7744 item 3).
 #[test]
 fn the_hostile_scripts_each_end_as_a_run_or_a_stop() {
     let hostile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../script/tests/hostile");
@@ -273,8 +278,11 @@ fn the_hostile_scripts_each_end_as_a_run_or_a_stop() {
             stopped.push(name);
         }
     }
-    for never_returns in ["loop.js", "toploop.js"] {
+    for never_returns in ["copy_cb.js", "copy_top.js"] {
         assert!(stopped.iter().any(|name| name == never_returns), "{never_returns} was not told as stopped; stopped: {stopped:?}");
+    }
+    for interrupted in ["loop.js", "toploop.js"] {
+        assert!(!stopped.iter().any(|name| name == interrupted), "{interrupted} was stopped, not interrupted; stopped: {stopped:?}");
     }
     println!("stopped under the browser's limits: {stopped:?}");
 }

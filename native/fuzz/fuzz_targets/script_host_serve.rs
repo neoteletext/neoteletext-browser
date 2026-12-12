@@ -21,6 +21,7 @@ use script_host::{End, serve};
 /// The limits the inputs run under: the browser's shapes, a tenth to a
 /// twentieth of their lengths, as the script library's own target has.
 const LIMITS: TimeLimits = TimeLimits {
+    interrupt: Duration::from_millis(50),
     runaway: Duration::from_millis(60),
     callback: Duration::from_millis(10),
     step: Duration::from_millis(12),
