@@ -2126,17 +2126,20 @@ impl<'a> Encoder<'a> {
             }
             "size" => {
                 let (value, path) = fields.required("size")?;
-                let code = match json::one_of(value, &path, &["small", "medium", "normal", "double-height", "double-size"])? {
-                    "small" => c1::SMALL_TEXT,
-                    "medium" => c1::MEDIUM_TEXT,
-                    "normal" => c1::NORMAL_TEXT,
-                    "double-height" => c1::DOUBLE_HEIGHT,
-                    _ => c1::DOUBLE_SIZE,
+                // Each control sets the character field alone (clauses 6.2.7.6
+                // to 6.2.7.10); TEXT's rotation, path, spacing and move
+                // attribute are kept, so a later TEXT that leaves them out
+                // keeps them (section 7.4).
+                let (code, field) = match json::one_of(value, &path, &["small", "medium", "normal", "double-height", "double-size"])? {
+                    "small" => (c1::SMALL_TEXT, (tracked_ratio(1, 80), tracked_ratio(5, 128))),
+                    "medium" => (c1::MEDIUM_TEXT, (tracked_ratio(1, 32), tracked_ratio(3, 64))),
+                    "normal" => (c1::NORMAL_TEXT, (tracked_ratio(1, 40), tracked_ratio(5, 128))),
+                    "double-height" => (c1::DOUBLE_HEIGHT, (tracked_ratio(1, 40), tracked_ratio(5, 64))),
+                    _ => (c1::DOUBLE_SIZE, (tracked_ratio(1, 20), tracked_ratio(5, 64))),
                 };
                 fields.finish(&["op", "size"])?;
                 self.control(&[c0::ESC, code]);
-                // The field changed to a size this host does not track as TEXT's.
-                self.state.text = None;
+                self.state.text = self.state.text.map(|text| TextAttributes { field, ..text });
             }
             "reverseVideo" | "underline" | "wordWrap" | "scroll" => {
                 let flag = on(&mut fields)?;
