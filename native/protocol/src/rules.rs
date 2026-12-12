@@ -399,8 +399,12 @@ pub struct KeyAsks {
 /// What a decoder tells of the open page's table (RULE-52 item 1, RULE-33
 /// item 1, RULE-51 item 4, REQ-7037). It is told when a table is decoded for the
 /// open page, again when the watch list or the wheel rectangles change,
-/// and with `generation` 0 and nothing else when the page has no table or
-/// stops being the open page.
+/// and with `generation` 0 when the page has no table or stops being the
+/// open page. With `generation` 0 it asks for no input (RULE-50) and
+/// carries only the scripts' watch list, which the page's scripts meter
+/// whether or not it has a table (script-api.md section 3.5.8: "the page's
+/// one watch list", "the rule table's metered values and the scripts'
+/// together"; DEC-8053).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesOpen {
     /// The page and sub-code.
@@ -409,7 +413,8 @@ pub struct RulesOpen {
     pub generation: u16,
     /// The classes of input the table asks for: `INTEREST_` bits.
     pub interest: u8,
-    /// The metered values the table reads, at most [`MAX_WATCH_SLOTS`].
+    /// The metered values the table reads, then the page's scripts', at
+    /// most [`MAX_WATCH_SLOTS`] together (script-api.md section 3.5.8).
     pub watch: Vec<WatchSlot>,
     /// Where an enabled `wheel` rule applies, at most [`MAX_WHEEL_RECTS`].
     pub wheel: Vec<WheelRect>,
@@ -670,8 +675,10 @@ pub(crate) fn read_open(fields: &mut Fields<'_>) -> Result<RulesOpen, ProtocolEr
         wheel.push(rect);
     }
     let keys = read_key_asks(fields)?;
-    // A page with no table asks for nothing (RULE-50).
-    if generation == 0 && (interest != 0 || !watch.is_empty() || !wheel.is_empty() || !keys.is_empty()) {
+    // A page with no table asks for no input (RULE-50). Its watch list is
+    // its scripts' metering, not input, and is told with or without a
+    // table (script-api.md section 3.5.8; DEC-8053).
+    if generation == 0 && (interest != 0 || !wheel.is_empty() || !keys.is_empty()) {
         return Err(ProtocolError::BadValue("rules of no table"));
     }
     // Keys are named only by a table that asks for the keys' class.
@@ -979,7 +986,13 @@ mod tests {
         assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 2, part: 16 }]), "a part past the last");
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 1, height: 1 }; MAX_WHEEL_RECTS + 1]));
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 0, height: 1 }]), "an empty rectangle");
-        assert!(open(&|open| open.generation = 0), "no table asks for nothing");
+        assert!(open(&|open| open.generation = 0), "no table asks for input");
+        let level = WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 1, part: 0 };
+        assert!(!open(&|open| (open.generation, open.interest, open.watch) = (0, 0, vec![level])), "no table, and the scripts' watch list (DEC-8053)");
+        assert!(
+            open(&|open| (open.generation, open.interest, open.wheel) = (0, 0, vec![WheelRect { x: 0, y: 0, width: 1, height: 1 }])),
+            "no table claims no wheel"
+        );
 
         let report = |change: &dyn Fn(&mut Report)| {
             let mut report =

@@ -442,6 +442,36 @@ fn a_paused_page_keeps_its_state_and_does_nothing() {
     );
 }
 
+/// Script API section 3.5.8, RULE-33, RULE-50 (DEC-8053): a page with no
+/// table whose scripts watch a metered value tells the trusted core its
+/// one watch list, with generation 0 and asking for no input, and that is
+/// a message the pipe to the trusted core carries. The release of 13
+/// December 2026 refused its own message here, so its decoder stopped on
+/// every step of the ReGIS demonstration's page 743 and was started again
+/// without end.
+#[test]
+fn a_page_with_no_table_tells_its_scripts_watch_list() {
+    use neoteletext_rules::table::{SOUND_LEVEL, SPACE_SOUND, WATCH_LEVEL};
+    use protocol::audio::{CHANNEL_DEVICE, WatchSlot};
+    use protocol::decoder::{read_from_decoder, write_to_core};
+    use protocol::script::ContextId;
+    use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
+
+    let mut engine = Engine::new();
+    assert_eq!(set_open(&mut engine, Some(OPEN), T0), []);
+    // `nt.sound.channels[0].watch("level")`, as the script host sends it.
+    let level = WatchItem { target: WatchTarget::Channel(CHANNEL), space: SPACE_SOUND, b: SOUND_LEVEL, c: 0, d: 0 };
+    engine.script_sound(PAGE, &[SoundOperation::Watch { context: ContextId::Page, items: vec![level] }], &|_| 0);
+    let produced = run(&mut engine, after(1));
+    let metered = WatchSlot { channel: CHANNEL, device: CHANNEL_DEVICE, kind: WATCH_LEVEL, part: 0 };
+    assert_eq!(told(&produced), [RulesOpen { page: OPEN, generation: 0, interest: 0, watch: vec![metered], wheel: vec![], keys: vec![] }]);
+    for message in &produced {
+        let mut pipe = Vec::new();
+        write_to_core(&mut pipe, message).unwrap_or_else(|error| panic!("the decoder refuses its own {message:?}: {error}"));
+        assert_eq!(read_from_decoder(&mut pipe.as_slice()).unwrap(), Some(message.clone()), "the trusted core reads what was written");
+    }
+}
+
 /// RULE-58, RULE-111 (REQ-6534), TODO-7214: the table of the page a tab
 /// goes to is taken only once the page left is closed or paused. Sent
 /// while the page left is still the open page it is another page's and is
