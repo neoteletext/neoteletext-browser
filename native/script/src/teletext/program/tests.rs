@@ -66,11 +66,13 @@ fn fill_copy_and_codes_write_what_the_single_operations_write() {
     program.extend(packed(b"abcdef"));
     // Down one row and right one column, overlapping itself.
     program.extend([COPY, 2, 3, 2, 4, 3, 4]);
-    assert_eq!(run(&mut host, &program), Reply::Int(4 * 2 + 6 + 2));
+    // The fill's 8 cells and the codes' 6, then what the copy adds: row 3's
+    // last column and row 4's four.
+    assert_eq!(run(&mut host, &program), Reply::Int(4 * 2 + 6 + 1 + 4));
     let seen = plane(&mut host);
     let mut expected = vec![[SPACE; COLUMNS]; PLANE_ROWS];
     expected[1][3..7].fill(b'#');
-    expected[2][4..8].fill(b'#');
+    expected[2][3..8].fill(b'#');
     expected[3][4..8].fill(b'#');
     expected[4][..3].copy_from_slice(b"abc");
     expected[5][..3].copy_from_slice(b"def");

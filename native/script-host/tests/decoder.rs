@@ -105,13 +105,14 @@ impl Browser {
         let piece =
             SourcePiece { level: ContextId::Page, page, name: name.into(), total: u32::try_from(source.len()).unwrap(), offset: 0, bytes: source.to_vec() };
         self.order(ScriptOrder::Source(piece));
-        let mut out = Vec::new();
-        self.scripts.page_opened(Some(page), &mut self.engine, &mut out).unwrap();
-        self.pass(&out);
+        self.page(Some(page));
     }
 
-    /// The trusted core says which page is open, or that none is.
+    /// The trusted core says which page is open, or that none is: to the
+    /// engine, whose audio receiver holds a script's devices with the page
+    /// open (`ToDecoder::Opened`, gap M6), and to the scripts.
     fn page(&mut self, page: Option<PageSub>) {
+        self.engine.open_page(page.map(|page| page.page));
         let mut out = Vec::new();
         self.scripts.page_opened(page, &mut self.engine, &mut out).unwrap();
         self.pass(&out);

@@ -130,6 +130,7 @@ fn a_surface_owns_its_cells() {
     assert!(matches!(put(&mut host, 8, 0, "FREE", PLAIN), Reply::Int(_)));
     assert_eq!(call(&mut host, Op::TT_SURFACE_REMOVE, &[surface]), Reply::Undefined);
     assert!(matches!(put(&mut host, 5, 12, "X", PLAIN), Reply::Int(_)));
+    let _ = host.take_batch(1, &[]);
     // The handle is stale now.
     let reply = call(&mut host, Op::TT_SURFACE_PRESENT, &[surface]);
     type_refused(&mut host, &reply);

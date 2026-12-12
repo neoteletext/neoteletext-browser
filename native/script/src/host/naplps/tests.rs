@@ -425,7 +425,7 @@ fn a_page_context_opened_late_keeps_what_the_channel_context_drew() {
     };
     assert!(host.take_in(ContextId::Channel, &shown));
     host.begin_callback(ContextId::Channel, Some(EventKind::PAGE_SHOW), page);
-    let region = r#"{ "id": "beacon", "region": { "x": 0.875, "y": 0.5, "width": 0.0625, "height": 0.0625 } }"#;
+    let region = r#"{ "id": "beacon", "region": { "x": 0.875, "y": 0.5, "width": 0.0625, "height": 0.0625, "cover": 0 } }"#;
     let made = host.call(CHANNEL, Op::NP_OBJECT.number(), &[cast::KIND_REGION_OBJECT], Payload::Text(region.as_bytes()));
     let Reply::Int(handle) = made else { panic!("the channel context draws on a NAPLPS page with no script yet: {made:?}") };
     host.end_callback();
