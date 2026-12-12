@@ -619,6 +619,12 @@ impl Host {
     /// leaves; otherwise nothing changes.
     fn naplps_write<T>(&mut self, write: impl FnOnce(&mut Encoder<'_>) -> Result<T, Reply>) -> Result<T, Reply> {
         self.naplps.begin();
+        self.naplps_append(write)
+    }
+
+    /// As [`Host::naplps_write`], appended to the stream as it stands,
+    /// in the generation it is in, opening none.
+    fn naplps_append<T>(&mut self, write: impl FnOnce(&mut Encoder<'_>) -> Result<T, Reply>) -> Result<T, Reply> {
         let language = self.naplps.language.clone();
         let known = cast::Known(&self.naplps.cast, ContextId::Page);
         let mut encoder = Encoder::new(self.naplps.state.clone(), Place::Stream, &known, &language);
@@ -816,7 +822,15 @@ impl Host {
         if execute && context != ContextId::Page {
             return Err(path.type_error("the channel context's macros are drawn by its objects: a DEFP MACRO (execute) draws into the picture stream, which is the page context's (script-api.md section 3.1)"));
         }
-        self.naplps.begin();
+        // The channel context's DEF MACRO opens no generation: where the
+        // page context has begun none, a generation's RESET would wipe the
+        // page file's picture, so it is appended to the stream as it
+        // stands, and a later generation defines it again
+        // (`Cast::resend`).
+        let opens = context == ContextId::Page;
+        if opens {
+            self.naplps.begin();
+        }
         if execute && entry != self.naplps.state.lengths {
             return Err(path.rule(
                 &format!("{} clauses 5.3.2.2 and 6.2.2.2", stream::STANDARD),
@@ -841,7 +855,7 @@ impl Host {
         if unchanged && !execute {
             return Ok(Reply::Undefined);
         }
-        self.naplps_write(|encoder| {
+        let write = |encoder: &mut Encoder<'_>| {
             let kind = if execute { stream::c1::DEFP_MACRO } else { stream::c1::DEF_MACRO };
             encoder.control(&[stream::c0::ESC, kind, cast::code_of(slot)]);
             encoder.out.extend_from_slice(&body.out);
@@ -851,7 +865,12 @@ impl Host {
                 encoder.state.apply(&effect);
             }
             Ok(())
-        })?;
+        };
+        if opens {
+            self.naplps_write(write)?;
+        } else {
+            self.naplps_append(write)?;
+        }
         self.naplps.cast.store_macro(context, slot, made, body.out);
         Ok(Reply::Undefined)
     }

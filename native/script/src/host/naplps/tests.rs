@@ -452,3 +452,48 @@ fn a_page_context_opened_late_keeps_what_the_channel_context_drew() {
     assert!(!host.naplps.is_thing(ContextId::Channel, handle), "the channel's region went with the page");
     assert!(!host.naplps.drawn());
 }
+
+/// A channel context's DEF MACRO on a NAPLPS page whose page context has
+/// opened no generation (a page with no script of its own, or one whose
+/// script has not arrived yet) is appended to the stream as it stands:
+/// opening a generation there would RESET the page file's picture
+/// (TODO-7961, TODO-7972). A page context that opens late writes the
+/// channel's macro again after its own generation's RESET.
+#[test]
+fn a_channel_macro_on_a_page_with_no_generation_opens_none() {
+    let mut host = Host::new();
+    host.open(opening(ContextId::Channel, Renderer::Naplps), 100);
+    host.begin_step(0);
+    let page = 0x1A0;
+    let shown = Input {
+        kind: EventKind::PAGE_SHOW,
+        ints: [page, 0, i32::from(Renderer::Naplps.code()), 0],
+        payload: InputPayload::Text("https://example.test/chan/1A0".into()),
+    };
+    assert!(host.take_in(ContextId::Channel, &shown));
+    host.begin_callback(ContextId::Channel, Some(EventKind::PAGE_SHOW), page);
+    let lamp = r#"{ "id": "lamp", "instructions": [{ "op": "setRectangle", "pairs": [[[0, 0], [0.0625, 0.0625]]], "filled": true }] }"#;
+    assert_eq!(host.call(CHANNEL, Op::NP_DEFINE_MACRO.number(), &[], Payload::Text(lamp.as_bytes())), Reply::Undefined);
+    host.end_callback();
+    let appended = host.take_batch(0, &[]).naplps.expect("the channel's DEF MACRO is sent");
+    assert!(!appended.new_generation, "no generation is opened over the page file's picture");
+    assert!(!appended.bytes.windows(2).any(|window| window == [SO, stream::opcode::RESET]), "no RESET: {:02X?}", appended.bytes);
+    assert!(
+        appended.bytes.starts_with(&[0x1B, stream::c1::DEF_MACRO]) && appended.bytes.ends_with(&[0x1B, stream::c1::END]),
+        "the DEF MACRO alone: {:02X?}",
+        appended.bytes
+    );
+    reads_clean(&appended.bytes);
+    // The page's script arrives and paints: its generation opens with
+    // RESET, which clears every macro, and defines the channel's again.
+    host.open(opening(ContextId::Page, Renderer::Naplps), 200);
+    at(&mut host, 1);
+    assert_eq!(call(&mut host, Op::NP_PAINT, r#"[{ "op": "clearScreen" }]"#), Reply::Undefined);
+    let generation = host.take_batch(1, &[]).naplps.expect("the page's paint");
+    assert!(generation.new_generation);
+    assert!(
+        generation.bytes.windows(appended.bytes.len()).any(|window| window == appended.bytes.as_slice()),
+        "the channel's macro is defined again in the page's generation: {:02X?}",
+        generation.bytes
+    );
+}
