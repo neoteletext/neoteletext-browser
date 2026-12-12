@@ -20,6 +20,12 @@ let teletextBitmap;
   };
   // A text's colour: left out, or a sixel's colour.
   const optional = (value, name) => (value === undefined ? TTB.NONE : whole(value, undefined, name));
+  // A text's options, as section 5.11 names them: its foreground and
+  // background colours. A name it does not have is refused, so that a
+  // colour misnamed is not lost without a word (the documentation audit of
+  // 13 December 2026: `ink` and `paper` were read, and the documented
+  // names silently ignored).
+  const TEXT_OPTIONS = ["foreground", "background"];
 
   teletextBitmap = Object.freeze({
     width: TTB.WIDTH,
@@ -49,7 +55,10 @@ let teletextBitmap;
     text(row, column, text, options) {
       if (typeof text !== "string") throw new TypeError("text is a string");
       const o = optionsOf(options);
-      host(OP.BM_TEXT, number(row, "row"), number(column, "column"), optional(o.ink, "ink"), optional(o.paper, "paper"), text.normalize("NFC"));
+      for (const name of Object.keys(o)) {
+        if (!TEXT_OPTIONS.includes(name)) throw new TypeError("bitmap.text's options have no member " + JSON.stringify(name) + "; they have " + TEXT_OPTIONS.join(" and "));
+      }
+      host(OP.BM_TEXT, number(row, "row"), number(column, "column"), optional(o.foreground, "foreground"), optional(o.background, "background"), text.normalize("NFC"));
     },
     // The cells whose look changed, and the cells that could not show
     // exactly what was drawn: what teletext could not show.

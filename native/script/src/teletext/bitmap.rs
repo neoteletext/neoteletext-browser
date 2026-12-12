@@ -443,8 +443,8 @@ impl Teletext {
         let text = text_of(op, payload)?;
         let line = within(row, FIRST_ROW, LAST_ROW, "TELETEXT_ROWS", "a row")?;
         let at = within(column, 0, LAST_COLUMN, "COLUMNS", "a column")?;
-        let ink = if ink == NONE { DEFAULT_INK } else { colour_of(ink, "a text's ink")? };
-        let paper = if paper == NONE { DEFAULT_PAPER } else { colour_of(paper, "a text's paper")? };
+        let ink = if ink == NONE { DEFAULT_INK } else { colour_of(ink, "a text's foreground")? };
+        let paper = if paper == NONE { DEFAULT_PAPER } else { colour_of(paper, "a text's background")? };
         let cells = self.languages.plane(line, at, text, NONE, &[])?;
         if let Some(cell) = cells.iter().find(|cell| cell.mark.is_some() || cell.set.is_some() || !(SPACE..=MAX_ROW_CODE).contains(&cell.code)) {
             return Err(type_error(&format!(

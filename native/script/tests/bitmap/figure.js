@@ -8,7 +8,7 @@ if (!LEVEL_1) {
   bm.rect(60, 3, 6, 6, 4);
   bm.rect(62, 5, 2, 2, 6);
 }
-bm.text(12, 10, "SIXELS", LEVEL_1 ? { ink: 2 } : { ink: 3, paper: 4 });
+bm.text(12, 10, "SIXELS", LEVEL_1 ? { foreground: 2 } : { foreground: 3, background: 4 });
 let ticks = 0;
 nt.addEventListener("tick", () => {
   ticks++;
