@@ -125,6 +125,10 @@ pub(super) const KIND_REDUCED_MOTION: u8 = 202;
 // (page-rules.md RULE-27, DEC-7143), in the next number free across every
 // pipe on 22 November 2026, after the interface's 232.
 pub(super) const KIND_SOUND_HEARD: u8 = 233;
+// Trusted core to decoder: the view's share of the sound helper's audio
+// thread over the last second (script-api.md section 3.7's `renderShare`,
+// DEC-7888), in a number free across every pipe on 12 December 2026.
+pub(super) const KIND_RENDER_SHARE: u8 = 116;
 // A decoder's snapshot mode (neoteletext-common's `docs/tab-thumbnails.md`
 // section 10, REQ-6885), in the next numbers free across every pipe on 19
 // November 2026, after the snapshot fetcher's 210 to 213: the place to

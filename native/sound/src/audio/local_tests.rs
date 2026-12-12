@@ -14,12 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES;
-use protocol::audio::{Audio, LocalStart, MOST_SCHEDULED_BYTES, Sound, WatchSlot};
+use protocol::audio::{Audio, CHANNEL_DEVICE, LocalStart, MOST_SCHEDULED_BYTES, Sound, WatchSlot};
 use protocol::instruments::{Block, ChannelMasks, FromInstruments, Message, Render, TAP_CHANNELS, ToInstruments, read_to_instruments, write_from_instruments};
 use protocol::script::Refusal;
+use protocol::sound::{FromSound, RenderShare};
 
+use super::link::StepWaits;
 use super::schedule::Entry;
-use super::{Deadlines, LOCAL_OVERRUN_BUFFERS, Link, MISSES_BEFORE_GIVING_UP, Mixers, TOLD_QUEUE, Told, apply, render};
+use super::{Deadlines, LOCAL_OVERRUN_BUFFERS, LOCAL_RENDER_SHARE_PERCENT, Link, MISSES_BEFORE_GIVING_UP, Mixers, TOLD_QUEUE, Told, apply, render};
 
 /// The output device's rate, the instruments' own.
 const RATE: u32 = 48_000;
@@ -116,14 +118,43 @@ fn buffers(mixers: &Mutex<Mixers>, count: usize, frames: usize) -> Vec<i16> {
     (0..count).flat_map(|_| buffer(mixers, frames)).collect()
 }
 
-/// The metered reports told since the last look, newest last.
-fn metered(told: &Receiver<Told>) -> Vec<Vec<u8>> {
-    told.try_iter().filter_map(|told| if let Told::Metered { channel: VIEW, values, count } = told { Some(values[..count].to_vec()) } else { None }).collect()
+/// What the helper's loop tells the trusted core since the last look: the
+/// render budget's steps the queue carried, then every report waiting in
+/// the mixers, taken whether or not the queue said so, since the tests
+/// drive the budget's parts without a buffer that would say it.
+fn reports(mixers: &mut Mixers, told: &Receiver<Told>) -> Vec<FromSound> {
+    let mut reports: Vec<FromSound> = told
+        .try_iter()
+        .filter_map(|told| match told {
+            Told::Degraded { channel, voice, device, what } => Some(FromSound::LocalRefused { channel, audio_channel: voice, device, what }),
+            Told::Waiting | Told::DeviceTrouble => None,
+        })
+        .collect();
+    reports.extend(mixers.take_reports());
+    reports
 }
 
-/// The overruns and steps told since the last look, in order.
-fn stops_and_steps(told: &Receiver<Told>) -> Vec<Told> {
-    told.try_iter().filter(|told| matches!(told, Told::Overrun { .. } | Told::Degraded { .. })).collect()
+/// The metered reports of [`VIEW`] told since the last look.
+fn metered(mixers: &Mutex<Mixers>, told: &Receiver<Told>) -> Vec<Vec<u8>> {
+    reports(&mut mixers.lock().unwrap(), told)
+        .into_iter()
+        .filter_map(|report| if let FromSound::Metered { channel: VIEW, values } = report { Some(values) } else { None })
+        .collect()
+}
+
+/// The stops and steps told since the last look, in order.
+fn stops_and_steps(mixers: &mut Mixers, told: &Receiver<Told>) -> Vec<FromSound> {
+    reports(mixers, told).into_iter().filter(|report| matches!(report, FromSound::LocalOverrun { .. } | FromSound::LocalRefused { .. })).collect()
+}
+
+/// The stops told since the last look.
+fn overruns(mixers: &mut Mixers, told: &Receiver<Told>) -> Vec<FromSound> {
+    reports(mixers, told).into_iter().filter(|report| matches!(report, FromSound::LocalOverrun { .. })).collect()
+}
+
+/// The shares of the thread's time told since the last look.
+fn shares(mixers: &mut Mixers, told: &Receiver<Told>) -> Vec<FromSound> {
+    reports(mixers, told).into_iter().filter(|report| matches!(report, FromSound::RenderShare { .. })).collect()
 }
 
 /// An instrument process on a thread that makes every start and answers
@@ -295,13 +326,13 @@ fn a_watch_list_is_metered_each_half_tick_and_only_what_it_names() {
     let (mixers, told) = mixers();
     start(&mixers, 14, 0);
     buffer(&mixers, 2 * BUFFER);
-    assert_eq!(metered(&told), [] as [Vec<u8>; 0], "no list is in force: no report");
+    assert_eq!(metered(&mixers, &told), [] as [Vec<u8>; 0], "no list is in force: no report");
     let watch = vec![
-        WatchSlot { channel: VOICE, kind: 1, part: 0 },
-        WatchSlot { channel: VOICE, kind: 2, part: 0 },
-        WatchSlot { channel: VOICE, kind: 3, part: 0 },
-        WatchSlot { channel: VOICE, kind: 4, part: 0 },
-        WatchSlot { channel: 1, kind: 4, part: 0 },
+        WatchSlot { channel: VOICE, device: CHANNEL_DEVICE, kind: 1, part: 0 },
+        WatchSlot { channel: VOICE, device: CHANNEL_DEVICE, kind: 2, part: 0 },
+        WatchSlot { channel: VOICE, device: CHANNEL_DEVICE, kind: 3, part: 0 },
+        WatchSlot { channel: VOICE, device: CHANNEL_DEVICE, kind: 4, part: 0 },
+        WatchSlot { channel: 1, device: CHANNEL_DEVICE, kind: 4, part: 0 },
     ];
     apply(&mixers, VIEW, Audio::Watch(watch));
     {
@@ -312,13 +343,13 @@ fn a_watch_list_is_metered_each_half_tick_and_only_what_it_names() {
     }
     // 400 frames are half a tick at 48,000: one report.
     buffer(&mixers, 200);
-    assert_eq!(metered(&told), [] as [Vec<u8>; 0], "less than half a tick of frames");
+    assert_eq!(metered(&mixers, &told), [] as [Vec<u8>; 0], "less than half a tick of frames");
     buffer(&mixers, 200);
-    assert_eq!(metered(&told), [vec![0, 0, 0, 0, 0]], "nothing sounds: zeros, in the list's order");
+    assert_eq!(metered(&mixers, &told), [vec![0, 0, 0, 0, 0]], "nothing sounds: zeros, in the list's order");
     midi(&mixers, 0x90, 60, 127);
     // A device buffer of 10 milliseconds is reported at its own end.
     buffer(&mixers, BUFFER);
-    let reports = metered(&told);
+    let reports = metered(&mixers, &told);
     let [report] = reports.as_slice() else { panic!("{reports:?}") };
     assert!(report[0] > 0, "the level of the buffer in which the note began: {report:?}");
     assert!((1..=3).contains(&report[1]), "attack, decay or sustain: {report:?}");
@@ -327,8 +358,32 @@ fn a_watch_list_is_metered_each_half_tick_and_only_what_it_names() {
     // The list ends: nothing more is reported.
     apply(&mixers, VIEW, Audio::Watch(Vec::new()));
     buffer(&mixers, 1_600);
-    assert_eq!(metered(&told), [] as [Vec<u8>; 0]);
+    assert_eq!(metered(&mixers, &told), [] as [Vec<u8>; 0]);
     assert!(!mixers.lock().unwrap().channels.get(&VIEW).unwrap().mixer.is_metered(0));
+}
+
+/// Script-api.md section 3.5.8 (gap M3; DEC-7933 item 12 withdrawn): a
+/// watch slot names its device, so two devices of one family and part on
+/// one audio channel are metered apart: a script's device holding a note
+/// reads one voice, and the channel's own device beside it, silent, reads
+/// none; a slot of a device not open reads 0. Does not compile on the code
+/// before it, whose slot had no device and whose meters read the
+/// channel's own device for every slot.
+#[test]
+fn each_device_sharing_a_channel_is_metered_apart() {
+    const SCRIPT_DEVICE: u16 = 3;
+    const NOT_OPEN: u16 = 4;
+    const JUNO: u8 = 14;
+    const VOICES_KIND: u8 = 4;
+    let (mixers, told) = mixers();
+    start(&mixers, JUNO, 0);
+    apply(&mixers, VIEW, Audio::Local { channel: VOICE, device: SCRIPT_DEVICE, at: 0, start: local_start(JUNO, 0) });
+    apply(&mixers, VIEW, Audio::LocalMidi { channel: VOICE, device: SCRIPT_DEVICE, at: 0, status: NOTE_ON, data1: MIDDLE_C, data2: 127 });
+    let watch = [CHANNEL_DEVICE, SCRIPT_DEVICE, NOT_OPEN].map(|device| WatchSlot { channel: VOICE, device, kind: VOICES_KIND, part: 0 });
+    apply(&mixers, VIEW, Audio::Watch(watch.to_vec()));
+    buffers(&mixers, 4, BUFFER);
+    let reports = metered(&mixers, &told);
+    assert_eq!(reports.last(), Some(&vec![0, 1, 0]), "the channel's own device silent, the script's device one voice: {reports:?}");
 }
 
 /// RULE-33 item 3 (REQ-6535): when the output device stops, one report of
@@ -336,10 +391,17 @@ fn a_watch_list_is_metered_each_half_tick_and_only_what_it_names() {
 #[test]
 fn a_stopped_device_reports_zeros_once() {
     let (mixers, told) = mixers();
-    apply(&mixers, VIEW, Audio::Watch(vec![WatchSlot { channel: VOICE, kind: 1, part: 0 }, WatchSlot { channel: 2, kind: 1, part: 0 }]));
+    apply(
+        &mixers,
+        VIEW,
+        Audio::Watch(vec![
+            WatchSlot { channel: VOICE, device: CHANNEL_DEVICE, kind: 1, part: 0 },
+            WatchSlot { channel: 2, device: CHANNEL_DEVICE, kind: 1, part: 0 },
+        ]),
+    );
     mixers.lock().unwrap().report_silence();
-    assert_eq!(metered(&told), [vec![0, 0]]);
-    assert_eq!(metered(&told), [] as [Vec<u8>; 0]);
+    assert_eq!(metered(&mixers, &told), [vec![0, 0]]);
+    assert_eq!(metered(&mixers, &told), [] as [Vec<u8>; 0]);
 }
 
 /// RULE-62 (REQ-6535): the measured cost of rendering one device buffer
@@ -646,9 +708,9 @@ fn every_process_is_asked_before_any_block_is_waited_for() {
 /// sounds stopped and the view told once.
 #[test]
 fn a_late_block_is_silence_and_a_process_always_late_is_given_up() {
-    // Past the deadline, but by less than a step, so a process late once
-    // has caught up by the next step.
-    let late = Deadlines::SHIPPED.block + Duration::from_micros(500);
+    // Past a step's share of the buffer's budget, but by less than a step,
+    // so a process late once has caught up by the next step.
+    let late = StepWaits::for_buffer(BUFFER, RATE).allowance() + Duration::from_micros(500);
     let played = |late_blocks: usize| {
         let (mut mixers, told) = unlinked();
         let (requests, replies) = scripted(move |asked| if asked < late_blocks { late } else { Duration::ZERO }, level_answer());
@@ -661,16 +723,16 @@ fn a_late_block_is_silence_and_a_process_always_late_is_given_up() {
         // count before the render budget has stepped the view down to a
         // stop (six buffers over).
         let heard = buffers(&mixers, usize::try_from(MISSES_BEFORE_GIVING_UP).unwrap(), BUFFER);
-        let overruns: Vec<Told> = told.try_iter().filter(|told| matches!(told, Told::Overrun { .. })).collect();
+        let stopped = overruns(&mut mixers.lock().unwrap(), &told);
         let open = mixers.lock().unwrap().locals_open();
-        (heard, overruns, link.failed(), open)
+        (heard, stopped, link.failed(), open)
     };
     let (heard, overruns, failed, open) = played(1);
     assert!(!failed && overruns.is_empty() && open == 1, "late once: {overruns:?}");
     assert!(*heard.last().unwrap() > 0, "and the note plays on");
     let (heard, overruns, failed, open) = played(usize::MAX);
     assert!(failed, "always late: given up");
-    assert_eq!(overruns, [Told::Overrun { channel: VIEW }], "the view told once");
+    assert_eq!(overruns, [FromSound::LocalOverrun { channel: VIEW, count: 1 }], "the view told once");
     assert_eq!(open, 0, "its local sound stopped");
     assert!(heard.iter().all(|&sample| sample == 0), "every late block was silence");
 }
@@ -703,21 +765,21 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
     start_device(&mixers, VIEW, 1);
     start_device(&mixers, VIEW, 2);
     buffers(&mixers, 2, BUFFER);
-    stops_and_steps(&told);
+    stops_and_steps(&mut mixers.lock().unwrap(), &told);
     let mut mixers = mixers.lock().unwrap();
     let over = FILLS_US;
     let mut steps = Vec::new();
     for _ in 0..8 {
         waited(&mut mixers, VIEW, over);
         mixers.budget(FILLS_US);
-        steps.push(stops_and_steps(&told));
+        steps.push(stops_and_steps(&mut mixers, &told));
         let fewer: Vec<(u16, bool)> =
             mixers.channels.get(&VIEW).unwrap().locals.strips[usize::from(VOICE)].devices.iter().map(|device| (device.id, device.fewer_voices)).collect();
         if steps.len() == 2 {
             assert_eq!(fewer, [(1, true), (2, false)], "the costliest device alone holds half its voices");
         }
     }
-    let degraded = |device, what| vec![Told::Degraded { channel: VIEW, voice: VOICE, device, what }];
+    let degraded = |device, what| vec![FromSound::LocalRefused { channel: VIEW, audio_channel: VOICE, device, what }];
     assert_eq!(
         steps,
         [
@@ -738,9 +800,9 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
         waited(&mut mixers, VIEW, 0);
         mixers.budget(FILLS_US);
     }
-    assert_eq!(stops_and_steps(&told), []);
+    assert_eq!(stops_and_steps(&mut mixers, &told), []);
     mixers.budget(FILLS_US);
-    assert_eq!(stops_and_steps(&told), degraded(1, Refusal::Restored));
+    assert_eq!(stops_and_steps(&mut mixers, &told), degraded(1, Refusal::Restored));
     let locals = &mixers.channels.get(&VIEW).unwrap().locals;
     assert_eq!(locals.step, 0);
     assert!(!locals.strips[usize::from(VOICE)].ahead);
@@ -761,7 +823,7 @@ fn the_view_furthest_over_its_fair_share_steps_down() {
         start_device(&mixers, view, 1);
     }
     buffers(&mixers, 2, BUFFER);
-    stops_and_steps(&told);
+    stops_and_steps(&mut mixers.lock().unwrap(), &told);
     let mut mixers = mixers.lock().unwrap();
     // A budget of 7,000 microseconds, a fair share of 3,500 each.
     for (one, other, stepped) in [(5_000, 3_000, VIEW), (1_000, 6_500, OTHER_VIEW)] {
@@ -770,7 +832,63 @@ fn the_view_furthest_over_its_fair_share_steps_down() {
             waited(&mut mixers, OTHER_VIEW, other);
             mixers.budget(FILLS_US);
         }
-        assert_eq!(stops_and_steps(&told), [Told::Degraded { channel: stepped, voice: VOICE, device: 1, what: Refusal::Voices }]);
+        assert_eq!(stops_and_steps(&mut mixers, &told), [FromSound::LocalRefused { channel: stepped, audio_channel: VOICE, device: 1, what: Refusal::Voices }]);
+    }
+}
+
+/// Script-api.md section 3.7's `renderShare` (DEC-7888 item 1): once a
+/// second of device buffers was rendered, each view held to its time is
+/// told the per cent of the second the thread waited on its local sounds
+/// and its fair share, `LOCAL_RENDER_SHARE` divided among the views waited
+/// on in that second; nothing is told before the second is whole; and a
+/// view told more than nothing that has no local sound any more is told
+/// nothing used, once. Does not compile on the code before it, which
+/// measured no share.
+#[test]
+fn each_view_is_told_its_share_of_the_thread_once_a_second() {
+    /// The waits of each buffer: 30 and 10 per cent of its 10,000
+    /// microseconds.
+    const VIEW_WAITS_US: u64 = 3_000;
+    const OTHER_WAITS_US: u64 = 1_000;
+    let (mut mixers, told) = unlinked();
+    for view in [VIEW, OTHER_VIEW] {
+        let (requests, replies) = scripted(|_| Duration::ZERO, level_answer());
+        mixers.attach(view, Link::new(requests, replies, Deadlines::SHIPPED));
+    }
+    let mixers = Mutex::new(mixers);
+    for view in [VIEW, OTHER_VIEW] {
+        start_device(&mixers, view, 1);
+    }
+    buffers(&mixers, 2, BUFFER);
+    let mut mixers = mixers.lock().unwrap();
+    // The device stops and starts again: a second begins.
+    mixers.report_silence();
+    assert_eq!(shares(&mut mixers, &told), []);
+    let second = 1_000_000 / FILLS_US;
+    let share = |channel, used_percent, fair_percent| FromSound::RenderShare { channel, share: RenderShare { used_percent, fair_percent } };
+    for _ in 1..second {
+        waited(&mut mixers, VIEW, VIEW_WAITS_US);
+        waited(&mut mixers, OTHER_VIEW, OTHER_WAITS_US);
+        mixers.budget(FILLS_US);
+    }
+    assert_eq!(shares(&mut mixers, &told), [], "not before the second is whole");
+    waited(&mut mixers, VIEW, VIEW_WAITS_US);
+    waited(&mut mixers, OTHER_VIEW, OTHER_WAITS_US);
+    mixers.budget(FILLS_US);
+    let half = u8::try_from(LOCAL_RENDER_SHARE_PERCENT / 2).unwrap();
+    assert_eq!(shares(&mut mixers, &told), [share(VIEW, 30, half), share(OTHER_VIEW, 10, half)], "two views share the budget");
+    // The other view's local sound goes: it is told nothing used, once,
+    // and the view alone has the whole budget.
+    for strip in &mut mixers.channels.get_mut(&OTHER_VIEW).unwrap().locals.strips {
+        strip.devices.clear();
+    }
+    let whole = u8::try_from(LOCAL_RENDER_SHARE_PERCENT).unwrap();
+    for told_now in [vec![share(VIEW, 30, whole), share(OTHER_VIEW, 0, whole)], vec![share(VIEW, 30, whole)]] {
+        for _ in 0..second {
+            waited(&mut mixers, VIEW, VIEW_WAITS_US);
+            mixers.budget(FILLS_US);
+        }
+        assert_eq!(shares(&mut mixers, &told), told_now);
     }
 }
 
@@ -790,7 +908,7 @@ fn a_patient_view_never_steps_down_nor_stops() {
         mixers.budget(FILLS_US);
         mixers.backstop(FILLS_US);
     }
-    assert_eq!(stops_and_steps(&told), []);
+    assert_eq!(stops_and_steps(&mut mixers, &told), []);
     assert_eq!(mixers.locals_open(), 1);
 }
 
@@ -815,7 +933,7 @@ fn only_with_an_underrun_does_the_backstop_stop_the_view_most_over_its_share() {
         apply(&mixers, view, Audio::LocalMidi { channel: VOICE, device: 0, at: 0, status: NOTE_ON, data1: MIDDLE_C, data2: 100 });
     }
     buffers(&mixers, 2, BUFFER);
-    stops_and_steps(&told);
+    stops_and_steps(&mut mixers.lock().unwrap(), &told);
     let mut mixers = mixers.lock().unwrap();
     // The thread's total over the buffer; the other view over its half.
     let render = |mixers: &mut Mixers, total: bool| {
@@ -827,15 +945,15 @@ fn only_with_an_underrun_does_the_backstop_stop_the_view_most_over_its_share() {
     for _ in 0..4 * LOCAL_OVERRUN_BUFFERS {
         render(&mut mixers, true);
     }
-    assert_eq!(stops_and_steps(&told), [], "no underrun: nothing stopped");
+    assert_eq!(stops_and_steps(&mut mixers, &told), [], "no underrun: nothing stopped");
     render(&mut mixers, false);
     mixers.underruns().fetch_add(1, Ordering::Relaxed);
     for _ in 1..LOCAL_OVERRUN_BUFFERS {
         render(&mut mixers, true);
     }
-    assert_eq!(stops_and_steps(&told), [], "seven buffers over");
+    assert_eq!(stops_and_steps(&mut mixers, &told), [], "seven buffers over");
     render(&mut mixers, true);
-    assert_eq!(stops_and_steps(&told), [Told::Overrun { channel: OTHER_VIEW }], "the eighth, with an underrun among them");
+    assert_eq!(stops_and_steps(&mut mixers, &told), [FromSound::LocalOverrun { channel: OTHER_VIEW, count: 1 }], "the eighth, with an underrun among them");
     assert_eq!(mixers.channels.get(&OTHER_VIEW).unwrap().locals.open(), 0);
     assert_eq!(mixers.channels.get(&VIEW).unwrap().locals.open(), 1, "the view within its share plays on");
 }
@@ -859,9 +977,9 @@ fn a_lost_instrument_process_stops_the_views_local_sounds_once() {
     for _ in 0..8 {
         assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0));
     }
-    assert!(started.elapsed() < Deadlines::PATIENT.block, "no buffer waited for a block from a process that is gone");
-    let overruns: Vec<Told> = told.try_iter().filter(|told| matches!(told, Told::Overrun { .. })).collect();
-    assert_eq!(overruns, [Told::Overrun { channel: VIEW }], "the view is told once");
+    assert!(started.elapsed() < Deadlines::PATIENT.block.unwrap(), "no buffer waited for a block from a process that is gone");
+    let stopped = overruns(&mut mixers.lock().unwrap(), &told);
+    assert_eq!(stopped, [FromSound::LocalOverrun { channel: VIEW, count: 1 }], "the view is told once");
     assert_eq!(mixers.lock().unwrap().locals_open(), 0, "its local sound ended");
 }
 
@@ -1233,4 +1351,20 @@ fn a_chip_sounds_from_a_register_data_message() {
     assert_eq!(apply(&mixers, VIEW, Audio::LocalSystemExclusive { channel: VOICE, device: 0, at: 0, bytes: register_data }), None);
     let sounded = (0..20).any(|_| buffer(&mixers, BUFFER).iter().any(|&sample| sample != 0));
     assert!(sounded, "the gated voice sounds");
+}
+
+/// TODO-6446: a device the instrument process made but the helper had no
+/// room to sound (its pulled ring past what the view may hold, REQ-5524)
+/// was dropped with nothing told. It is now told as a start refused, on its
+/// audio channel and with its own device number.
+#[test]
+fn a_device_with_no_room_to_sound_is_told_as_a_start_refused() {
+    let (mixers, _told) = mixers();
+    let filling = Sound { handle: 9, generation: 1 };
+    let share = u32::try_from(protocol::audio::MAX_HELD_SAMPLES).unwrap();
+    assert_eq!(apply(&mixers, VIEW, Audio::Define { sound: filling, rate_hz: RATE, samples: share }), None, "the view's whole share");
+    let device = 5;
+    let voice = VOICE + 1;
+    let start = Audio::Local { channel: voice, device, at: 0, start: local_start(FAMILIES[0].1, 0) };
+    assert_eq!(apply(&mixers, VIEW, start), Some((voice, device, Refusal::Start)), "the view is told");
 }

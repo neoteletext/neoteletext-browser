@@ -44,14 +44,29 @@ const _: () = assert!(*SCRIPT_SOUND_HANDLES.end() as u16 + 1 == SCRIPT_STREAM_HA
 /// has room for.
 pub const CHANNEL_SHARE_SOUND_HANDLES: usize = 16;
 /// The decoded length of every loaded sampled sound of a container
-/// together, in seconds.
-pub const MAX_LOADED_SOUND_SECONDS: u32 = 180;
+/// together, in seconds: what one channel's share of the sound helper
+/// ([`crate::audio::MAX_HELD_SAMPLES`], the per-identity figure DEC-7904
+/// item 14 keeps) holds at the highest rate, the mix's, 349 seconds, since
+/// the sounds are held in the sound helper under the container's channel
+/// (script-api.md section 10.6, starred; gap M8). It was a round 180.
+#[expect(clippy::cast_possible_truncation, reason = "349 seconds, asserted below to fit with the rate")]
+pub const MAX_LOADED_SOUND_SECONDS: u32 = (crate::audio::MAX_HELD_SAMPLES / crate::audio::HIGHEST_RATE_HZ as u64) as u32;
+const _: () = assert!(
+    MAX_LOADED_SOUND_SECONDS as u64 * crate::audio::HIGHEST_RATE_HZ as u64 <= crate::audio::MAX_HELD_SAMPLES,
+    "the loaded seconds fit in a channel's share"
+);
 /// Sound-file loads a container has asked for and not yet had.
 pub const MAX_SOUND_LOADS_IN_FLIGHT: usize = 2;
 /// Sound-file loads a container may ask for in a second.
 pub const MAX_SOUND_LOADS_PER_SECOND: u32 = 4;
 /// Streams open in a container at once: one of the receiver's Opus
 /// decoders stays free for stored sounds.
+///
+/// The receiver's own decoders (`MIN_OPUS_DECODERS`): the decoder lends
+/// it none, so its published `ReceiverLimits::opus_decoders` is that
+/// figure, asserted in the decoder. Sizing the streams from memory (gap
+/// M8) waits on the decoder lending decoders and the script host taking
+/// the count at run time in place of this constant.
 pub const MAX_STREAMS: usize = MIN_OPUS_DECODERS - 1;
 const _: () = assert!(MAX_STREAMS >= 1);
 /// The longest stream, in seconds: four hours.

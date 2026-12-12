@@ -499,6 +499,39 @@ mod tests {
         assert_eq!(kinds, expected);
     }
 
+    /// The export neoteletext-common's generator reads (TODO-7908) is one
+    /// JSON document (RFC 8259) that names the engine's commit and holds
+    /// every kind of the prelude's `KINDS` in its order, each with every
+    /// setting of its whole table (`watch::settings`, not appendix A's
+    /// `watch::fields`) in table order, the CS-80 its 22 preset tones and
+    /// the TR-808 its 16 drums.
+    #[test]
+    fn the_sound_tables_are_one_json_document_of_every_kind() {
+        use crate::json::Value;
+        use neoteletext_audio_instruments::synth80::interface::PRESETS;
+        use neoteletext_audio_instruments::watch;
+        let engine = "the engine's commit";
+        let document = crate::json::parse("sound_tables", sound_tables(engine).as_bytes()).unwrap();
+        assert_eq!(document.member("engine").and_then(Value::text), Some(engine));
+        let Some(Value::List(kinds)) = document.member("kinds") else { panic!("the export holds no list of kinds") };
+        let names: Vec<&str> = kinds.iter().filter_map(|kind| kind.member("kind")?.text()).collect();
+        let expected: Vec<&str> = crate::host::sound::KINDS.iter().map(|kind| kind.name).collect();
+        assert_eq!(names, expected);
+        let list = |kind: &Value, member: &str| -> Vec<Value> {
+            let Some(Value::List(items)) = kind.member(member) else { panic!("a kind's {member} is not a list") };
+            items.clone()
+        };
+        for (exported, kind) in kinds.iter().zip(&crate::host::sound::KINDS) {
+            let settings: Vec<String> = list(exported, "settings").iter().filter_map(|setting| Some(setting.member("name")?.text()?.to_owned())).collect();
+            let table: Vec<String> = watch::settings(kind.code, kind.variant).unwrap_or(&[]).iter().map(|field| field.name.to_owned()).collect();
+            assert_eq!(settings, table, "{}", kind.name);
+            let presets = if kind.name == "synth80" { PRESETS.len() } else { 0 };
+            assert_eq!(list(exported, "presets").len(), presets, "{}", kind.name);
+            let drums = if kind.name == "synth808" { DRUMS.len() } else { 0 };
+            assert_eq!(list(exported, "drums").len(), drums, "{}", kind.name);
+        }
+    }
+
     /// Each TR-808 drum's name is at a key the engine's key map plays as
     /// that drum, and the sixteen names are sixteen drums (S808-3).
     #[test]
@@ -731,7 +764,7 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "DISPATCH", &mut DispatchBit::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "CAUSE", &mut NavigateCause::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     table(&mut out, "HANDLE", &mut Handle::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
-    kinds(&mut out);
+    kinds(&mut out, &kind_tables());
     device_tables(&mut out);
     sid_addresses(&mut out);
     table(&mut out, "MIDI", &mut midi_numbers().into_iter());
@@ -837,44 +870,120 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
     .collect()
 }
 
-/// Writes `KINDS`, section 3.5.6's record of every kind a script may
-/// start, from the engine's generated tables (gap M3, TODO-7908): each
-/// kind's code, variant, family document and settings (`watch::settings`,
-/// appendix A's fields and then the settings no patch holds), each with
-/// its value when nothing sets it (the family's `default_value`), whether
-/// it may be set after the start (TE-3), whether it is inert, its panel
-/// group, its priority, its unit and its law as the devices' core
-/// publishes them; and the TR-808's drums by name with the first key of
-/// each (S808-3), frozen.
-fn kinds(out: &mut String) {
-    use core::fmt::Write as _;
-    use neoteletext_audio_instruments::midi::{Law, Priority};
+/// One kind as section 3.5.6's `nt.sound.kinds` describes it, read once
+/// from the engine's generated tables (gap M3, TODO-7908) for both of its
+/// outputs: the prelude's `KINDS` ([`kinds`]) and the tables
+/// neoteletext-common's generator reads ([`sound_tables`]), so that the
+/// declarations and the prelude cannot describe a kind two ways.
+struct KindTable {
+    /// The kind's name.
+    name: &'static str,
+    /// The codec code, which is also the family code.
+    code: u8,
+    /// The variant within the family.
+    variant: u8,
+    /// The family document, under neoteletext-common's `docs/`.
+    document: &'static str,
+    /// Every setting in table order: `watch::settings`, appendix A's
+    /// fields and then the settings no patch holds.
+    settings: Vec<Described>,
+    /// The TR-808's drums by name with the first key of each (S808-3);
+    /// empty for every other kind.
+    drums: &'static [(&'static str, u8)],
+}
+
+/// One setting as section 3.5.4's `Setting` describes it.
+struct Described {
+    /// The devices' core's own entry: the name, the range, the positions,
+    /// whether it may be set after the start (TE-3), the panel group and
+    /// the unit.
+    field: &'static neoteletext_audio_instruments::midi::PatchField,
+    /// Its value when nothing sets it: the family's `default_value`.
+    start: i32,
+    /// Why it changes nothing, or none.
+    inert: Option<&'static str>,
+    /// Its rank among the family's main controls, or none.
+    priority: Option<u8>,
+    /// Its law as `describe` shows it and as the devices' core publishes
+    /// it, where the core publishes one.
+    law: Option<(String, neoteletext_audio_instruments::midi::Linear)>,
+}
+
+/// Every kind a script may start, in section 3.5.6's order, each with its
+/// settings as the devices' core publishes them.
+fn kind_tables() -> Vec<KindTable> {
+    use neoteletext_audio_instruments::midi::{Law, Priority, family};
     use neoteletext_audio_instruments::watch;
+    crate::host::sound::KINDS
+        .iter()
+        .map(|kind| {
+            let settings = (0_u16..)
+                .zip(watch::settings(kind.code, kind.variant).unwrap_or(&[]))
+                .map(|(number, field)| Described {
+                    field,
+                    start: crate::host::sound::default_value(kind.code, kind.variant, number).unwrap_or(field.least),
+                    // script-api.md section 3.5.4: inert is why, or null, in
+                    // the family document's own words as the devices' core
+                    // publishes them (hallreverb's HR-5; gap M3, DEC-7960
+                    // item 5 withdrawn).
+                    inert: field.inert,
+                    priority: match field.priority {
+                        Priority::Main => Some(MAIN_PRIORITY),
+                        Priority::Ordinary => None,
+                    },
+                    law: match field.law {
+                        Law::None => None,
+                        Law::Linear(linear) => Some((law_text(&linear), linear)),
+                    },
+                })
+                .collect();
+            let drums: &'static [(&'static str, u8)] = if kind.code == family::SYNTH808 { &DRUMS } else { &[] };
+            KindTable { name: kind.name, code: kind.code, variant: kind.variant, document: kind.document, settings, drums }
+        })
+        .collect()
+}
+
+/// The priority of a family's main controls (script-api.md section 3.5.4:
+/// "1 first"). The devices' core ranks only its main controls
+/// (`Priority::Main`), so they are the first rank and every other setting
+/// has none.
+const MAIN_PRIORITY: u8 = 1;
+
+/// `value`, or the word `null`, which JavaScript and JSON both read as
+/// null.
+fn or_null(value: Option<String>) -> String {
+    value.unwrap_or_else(|| "null".to_owned())
+}
+
+/// Writes `KINDS`, section 3.5.6's record of every kind a script may
+/// start, from [`kind_tables`]: each kind's code, variant, family document
+/// and settings, each with its start, whether it may be set after the
+/// start, whether it is inert, its panel group, its priority, its unit and
+/// its law; and the TR-808's drums by name with the first key of each,
+/// frozen.
+fn kinds(out: &mut String, tables: &[KindTable]) {
+    use core::fmt::Write as _;
     let quoted = |text: &str| format!("{text:?}");
     out.push_str("const KINDS = Object.freeze({");
-    for kind in &crate::host::sound::KINDS {
+    for table in tables {
         let _ = write!(
             out,
             "{}: Object.freeze({{ kind: {}, code: {}, variant: {}, document: {}, fields: Object.freeze([",
-            kind.name,
-            quoted(kind.name),
-            kind.code,
-            kind.variant,
-            quoted(kind.document)
+            table.name,
+            quoted(table.name),
+            table.code,
+            table.variant,
+            quoted(table.document)
         );
-        for (number, field) in (0_u16..).zip(watch::settings(kind.code, kind.variant).unwrap_or(&[])) {
+        for setting in &table.settings {
+            let field = setting.field;
             let values: Vec<String> = field.values.iter().map(|value| quoted(value)).collect();
-            let start = crate::host::sound::default_value(kind.code, kind.variant, number).unwrap_or(field.least);
-            // script-api.md section 3.5.4: inert is why, or null, in the
-            // words of the family document the engine quotes (hallreverb's
-            // HR-5).
-            let inert = field.inert.map_or_else(|| "null".to_owned(), quoted);
-            let priority = if field.priority == Priority::Main { "1" } else { "null" };
-            let law = match field.law {
-                Law::None => "null".to_owned(),
-                Law::Linear(linear) => format!(
+            let inert = or_null(setting.inert.map(quoted));
+            let priority = or_null(setting.priority.map(|priority| format!("{priority}")));
+            let law = or_null(setting.law.as_ref().map(|(text, linear)| {
+                format!(
                     "Object.freeze({{ text: {}, offset: {}, numerator: {}, denominator: {}, fraction: {}, onFrom: {}, low: {}, high: {} }})",
-                    quoted(&law_text(&linear)),
+                    quoted(text),
                     linear.offset,
                     linear.numerator,
                     linear.denominator,
@@ -882,29 +991,170 @@ fn kinds(out: &mut String) {
                     bound(linear.on_from),
                     bound(linear.low),
                     bound(linear.high)
-                ),
-            };
+                )
+            }));
             let _ = write!(
                 out,
-                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]), start: {start}, settable: {}, inert: {inert}, group: {}, priority: {priority}, unit: {}, law: {law} }}),",
+                "Object.freeze({{ name: {}, least: {}, greatest: {}, values: Object.freeze([{}]), start: {}, settable: {}, inert: {inert}, group: {}, priority: {priority}, unit: {}, law: {law} }}),",
                 quoted(field.name),
                 field.least,
                 field.greatest,
                 values.join(","),
+                setting.start,
                 field.settable,
                 quoted(field.group),
                 quoted(field.unit.name()),
             );
         }
         out.push_str("]), drums: Object.freeze([");
-        if kind.code == neoteletext_audio_instruments::midi::family::SYNTH808 {
-            for (name, key) in DRUMS {
-                let _ = write!(out, "Object.freeze({{ name: {}, key: {key} }}),", quoted(name));
-            }
+        for (name, key) in table.drums {
+            let _ = write!(out, "Object.freeze({{ name: {}, key: {key} }}),", quoted(name));
         }
         out.push_str("]) }),");
     }
     out.push_str("});\n");
+}
+
+/// The instruments' tables as `nt.sound.kinds` carries them, as the JSON
+/// document neoteletext-common checks in as
+/// `api/schemas/nt-audio.tables.json` (TODO-7908; script-api.md sections
+/// 3.5.4, 3.5.6 and 3.5.14 item 5), from which its generator
+/// (`api/tools/sound.mts`) writes the settings types of the declarations
+/// and the data of `nt.sound.kinds`: every kind in section 3.5.6's order
+/// with its code, variant, family document and every setting (name, least,
+/// greatest, positions, start, settable, inert, group, priority, unit and
+/// law), the CS-80's preset tones with their tone settings (S80-42), the
+/// TR-808's drums (S808-3), and the selector bands the prelude's
+/// `DEVICE_BANDS` holds. `engine` is the commit of the engine,
+/// neoteletext-renderer-teletext, the tables are read from, which the
+/// document names. It is written from [`kind_tables`], [`preset_tones`]
+/// and [`device_bands`], which also write the prelude, so the export and
+/// the prelude cannot differ. One setting, preset or drum is one line, so
+/// that a change to one is one changed line.
+#[must_use]
+pub fn sound_tables(engine: &str) -> String {
+    use core::fmt::Write as _;
+    use neoteletext_audio_instruments::midi::family;
+    let text = |value: &str| {
+        let mut out = String::new();
+        crate::host::json_string(&mut out, value);
+        out
+    };
+    let kinds: Vec<String> = kind_tables()
+        .iter()
+        .map(|table| {
+            let settings: Vec<String> = table
+                .settings
+                .iter()
+                .map(|setting| {
+                    let field = setting.field;
+                    let positions: Vec<String> = field.values.iter().map(|value| text(value)).collect();
+                    let law = setting.law.as_ref().map(|(law, linear)| {
+                        format!(
+                            "{{\"text\": {}, \"offset\": {}, \"numerator\": {}, \"denominator\": {}, \"fraction\": {}, \"onFrom\": {}, \"low\": {}, \"high\": {}}}",
+                            text(law),
+                            linear.offset,
+                            linear.numerator,
+                            linear.denominator,
+                            linear.fraction,
+                            bound(linear.on_from),
+                            bound(linear.low),
+                            bound(linear.high)
+                        )
+                    });
+                    format!(
+                        "{{\"name\": {}, \"least\": {}, \"greatest\": {}, \"positions\": [{}], \"start\": {}, \"settable\": {}, \"inert\": {}, \"group\": {}, \"priority\": {}, \"unit\": {}, \"law\": {}}}",
+                        text(field.name),
+                        field.least,
+                        field.greatest,
+                        positions.join(", "),
+                        setting.start,
+                        field.settable,
+                        or_null(setting.inert.map(text)),
+                        text(field.group),
+                        or_null(setting.priority.map(|priority| format!("{priority}"))),
+                        text(field.unit.name()),
+                        or_null(law)
+                    )
+                })
+                .collect();
+            let presets: Vec<String> = if table.code == family::SYNTH80 {
+                preset_tones()
+                    .iter()
+                    .map(|(name, tone)| {
+                        let tone: Vec<String> = tone.iter().map(|(field, value)| format!("{}: {value}", text(field))).collect();
+                        format!("{{\"name\": {}, \"tone\": {{{}}}}}", text(name), tone.join(", "))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let drums: Vec<String> = table.drums.iter().map(|(name, key)| format!("{{\"name\": {}, \"key\": {key}}}", text(name))).collect();
+            let mut kind = String::new();
+            let _ = write!(
+                kind,
+                "{{\"kind\": {}, \"code\": {}, \"variant\": {}, \"document\": {}, \"settings\": ",
+                text(table.name),
+                table.code,
+                table.variant,
+                text(table.document)
+            );
+            json_lines(&mut kind, &settings, KIND_INDENT);
+            kind.push_str(", \"presets\": ");
+            json_lines(&mut kind, &presets, KIND_INDENT);
+            kind.push_str(", \"drums\": ");
+            json_lines(&mut kind, &drums, KIND_INDENT);
+            kind.push('}');
+            kind
+        })
+        .collect();
+    let bands: Vec<String> = device_bands().iter().map(|(name, values)| format!("{}: [{}]", text(name), numbers(values, ", "))).collect();
+    let mut out =
+        format!("{{\n{MEMBER_INDENT}\"$comment\": {},\n{MEMBER_INDENT}\"engine\": {},\n{MEMBER_INDENT}\"kinds\": ", text(TABLES_COMMENT), text(engine));
+    json_lines(&mut out, &kinds, MEMBER_INDENT);
+    let _ = write!(out, ",\n{MEMBER_INDENT}\"bands\": {{{}}}\n}}\n", bands.join(", "));
+    out
+}
+
+/// What [`sound_tables`] says of itself in its `$comment`: what it is and
+/// how it is written again.
+const TABLES_COMMENT: &str = "The instruments' tables as nt.sound.kinds carries them (docs/script-api.md sections 3.5.4 and 3.5.6; rdm TODO-7908), \
+     read from the engine neoteletext-renderer-teletext at the commit `engine` names by neoteletext-browser's script library \
+     (native/script/src/ops.rs, sound_tables), the same code that writes the script host's prelude. Do not edit it: in \
+     neoteletext-browser's native folder run `NT_BLESS=1 NEOTELETEXT_COMMON=<this checkout> cargo test -p neoteletext-script \
+     --test sound_tables`, then `node api/tools/generate.mts` here.";
+
+/// The indent of the export's members, and of a kind's members, two
+/// spaces a level as `JSON.stringify(value, null, 2)` writes them.
+const MEMBER_INDENT: &str = "  ";
+/// See [`MEMBER_INDENT`].
+const KIND_INDENT: &str = "    ";
+
+/// Writes `items`, each already JSON, as a JSON array of one item a line,
+/// the items one level in from `indent` and the closing bracket at it.
+fn json_lines(out: &mut String, items: &[String], indent: &str) {
+    if items.is_empty() {
+        out.push_str("[]");
+        return;
+    }
+    out.push('[');
+    for (place, item) in items.iter().enumerate() {
+        if place > 0 {
+            out.push(',');
+        }
+        out.push('\n');
+        out.push_str(indent);
+        out.push_str(MEMBER_INDENT);
+        out.push_str(item);
+    }
+    out.push('\n');
+    out.push_str(indent);
+    out.push(']');
+}
+
+/// `values` written as decimal numbers, separated by `separator`.
+fn numbers(values: &[u8], separator: &str) -> String {
+    values.iter().map(u8::to_string).collect::<Vec<_>>().join(separator)
 }
 
 /// A linear law as `describe` shows it: the amount in its unit from the
@@ -930,43 +1180,61 @@ fn bound(value: i32) -> String {
     if value == i32::MIN || value == i32::MAX { "null".to_owned() } else { value.to_string() }
 }
 
-/// Writes `CS80_PRESET_TONES`: the CS-80's 22 preset tones in S80-42's order,
-/// each its name and its tone settings by name after the channel's prefix,
-/// from synth80's own `PRESETS` read through its table (gap M4); and
-/// `DEVICE_BANDS`, the value of each position of synth8's banded selectors
-/// that no patch holds (S8-21 item 4, the family's own `canonical`) and of
-/// the CS-80's GLIDE MODE (S80-27, its `GLIDE_BANDS`).
+/// Writes `CS80_PRESET_TONES`, the CS-80's preset tones ([`preset_tones`]),
+/// and `DEVICE_BANDS`, the selectors' bands ([`device_bands`]).
 fn device_tables(out: &mut String) {
     use core::fmt::Write as _;
-    use neoteletext_audio_instruments::synth8::interface::{ARPEGGIO_CLOCKS, ARPEGGIO_MODES, ARPEGGIO_OCTAVES, KEY_MODES, canonical};
-    use neoteletext_audio_instruments::synth80::interface::{PARAMETERS, PRESETS};
-    use neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS;
-    let prefix = crate::host::sound::SYNTH80_TONE_PREFIXES[0];
     out.push_str("const CS80_PRESET_TONES = Object.freeze([");
-    for (place, (name, _)) in PRESETS.iter().enumerate() {
+    for (name, tone) in preset_tones() {
         let _ = write!(out, "Object.freeze({{ name: {name:?}, tone: Object.freeze({{");
-        for (number, value) in crate::host::sound::preset_settings(0, place).unwrap_or_default() {
-            let field = PARAMETERS.get(usize::from(number)).and_then(|field| field.name.strip_prefix(prefix));
-            if let Some(field) = field {
-                let _ = write!(out, "{field}: {value}, ");
-            }
+        for (field, value) in tone {
+            let _ = write!(out, "{field}: {value}, ");
         }
         out.push_str("}) }),");
     }
     out.push_str("]);\n");
-    let bands = |positions: usize| -> String {
+    let bands: Vec<String> = device_bands().iter().map(|(name, values)| format!("{name}: Object.freeze([{}])", numbers(values, ","))).collect();
+    let _ = writeln!(out, "const DEVICE_BANDS = Object.freeze({{ {} }});", bands.join(", "));
+}
+
+/// The CS-80's 22 preset tones in S80-42's order, each its name and its
+/// tone settings by name after the channel's prefix, from synth80's own
+/// `PRESETS` read through its table (gap M4).
+fn preset_tones() -> Vec<(&'static str, Vec<(&'static str, i32)>)> {
+    use neoteletext_audio_instruments::synth80::interface::{PARAMETERS, PRESETS};
+    let prefix = crate::host::sound::SYNTH80_TONE_PREFIXES[0];
+    PRESETS
+        .iter()
+        .enumerate()
+        .map(|(place, (name, _))| {
+            let tone = crate::host::sound::preset_settings(0, place)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(number, value)| Some((PARAMETERS.get(usize::from(number))?.name.strip_prefix(prefix)?, value)))
+                .collect();
+            (*name, tone)
+        })
+        .collect()
+}
+
+/// The value of each position of synth8's banded selectors that no patch
+/// holds (S8-21 item 4, the family's own `canonical`) and of the CS-80's
+/// GLIDE MODE (S80-27, its `GLIDE_BANDS`), each by the name the prelude's
+/// `DEVICE_BANDS` gives it.
+fn device_bands() -> [(&'static str, Vec<u8>); 5] {
+    use neoteletext_audio_instruments::synth8::interface::{ARPEGGIO_CLOCKS, ARPEGGIO_MODES, ARPEGGIO_OCTAVES, KEY_MODES, canonical};
+    use neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS;
+    let bands = |positions: usize| -> Vec<u8> {
         let positions = u8::try_from(positions).unwrap_or(u8::MAX);
-        (0..positions).map(|position| canonical(position, positions).to_string()).collect::<Vec<_>>().join(",")
+        (0..positions).map(|position| canonical(position, positions)).collect()
     };
-    let _ = writeln!(
-        out,
-        "const DEVICE_BANDS = Object.freeze({{ keyMode: Object.freeze([{}]), arpeggioMode: Object.freeze([{}]), arpeggioRange: Object.freeze([{}]), arpeggioClock: Object.freeze([{}]), cs80Glide: Object.freeze([{}]) }});",
-        bands(usize::from(KEY_MODES)),
-        bands(ARPEGGIO_MODES.len()),
-        bands(usize::from(ARPEGGIO_OCTAVES)),
-        bands(ARPEGGIO_CLOCKS.len()),
-        GLIDE_BANDS.map(|band| band.to_string()).join(",")
-    );
+    [
+        ("keyMode", bands(usize::from(KEY_MODES))),
+        ("arpeggioMode", bands(ARPEGGIO_MODES.len())),
+        ("arpeggioRange", bands(usize::from(ARPEGGIO_OCTAVES))),
+        ("arpeggioClock", bands(ARPEGGIO_CLOCKS.len())),
+        ("cs80Glide", GLIDE_BANDS.to_vec()),
+    ]
 }
 
 /// The TR-808's drums in the API's words, each with the first of its keys

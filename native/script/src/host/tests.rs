@@ -886,6 +886,9 @@ fn the_budget_report_names_every_entry_with_its_limit() {
         format!("\"soundCommands\":{{\"used\":0,\"limit\":{SOUND_COMMAND_BUDGET}}}"),
         format!("\"meteredValues\":{{\"used\":0,\"limit\":{MAX_WATCHED}}}"),
         format!("\"scheduledBytes\":{{\"used\":0,\"limit\":{MOST_SCHEDULED_BYTES}}}"),
+        // No share told yet: the page runner's, whose limit is null (section
+        // 3.7, 3.5.11).
+        "\"renderShare\":{\"used\":0,\"limit\":null}".to_owned(),
         format!("\"callbackPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
@@ -896,6 +899,16 @@ fn the_budget_report_names_every_entry_with_its_limit() {
         assert!(json.contains(&entry), "{entry} is not in {json}");
     }
     assert!(json.contains(&format!("\"hostBytes\":{{\"used\":{},\"limit\":{MAX_HOST_STATE_BYTES}}}", host.state_bytes())));
+}
+
+/// Section 3.7's `renderShare` (DEC-7888): the share a step carried is
+/// the entry's, its fair share the limit.
+#[test]
+fn the_render_share_told_is_the_budgets_entry() {
+    let mut host = host();
+    host.render_share(protocol::sound::RenderShare { used_percent: 81, fair_percent: 70 });
+    let Reply::Text(json) = call(&mut host, Op::BUDGET, &[]) else { panic!("no budget") };
+    assert!(json.contains("\"renderShare\":{\"used\":81,\"limit\":70}"), "{json}");
 }
 
 #[test]

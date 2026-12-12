@@ -160,6 +160,8 @@ const _: () = assert!(
         + MAX_STEP_FAULTS * (8 + MAX_BOUND_NAME_BYTES)
         + 2
         + MAX_AUDIO_VALUE_LISTS * (1 + 2)
+        + 1
+        + crate::sound::RenderShare::BYTES
         + 64
         <= STEP_FIXED
 );
@@ -737,6 +739,10 @@ pub struct Step {
     /// The contexts' watched values, sent for a context whenever one of
     /// them changed (version 3): at most one entry for each context.
     pub audio_values: Vec<AudioValues>,
+    /// The view's share of the audio thread's time and its fair share, the
+    /// latest the sound helper told since the last step: section 3.7's
+    /// `renderShare`. None when none was told since.
+    pub render_share: Option<crate::sound::RenderShare>,
 }
 
 /// The most entries of a step's `audio_values`: one for each context.
@@ -785,6 +791,7 @@ impl Step {
         if lists.len() > MAX_AUDIO_VALUE_LISTS || twice || lists.iter().any(|list| list.values.len() > MAX_WATCH_ITEMS) {
             return Err(ProtocolError::BadValue("audio values"));
         }
+        self.render_share.map_or(Ok(()), crate::sound::RenderShare::check)?;
         self.faults.iter().try_for_each(|fault| check_bound_name(&fault.bound))
     }
 
@@ -846,6 +853,10 @@ impl Step {
                 payload.extend_from_slice(&value.to_be_bytes());
             }
         }
+        payload.push(u8::from(self.render_share.is_some()));
+        if let Some(share) = self.render_share {
+            share.push(payload)?;
+        }
         Ok(())
     }
 
@@ -895,7 +906,8 @@ impl Step {
             let values = take_handles(fields, MAX_WATCH_ITEMS, "audio values")?;
             audio_values.push(AudioValues { context, values });
         }
-        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults, audio_values };
+        let render_share = if fields.flag("render share")? { Some(crate::sound::RenderShare::read(fields)?) } else { None };
+        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults, audio_values, render_share };
         step.check()?;
         Ok(step)
     }

@@ -93,6 +93,10 @@ impl Core {
         relay(output, read_from_sound, events, Event::Sound, Event::SoundEnded);
         self.note(Level::Info, None, &format!("sound helper: confined: {}", child.report));
         self.sound = Some((child, Outbox::new(input)));
+        // Before any sound: the helper holds every tab's sound to the
+        // total this core's ledger holds them to (REQ-5524, DEC-7904
+        // item 14), so the two refuse at the same figure.
+        self.tell_sound(&ToSound::TotalHeld { samples: self.hearing.total_held() });
         let message = ToSound::Settings { sound: self.settings.sound, volume: self.settings.volume };
         self.tell_sound(&message);
         self.tell_sound_heard_all();

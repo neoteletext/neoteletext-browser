@@ -128,6 +128,18 @@ impl ChannelSound {
     }
 }
 
+/// A start of a stored sound the sink refused for its length: the
+/// channel it was to play on and the sound.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RefusedStart {
+    pub(crate) channel: u8,
+    pub(crate) sound: SoundId,
+}
+
+/// The most refused starts held between two takes: one for each script
+/// sound report a step carries, as for the plays that started nothing.
+const MOST_REFUSED_STARTS: usize = protocol::script::MAX_SOUND_REPORTS;
+
 /// What a page's rules read of the four audio channels.
 #[derive(Debug)]
 pub(crate) struct Heard {
@@ -144,8 +156,12 @@ pub(crate) struct Heard {
     /// The stored sounds refused because the browser does not play one so
     /// long ([`MAX_SOUND_SAMPLES`]), by handle with its generation: their
     /// samples and starts are not sent either, and the receiver, which
-    /// holds sounds of up to 65,535 blocks, is not told.
+    /// holds sounds of up to `MOST_EVENT_SOUND_BLOCKS` blocks, is not told.
     refused: BTreeMap<u8, u16>,
+    /// The starts of [`Self::refused`] sounds since they were last taken,
+    /// at most [`MOST_REFUSED_STARTS`], each once: a start refused is told,
+    /// never left silent (DEC-7924).
+    refused_starts: Vec<RefusedStart>,
     /// Messages to the devices whose time has not come, in the order they
     /// take effect: by time, then settings before notes, then as sent
     /// (section 3.5.3).
@@ -165,6 +181,7 @@ impl Default for Heard {
             now_ms: 0,
             lengths_ms: BTreeMap::new(),
             refused: BTreeMap::new(),
+            refused_starts: Vec::new(),
             scheduled: Vec::new(),
             scheduled_bytes: 0,
         }
@@ -179,6 +196,27 @@ impl Heard {
     /// Whether `id` is a stored sound refused for its length.
     fn is_refused(&self, id: SoundId) -> bool {
         self.refused.get(&id.handle) == Some(&id.generation)
+    }
+
+    /// A start of the refused sound `id` on `channel`, kept to be told.
+    fn refused_start(&mut self, channel: u8, id: SoundId) {
+        let start = RefusedStart { channel, sound: id };
+        if !self.refused_starts.contains(&start) && self.refused_starts.len() < MOST_REFUSED_STARTS {
+            self.refused_starts.push(start);
+        }
+    }
+
+    /// The starts of sounds refused for their length since the last take.
+    pub(crate) fn take_refused_starts(&mut self) -> Vec<RefusedStart> {
+        core::mem::take(&mut self.refused_starts)
+    }
+
+    /// Takes the starts refused on `channel` alone, which its caller
+    /// tells itself; whether there were any.
+    pub(crate) fn take_refused_starts_on(&mut self, channel: u8) -> bool {
+        let before = self.refused_starts.len();
+        self.refused_starts.retain(|start| start.channel != channel);
+        self.refused_starts.len() != before
     }
 
     /// The trusted core said whether the view's sound reaches the viewer.
@@ -287,16 +325,17 @@ impl Heard {
         self.scheduled_bytes = self.scheduled_bytes.saturating_sub(freed);
     }
 
-    /// A script started `id` of `family` and `variant` on `channel`
-    /// beside what plays there, its tracker fed its setup (RULE-30).
-    pub(crate) fn device_started(&mut self, channel: u8, id: u16, family: u8, variant: u8, setup: &[u8]) {
+    /// The receiver started device `id` of `family` and `variant` on
+    /// `channel` beside what plays there (`Receiver::start_device`, gap
+    /// M6), with `banks`, its tracker fed its setup (RULE-30).
+    fn device_started(&mut self, channel: u8, id: u16, family: u8, variant: u8, setup: &[u8], banks: Vec<Vec<u8>>) {
         self.clear(channel, Some(id));
         let Some(heard) = self.channel(channel) else { return };
         heard.devices.retain(|held| held.id != id);
-        let none = Banks::new(&[]);
-        if let Some(mut tracker) = Watched::new(family, variant, &none) {
-            tracker.take_block(setup, &none);
-            heard.devices.push(Device { id, family, variant, tracker: Box::new(tracker), banks: Vec::new() });
+        let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
+        if let Some(mut tracker) = Watched::new(family, variant, &Banks::new(&images)) {
+            tracker.take_block(setup, &Banks::new(&images));
+            heard.devices.push(Device { id, family, variant, tracker: Box::new(tracker), banks });
         }
     }
 
@@ -425,13 +464,15 @@ fn sound(id: SoundId) -> Sound {
 
 impl VoiceSink for Outbox<'_> {
     fn define(&mut self, id: SoundId, format: SoundFormat) {
-        // The receiver holds a stored sound of up to 65,535 blocks (21.8
-        // minutes of Opus); the browser plays one of at most
-        // MAX_SOUND_SAMPLES, which bounds what one definition makes the
-        // sound helper allocate. A longer one is refused here, with what
-        // follows of it: a definition the trusted core's reader refuses
-        // fails its writing, and that ended this decoder (TODO-7650 B5).
-        // Long sound is streamed (DEC-7649 item 2).
+        // The receiver holds a stored sound of up to
+        // MOST_EVENT_SOUND_BLOCKS (65,535) blocks, 21.8 minutes of Opus;
+        // the browser plays one of at most MAX_SOUND_SAMPLES, one
+        // channel's share of the sound helper's held samples, which bounds
+        // what one definition makes the sound helper allocate. A longer
+        // one is refused here, with what follows of it, and each start of
+        // it is told as refused: a definition the trusted core's reader
+        // refuses fails its writing, and that ended this decoder
+        // (TODO-7650 B5). Long sound is streamed (DEC-7649 item 2).
         if format.samples > MAX_SOUND_SAMPLES {
             self.heard.refused.insert(id.handle, id.generation);
             self.heard.lengths_ms.remove(&id.handle);
@@ -499,8 +540,10 @@ impl VoiceSink for Outbox<'_> {
 
     fn start(&mut self, channel: u8, start: Start) {
         // A refused sound plays nothing, and what the channel played plays
-        // on, as for a sound the sound helper never held.
+        // on, as for a sound the sound helper never held; the start is
+        // kept to be told as refused (`Engine::tell_refused_starts`).
         if self.heard.is_refused(start.sound) {
+            self.heard.refused_start(channel, start.sound);
             return;
         }
         self.heard.started(channel, &start);
@@ -552,25 +595,8 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn local(&mut self, channel: u8, start: LocalStart<'_>) {
-        let audio = Audio::Local {
-            channel,
-            device: OWN_DEVICE,
-            at: self.at,
-            start: protocol::audio::LocalStart {
-                sound: sound(start.sound),
-                family: start.family,
-                variant: start.variant,
-                option: start.option,
-                split: start.split,
-                gain: start.gain,
-                fade_ms: start.fade_ms,
-                duck_percent: start.duck_percent,
-                setup: start.setup.to_vec(),
-            },
-        };
-        // A start the trusted core's reader refuses would end this decoder
-        // (RULE-63): one is never sent, whoever asked for it.
-        if protocol::decoder::write_to_core(&mut std::io::sink(), &protocol::decoder::FromDecoder::Audio(audio.clone())).is_err() {
+        let audio = Audio::Local { channel, device: OWN_DEVICE, at: self.at, start: local_start(&start) };
+        if !core_takes(&audio) {
             return;
         }
         if let Some(heard) = self.heard.channel(channel) {
@@ -589,4 +615,68 @@ impl VoiceSink for Outbox<'_> {
         self.heard.clear(channel, Some(OWN_DEVICE));
         self.sounds.push(audio);
     }
+
+    /// A bank of the further device about to start on `channel` (gap M6):
+    /// the sound helper takes the banks given on a channel for the next
+    /// start there, whichever device it is, so they go as the channel's
+    /// own local sound's do, and are kept for the device's tracker.
+    fn local_device_bank(&mut self, channel: u8, _device: u16, index: u8, image: &[u8]) {
+        if usize::from(index) >= MOST_BANKS || image.is_empty() || image.len() > protocol::audio::MAX_BANK_IMAGE {
+            return;
+        }
+        if let Some(heard) = self.heard.channel(channel) {
+            heard.banks.truncate(usize::from(index));
+            heard.banks.push(image.to_vec());
+        }
+        self.sounds.push(Audio::LocalBank { channel, sound: NO_SOUND, index, image: image.to_vec() });
+    }
+
+    /// A further device starts on `channel` beside what plays there, at
+    /// this sink's time (gap M6; section 3.5.2), keyed by its number, a
+    /// script's local id.
+    fn local_device(&mut self, channel: u8, device: u16, start: LocalStart<'_>) {
+        let audio = Audio::Local { channel, device, at: self.at, start: local_start(&start) };
+        let banks = self.heard.channel(channel).map(|heard| core::mem::take(&mut heard.banks)).unwrap_or_default();
+        if !core_takes(&audio) {
+            return;
+        }
+        self.heard.device_started(channel, device, start.family, start.variant, start.setup, banks);
+        self.sounds.push(audio);
+    }
+
+    /// A further device ends at this sink's time: its notes released, it
+    /// fades out and leaves the channel (operation 35), and its tracker
+    /// ends then.
+    fn end_local_device(&mut self, channel: u8, device: u16, fade_ms: u16) {
+        let audio = Audio::LocalEnd { channel, device, fade_ms, at: self.at };
+        if core_takes(&audio) {
+            self.heard.schedule(channel, device, self.at, Pending::End);
+            self.sounds.push(audio);
+        }
+    }
+}
+
+/// The sound of a start that names none: a script's device, which plays no
+/// stored sound (section 3.5.2).
+const NO_SOUND: Sound = Sound { handle: 0, generation: 0 };
+
+/// A local sound's start as the sound helper is told it.
+pub(crate) fn local_start(start: &LocalStart<'_>) -> protocol::audio::LocalStart {
+    protocol::audio::LocalStart {
+        sound: sound(start.sound),
+        family: start.family,
+        variant: start.variant,
+        option: start.option,
+        split: start.split,
+        gain: start.gain,
+        fade_ms: start.fade_ms,
+        duck_percent: start.duck_percent,
+        setup: start.setup.to_vec(),
+    }
+}
+
+/// Whether the trusted core's reader takes `audio`: one it refuses would
+/// end this decoder (RULE-63), so one is never sent, whoever asked for it.
+fn core_takes(audio: &Audio) -> bool {
+    protocol::decoder::write_to_core(&mut std::io::sink(), &protocol::decoder::FromDecoder::Audio(audio.clone())).is_ok()
 }

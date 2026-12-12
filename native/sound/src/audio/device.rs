@@ -3,7 +3,7 @@
 //! format, signed 16-bit samples in two channels, run only while a channel
 //! sounds, and fed the mixers' sum.
 
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,8 +24,9 @@ pub struct Speaker {
     pub peak: Arc<AtomicU16>,
     /// Wakes for [`watch`], taken once by the thread that watches.
     pub wakes: Option<Receiver<()>>,
-    /// What the audio thread metered and stopped (page-rules.md RULE-33,
-    /// RULE-62), taken once by the thread that tells the trusted core.
+    /// The audio thread's word that reports wait, the render budget's
+    /// steps and the device's trouble (TODO-7757 step 5), taken once by
+    /// the thread that passes them to the helper's loop.
     pub told: Option<Receiver<Told>>,
     stream: Output,
     playing: bool,
@@ -39,6 +40,9 @@ pub struct Speaker {
     /// Where the audio thread says a buffer took longer than its own time
     /// or the device failed (RULE-97 item 3).
     trouble: SyncSender<Told>,
+    /// Whether a [`Told::DeviceTrouble`] waits for the loop: the
+    /// callbacks send one at a time.
+    trouble_waiting: Arc<AtomicBool>,
 }
 
 impl Speaker {
@@ -58,11 +62,18 @@ impl Speaker {
         let mut mixers = Mixers::new(described.rate_hz);
         mixers.wake = Some(wake);
         mixers.tell(tell.clone());
+        let trouble_waiting = mixers.trouble_waiting();
         let mixers: Shared = Arc::new(Mutex::new(mixers));
         let peak = Arc::new(AtomicU16::new(0));
         let size = super::buffer::usual(offered, described.rate_hz);
         let stream = build(&described, size, &mixers, &peak, &tell)?;
-        Ok(Self { mixers, peak, wakes: Some(wakes), told: Some(told), stream, playing: false, described, offered, size, trouble: tell })
+        Ok(Self { mixers, peak, wakes: Some(wakes), told: Some(told), stream, playing: false, described, offered, size, trouble: tell, trouble_waiting })
+    }
+
+    /// The loop took the [`Told::DeviceTrouble`] waiting: the callbacks
+    /// may send the next.
+    pub fn trouble_taken(&self) {
+        self.trouble_waiting.store(false, Ordering::Relaxed);
     }
 
     /// What the device offers for its buffer, and its rate.
@@ -136,7 +147,11 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
     let (late, failed) = (trouble.clone(), trouble.clone());
     // RULE-62's stop counts the underruns the device reports (TODO-7757
     // step 3).
-    let underruns = mixers.lock().unwrap_or_else(PoisonError::into_inner).underruns();
+    let (underruns, waiting) = {
+        let locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
+        (locked.underruns(), locked.trouble_waiting())
+    };
+    let late_waiting = Arc::clone(&waiting);
     let mut scratch = vec![0_i32; SCRATCH_FRAMES];
     let size = match size {
         Size::Own => sound_output::Size::Own,
@@ -151,16 +166,26 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
         let frames = u128::try_from(data.len().checked_div(CHANNELS).unwrap_or(0)).unwrap_or(u128::MAX);
         let own_us = frames.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(rate_hz).unwrap_or(u128::MAX);
         if started.elapsed().as_micros() > own_us {
-            let _ = late.try_send(Told::DeviceTrouble);
+            tell_trouble(&late, &late_waiting);
         }
     });
     let trouble = Box::new(move |error: &str| {
         // An underrun, or any failure the device reports.
         eprintln!("neoteletext-sound: audio output: {error}");
         underruns.fetch_add(1, Ordering::Relaxed);
-        let _ = failed.try_send(Told::DeviceTrouble);
+        tell_trouble(&failed, &waiting);
     });
     Output::open(described, size, fill, trouble).map_err(|error| format!("cannot open the audio output: {error}"))
+}
+
+/// Tells the helper's loop of the device's trouble (RULE-97 item 3),
+/// unless it has yet to take the last: the loop's buffer policy needs one,
+/// and a device in trouble for every buffer would otherwise fill the queue
+/// the render budget's steps share (`TOLD_QUEUE`). It never blocks.
+fn tell_trouble(sender: &SyncSender<Told>, waiting: &AtomicBool) {
+    if !waiting.swap(true, Ordering::Relaxed) && sender.try_send(Told::DeviceTrouble).is_err() {
+        waiting.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Fills `data`, interleaved frames of `channels`, with the mixers' mono

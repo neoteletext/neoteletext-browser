@@ -17,8 +17,8 @@
 //! apply one operation; the audio thread holds it only to render one
 //! buffer, which never allocates or frees. The reader allocates a sound's
 //! samples, or a live sound's ring, before it takes the lock and gives the
-//! buffer to the mixer whole (finding F-55): allocating the largest sound,
-//! two minutes at 48 kHz, under the lock held the audio thread up for as
+//! buffer to the mixer whole (finding F-55): allocating the largest sound
+//! of the time, two minutes at 48 kHz, under the lock held the audio thread up for as
 //! long as the allocator took: at worst 2.0 ms of 20 tries, against
 //! 25 µs to apply the definition given its buffer (release build, macOS,
 //! 24 October 2026), and a device buffer is about 10 ms. Under the lock
@@ -65,9 +65,18 @@
 //! audio channel's peak before the master volume and the mute, and a local
 //! sound's envelope and voice count. Neither a condition nor a rule is
 //! known here.
+//!
+//! What the audio thread has to report waits in the mixers, for each view
+//! (TODO-7757 step 5): what is metered, the time spent and the share of
+//! the thread's time (section 3.7's `renderShare`) as the latest of each,
+//! and the cues heard, a stop and a return to full as marks that are never
+//! lost; the thread never allocates for them. It tells the helper's loop
+//! only that reports wait, once until the loop takes them all, so a slow
+//! loop costs the trusted core a report's freshness, never a cue a page
+//! waits for (RULE-109).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -76,9 +85,11 @@ use neoteletext_audio_mix::{Mixer, Start};
 use neoteletext_rules::table::WATCH_LEVEL;
 use protocol::audio::{Audio, MAX_WATCH_SLOTS, Sound, WatchSlot};
 use protocol::script::Refusal;
+use protocol::sound::{FromSound, MOST_PERCENT, RenderShare};
 
 use held::Held;
 use limiter::Limiter;
+use link::StepWaits;
 use local::{Device, Locals, ROUNDS, VOICES};
 use names::{Name, Names};
 use resample::{BLOCK_SAMPLES, MIX_RATE_HZ, Resampler};
@@ -109,10 +120,31 @@ pub use device::{Speaker, render};
 pub use link::{Deadlines, LOCAL_RENDER_SHARE_PERCENT, Link, MISSES_BEFORE_GIVING_UP};
 pub use local::LOCAL_OVERRUN_BUFFERS;
 
-/// The reports of the audio thread that wait for the helper's loop: a few
-/// buffers' worth for every view; one that finds no room is dropped, and
-/// the next takes its place.
-pub const TOLD_QUEUE: usize = 64;
+/// The room of the queue from the audio thread to the helper's loop
+/// (TODO-7757 step 5). Every report the trusted core needs waits in the
+/// mixers instead ([`Mixers::take_reports`]), so what the queue carries is
+/// one [`Told::Waiting`] at a time, one [`Told::DeviceTrouble`] at a time
+/// (the device's callbacks send another only once the loop took the
+/// last), and the render budget's steps down, at most one every
+/// `DEGRADE_AFTER_BUFFERS` (2) device buffers. It holds a second of those
+/// steps at the least device buffer the helper opens
+/// ([`buffer::LEAST_DEVICE_FRAMES`], 2.67 milliseconds): the thread that
+/// moves them to the loop does nothing else, so a full queue would need it
+/// held off for a whole second, and even then only a step's event 25 is
+/// lost, never a report a page waits for, and the next step is told.
+pub const TOLD_QUEUE: usize = LADDER_STEPS_PER_SECOND as usize + TOLD_ONE_AT_A_TIME;
+/// The steps down the render budget can take in a second: one every
+/// [`DEGRADE_AFTER_BUFFERS`] buffers of [`buffer::LEAST_DEVICE_FRAMES`].
+const LADDER_STEPS_PER_SECOND: u32 = (buffer::REFERENCE_RATE_HZ / buffer::LEAST_DEVICE_FRAMES).div_ceil(DEGRADE_AFTER_BUFFERS);
+/// What the queue carries one at a time: [`Told::Waiting`] and
+/// [`Told::DeviceTrouble`].
+const TOLD_ONE_AT_A_TIME: usize = 2;
+/// The bits of one word of a view's cues heard.
+const CUE_WORD_BITS: usize = u64::BITS as usize;
+/// The words of cues heard for each audio channel: a bit for each cue
+/// number, 0 to `MAX_CUE` (RULE-109).
+const CUE_WORDS: usize = (neoteletext_rules::limits::MAX_CUE as usize + 1).div_ceil(CUE_WORD_BITS);
+const _: () = assert!(PERCENT == MOST_PERCENT as u64 && LOCAL_RENDER_SHARE_PERCENT <= PERCENT);
 /// The parts of a second after which what is watched is reported: half a
 /// tick of a page's rules. RULE-33 item 3 says a sixtieth of a second, by
 /// which a device buffer of 10 milliseconds is reported only every second
@@ -141,51 +173,25 @@ const DEGRADE_AFTER_BUFFERS: u32 = 2;
 /// returns to full (DEC-7888 item 4: "returns after a second under
 /// budget").
 const RESTORE_AFTER_US: u64 = MICROSECONDS_PER_SECOND;
+/// The device of what plays on an audio channel itself, a sampled sound or
+/// a stream: 0, the channel's own (script-api.md section 10.2).
+const CHANNEL_ITSELF: u16 = 0;
 
 /// What the audio thread tells the helper's loop, for the trusted core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
-    /// The values of one view's watch list, in its order (RULE-33 item 3).
-    Metered {
-        /// The view's channel.
-        channel: u32,
-        /// The values, of which the first `count` are the list's.
-        values: [u8; MAX_WATCH_SLOTS],
-        /// How many.
-        count: usize,
-    },
-    /// One view's local sounds overran their time and were stopped
-    /// (RULE-62).
-    Overrun {
-        /// The view's channel.
-        channel: u32,
-    },
-    /// A cue of one of a view's sounds was heard (RULE-109): the device
-    /// buffer holding its sample has been rendered.
-    Cue {
-        /// The view's channel.
-        channel: u32,
-        /// The audio channel.
-        voice: u8,
-        /// The cue's number.
-        number: u8,
-    },
+    /// Reports wait in the mixers: the loop takes them all with
+    /// [`Mixers::take_reports`]. Sent once until it does.
+    Waiting,
     /// The device reported an underrun, or a buffer took longer to fill
-    /// than its own time (page-rules.md RULE-97 item 3).
+    /// than its own time (page-rules.md RULE-97 item 3). Sent once until
+    /// the loop takes it and says so ([`Speaker::trouble_taken`]).
     DeviceTrouble,
-    /// The time spent rendering one view's sounds since it was last told
-    /// (REQ-6626 item 1 b).
-    Spent {
-        /// The view's channel.
-        channel: u32,
-        /// Microseconds.
-        microseconds: u32,
-    },
-    /// The render budget stepped one of the view's devices down, or the
-    /// view back to full (DEC-7888 item 4, script-api.md section 3.5.10's
-    /// `degraded`): told as event 25 with reason
-    /// [`Refusal::Voices`], [`Refusal::Ahead`], [`Refusal::Stopped`] or
-    /// [`Refusal::Restored`].
+    /// The render budget stepped one of the view's devices down
+    /// (DEC-7888 item 4, script-api.md section 3.5.10's `degraded`): told
+    /// as event 25 with reason [`Refusal::Voices`], [`Refusal::Ahead`] or
+    /// [`Refusal::Stopped`]. A view's return to full waits in the mixers
+    /// with its other reports.
     Degraded {
         /// The view's channel.
         channel: u32,
@@ -216,6 +222,60 @@ const OUTPUT_CHANNELS: usize = 1;
 const MAX_VOLUME: u8 = 100;
 const _: () = assert!(MAX_VOLUME == protocol::settings::MAX_VOLUME);
 
+/// What one view has to report that waits for the helper's loop
+/// (TODO-7757 step 5): written by the audio thread in place, so it never
+/// allocates, and taken whole by [`Mixers::take_reports`].
+#[derive(Default)]
+struct Pending {
+    /// The values of its watch list last metered, and how many
+    /// (RULE-33 item 3): the latest stands for those before it.
+    metered: Option<([u8; MAX_WATCH_SLOTS], usize)>,
+    /// Microseconds spent rendering its sounds not yet told (REQ-6626).
+    spent_us: u64,
+    /// Its local sounds were stopped (RULE-62), or its instrument process
+    /// was lost (DEC-7605).
+    overrun: bool,
+    /// It returned to full after a second under budget, on the audio
+    /// channel and device its first step was told of (DEC-7888 item 4).
+    restored: Option<(u8, u16)>,
+    /// The cues heard (RULE-109), a bit for each cue number of each audio
+    /// channel: none is lost, and one heard twice before the loop takes
+    /// them is told once.
+    cues: [[u64; CUE_WORDS]; VOICES],
+    /// Its share of the audio thread's time over the last second, and its
+    /// fair share (section 3.7's `renderShare`): the latest.
+    share: Option<RenderShare>,
+}
+
+impl Pending {
+    /// Marks cue `number` of audio channel `voice` heard; whether it is
+    /// one this can hold.
+    fn hear_cue(&mut self, voice: usize, number: u8) -> bool {
+        let number = usize::from(number);
+        let (Some(word), Some(bit)) = (number.checked_div(CUE_WORD_BITS), number.checked_rem(CUE_WORD_BITS)) else { return false };
+        let Some(held) = self.cues.get_mut(voice).and_then(|words| words.get_mut(word)) else { return false };
+        *held |= 1_u64.checked_shl(u32::try_from(bit).unwrap_or(u32::MAX)).unwrap_or(0);
+        true
+    }
+
+    /// Every cue heard, in the order of their audio channels and numbers,
+    /// as the trusted core is told them; none is left.
+    fn take_cues(&mut self, view: u32, reports: &mut Vec<FromSound>) {
+        for (audio_channel, words) in (0_u8..).zip(self.cues.iter_mut()) {
+            for (word, held) in words.iter_mut().enumerate() {
+                let mut bits = core::mem::take(held);
+                while bits != 0 {
+                    let bit = usize::try_from(bits.trailing_zeros()).unwrap_or(usize::MAX);
+                    bits &= bits.wrapping_sub(1);
+                    if let Ok(number) = u8::try_from(word.saturating_mul(CUE_WORD_BITS).saturating_add(bit)) {
+                        reports.push(FromSound::CueHeard { channel: view, audio_channel, number });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One channel's mixer, the keys it knows the decoder's names by, its
 /// local sounds and what it has scheduled.
 struct Channel {
@@ -238,6 +298,34 @@ struct Channel {
     /// a tab that starts or stops sounding while another sounds on changes
     /// the set the tabs' speakers show, though not whether the device runs.
     noted: bool,
+    /// What it has to report, waiting for the helper's loop.
+    pending: Pending,
+    /// Its share of the audio thread's time in the second being measured.
+    share: Share,
+}
+
+/// Whether reports wait for the helper's loop: some view has a report
+/// waiting ([`Pending`]), or a watch list's values are due (`metered_due`,
+/// which covers too the views with a list and no mixer); and
+/// [`Told::Waiting`] was sent for them and the loop has yet to take them.
+#[derive(Default)]
+struct Waiting {
+    reports: bool,
+    metered_due: bool,
+    told: bool,
+}
+
+/// A view's share of the audio thread's time (section 3.7's
+/// `renderShare`, DEC-7681: never the page runner's).
+#[derive(Default)]
+struct Share {
+    /// Microseconds the audio thread waited on its local sounds in the
+    /// second being measured, and whether its time was budgeted in it.
+    waited_us: u64,
+    budgeted: bool,
+    /// Whether the share it was last told was more than nothing: once it
+    /// has no local sound any more, it is told nothing used, once.
+    told: bool,
 }
 
 impl Channel {
@@ -253,6 +341,8 @@ impl Channel {
             spent_us: 0,
             buffer_us: 0,
             noted: false,
+            pending: Pending::default(),
+            share: Share::default(),
         }
     }
 
@@ -293,8 +383,18 @@ pub struct Mixers {
     watches: BTreeMap<u32, Vec<WatchSlot>>,
     /// The output frames rendered since what is watched was last reported.
     since_report: usize,
-    /// Where the audio thread tells what it metered and what it stopped.
+    /// Where the audio thread tells the helper's loop that reports wait,
+    /// and the render budget's steps.
     told: Option<SyncSender<Told>>,
+    /// Whether reports wait for the helper's loop.
+    waiting: Waiting,
+    /// Set by the output device's callbacks when they send
+    /// [`Told::DeviceTrouble`], and cleared when the loop takes it: one at
+    /// a time is in the queue.
+    trouble_waiting: Arc<AtomicBool>,
+    /// The device's microseconds rendered in the second being measured
+    /// for each view's share of the thread's time (section 3.7).
+    second_us: u64,
     /// Woken when that changes. It holds one wake, and a wake that finds
     /// one waiting is not needed: the watcher looks afresh each time.
     wake: Option<SyncSender<()>>,
@@ -313,6 +413,11 @@ pub struct Mixers {
     /// sample of the mix its step's timed operations are placed after,
     /// kept apart from its mixer as a watch list is.
     anchors: BTreeMap<u32, u64>,
+    /// The most samples every channel together may hold: what the trusted
+    /// core sized from the machine's memory and holds its own ledger to,
+    /// told before any sound (`ToSound::TotalHeld`; REQ-5524, DEC-7904 item
+    /// 14), and the least total until then.
+    total_held: u64,
     /// The samples mixed since the mixers were made: the mix's clock.
     mixed: u64,
     /// The underruns the output device has reported, counted by its
@@ -353,10 +458,14 @@ impl Mixers {
             watches: BTreeMap::new(),
             since_report: 0,
             told: None,
+            waiting: Waiting::default(),
+            trouble_waiting: Arc::new(AtomicBool::new(false)),
+            second_us: 0,
             wake: None,
             limiter: Limiter::new(rate_hz, OUTPUT_CHANNELS),
             links: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            total_held: protocol::audio::LEAST_TOTAL_HELD_SAMPLES,
             mixed: 0,
             underruns: Arc::new(AtomicU32::new(0)),
             underruns_seen: 0,
@@ -418,9 +527,55 @@ impl Mixers {
         Arc::clone(&self.underruns)
     }
 
-    /// Gives the audio thread where to tell what it metered and stopped.
+    /// Where the output device's callbacks mark that a
+    /// [`Told::DeviceTrouble`] is in the queue, so that they send one at a
+    /// time.
+    #[must_use]
+    pub fn trouble_waiting(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.trouble_waiting)
+    }
+
+    /// Gives the audio thread where to tell the helper's loop that reports
+    /// wait, and the render budget's steps.
     pub fn tell(&mut self, told: SyncSender<Told>) {
         self.told = Some(told);
+    }
+
+    /// Takes every report waiting, for the trusted core (TODO-7757 step 5):
+    /// for each view its stop, its return to full, the cues heard, the
+    /// time spent and its share of the thread's time, then every watch
+    /// list's values when due. On the helper's loop, after
+    /// [`Told::Waiting`]; the audio thread tells it again when more wait.
+    pub fn take_reports(&mut self) -> Vec<FromSound> {
+        self.waiting.reports = false;
+        self.waiting.told = false;
+        let mut reports = Vec::new();
+        for (&view, channel) in &mut self.channels {
+            let pending = &mut channel.pending;
+            if core::mem::take(&mut pending.overrun) {
+                reports.push(FromSound::LocalOverrun { channel: view, count: 1 });
+            }
+            if let Some((audio_channel, device)) = pending.restored.take() {
+                reports.push(FromSound::LocalRefused { channel: view, audio_channel, device, what: Refusal::Restored });
+            }
+            pending.take_cues(view, &mut reports);
+            let spent = core::mem::take(&mut pending.spent_us);
+            if spent != 0 {
+                reports.push(FromSound::Spent { channel: view, microseconds: u32::try_from(spent).unwrap_or(u32::MAX) });
+            }
+            if let Some(share) = pending.share.take() {
+                reports.push(FromSound::RenderShare { channel: view, share });
+            }
+        }
+        if core::mem::take(&mut self.waiting.metered_due) {
+            let Self { watches, channels, .. } = self;
+            for (&view, watch) in watches.iter() {
+                let silent = ([0; MAX_WATCH_SLOTS], watch.len().min(MAX_WATCH_SLOTS));
+                let (values, count) = channels.get_mut(&view).and_then(|channel| channel.pending.metered.take()).unwrap_or(silent);
+                reports.push(FromSound::Metered { channel: view, values: values.get(..count).unwrap_or(&[]).to_vec() });
+            }
+        }
+        reports
     }
 
     /// Whether the output device is to run: a channel sounds or is about
@@ -493,8 +648,9 @@ impl Mixers {
         }
     }
 
-    /// Tells the helper's loop, without waiting: a report that finds no
-    /// room is dropped.
+    /// Tells the helper's loop, without waiting: a step of the render
+    /// budget that finds no room is dropped ([`TOLD_QUEUE`] says why it
+    /// finds room).
     fn tell_loop(&mut self, told: Told) {
         if let Some(sender) = &self.told
             && let Err(TrySendError::Disconnected(_)) = sender.try_send(told)
@@ -503,14 +659,45 @@ impl Mixers {
         }
     }
 
-    /// One report of zeros for each view with a watch list: the output
-    /// device stopped, and nothing more is reported until it runs again
-    /// (RULE-33 item 3).
-    pub fn report_silence(&mut self) {
-        let silent: Vec<(u32, usize)> = self.watches.iter().map(|(&channel, watch)| (channel, watch.len())).collect();
-        for (channel, count) in silent {
-            self.tell_loop(Told::Metered { channel, values: [0; MAX_WATCH_SLOTS], count });
+    /// Tells the helper's loop that reports wait, unless it was told and
+    /// has yet to take them. With no room the reports wait on, and the
+    /// next buffer tells it. It never blocks or allocates.
+    fn report_waiting(&mut self) {
+        if !self.waiting.reports || self.waiting.told {
+            return;
         }
+        let Some(sender) = &self.told else { return };
+        match sender.try_send(Told::Waiting) {
+            Ok(()) => self.waiting.told = true,
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => self.told = None,
+        }
+    }
+
+    /// One report of zeros for each view with a watch list, and nothing
+    /// used of the thread's time for each view told more: the output
+    /// device stopped, and nothing more is reported until it runs again
+    /// (RULE-33 item 3, section 3.7). The second being measured starts
+    /// again when it does.
+    pub fn report_silence(&mut self) {
+        let Self { watches, channels, .. } = self;
+        for (view, watch) in watches.iter() {
+            if let Some(channel) = channels.get_mut(view) {
+                channel.pending.metered = Some(([0; MAX_WATCH_SLOTS], watch.len().min(MAX_WATCH_SLOTS)));
+            }
+        }
+        self.waiting.metered_due |= !self.watches.is_empty();
+        self.second_us = 0;
+        for channel in self.channels.values_mut() {
+            channel.share.waited_us = 0;
+            channel.share.budgeted = false;
+            if core::mem::take(&mut channel.share.told) {
+                channel.pending.share = Some(RenderShare { used_percent: 0, fair_percent: fair_percent(0) });
+                self.waiting.reports = true;
+            }
+        }
+        self.waiting.reports |= self.waiting.metered_due;
+        self.report_waiting();
     }
 
     /// Reports what each view's watch list reads, once half a tick of
@@ -523,22 +710,25 @@ impl Mixers {
             return;
         }
         self.since_report = 0;
-        let Self { watches, channels, told, .. } = self;
-        let Some(sender) = told else { return };
+        let Self { watches, channels, .. } = self;
         // What each view's sounds cost, told as often as what is watched
         // (REQ-6626 item 1 b).
-        for (&channel, held) in channels.iter_mut().filter(|(_, held)| held.spent_us != 0) {
-            let microseconds = u32::try_from(core::mem::take(&mut held.spent_us)).unwrap_or(u32::MAX);
-            let _ = sender.try_send(Told::Spent { channel, microseconds });
+        let mut waiting = false;
+        for held in channels.values_mut().filter(|held| held.spent_us != 0) {
+            held.pending.spent_us = held.pending.spent_us.saturating_add(core::mem::take(&mut held.spent_us));
+            waiting = true;
         }
+        // A view with a list and no mixer reads zeros, which
+        // `take_reports` gives it.
         for (&channel, watch) in watches.iter() {
-            let mut values = [0; MAX_WATCH_SLOTS];
-            let count = match channels.get_mut(&channel) {
-                Some(Channel { mixer, locals, .. }) => locals.metered(mixer, watch, &mut values),
-                None => watch.len().min(MAX_WATCH_SLOTS),
-            };
-            let _ = sender.try_send(Told::Metered { channel, values, count });
+            if let Some(Channel { mixer, locals, pending, .. }) = channels.get_mut(&channel) {
+                let mut values = [0; MAX_WATCH_SLOTS];
+                let count = locals.metered(mixer, watch, &mut values);
+                pending.metered = Some((values, count));
+            }
         }
+        self.waiting.metered_due |= !self.watches.is_empty();
+        self.waiting.reports |= waiting || self.waiting.metered_due;
     }
 
     /// Renders the sum of every channel into `out`, at the output's rate,
@@ -563,7 +753,11 @@ impl Mixers {
             }
             sounding = true;
         }
-        let Self { resampler, channels, told, mixed, .. } = self;
+        // The waits on local sounds this buffer may take, shared among its
+        // steps (DEC-7888 item 3, TODO-7757 step 9).
+        let mut waits = StepWaits::for_buffer(out.len(), self.rate_hz);
+        let mut cue_heard = false;
+        let Self { resampler, channels, mixed, .. } = self;
         // Nothing plays or is about to, and the lock is held, so nothing
         // starts before the buffer is filled: its blocks are silence, and
         // the tabs are not walked for each (a few hundred silent tabs cost
@@ -576,7 +770,7 @@ impl Mixers {
             #[cfg(feature = "timed-test")]
             let (mut first, note_at) = (resampler.next_block(), &mut self.note_at);
             resampler.fill(out, &mut |block| {
-                mix_block(channels, told.as_ref(), *mixed, block);
+                mix_block(channels, &mut waits, &mut cue_heard, *mixed, block);
                 *mixed = mixed.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
                 #[cfg(feature = "timed-test")]
                 {
@@ -607,6 +801,7 @@ impl Mixers {
                 self.note_handed = true;
             }
         }
+        self.waiting.reports |= cue_heard;
         if sounding {
             self.budget(fills_us);
             self.backstop(fills_us);
@@ -614,15 +809,14 @@ impl Mixers {
         // A view whose instrument process failed is stopped and told as
         // one that overran (DEC-7605), and its sounds end, so it is told
         // once; one view a buffer.
-        let lost = self.channels.iter_mut().find(|(_, channel)| channel.locals.lost()).map(|(&number, channel)| {
+        if let Some(channel) = self.channels.values_mut().find(|channel| channel.locals.lost()) {
             channel.locals.stop_all();
-            number
-        });
-        if let Some(channel) = lost {
-            self.tell_loop(Told::Overrun { channel });
+            channel.pending.overrun = true;
+            self.waiting.reports = true;
         }
         self.limiter.process(out);
         self.report_watched(out.len());
+        self.report_waiting();
         // A sound ends here, on the audio thread.
         self.note_activity();
     }
@@ -646,8 +840,11 @@ impl Mixers {
             if channel.locals.budgeted() {
                 waited_us = waited_us.saturating_add(channel.locals.waited_us);
                 views = views.saturating_add(1);
+                channel.share.waited_us = channel.share.waited_us.saturating_add(channel.locals.waited_us);
+                channel.share.budgeted = true;
             }
         }
+        self.measure_shares(fills_us);
         if views == 0 {
             return;
         }
@@ -660,17 +857,14 @@ impl Mixers {
         }
         if self.under_budget_us >= RESTORE_AFTER_US {
             self.under_budget_us = 0;
-            let Self { channels, told, .. } = self;
-            for (&channel, held) in channels.iter_mut().filter(|(_, held)| held.locals.step != 0) {
+            for held in self.channels.values_mut().filter(|held| held.locals.step != 0) {
                 held.locals.step = 0;
                 held.locals.fewer_voices(None);
                 for strip in &mut held.locals.strips {
                     strip.ahead = false;
                 }
-                let (voice, device) = held.locals.stepped;
-                if let Some(sender) = told {
-                    let _ = sender.try_send(Told::Degraded { channel, voice, device, what: Refusal::Restored });
-                }
+                held.pending.restored = Some(held.locals.stepped);
+                self.waiting.reports = true;
             }
         }
         if self.over_budget < DEGRADE_AFTER_BUFFERS {
@@ -716,6 +910,36 @@ impl Mixers {
         }
     }
 
+    /// Each view's share of the thread's time (script-api.md section 3.7's
+    /// `renderShare`, DEC-7888 item 1), once a second of device buffers
+    /// was rendered: the per cent of the second the thread waited on its
+    /// local sounds, and its fair share, `LOCAL_RENDER_SHARE` divided
+    /// among the views waited on in that second, each a whole percentage
+    /// so that it is no fine clock. Only views held to their time are
+    /// told (DEC-7681: never the page runner's); one told more than
+    /// nothing that has no local sound any more is told nothing used,
+    /// once. On the audio thread.
+    fn measure_shares(&mut self, fills_us: u64) {
+        self.second_us = self.second_us.saturating_add(fills_us);
+        if self.second_us < MICROSECONDS_PER_SECOND {
+            return;
+        }
+        let second_us = core::mem::take(&mut self.second_us);
+        let views = self.channels.values().filter(|channel| channel.share.budgeted).count();
+        let fair = fair_percent(views);
+        for channel in self.channels.values_mut() {
+            let waited_us = core::mem::take(&mut channel.share.waited_us);
+            if !core::mem::take(&mut channel.share.budgeted) && !channel.share.told {
+                continue;
+            }
+            let used = waited_us.saturating_mul(PERCENT).checked_div(second_us).unwrap_or(0).min(PERCENT);
+            let used_percent = u8::try_from(used).unwrap_or(MOST_PERCENT);
+            channel.pending.share = Some(RenderShare { used_percent, fair_percent: fair });
+            channel.share.told = used_percent != 0;
+            self.waiting.reports = true;
+        }
+    }
+
     /// RULE-62's stop, behind the budget (DEC-7888 item 5, TODO-7757 step
     /// 3): when the thread took longer to render than the buffers last, for
     /// [`LOCAL_OVERRUN_BUFFERS`] running, and the device reported an
@@ -753,19 +977,32 @@ impl Mixers {
             for voice in 0..VOICES {
                 held.mixer.stop(voice, neoteletext_audio::MIN_FADE_MS);
             }
+            held.pending.overrun = true;
+            self.waiting.reports = true;
         }
-        self.tell_loop(Told::Overrun { channel });
     }
+}
+
+/// A view's fair share of the thread's time, in whole per cent, with
+/// `views` waited on: `LOCAL_RENDER_SHARE` divided among them, the whole of
+/// it for one alone or none (section 3.7's `renderShare`).
+fn fair_percent(views: usize) -> u8 {
+    let views = u64::try_from(views.max(1)).unwrap_or(u64::MAX);
+    u8::try_from(LOCAL_RENDER_SHARE_PERCENT.checked_div(views).unwrap_or(0)).unwrap_or(MOST_PERCENT)
 }
 
 /// The view's devices rendered ahead of this block's pulls (`local.rs`):
 /// the blocks asked a step ahead gathered, then every block the step needs
 /// asked of every instrument process before any is waited for, then
-/// gathered (DEC-7888 item 3). `now` is the mix's sample the block begins
-/// at. On the audio thread.
-fn render_locals(channels: &mut BTreeMap<u32, Channel>, now: u64) {
+/// gathered (DEC-7888 item 3). Every wait of the step, in every round,
+/// ends when its share of the buffer's budget, `waits`, is spent, and
+/// what the step took is taken from the steps after it. `now` is the
+/// mix's sample the block begins at. On the audio thread.
+fn render_locals(channels: &mut BTreeMap<u32, Channel>, waits: &mut StepWaits, now: u64) {
+    let began = Instant::now();
+    let step_deadline = began.checked_add(waits.allowance()).unwrap_or(began);
     for channel in channels.values_mut().filter(|channel| channel.busy() && channel.locals.any()) {
-        channel.locals.gather_ahead();
+        channel.locals.gather_ahead(step_deadline);
     }
     for _ in 0..ROUNDS {
         let mut asked = false;
@@ -778,9 +1015,10 @@ fn render_locals(channels: &mut BTreeMap<u32, Channel>, now: u64) {
         }
         let asked_at = Instant::now();
         for channel in channels.values_mut().filter(|channel| channel.busy()) {
-            channel.locals.gather(asked_at, now);
+            channel.locals.gather(asked_at, step_deadline, now);
         }
     }
+    waits.spent(began.elapsed());
 }
 
 /// Applies an entry falling due in the mix at its sample: a start, stop
@@ -813,17 +1051,18 @@ fn apply_due(mixer: &mut Mixer, locals: &mut Locals, entry: &Entry) {
 /// of every channel that plays or is about to, not clamped (DEC-6950: the
 /// limiter is to see every peak of the sum, a single channel's among
 /// them). Each channel is timed (REQ-6626), and the cues whose samples
-/// the block holds are told (RULE-109). On the audio thread: it never
-/// allocates or waits, beyond a local sound's wait for its block.
-fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Told>>, now: u64, block: &mut [i32]) {
+/// the block holds are marked heard (RULE-109), with `cue_heard` set. On
+/// the audio thread: it never allocates or waits, beyond a local sound's
+/// wait for its block.
+fn mix_block(channels: &mut BTreeMap<u32, Channel>, waits: &mut StepWaits, cue_heard: &mut bool, now: u64, block: &mut [i32]) {
     block.fill(0);
-    render_locals(channels, now);
+    render_locals(channels, waits, now);
     let mut part = [0_i32; BLOCK_SAMPLES];
     let Some(part) = part.get_mut(..block.len()) else { return };
     let length = part.len();
     let unheard_after = usize::try_from(MIX_RATE_HZ.checked_div(UNHEARD_PER_SECOND).unwrap_or(0)).unwrap_or(usize::MAX);
-    for (&number, channel) in channels.iter_mut().filter(|(_, channel)| channel.busy()) {
-        let Channel { mixer, locals, schedule, heard, silent_frames, spent_us, buffer_us, .. } = channel;
+    for channel in channels.values_mut().filter(|channel| channel.busy()) {
+        let Channel { mixer, locals, schedule, heard, silent_frames, spent_us, buffer_us, pending, .. } = channel;
         let started = Instant::now();
         // What falls due in this block takes effect at its own sample: the
         // block is mixed in pieces split there (script-api.md section
@@ -852,12 +1091,7 @@ fn mix_block(channels: &mut BTreeMap<u32, Channel>, told: Option<&SyncSender<Tol
         // rendered for. A cue in what the block leaves over for the next
         // buffer is told with this one, early by less than a block (2.67
         // milliseconds).
-        if let Some(sender) = told {
-            mixer.take_heard_cues(&mut |cue| {
-                let voice = u8::try_from(cue.voice).unwrap_or(u8::MAX);
-                let _ = sender.try_send(Told::Cue { channel: number, voice, number: cue.number });
-            });
-        }
+        mixer.take_heard_cues(&mut |cue| *cue_heard |= pending.hear_cue(cue.voice, cue.number));
         *spent_us = spent_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
         // RULE-66: the instrument gave a note's first block that is not
         // silence, and the first sample of the view's mix that is not
@@ -907,6 +1141,13 @@ pub fn watch(mixers: &Mutex<Mixers>, wakes: &Receiver<()>, mut changed: impl FnM
     }
 }
 
+/// The most samples every channel together may hold, as the trusted core
+/// sized it from the machine's memory (REQ-5524, DEC-7904 item 14): what
+/// is held already plays on, and only what would pass it is refused.
+pub fn set_total_held(mixers: &Mutex<Mixers>, samples: u64) {
+    mixers.lock().unwrap_or_else(PoisonError::into_inner).total_held = samples;
+}
+
 /// The settings' sound and volume, for every channel (requirement 19.4).
 pub fn set_sound(mixers: &Mutex<Mixers>, sound: bool, volume: u8) {
     let mut mixers = mixers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -933,16 +1174,13 @@ pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, 
     {
         return None;
     }
-    // A scheduled operation's room in the queue is grown here, outside the
-    // lock, and only moved in under it.
-    if scheduled(&audio) {
-        let wants = mixers.lock().unwrap_or_else(PoisonError::into_inner).channels.get(&channel).and_then(|held| held.schedule.wants_room());
-        if let Some(room) = wants {
-            let room = VecDeque::with_capacity(room);
-            let old = mixers.lock().unwrap_or_else(PoisonError::into_inner).channels.get_mut(&channel).map(|held| held.schedule.give_room(room));
-            drop(old);
-        }
-    }
+    // The view's whole schedule is allocated here, outside the lock, the
+    // first time it schedules anything (DEC-7933 item 32), and given under
+    // it with the operation, whether or not the operation makes the
+    // channel's mixer; a room not taken is freed after the lock.
+    let room = (scheduled(&audio)
+        && mixers.lock().unwrap_or_else(PoisonError::into_inner).channels.get(&channel).is_none_or(|held| held.schedule.wants_room()))
+    .then(schedule::Room::new);
     let mut refused = None;
     let operation = match audio {
         // A device's instrument is made and given its setup in the
@@ -966,11 +1204,12 @@ pub fn apply(mixers: &Mutex<Mixers>, channel: u32, audio: Audio) -> Option<(u8, 
         other => Operation::prepare(other),
     };
     let mut locked = mixers.lock().unwrap_or_else(PoisonError::into_inner);
-    let Leftover { mixer, buffer, devices, refused: queue } = locked.apply(channel, operation);
+    let Leftover { mixer, buffer, devices, room, refused: queue } = locked.apply(channel, operation, room);
     drop(locked);
     drop(mixer);
     drop(buffer);
     drop(devices);
+    drop(room);
     refused.or(queue)
 }
 
@@ -1027,29 +1266,33 @@ struct Leftover {
     buffer: Option<Vec<i16>>,
     /// Devices finished, or one that could not be started.
     devices: Vec<Box<Device>>,
+    /// A schedule's room that was not needed.
+    room: Option<schedule::Room>,
     /// A message a full schedule dropped, on its audio channel and device.
     refused: Option<(u8, u16, Refusal)>,
 }
 
 impl Mixers {
-    /// The samples every channel but `channel` holds, each settled first.
-    fn held_by_others(&mut self, channel: u32) -> usize {
-        self.channels.iter_mut().filter(|(number, _)| **number != channel).fold(0_usize, |sum, (_, other)| {
+    /// What `channel` may hold of the total the trusted core gave, once
+    /// every other channel's holding is taken from it, each settled first.
+    fn held_room(&mut self, channel: u32) -> u64 {
+        let others = self.channels.iter_mut().filter(|(number, _)| **number != channel).fold(0_usize, |sum, (_, other)| {
             other.settle();
             sum.saturating_add(other.held.samples())
-        })
+        });
+        self.total_held.saturating_sub(u64::try_from(others).unwrap_or(u64::MAX))
     }
 
     /// Whether `channel` has room for a definition of `sound` of `samples`.
     fn has_room(&mut self, channel: u32, sound: Sound, samples: usize) -> bool {
-        let others = self.held_by_others(channel);
+        let held_room = self.held_room(channel);
         match self.channels.get_mut(&channel) {
             Some(held) => {
                 held.settle();
                 let replaced = held.names.get(Name::Stored(sound)).map_or(0, |key| held.held.of(key));
-                held.held.has_room(samples, replaced, others)
+                held.held.has_room(samples, replaced, held_room)
             }
-            None => Held::default().has_room(samples, 0, others),
+            None => Held::default().has_room(samples, 0, held_room),
         }
     }
 
@@ -1065,8 +1308,10 @@ impl Mixers {
     /// so the trusted core's stream cannot grow the mixers, which the
     /// audio thread walks for every buffer, with channels that never
     /// sound.
+    /// `room` is the view's whole schedule, allocated off the lock, given
+    /// to the channel before the operation is applied.
     #[must_use]
-    fn apply(&mut self, channel: u32, operation: Operation) -> Leftover {
+    fn apply(&mut self, channel: u32, operation: Operation, room: Option<schedule::Room>) -> Leftover {
         match operation {
             // The channel is gone. Its mixer, with every sound it held, is
             // freed once the audio thread can have the lock again.
@@ -1119,12 +1364,15 @@ impl Mixers {
             }
             Operation::Exclusive { .. } | Operation::Other(_) => {}
         }
-        let others = self.held_by_others(channel);
+        let held_room = self.held_room(channel);
         let now = self.mixed;
         let anchor = self.anchors.get(&channel).copied();
         let leftover = match self.channels.get_mut(&channel) {
-            Some(held) => held.apply(operation, others, Clock { anchor, now }),
-            None => Leftover { buffer: operation.into_buffer(), ..Leftover::default() },
+            Some(held) => {
+                let unneeded = room.and_then(|room| held.schedule.give_room(room));
+                Leftover { room: unneeded, ..held.apply(operation, held_room, Clock { anchor, now }) }
+            }
+            None => Leftover { buffer: operation.into_buffer(), room, ..Leftover::default() },
         };
         // A sound starts here, on the reader's thread, while the device
         // may be stopped.
@@ -1163,9 +1411,13 @@ impl Channel {
     /// Applies one voice operation to this channel's mixer, and frees what
     /// the audio thread has finished with.
     #[must_use]
-    fn apply(&mut self, operation: Operation, others: usize, clock: Clock) -> Leftover {
+    fn apply(&mut self, operation: Operation, held_room: u64, clock: Clock) -> Leftover {
         self.settle();
-        let mut leftover = self.apply_settled(operation, others, clock);
+        // The slots of the system exclusive messages placed since the last
+        // turn are free before this one takes one, so the room's slots
+        // are never all held by messages already placed.
+        self.schedule.reclaim();
+        let mut leftover = self.apply_settled(operation, held_room, clock);
         self.settle();
         self.schedule.reclaim();
         self.locals.sweep(&mut leftover.devices);
@@ -1238,8 +1490,8 @@ impl Channel {
     /// [`Channel::apply`], what the channel holds counted, while the other
     /// channels hold `others`.
     #[must_use]
-    fn apply_settled(&mut self, operation: Operation, others: usize, clock: Clock) -> Leftover {
-        let operation = match self.apply_scheduled(operation, others, clock) {
+    fn apply_settled(&mut self, operation: Operation, held_room: u64, clock: Clock) -> Leftover {
+        let operation = match self.apply_scheduled(operation, held_room, clock) {
             Ok(leftover) => return leftover,
             Err(operation) => operation,
         };
@@ -1248,7 +1500,9 @@ impl Channel {
         match operation {
             // Beyond what the helper may hold, refused (REQ-5524, TODO-7650
             // B5).
-            Operation::Define { sound, samples, .. } if !held.has_room(samples.len(), names.get(Name::Stored(sound)).map_or(0, |key| held.of(key)), others) => {
+            Operation::Define { sound, samples, .. }
+                if !held.has_room(samples.len(), names.get(Name::Stored(sound)).map_or(0, |key| held.of(key)), held_room) =>
+            {
                 leftover.buffer = Some(samples);
             }
             Operation::Define { sound, rate_hz, samples } => match names.keep(Name::Stored(sound)) {
@@ -1260,7 +1514,7 @@ impl Channel {
             },
             // A stream under a name still held replaces it (the engine's
             // INT-37): the old one's voice plays out what it holds.
-            Operation::Stream { ring, .. } if !held.has_room(ring.len(), 0, others) => leftover.buffer = Some(ring),
+            Operation::Stream { ring, .. } if !held.has_room(ring.len(), 0, held_room) => leftover.buffer = Some(ring),
             Operation::Stream { channel: voice, sound, rate_hz, ring } => match names.renew(Name::Stream(voice, sound)) {
                 Some((key, old)) => {
                     if let Some(old) = old {
@@ -1346,10 +1600,10 @@ impl Channel {
     /// start and messages, and a channel's start, stop and gain, each
     /// placed at its time (script-api.md section 3.5.3). The operation
     /// back when it is none of those.
-    fn apply_scheduled(&mut self, operation: Operation, others: usize, clock: Clock) -> Result<Leftover, Operation> {
+    fn apply_scheduled(&mut self, operation: Operation, held_room: u64, clock: Clock) -> Result<Leftover, Operation> {
         let mut leftover = Leftover::default();
         match operation {
-            Operation::Local { voice, at, start, ring, made } => return Ok(self.start_local(voice, at, &start, ring, made, others, clock)),
+            Operation::Local { voice, at, start, ring, made } => return Ok(self.start_local(voice, at, &start, ring, made, held_room, clock)),
             Operation::Exclusive { voice, device, at, bytes } => {
                 // A placeholder slot: the schedule numbers it.
                 let entry = Entry::new(clock.due(at), voice, device, What::Exclusive(0));
@@ -1357,10 +1611,19 @@ impl Channel {
                 return Ok(leftover);
             }
             Operation::Other(Audio::Start { channel: voice, sound, gain, fade_ms, looped, duck_percent, after_current, at }) => {
-                if let Some(key) = self.names.started(voice, sound) {
-                    self.held.started(key);
-                    let start = Start { key, gain, fade_ms, looped, duck_percent, after_current };
-                    leftover.refused = self.channel_operation(Entry::new(clock.due(at), voice, 0, What::Start(start)), clock);
+                match self.names.started(voice, sound) {
+                    Some(key) => {
+                        self.held.started(key);
+                        let start = Start { key, gain, fade_ms, looped, duck_percent, after_current };
+                        leftover.refused = self.channel_operation(Entry::new(clock.due(at), voice, 0, What::Start(start)), clock);
+                    }
+                    // The sound this start plays is not held: its definition
+                    // or its stream was refused past what the helper may
+                    // hold (REQ-5524, DEC-7878 item 3), or the channel held
+                    // as many names as it may. The play is told as a start
+                    // refused (script-api.md section 3.5.10, TODO-6446), on
+                    // the channel itself, rather than left silent.
+                    None => leftover.refused = Some((voice, CHANNEL_ITSELF, Refusal::Start)),
                 }
                 return Ok(leftover);
             }
@@ -1412,7 +1675,7 @@ impl Channel {
         start: &protocol::audio::LocalStart,
         ring: Vec<i16>,
         made: Option<Box<Device>>,
-        others: usize,
+        held_room: u64,
         clock: Clock,
     ) -> Leftover {
         let mut leftover = Leftover::default();
@@ -1420,19 +1683,25 @@ impl Channel {
             leftover.buffer = Some(ring);
             return leftover;
         };
+        // A device made but given no place to sound is told as a start
+        // refused (script-api.md section 3.5.10, TODO-6446): past what the
+        // helper may hold, or the channel's names, as a definition is.
+        let refused = Some((voice, device.id, Refusal::Start));
         let key = if let Some(key) = self.locals.joins(voice) {
             leftover.buffer = Some(ring);
             key
         } else {
             let Self { mixer, names, held, .. } = self;
-            if !held.has_room(ring.len(), 0, others) {
+            if !held.has_room(ring.len(), 0, held_room) {
                 leftover.buffer = Some(ring);
                 leftover.devices.push(device);
+                leftover.refused = refused;
                 return leftover;
             }
             let Some((key, old)) = names.renew(Name::Stream(voice, start.sound)) else {
                 leftover.buffer = Some(ring);
                 leftover.devices.push(device);
+                leftover.refused = refused;
                 return leftover;
             };
             if let Some(old) = old {
@@ -1450,6 +1719,7 @@ impl Channel {
                     names.release(Name::Stream(voice, start.sound));
                     leftover.buffer = Some(ring);
                     leftover.devices.push(device);
+                    leftover.refused = refused;
                     return leftover;
                 }
             }
@@ -1463,7 +1733,10 @@ impl Channel {
                     self.locals.forget_instance(voice, instance);
                 }
             }
-            Err(device) => leftover.devices.push(device),
+            Err(device) => {
+                leftover.devices.push(device);
+                leftover.refused = refused;
+            }
         }
         leftover
     }

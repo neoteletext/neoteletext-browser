@@ -600,7 +600,7 @@ pub(crate) fn push_open(payload: &mut Vec<u8>, open: &RulesOpen) -> Result<(), P
     payload.push(open.interest);
     crate::push_count_u8(payload, open.watch.len(), MAX_WATCH_SLOTS, "watch list")?;
     for slot in &open.watch {
-        payload.extend_from_slice(&[slot.channel, slot.kind, slot.part]);
+        crate::audio::push_watch_slot(payload, *slot);
     }
     crate::push_count_u8(payload, open.wheel.len(), MAX_WHEEL_RECTS, "wheel rectangles")?;
     for rect in &open.wheel {
@@ -906,7 +906,9 @@ mod tests {
             page: PageSub::new(0x101, 1),
             generation: 65_535,
             interest: INTEREST_ALL,
-            watch: (0..MAX_WATCH_SLOTS).map(|slot| WatchSlot { channel: 3, kind: 2, part: u8::try_from(slot % 16).unwrap() }).collect(),
+            watch: (0..MAX_WATCH_SLOTS)
+                .map(|slot| WatchSlot { channel: 3, device: crate::audio::CHANNEL_DEVICE, kind: 2, part: u8::try_from(slot % 16).unwrap() })
+                .collect(),
             wheel: vec![WheelRect { x: 0, y: 0, width: 800, height: 480 }; MAX_WHEEL_RECTS],
             keys: vec![KeyAsk { key: Some(Key::of(KeyKind::Physical, 'q' as u32)), mods_mask: 1, mods_value: 1 }; MAX_KEY_ASKS],
         };
@@ -970,10 +972,13 @@ mod tests {
         };
         assert!(!open(&|_| {}));
         assert!(open(&|open| open.interest = 0x40), "a bit no class has");
-        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, kind: 1, part: 0 }; MAX_WATCH_SLOTS + 1]));
-        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 4, kind: 1, part: 0 }]), "an audio channel past the last");
-        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, kind: 5, part: 0 }]), "a kind no slot has");
-        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, kind: 2, part: 16 }]), "a part past the last");
+        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 1, part: 0 }; MAX_WATCH_SLOTS + 1]));
+        assert!(
+            open(&|open| open.watch = vec![WatchSlot { channel: 4, device: crate::audio::CHANNEL_DEVICE, kind: 1, part: 0 }]),
+            "an audio channel past the last"
+        );
+        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 5, part: 0 }]), "a kind no slot has");
+        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 2, part: 16 }]), "a part past the last");
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 1, height: 1 }; MAX_WHEEL_RECTS + 1]));
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 0, height: 1 }]), "an empty rectangle");
         assert!(open(&|open| open.generation = 0), "no table asks for nothing");

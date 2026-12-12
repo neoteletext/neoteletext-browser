@@ -15,20 +15,76 @@ use super::{Fields, ProtocolError};
 #[cfg(test)]
 mod tests;
 
-/// The longest sound the browser plays: two minutes at the highest rate.
-pub const MAX_SOUND_SAMPLES: u32 = 48_000 * 120;
+/// One channel's share of what the sound helper holds: 32 MB of 16-bit
+/// PCM (REQ-5524), as a sound's length is counted.
+const CHANNEL_SHARE_SAMPLES: u32 = 16 * 1024 * 1024;
+
+/// The longest sound the browser plays: one channel's whole share
+/// ([`MAX_HELD_SAMPLES`]), 349 seconds at the highest rate. No length cap
+/// of its own: DEC-7904 item 14 drops the two-minute cap, since what a
+/// sound holds is bounded by the share (script-api.md section 10.6,
+/// `MAX_SOUND_SAMPLES`; gap M8).
+pub const MAX_SOUND_SAMPLES: u32 = CHANNEL_SHARE_SAMPLES;
 
 /// The most samples of sound the sound helper holds for one channel: 32 MB
 /// of 16-bit PCM (REQ-5524). The trusted core's ledger charges every sound
 /// and stream a channel's decoder names against it (`core`'s `hearing.rs`);
 /// the sound helper counts again what its mixer holds, with the sounds let
 /// go of that a voice still plays out, which the core cannot see
-/// (TODO-7650 B5).
-pub const MAX_HELD_SAMPLES: u64 = 16 * 1024 * 1024;
-/// The most it holds for every channel together: two channels' worth
-/// (REQ-5524).
-pub const MAX_TOTAL_HELD_SAMPLES: u64 = 2 * MAX_HELD_SAMPLES;
-const _: () = assert!(MAX_SOUND_SAMPLES as u64 <= MAX_HELD_SAMPLES, "the longest sound fits in a channel's share");
+/// (TODO-7650 B5). DEC-7904 item 14 keeps this per-identity figure and
+/// sizes only the total from memory.
+pub const MAX_HELD_SAMPLES: u64 = CHANNEL_SHARE_SAMPLES as u64;
+const _: () = assert!(MAX_SOUND_SAMPLES as u64 == MAX_HELD_SAMPLES, "the longest sound is one channel's whole share");
+
+/// The highest rate a sound has (the engine's `SAMPLE_RATES`), which is
+/// the rate the sound helper mixes at: a second of any sound holds at most
+/// this many samples.
+pub const HIGHEST_RATE_HZ: u32 = {
+    let mut rates: &[u32] = &SAMPLE_RATES;
+    let mut highest = 0;
+    while let [rate, rest @ ..] = rates {
+        if *rate > highest {
+            highest = *rate;
+        }
+        rates = rest;
+    }
+    highest
+};
+
+/// The least the sound helper holds for every channel together, whatever
+/// the machine: two channels' worth, REQ-5524's figure before the total
+/// was sized from memory (DEC-7904 item 14 never lowers a bound that
+/// music already had).
+pub const LEAST_TOTAL_HELD_SAMPLES: u64 = 2 * MAX_HELD_SAMPLES;
+/// The most it holds for every channel together: every tab's channel at
+/// its whole share, past which the total bounds nothing the shares do not.
+pub const MOST_TOTAL_HELD_SAMPLES: u64 = crate::MAX_TABS as u64 * MAX_HELD_SAMPLES;
+const _: () = assert!(LEAST_TOTAL_HELD_SAMPLES <= MOST_TOTAL_HELD_SAMPLES);
+/// The share of the machine's physical memory the sound helper's held
+/// samples of every tab may take together: one eighth. Decoded sound is the
+/// sound helper's whole working set, beside one decoder and one script host
+/// a tab (bounded at 512 MiB and 128 MiB, confine's role limits) and the
+/// interface; an eighth leaves the rest to them and to the system, and
+/// holds 512 MiB on a machine of 4 GiB, sixteen channels' worth, and the
+/// least ([`LEAST_TOTAL_HELD_SAMPLES`]) on one of 512 MiB or less
+/// (DEC-7904 item 14, gap M8).
+pub const HELD_MEMORY_SHARE_DIVISOR: u64 = 8;
+/// Bytes of one held sample: 16-bit PCM.
+const BYTES_PER_HELD_SAMPLE: u64 = size_of::<i16>() as u64;
+
+/// The most samples of sound the sound helper holds for every channel
+/// together on a machine of `physical_memory_bytes` (REQ-5524, DEC-7904
+/// item 14): [`HELD_MEMORY_SHARE_DIVISOR`]'s share of it, never below
+/// [`LEAST_TOTAL_HELD_SAMPLES`] nor above [`MOST_TOTAL_HELD_SAMPLES`]; the
+/// least where the machine does not say. The trusted core measures the
+/// memory once and gives the figure to its ledger and to the sound helper
+/// (`sound::ToSound::TotalHeld`), so both refuse at the same figure.
+#[must_use]
+pub fn total_held_samples(physical_memory_bytes: Option<u64>) -> u64 {
+    physical_memory_bytes.map_or(LEAST_TOTAL_HELD_SAMPLES, |bytes| {
+        (bytes / HELD_MEMORY_SHARE_DIVISOR / BYTES_PER_HELD_SAMPLE).clamp(LEAST_TOTAL_HELD_SAMPLES, MOST_TOTAL_HELD_SAMPLES)
+    })
+}
 /// The most samples in one message: 64 KB of 16-bit samples.
 pub const MAX_MESSAGE_SAMPLES: usize = 32 * 1024;
 
@@ -177,12 +233,24 @@ pub struct Sound {
     pub generation: u16,
 }
 
-/// One metered value a view's table reads (RULE-33 item 1): a slot of the
-/// watch list, and one byte of each metered report.
+/// The device a slot of a rule table reads, and the one a script's watch
+/// of a channel reads: the channel's own, or its first device started
+/// (`script-api.md` section 3.5.2; gap M3). A script's device is its local
+/// id, never 0.
+pub use neoteletext_rules::table::CHANNEL_DEVICE;
+
+/// One metered value a view's table or scripts read (RULE-33 item 1): a
+/// slot of the watch list, and one byte of each metered report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchSlot {
     /// The audio channel, 0 to 3.
     pub channel: u8,
+    /// The device on the channel whose envelope or voices are metered
+    /// (`script-api.md` section 3.5.8; gap M3, DEC-7933 item 12 withdrawn):
+    /// [`CHANNEL_DEVICE`], or a script's local id, so that two devices of
+    /// one family and part sharing a channel are metered apart. A level is
+    /// the audio channel's, and its slot names [`CHANNEL_DEVICE`].
+    pub device: u16,
     /// 1 `level`, 2 `envelope_stage`, 3 `envelope_level`, 4 `voices`.
     pub kind: u8,
     /// The part, 0 to 15; 0 for a level.
@@ -549,7 +617,7 @@ pub(crate) fn push(payload: &mut Vec<u8>, audio: &Audio, sender: Sender) -> Resu
             payload.push(OP_WATCH);
             crate::push_count_u8(payload, slots.len(), MAX_WATCH_SLOTS, "watch list")?;
             for slot in slots {
-                payload.extend_from_slice(&[slot.channel, slot.kind, slot.part]);
+                push_watch_slot(payload, *slot);
             }
         }
         Audio::Cue { channel, sound, position, number } => {
@@ -798,12 +866,19 @@ fn at(fields: &mut Fields<'_>) -> Result<u16, ProtocolError> {
     Ok(at)
 }
 
+/// Writes one slot of a watch list as [`watch_slot`] reads it.
+pub(crate) fn push_watch_slot(payload: &mut Vec<u8>, slot: WatchSlot) {
+    payload.push(slot.channel);
+    payload.extend_from_slice(&slot.device.to_be_bytes());
+    payload.extend_from_slice(&[slot.kind, slot.part]);
+}
+
 /// One slot of a watch list, each field within its range (RULE-33 item
-/// 1): a level has part 0.
+/// 1): a level has part 0 and is the audio channel's, of no one device.
 pub(crate) fn watch_slot(fields: &mut Fields<'_>) -> Result<WatchSlot, ProtocolError> {
-    let slot = WatchSlot { channel: channel(fields)?, kind: fields.u8()?, part: fields.u8()? };
+    let slot = WatchSlot { channel: channel(fields)?, device: fields.u16()?, kind: fields.u8()?, part: fields.u8()? };
     let kinds = [WATCH_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_ENVELOPE_LEVEL, WATCH_VOICES];
-    if !kinds.contains(&slot.kind) || slot.part > MAX_PART || (slot.kind == WATCH_LEVEL && slot.part != 0) {
+    if !kinds.contains(&slot.kind) || slot.part > MAX_PART || (slot.kind == WATCH_LEVEL && (slot.part != 0 || slot.device != CHANNEL_DEVICE)) {
         return Err(ProtocolError::BadValue("watch slot"));
     }
     Ok(slot)

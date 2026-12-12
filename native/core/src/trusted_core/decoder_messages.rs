@@ -137,15 +137,20 @@ impl Core {
                     self.tell_sound(&message);
                 }
                 // What the budget of sound commands dropped is told as
-                // fault 10 for the open page (RULE-52 item 5).
-                // A script is told of each device whose commands were
-                // dropped (script-api.md section 3.5.9, event 25).
-                let (dropped, devices) = self.hearing.take_commands_dropped(channel);
-                if dropped != 0 {
-                    self.sound_commands_dropped(channel, dropped)?;
+                // fault 10 for the open page (RULE-52 item 5). A script is
+                // told of each refusal (script-api.md section 3.5.10, event
+                // 25): commands past the budget, and a play of a sound the
+                // ledger refused to hold; the tab's console says which sound
+                // and why (TODO-6446), so no refusal is silent.
+                let refused = self.hearing.take_refused(channel);
+                if refused.commands_dropped != 0 {
+                    self.sound_commands_dropped(channel, refused.commands_dropped)?;
                 }
-                for (audio_channel, device) in devices {
-                    self.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, device, what: protocol::script::Refusal::Budget });
+                for (audio_channel, device, what) in refused.devices {
+                    self.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, device, what });
+                }
+                for refusal in refused.held {
+                    self.channel_log(channel, Level::Warning, None, &refusal.sentence());
                 }
             }
         }

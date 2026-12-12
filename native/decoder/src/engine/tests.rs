@@ -920,37 +920,71 @@ fn opus_sounds_are_decoded_into_samples_for_the_sound_helper() {
     assert_eq!(streamed, 4 * OPUS_FRAME_SAMPLES, "four 20 ms frames");
 }
 
-/// A stored sound longer than the browser plays (`MAX_SOUND_SAMPLES`, two
-/// minutes at 48 kHz) is one the receiver holds: its block count allows
+/// A stored sound longer than the browser plays (`MAX_SOUND_SAMPLES`, one
+/// channel's share of the sound helper, 349 seconds at 48 kHz) is one the
+/// receiver holds: its block count allows
 /// 65,535 Opus frames, 21.8 minutes. Its definition, its samples and its
 /// start are refused here, and nothing else changes: every message the
 /// decoder gives the trusted core is one the core's reader takes, since
 /// one it refused on writing ended the decoder (`send_sounds`), with the
 /// page and every other sound of its channel (design section 1.5 fault 1,
 /// TODO-7650 B5). A sound within the bound still plays beside it.
+///
+/// Each start of it is told, never left silent (DEC-7924): on a channel no
+/// script played on, to the developer console as a warning; on one a
+/// script played on, to the scripts as a start refused of the channel's
+/// own device (script-api.md section 3.5.10, event 25, reason "start").
+/// Before, the engine refused such a sound itself (`MOST_EVENT_SOUND_BLOCKS`
+/// was 6,000) and the decoder's refusal of a start was silent.
 #[test]
 fn a_stored_sound_longer_than_the_browser_plays_is_refused_and_the_decoder_goes_on() {
     use neoteletext_audio::encode::{Command, Sound as Writer, packets};
     use protocol::audio::MAX_SOUND_SAMPLES;
     use protocol::decoder::{FromDecoder, write_to_core};
+    use protocol::script::batch::SoundOperation;
+    use protocol::script::{ContextId, Refusal, SoundReport};
     const LONG: u8 = 7;
     const SHORT: u8 = 8;
+    /// The channel a script plays on, and the one no script plays on.
+    const SCRIPTED: u8 = 1;
+    const UNSCRIPTED: u8 = 2;
+    /// synth7's code, the device the script starts.
+    const SYNTH7: u8 = 13;
     let frames = usize::try_from(MAX_SOUND_SAMPLES).unwrap() / OPUS_FRAME_SAMPLES + 1;
     let samples = u32::try_from(frames * OPUS_FRAME_SAMPLES).unwrap();
     assert!(samples > MAX_SOUND_SAMPLES);
     let long = Writer::opus(LONG, 1, OPUS_PACKET, &opus_frames(frames), samples).unwrap();
     let short = Writer::opus(SHORT, 1, OPUS_PACKET, &opus_frames(10), 9_000).unwrap();
     let play = |channel: u8, handle: u8| {
-        Command { channel, sequence: u16::from(handle), operation: 1, handle, generation: 1, gain: 90, fade_ms: 0, flags: 0, duck: 0, page: None, music: None }
-            .record()
+        let sequence = (u16::from(handle) << 8) | u16::from(channel);
+        Command { channel, sequence, operation: 1, handle, generation: 1, gain: 90, fade_ms: 0, flags: 0, duck: 0, page: None, music: None }.record()
     };
     let mut records = vec![long.object_record().unwrap()];
     records.extend(long.data_records());
-    records.push(play(2, LONG));
+    records.push(play(UNSCRIPTED, LONG));
+    records.push(play(SCRIPTED, LONG));
     records.push(short.object_record().unwrap());
     records.extend(short.data_records());
     records.push(play(3, SHORT));
     let mut engine = Engine::new();
+    // A script plays on one channel first: a device of its own there,
+    // which belongs to the page open (gap M6).
+    engine.open_page(Some(0x100));
+    let device = SoundOperation::LocalStart {
+        context: ContextId::Page,
+        local: 5,
+        channel: SCRIPTED,
+        code: SYNTH7,
+        variant: 0,
+        gain: 100,
+        fade_ms: neoteletext_audio::MIN_FADE_MS,
+        duck: 0,
+        option: 0,
+        split: 0,
+        setup: Vec::new(),
+        at: 0,
+    };
+    engine.script_sound(0x100, &[device], &|_| 0);
     engine.feed(&packets(0, 0, &records).0.iter().flat_map(|packet| packet.bytes).collect::<Vec<u8>>());
     engine.finish();
     let sounds = engine.take_sounds();
@@ -967,7 +1001,13 @@ fn a_stored_sound_longer_than_the_browser_plays_is_refused_and_the_decoder_goes_
     let short = Sound { handle: SHORT, generation: 1 };
     assert!(sounds.contains(&Audio::Define { sound: short, rate_hz: 48_000, samples: 9_000 }), "{sounds:?}");
     assert!(sounds.iter().any(|audio| matches!(audio, Audio::Start { channel: 3, sound, .. } if *sound == short)));
-    assert!(!engine.heard.state(2).playing, "a page's rules do not hear the refused sound play");
+    assert!(!engine.heard.state(UNSCRIPTED).playing, "a page's rules do not hear the refused sound play");
+    // Each start told once, where it belongs.
+    let refused = format!("sound: the start of handle {LONG} generation 1 on channel {UNSCRIPTED} was refused: the sound is longer than MAX_SOUND_SAMPLES");
+    let logs = engine.take_logs();
+    let told: Vec<&ChannelLog> = logs.iter().filter(|log| log.text.starts_with("sound: the start")).collect();
+    assert!(matches!(told.as_slice(), [line] if line.level == interface_core::console::Level::Warning && line.text.starts_with(&refused)), "{logs:?}");
+    assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), vec![SoundReport::Refused { channel: SCRIPTED, local: 0, what: Refusal::Start }]);
 }
 
 /// Decision 42: in NeoTeletext only links are underlined, so the page's
@@ -1349,8 +1389,8 @@ fn the_audio_receiver_reports_its_sizes_and_meets_level_b() {
             objects: AUDIO_OBJECTS,
             records_in_flight: AUDIO_RECORDS,
             local_capacity: None,
-            local_devices: 0,
-            opus_decoders: neoteletext_audio::MIN_OPUS_DECODERS,
+            local_devices: AUDIO_DEVICES,
+            opus_decoders: MIN_OPUS_DECODERS,
         }
     );
     assert_eq!(limits, AUDIO_LIMITS);

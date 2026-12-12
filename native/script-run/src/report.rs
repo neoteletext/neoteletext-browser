@@ -18,8 +18,11 @@ use crate::json::{self, Value, quote};
 use crate::network::Counts;
 
 /// The budget's entries that are shares of a time limit (section 3.7):
-/// they follow the wall clock, so they are reported and not kept.
-pub const TIMED_ENTRIES: [&str; 4] = ["callbackPercent", "callbackPercentMax", "stepPercentMax", "secondPercent"];
+/// they follow the wall clock, so they are reported and not kept. The
+/// audio thread's `renderShare` is among them: the runner never measures
+/// it (its limit is null, 3.5.11), and in the browser it is the thread's
+/// time.
+pub const TIMED_ENTRIES: [&str; 5] = ["callbackPercent", "callbackPercentMax", "stepPercentMax", "secondPercent", "renderShare"];
 /// The budget's entries that measure the script library's own footprint
 /// with the page's: the engine's heap and the host's bytes hold the
 /// prelude, which grows with every API added to it. They are reported

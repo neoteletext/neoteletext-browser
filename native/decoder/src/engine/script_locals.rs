@@ -23,7 +23,7 @@ use neoteletext_audio_instruments::midi::{ChannelMessage, Message};
 use neoteletext_audio_instruments::watch;
 use neoteletext_rules::table::{
     CLASS_ENVELOPE_LEVEL, CLASS_ENVELOPE_STAGE, CLASS_VOICES, SOUND_GAIN, SOUND_HANDLE, SOUND_LEVEL, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH,
-    Value, WatchSlot as TableSlot,
+    Value, WATCH_LEVEL, WatchSlot as TableSlot,
 };
 use protocol::audio::{Audio, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::decoder::FromDecoder;
@@ -91,6 +91,10 @@ pub struct ScriptSound {
     unstarted: Vec<String>,
 }
 
+/// Why a stored sound longer than [`protocol::audio::MAX_SOUND_SAMPLES`]
+/// plays nothing.
+const TOO_LONG: &str = "the sound is longer than MAX_SOUND_SAMPLES, one channel's share of the samples the browser holds; long sound is streamed";
+
 /// The most log lines of plays that started nothing held between two
 /// takes: one for each script sound report a step carries.
 const MAX_UNSTARTED_LINES: usize = protocol::script::MAX_SOUND_REPORTS;
@@ -102,6 +106,17 @@ fn begins_on(audio: &Audio, channel: u8) -> bool {
         Audio::Start { channel: on, .. } | Audio::Local { channel: on, .. } | Audio::Stream { channel: on, .. } => *on == channel,
         _ => false,
     }
+}
+
+/// The slot the sound helper meters for `value`, read from `device` where
+/// a script named one (script-api.md section 3.5.8, gap M3): a level is the
+/// audio channel's, of no one device; anything else is the named device's,
+/// metered apart from the others sharing its channel, or where none was
+/// named the channel's own (`CHANNEL_DEVICE`), as a page's rules read it.
+fn metered_slot(value: Value, device: Option<u16>) -> Option<WatchSlot> {
+    let slot = TableSlot::of(&value)?;
+    let device = if slot.kind == WATCH_LEVEL { slot.device } else { device.unwrap_or(slot.device) };
+    Some(WatchSlot { channel: slot.channel, device, kind: slot.kind, part: slot.part })
 }
 
 /// The index of `context` in [`CONTEXT_ORDER`].
@@ -201,8 +216,8 @@ impl ScriptSound {
     fn metered_slots(&self, room: usize) -> Vec<WatchSlot> {
         let mut slots: Vec<WatchSlot> = Vec::new();
         for item in self.watches.iter().flatten() {
-            let Some((value, _)) = self.value_of(item) else { continue };
-            if let Some(slot) = TableSlot::of(&value).map(|slot| WatchSlot { channel: slot.channel, kind: slot.kind, part: slot.part })
+            let Some((value, device)) = self.value_of(item) else { continue };
+            if let Some(slot) = metered_slot(value, device)
                 && !slots.contains(&slot)
                 && slots.len() < room
             {
@@ -319,9 +334,15 @@ impl Engine {
                     // 3.5.10) and to the developer, never left silent
                     // (TODO-6446; TODO-7650 item 6; TODO-7903 found one
                     // armed for a page its receiver was never told open).
+                    // A start refused for the sound's length is told here,
+                    // with its reason, and not again by
+                    // `tell_refused_starts`.
+                    let too_long = self.heard.take_refused_starts_on(channel);
                     if !began {
                         self.script_audio.report(channel, local, Refusal::Start);
-                        let why = if self.sound_page == Some(page) {
+                        let why = if too_long {
+                            TOO_LONG
+                        } else if self.sound_page == Some(page) {
                             "the browser holds no whole sound of that handle and generation that it plays"
                         } else {
                             "its page is not the page the audio receiver has open"
@@ -335,6 +356,13 @@ impl Engine {
                     }
                 }
                 &SoundOperation::Stop { channel, fade_ms, at } => {
+                    // The receiver's stop acts on the channel's own sound;
+                    // its further devices are ended first (gap M6), so that
+                    // its table holds none the sound helper has ended.
+                    let devices: Vec<u16> = self.audio.devices(channel).collect();
+                    for device in devices {
+                        self.audio.end_device(channel, device, fade_ms, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
+                    }
                     let command = control(channel, ControlOperation::Stop, 0, 0, fade_ms, 0, 0);
                     self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
                     // Every device on the channel ends (operation 31).
@@ -351,8 +379,16 @@ impl Engine {
                     let Some(device) = self.script_device(local) else { continue };
                     // The device ends at its time and the channel plays on
                     // (operation 35); it is no longer the script's at once.
-                    if self.script_send(Audio::LocalEnd { channel: device.channel, device: device.device, fade_ms, at }) {
-                        self.heard.schedule(device.channel, device.device, at, Pending::End);
+                    // The channel's own sound, played from a sound file, is
+                    // ended as the script's (`Audio::LocalEnd`, device 0);
+                    // a further device by the receiver that holds it (gap
+                    // M6), whose sink tells the sound helper.
+                    if device.device == OWN_DEVICE {
+                        if self.script_send(Audio::LocalEnd { channel: device.channel, device: device.device, fade_ms, at }) {
+                            self.heard.schedule(device.channel, device.device, at, Pending::End);
+                        }
+                    } else {
+                        self.audio.end_device(device.channel, device.device, fade_ms, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
                     }
                     self.script_audio.forget_device(local);
                 }
@@ -425,8 +461,8 @@ impl Engine {
             self.script_audio.report(channel, local, Refusal::Start);
             return;
         };
-        let start = protocol::audio::LocalStart {
-            sound: protocol::audio::Sound { handle: 0, generation: 0 },
+        let start = neoteletext_audio::port::LocalStart {
+            sound: neoteletext_audio::port::SoundId { handle: 0, generation: 0 },
             family: code,
             variant,
             option: *option,
@@ -434,15 +470,23 @@ impl Engine {
             gain: *gain,
             fade_ms: *fade_ms,
             duck_percent,
-            setup: setup.clone(),
+            setup: setup.as_slice(),
         };
-        // A start the trusted core's reader would refuse is not sent: it
-        // is told as refused.
-        if !self.script_send(Audio::Local { channel, device: local, at: *at, start }) {
+        // A start the trusted core's reader would refuse is not made: it
+        // is told as refused, and the receiver never holds it.
+        let told = Audio::Local { channel, device: local, at: *at, start: crate::voice_sink::local_start(&start) };
+        if protocol::decoder::write_to_core(&mut std::io::sink(), &FromDecoder::Audio(told)).is_err() {
             self.script_audio.report(channel, local, Refusal::Start);
             return;
         }
-        self.heard.device_started(channel, local, code, variant, setup);
+        // The receiver holds it beside the channel's own local sound, in
+        // the table the decoder lent it, and ends it with its page (gap
+        // M6); the sink tells the sound helper at its time. A start the
+        // receiver refuses (`DeviceRefusal`) is told as refused.
+        if self.audio.start_device(channel, local, start, &[], &mut Outbox::at(&mut self.sounds, &mut self.heard, *at)).is_err() {
+            self.script_audio.report(channel, local, Refusal::Start);
+            return;
+        }
         self.script_audio.forget_device(local);
         self.script_audio.devices.push(ScriptDevice { id: local, channel, device: local, code, variant });
     }
@@ -488,6 +532,31 @@ impl Engine {
         &mut self.script_audio
     }
 
+    /// Tells each start of a stored sound refused for its length
+    /// ([`protocol::audio::MAX_SOUND_SAMPLES`]) since the last call, whoever played it (the
+    /// channel's records, its rules or a script): to the scripts as a
+    /// start refused of the channel's own device (section 3.5.10, event
+    /// 25, `refused` with the reason "start") where a script played on the
+    /// channel, and otherwise to the developer console as a warning
+    /// (DEC-7924: a play that starts nothing is never left silent).
+    pub fn tell_refused_starts(&mut self) {
+        for start in self.heard.take_refused_starts() {
+            let scripts = self.script_audio.played.get(usize::from(start.channel)).copied().unwrap_or(false);
+            if scripts {
+                self.script_device_refused(start.channel, OWN_DEVICE, Refusal::Start);
+            } else if self.logs.len() < super::feed::MAX_LOGS_HELD {
+                self.logs.push(super::ChannelLog {
+                    level: interface_core::console::Level::Warning,
+                    page: None,
+                    text: format!(
+                        "sound: the start of handle {} generation {} on channel {} was refused: {TOO_LONG}",
+                        start.sound.handle, start.sound.generation, start.channel
+                    ),
+                });
+            }
+        }
+    }
+
     /// The values a context's watch list reads now (section 3.5.7), in its
     /// order, or `None` for a context that watches nothing.
     #[must_use]
@@ -501,18 +570,16 @@ impl Engine {
     /// RULE-28): the decoder's own state of the channel, the tracker of
     /// the device, or the sound helper's newest metered report.
     ///
-    /// A metered value is the channel's: the sound helper meters by
-    /// channel, family and part, so two devices of one family on one
-    /// channel read the same meter.
+    /// A metered value is the device's: the sound helper meters each
+    /// device by its slot (gap M3), so two devices of one family on one
+    /// channel read their own meters.
     fn script_watched(&self, item: &WatchItem) -> i32 {
-        let Some((value, device)) = self.script_audio.value_of(item) else { return NOTHING };
+        let Some((value, asked)) = self.script_audio.value_of(item) else { return NOTHING };
         let channel = value.a;
         let sound = self.heard.read(channel);
-        let device = device.or_else(|| self.heard.first_device(channel));
+        let device = asked.or_else(|| self.heard.first_device(channel));
         let kind = device.and_then(|device| self.heard.device_kind(channel, device));
-        let metered = || {
-            TableSlot::of(&value).map_or(NOTHING, |slot| self.script_audio.metered_value(WatchSlot { channel: slot.channel, kind: slot.kind, part: slot.part }))
-        };
+        let metered = || metered_slot(value, asked).map_or(NOTHING, |slot| self.script_audio.metered_value(slot));
         match value.space {
             SPACE_SOUND => match value.b {
                 SOUND_PLAYING => i32::from(sound.playing),

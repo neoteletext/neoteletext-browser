@@ -127,6 +127,46 @@ pub struct Instruments {
     effect_bytes: usize,
 }
 
+// The latest time `at` the wire carries is the engine's (gap M2): the
+// cast widens a u16 and loses nothing.
+const _: () = assert!(protocol::audio::MOST_AT as u32 == neoteletext_audio_instruments::placed::MOST_AT, "the wire's MOST_AT is the engine's");
+
+/// One thing a render request gives its sound inside the block, at its
+/// sample.
+enum Step<'a> {
+    /// A placed message.
+    Message(&'a Placed),
+    /// Every note released, an effect's memory emptied behind its fade
+    /// (RULE-60).
+    Release,
+}
+
+/// Gives `step` to `instrument`. A system exclusive message is checked
+/// against the family's interface again (`watch::accepts`) and passed over
+/// unless it takes it; synth7's 32-voice dump is held as the bank its
+/// programs choose among instead (`watch::bank_message`, gap M7). A
+/// real-time message is the instrument's arpeggiator's (`Local::real_time`,
+/// gap M5).
+fn give(instrument: &mut Sound, banks: &mut Vec<Vec<u8>>, family: u8, variant: u8, step: &Step<'_>) {
+    match step {
+        Step::Release => instrument.release_all(),
+        Step::Message(Placed::Channel([status, ..])) if is_real_time(*status) => {
+            let _ = instrument.real_time(*status, &banks_of(banks));
+        }
+        Step::Message(Placed::Channel([status, data1, data2])) => {
+            let _ = instrument.channel_message(*status, *data1, *data2, &banks_of(banks));
+        }
+        Step::Message(Placed::SystemExclusive(bytes)) => {
+            let whole: Vec<u8> = [SYSTEM_EXCLUSIVE].iter().chain(bytes.iter()).copied().collect();
+            if watch::bank_message(family, &whole) {
+                hold_bank(banks, whole);
+            } else if watch::accepts(family, variant, &Message::SystemExclusive(bytes)) {
+                let _ = instrument.system_exclusive(bytes, &banks_of(banks));
+            }
+        }
+    }
+}
+
 impl Instruments {
     /// Makes the instrument or effect a start names, gives it its banks
     /// and applies its setup block (RULE-60): whether it was made. A
@@ -182,47 +222,40 @@ impl Instruments {
         }
         let count = block.count;
         let taps: [&[i16]; effects::CHANNELS] = core::array::from_fn(|channel| render.taps.channel(channel, count));
-        let mut done = 0_usize;
-        let mut release = render.release.map(usize::from);
-        let segment = |instrument: &mut Sound, samples: &mut [i16], from: usize, to: usize| {
-            let to = to.min(count);
-            if let Some(out) = samples.get_mut(from..to) {
-                let parts: [&[i16]; effects::CHANNELS] =
-                    core::array::from_fn(|channel| taps.get(channel).and_then(|tap| tap.get(from..to)).unwrap_or_default());
-                instrument.render_effect(&parts, out);
-            }
-            to.max(from)
-        };
+        // The release is one more placed step: at its offset, after the
+        // messages placed at or before it.
+        let release = render.release.map(usize::from);
+        let mut steps: Vec<(usize, Step<'_>)> = Vec::with_capacity(render.placed.len().saturating_add(1));
+        let mut released = false;
         for placed in &render.placed {
             let offset = usize::from(placed.offset);
-            if let Some(at) = release.filter(|&at| at < offset) {
-                done = segment(instrument, &mut block.samples, done, at);
-                instrument.release_all();
-                release = None;
+            if let Some(at) = release.filter(|&at| !released && at < offset) {
+                steps.push((at, Step::Release));
+                released = true;
             }
-            done = segment(instrument, &mut block.samples, done, offset);
-            match &placed.message {
-                Placed::Channel([status, ..]) if is_real_time(*status) => {
-                    let _ = instrument.real_time(*status, &banks_of(banks));
-                }
-                Placed::Channel([status, data1, data2]) => {
-                    let _ = instrument.channel_message(*status, *data1, *data2, &banks_of(banks));
-                }
-                Placed::SystemExclusive(bytes) => {
-                    let whole: Vec<u8> = [SYSTEM_EXCLUSIVE].iter().chain(bytes).copied().collect();
-                    if watch::bank_message(*family, &whole) {
-                        hold_bank(banks, whole);
-                    } else if watch::accepts(*family, *variant, &Message::SystemExclusive(bytes)) {
-                        let _ = instrument.system_exclusive(bytes, &banks_of(banks));
-                    }
-                }
-            }
+            steps.push((offset, Step::Message(&placed.message)));
         }
-        if let Some(at) = release {
-            done = segment(instrument, &mut block.samples, done, at);
-            instrument.release_all();
+        if let Some(at) = release.filter(|_| !released) {
+            steps.push((at, Step::Release));
         }
-        let _ = segment(instrument, &mut block.samples, done, count);
+        // The engine renders the block in segments split at each step's
+        // sample, each segment of an effect from its own part of the taps
+        // (`Local::render_effect_placed`, gap M2).
+        let Some(out) = block.samples.get_mut(..count) else { return block };
+        let given = instrument.render_effect_placed(
+            &taps,
+            out,
+            &steps,
+            |(offset, _)| *offset,
+            |instrument, (_, step)| {
+                give(instrument, banks, *family, *variant, step);
+            },
+        );
+        // A step at or past the block's end, which the request's reader
+        // does not let a message be, is given after the block, as before.
+        for (_, step) in steps.iter().skip(given) {
+            give(instrument, banks, *family, *variant, step);
+        }
         block.masks = ChannelMasks { reads: instrument.reads(), take: instrument.take() };
         for (meter, part) in block.meters.iter_mut().zip(0_u8..) {
             let read = instrument.meter(part);

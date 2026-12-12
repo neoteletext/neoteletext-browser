@@ -21,8 +21,9 @@ enum Wake {
     Broken(String),
     /// The channels sounding changed, or whether the device is wanted.
     Sounding(BTreeSet<u32>),
-    /// The audio thread metered a view's watch list, or stopped a view's
-    /// local sounds (page-rules.md RULE-33, RULE-62).
+    /// The audio thread has reports waiting, a step of the render budget,
+    /// or the device's trouble (page-rules.md RULE-33, RULE-62, RULE-97,
+    /// RULE-109; TODO-7757 step 5).
     Told(audio::Told),
 }
 
@@ -115,7 +116,7 @@ pub fn run() -> Result<(), String> {
         let to_loop = wakes.clone();
         std::thread::spawn(move || audio::watch(&mixers, &sounding_wakes, |sounding| to_loop.send(Wake::Sounding(sounding)).is_ok()));
     }
-    // What the audio thread metered and stopped, for the trusted core.
+    // The audio thread's word that reports wait, for the trusted core.
     if let Some(told) = speaker.told.take() {
         let to_loop = wakes.clone();
         std::thread::spawn(move || {
@@ -166,7 +167,10 @@ pub fn run() -> Result<(), String> {
         };
         let change = match &wake {
             None => policy.wake(Instant::now()),
-            Some(Wake::Told(audio::Told::DeviceTrouble)) => policy.trouble(),
+            Some(Wake::Told(audio::Told::DeviceTrouble)) => {
+                speaker.trouble_taken();
+                policy.trouble()
+            }
             Some(_) => audio::buffer::Change::None,
         };
         resize(&mut speaker, &mut output, change, small, trace)?;
@@ -231,6 +235,7 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             }
         }
         Wake::Core(Some(ToSound::Settings { sound, volume })) => audio::set_sound(&speaker.mixers, sound, volume),
+        Wake::Core(Some(ToSound::TotalHeld { samples })) => audio::set_total_held(&speaker.mixers, samples),
         Wake::Core(Some(ToSound::Close) | None) => return Ok(true),
         Wake::Broken(reason) => return Err(format!("bad message from the trusted core: {reason}")),
         Wake::Sounding(sounding) => {
@@ -250,18 +255,23 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             }
             tell(output, &FromSound::Sounding(sounding.into_iter().collect()))?;
         }
-        Wake::Told(audio::Told::Metered { channel, values, count }) => {
-            let values = values.get(..count).unwrap_or(&[]).to_vec();
-            tell(output, &FromSound::Metered { channel, values })?;
+        // Every report waiting, taken under the lock and told after it
+        // (TODO-7757 step 5).
+        Wake::Told(audio::Told::Waiting) => {
+            let reports = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_reports();
+            for report in &reports {
+                match report {
+                    FromSound::LocalOverrun { channel, .. } => {
+                        eprintln!("neoteletext-sound: channel {channel}: its local sounds overran their time and were stopped");
+                    }
+                    FromSound::LocalRefused { channel, audio_channel, device, what } if trace => {
+                        eprintln!("neoteletext-sound: channel {channel}: audio channel {audio_channel} device {device}: the render budget's step {what:?}");
+                    }
+                    _ => {}
+                }
+                tell(output, report)?;
+            }
         }
-        Wake::Told(audio::Told::Overrun { channel }) => {
-            eprintln!("neoteletext-sound: channel {channel}: its local sounds overran their time and were stopped");
-            tell(output, &FromSound::LocalOverrun { channel, count: 1 })?;
-        }
-        Wake::Told(audio::Told::Cue { channel, voice, number }) => {
-            tell(output, &FromSound::CueHeard { channel, audio_channel: voice, number })?;
-        }
-        Wake::Told(audio::Told::Spent { channel, microseconds }) => tell(output, &FromSound::Spent { channel, microseconds })?,
         // The render budget's step (DEC-7888 item 4): event 25's
         // `degraded`.
         Wake::Told(audio::Told::Degraded { channel, voice, device, what }) => {

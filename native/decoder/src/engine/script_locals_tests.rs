@@ -48,6 +48,16 @@ fn note(local: u16, at: u16) -> SoundOperation {
     SoundOperation::Midi { local, status: NOTE_ON, data1: KEY, data2: 100, at }
 }
 
+/// An engine with [`PAGE`] open: a device belongs to the page open when it
+/// starts, and the receiver refuses one with none (the engine's
+/// `DeviceRefusal::NoPage`, gap M6).
+fn engine() -> Engine {
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    let _ = engine.take_sounds();
+    engine
+}
+
 fn apply(engine: &mut Engine, operations: &[SoundOperation]) -> Vec<Audio> {
     engine.script_sound(PAGE, operations, &|_| 0);
     engine.take_sounds()
@@ -63,7 +73,7 @@ fn key_of(local: u16) -> WatchItem {
 /// holds, or one the family does not take, sends nothing.
 #[test]
 fn a_device_starts_and_takes_only_its_familys_messages() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let started = apply(&mut engine, &[start(7, 1, SYNTH7)]);
     assert!(matches!(started.as_slice(), [Audio::Local { channel: 1, device: 7, at: 0, start }] if start.family == SYNTH7), "{started:?}");
     let sent = apply(&mut engine, &[note(7, 0)]);
@@ -77,12 +87,32 @@ fn a_device_starts_and_takes_only_its_familys_messages() {
     assert_eq!(apply(&mut engine, &[note(7, 0)]), Vec::new());
 }
 
+/// Gap M6: a script's device is the receiver's, held in the table the
+/// decoder lends it beside the channel's own local sound, and it belongs
+/// to the page open when it started: leaving the page ends it, at the
+/// sound helper too, and a start with no page open is refused. Before, the
+/// decoder placed devices itself and the receiver knew none of them.
+#[test]
+fn a_device_is_the_receivers_and_ends_when_its_page_is_left() {
+    let mut engine = engine();
+    assert!(engine.audio_limits().local_devices > 0, "the decoder lends a table");
+    let _ = apply(&mut engine, &[start(7, 1, SYNTH7)]);
+    assert_eq!(engine.audio.devices(1).collect::<Vec<u16>>(), vec![7]);
+    engine.open_page(Some(PAGE + 1));
+    let ended = engine.take_sounds();
+    assert!(ended.contains(&Audio::LocalEnd { channel: 1, device: 7, fade_ms: FADE, at: 0 }), "{ended:?}");
+    assert_eq!(engine.audio.devices(1).count(), 0);
+    let mut closed = Engine::new();
+    assert_eq!(apply(&mut closed, &[start(7, 1, SYNTH7)]), Vec::new(), "no page is open");
+    assert_eq!(closed.script_sound_state().take_refusals(usize::MAX), vec![SoundReport::Refused { channel: 1, local: 7, what: Refusal::Start }]);
+}
+
 /// DEC-7904 item 14: there is no count of devices. A third instrument
 /// starts (`MOST_LOCAL_SOUNDS`, 2, refused it before), and nothing is
 /// refused.
 #[test]
 fn a_third_instrument_starts_for_there_is_no_count_of_devices() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let _ = apply(&mut engine, &[start(1, 0, SYNTH7), start(2, 1, SYNTHD)]);
     let third = apply(&mut engine, &[start(3, 2, SYNTH53)]);
     assert!(matches!(third.as_slice(), [Audio::Local { channel: 2, device: 3, start, .. }] if start.family == SYNTH53), "{third:?}");
@@ -96,7 +126,7 @@ fn a_third_instrument_starts_for_there_is_no_count_of_devices() {
 /// (section 3.5.2). Before, the second start replaced the first.
 #[test]
 fn two_devices_on_one_channel_both_reach_the_sound_helper() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
     let sent = apply(&mut engine, &[note(7, 0), note(8, 0)]);
     assert_eq!(
@@ -120,7 +150,7 @@ fn two_devices_on_one_channel_both_reach_the_sound_helper() {
 /// no anchor.
 #[test]
 fn time_offsets_are_carried_after_one_anchor() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let _ = apply(&mut engine, &[start(7, 1, SYNTH7)]);
     let gain = SoundOperation::Gain { channel: 1, gain: 50, fade_ms: FADE, at: HALF_SECOND_AT };
     let sent = apply(&mut engine, &[note(7, HALF_SECOND_AT), gain]);
@@ -140,7 +170,7 @@ fn time_offsets_are_carried_after_one_anchor() {
 /// before; a clear drops what is scheduled, and is sent as `LocalClear`.
 #[test]
 fn a_tracked_value_follows_its_message_at_its_time_and_a_clear_drops_it() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let _ = apply(&mut engine, &[start(7, 1, SYNTH7), SoundOperation::Watch { context: ContextId::Page, items: vec![key_of(7)] }]);
     let _ = apply(&mut engine, &[note(7, HALF_SECOND_AT)]);
     let read = |engine: &Engine| engine.script_audio_values(ContextId::Page).unwrap().values;
@@ -163,7 +193,7 @@ fn a_tracked_value_follows_its_message_at_its_time_and_a_clear_drops_it() {
 /// by the ladder end it, the other steps leave it playing.
 #[test]
 fn a_refusal_is_told_with_its_device() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
     engine.script_device_refused(1, 8, Refusal::Voices);
     engine.script_device_refused(1, 7, Refusal::Stopped);
@@ -184,7 +214,7 @@ fn a_refusal_is_told_with_its_device() {
 /// watched.
 #[test]
 fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let items = vec![
         WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_PLAYING, c: 0, d: 0 },
         WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_LOCAL, c: 0, d: 0 },
@@ -209,7 +239,7 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
 /// too, by the core's check.
 #[test]
 fn a_start_the_trusted_core_would_refuse_is_not_sent() {
-    let mut engine = Engine::new();
+    let mut engine = engine();
     let SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, setup, at, .. } = start(5, 1, SYNTH53) else {
         panic!("a start is a start")
     };

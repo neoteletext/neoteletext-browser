@@ -163,6 +163,7 @@ impl Reports {
     /// step; whether there was any.
     pub(super) fn refused(&mut self, engine: &mut Engine) -> bool {
         let room = MAX_SOUND_REPORTS.saturating_sub(self.sound.len());
+        engine.tell_refused_starts();
         let refusals = engine.script_sound_state().take_refusals(room);
         let any = !refusals.is_empty();
         self.sound.extend(refusals);
@@ -225,6 +226,8 @@ impl Reports {
                 }
             }
         }
+        // A start of a sound refused for its length, whoever played it.
+        found |= self.refused(engine);
         for (voice, held) in (0_u8..).zip(self.voices.iter_mut()) {
             let playing = engine.script_voice_playing(voice);
             match (*held, playing) {

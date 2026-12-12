@@ -118,6 +118,7 @@ fn step() -> Step {
             AudioValues { context: ContextId::Page, values: vec![i32::MIN, 0, i32::MAX] },
             AudioValues { context: ContextId::Channel, values: Vec::new() },
         ],
+        render_share: Some(crate::sound::RenderShare { used_percent: 12, fair_percent: 35 }),
     }
 }
 
@@ -641,6 +642,14 @@ fn a_step_one_past_a_bound_is_refused() {
                 step.audio_values = [ContextId::Page, ContextId::Channel, ContextId::Page].map(|context| AudioValues { context, values: Vec::new() }).to_vec();
             }),
         ),
+        (
+            "render share",
+            Box::new(|step| step.render_share = Some(crate::sound::RenderShare { used_percent: crate::sound::MOST_PERCENT + 1, fair_percent: 0 })),
+        ),
+        (
+            "render share",
+            Box::new(|step| step.render_share = Some(crate::sound::RenderShare { used_percent: 0, fair_percent: crate::sound::MOST_PERCENT + 1 })),
+        ),
     ];
     for (what, change) in wrong {
         let mut changed = step();
@@ -651,12 +660,13 @@ fn a_step_one_past_a_bound_is_refused() {
 }
 
 /// A step's payload written by hand: its numbers, its flags, then its
-/// seven lists, each a count and its items' bytes.
+/// seven lists, each a count and its items' bytes, then no render share.
 fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 7]) -> Vec<u8> {
     let mut payload = [41_u32.to_be_bytes().as_slice(), &7_u64.to_be_bytes(), &0_u16.to_be_bytes(), &[flags]].concat();
     for (count, items) in lists {
         payload.extend_from_slice(&list(*count, items));
     }
+    payload.push(0);
     payload
 }
 
@@ -722,6 +732,28 @@ fn a_step_one_past_a_bound_is_not_read() {
     lists = none();
     lists[5] = (0, vec![0]);
     assert!(refused(&read(0, &lists), "payload longer than its fields"));
+    // Section 3.7's `renderShare` (DEC-7888): a step's last field, a flag
+    // and, when set, the share and the fair share, each a whole per cent.
+    let with_share = |share: &[u8]| {
+        let mut payload = raw_step(0, &none());
+        payload.pop();
+        payload.extend_from_slice(share);
+        read_to_host(&mut frame(KIND_STEP, &payload).as_slice())
+    };
+    let most = crate::sound::MOST_PERCENT;
+    assert_eq!(
+        with_share(&[1, most, 0]).unwrap(),
+        Some(ToScriptHost::Step(Box::new(Step {
+            sequence: 41,
+            tick: 7,
+            render_share: Some(crate::sound::RenderShare { used_percent: most, fair_percent: 0 }),
+            ..Step::default()
+        })))
+    );
+    assert!(refused(&with_share(&[1, most + 1, 0]), "render share"));
+    assert!(refused(&with_share(&[1, 0, most + 1]), "render share"));
+    assert!(refused(&with_share(&[2]), "render share"), "a flag that is not one");
+    assert!(with_share(&[1, 0]).is_err(), "a share cut short");
 }
 
 /// A whole message cut anywhere, or with a byte after it, is refused.

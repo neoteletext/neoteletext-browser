@@ -14,9 +14,15 @@
 //! The reader of the trusted core inserts and removes, with the mixers'
 //! lock held; the audio thread takes what falls due, and neither allocates
 //! nor frees: a system exclusive message it has placed is freed by the
-//! reader on its next turn ([`Schedule::reclaim`]), and the queue's own
-//! room is grown by the reader before the lock is taken
-//! ([`Schedule::wants_room`], [`Schedule::give_room`]).
+//! reader on its next turn ([`Schedule::reclaim`]). The queue's whole room,
+//! as many entries as [`MOST_SCHEDULED_BYTES`] can pay for, is allocated by
+//! the reader before it takes the lock, once, the first time the view
+//! schedules anything ([`Schedule::wants_room`], [`Room`],
+//! [`Schedule::give_room`]), so nothing of the queue ever grows or moves
+//! under the lock. Growing it by doubling moved every entry under the lock
+//! at each doubling: up to 313 microseconds on oldvga, about 11 per cent of
+//! a block (DEC-7933 item 32). The room is address space more than memory:
+//! pages of it never written are never made resident.
 
 use std::collections::VecDeque;
 
@@ -34,8 +40,6 @@ const NOTE_OFF: u8 = 0x80;
 const NOTE_ON: u8 = 0x90;
 /// The bits of a status byte that name its kind.
 const STATUS_KIND: u8 = 0xF0;
-/// The entries the queue holds room for when it is first given any.
-const FIRST_ROOM: usize = 64;
 
 /// The domains an entry acts in: the devices' requests, which are made
 /// ahead of the mix, and the mix itself.
@@ -132,6 +136,34 @@ impl Entry {
     const CHARGE: usize = size_of::<Self>();
 }
 
+/// The most entries the queue can hold, and so the room it is given: each
+/// is charged at least its own size against [`MOST_SCHEDULED_BYTES`], so
+/// no more than this can be waiting at once.
+pub(super) const MOST_ENTRIES: usize = MOST_SCHEDULED_BYTES / Entry::CHARGE;
+const _: () = assert!(MOST_ENTRIES > 0 && MOST_ENTRIES <= u32::MAX as usize, "every system exclusive slot has a u32 number");
+
+/// A schedule's whole room: its queue and the tables of its system
+/// exclusive messages, each with room for [`MOST_ENTRIES`]. Made by the
+/// reader before it takes the mixers' lock, and given whole.
+pub(super) struct Room {
+    entries: VecDeque<Entry>,
+    exclusives: Vec<Option<Box<[u8]>>>,
+    free: Vec<u32>,
+    spent: Vec<u32>,
+}
+
+impl Room {
+    /// Allocates it: off the lock, on the reader's thread.
+    pub(super) fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(MOST_ENTRIES),
+            exclusives: Vec::with_capacity(MOST_ENTRIES),
+            free: Vec::with_capacity(MOST_ENTRIES),
+            spent: Vec::with_capacity(MOST_ENTRIES),
+        }
+    }
+}
+
 // script-api.md section 10.6: the bound holds a whole horizon of a page's
 // sound commands, each its own entry, so a page within its rate never
 // fills it.
@@ -172,6 +204,9 @@ pub(super) struct Schedule {
     /// Slots whose messages the audio thread has placed, for the reader to
     /// free.
     spent: Vec<u32>,
+    /// Whether the whole [`Room`] was given: until it is, nothing is taken,
+    /// since taking anything would allocate under the lock.
+    roomy: bool,
     /// What the entries and messages held cost, against
     /// [`MOST_SCHEDULED_BYTES`].
     bytes: usize,
@@ -205,22 +240,32 @@ impl Schedule {
         self.starting != 0
     }
 
-    /// The room the queue would grow to for one more entry, if it has none:
-    /// for the reader to allocate before it takes the lock.
-    pub(super) fn wants_room(&self) -> Option<usize> {
-        (self.entries.len() == self.entries.capacity()).then(|| self.entries.capacity().saturating_mul(2).max(FIRST_ROOM))
+    /// Whether the schedule has yet to be given its [`Room`]: for the reader
+    /// to allocate one before it takes the lock.
+    pub(super) const fn wants_room(&self) -> bool {
+        !self.roomy
     }
 
-    /// Moves the entries into `room`, allocated with the capacity
-    /// [`Schedule::wants_room`] gave, and gives back the old queue for the
-    /// reader to free once the lock is let go: under the lock only the
-    /// entries are copied.
-    pub(super) fn give_room(&mut self, mut room: VecDeque<Entry>) -> VecDeque<Entry> {
-        if room.capacity() <= self.entries.capacity() {
-            return room;
+    /// Takes `room` as the schedule's whole room, if it has none yet; gives
+    /// it back otherwise, for the reader to free once the lock is let go. A
+    /// schedule without room has taken nothing, so nothing is moved.
+    pub(super) fn give_room(&mut self, room: Room) -> Option<Room> {
+        if self.roomy {
+            return Some(room);
         }
-        room.extend(self.entries.drain(..));
-        core::mem::replace(&mut self.entries, room)
+        let Room { entries, exclusives, free, spent } = room;
+        self.entries = entries;
+        self.exclusives = exclusives;
+        self.free = free;
+        self.spent = spent;
+        self.roomy = true;
+        None
+    }
+
+    /// The entries the queue has room for.
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.entries.capacity()
     }
 
     /// Schedules `entry`, with `exclusive`'s bytes for a system exclusive
@@ -229,7 +274,7 @@ impl Schedule {
     /// to be told once (script-api.md section 3.5.10, reason `"queue"`).
     pub(super) fn insert(&mut self, mut entry: Entry, exclusive: Option<Box<[u8]>>) -> Result<(), bool> {
         let charge = Entry::CHARGE.saturating_add(exclusive.as_ref().map_or(0, |bytes| bytes.len()));
-        if self.bytes.saturating_add(charge) > MOST_SCHEDULED_BYTES {
+        if self.bytes.saturating_add(charge) > MOST_SCHEDULED_BYTES || !self.has_place(exclusive.is_some()) {
             self.dropped = self.dropped.saturating_add(1);
             return Err(!core::mem::replace(&mut self.overflowing, true));
         }
@@ -241,10 +286,8 @@ impl Schedule {
                 }
                 slot
             } else {
+                // Within the room, checked above: it never grows.
                 self.exclusives.push(Some(bytes));
-                // Room for every slot to be spent at once, so the audio
-                // thread never grows it.
-                self.spent.reserve(self.exclusives.len().saturating_sub(self.spent.len()));
                 u32::try_from(self.exclusives.len().saturating_sub(1)).unwrap_or(u32::MAX)
             };
             entry.what = What::Exclusive(slot);
@@ -266,6 +309,23 @@ impl Schedule {
         self.entries.insert(place, entry);
         self.bytes = self.bytes.saturating_add(charge);
         Ok(())
+    }
+
+    /// Whether one more entry, with a system exclusive slot if `exclusive`,
+    /// fits in the room without growing it. Entries done with in every
+    /// domain but not yet at the front hold places the byte bound no longer
+    /// counts; when they fill the room they are dropped in place, which
+    /// moves no allocation (only a block's worth are ever left behind
+    /// an entry still waiting for the mix, so this is rare).
+    fn has_place(&mut self, exclusive: bool) -> bool {
+        if !self.roomy {
+            return false;
+        }
+        if self.entries.len() == self.entries.capacity() {
+            self.entries.retain(|entry| entry.what != What::Spent);
+        }
+        let slot = !exclusive || !self.free.is_empty() || self.exclusives.len() < self.exclusives.capacity();
+        self.entries.len() < self.entries.capacity() && slot
     }
 
     /// Removes every waiting entry `drop` names, at once: a device's clear
@@ -358,7 +418,7 @@ impl Schedule {
                 let mut charge = Entry::CHARGE;
                 if let What::Exclusive(slot) = entry.what {
                     charge = charge.saturating_add(exclusive.len());
-                    // Reserved as each slot was made.
+                    // The room holds a place for every slot.
                     if spent.len() < spent.capacity() {
                         spent.push(slot);
                     }
