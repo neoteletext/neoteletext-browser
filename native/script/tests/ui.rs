@@ -15,8 +15,7 @@ use std::fmt::Write as _;
 use common::{Opens as _, assert_checks, container, ints_event, key, lines, opening, script, text_event, tick, view, with_events};
 use neoteletext_script::limits::{MAX_HOST_STATE_BYTES, TICKS_PER_SECOND};
 use neoteletext_script::ops::PointerAction;
-use neoteletext_script::teletext::limits::LOCAL_TRIPLETS;
-use neoteletext_script::teletext::sprites::limits::PAGE_SHARE_SPRITES;
+use neoteletext_script::teletext::limits::{LOCAL_TRIPLETS, MAX_CONTROLS};
 use neoteletext_script::ui::limits::MAX_COMPONENTS;
 use protocol::script::batch::Label;
 use protocol::script::teletext::control_handle;
@@ -257,7 +256,7 @@ fn a_hostile_page_cannot_pass_the_components_bounds_or_grow_the_host() {
         "MAX_UI_ITEMS",
         "MAX_UI_OPTION_BYTES",
         "MAX_UI_STATE_BYTES",
-        "MAX_SPRITES",
+        "MAX_CONTROLS",
         "LOCAL_TRIPLETS",
         "UI_GRID_ROWS",
         "UI_GRID_COLUMNS",
@@ -265,7 +264,7 @@ fn a_hostile_page_cannot_pass_the_components_bounds_or_grow_the_host() {
     ] {
         assert!(last.contains(&format!("\"{bound}\":")), "nothing was refused by {bound}: {last}");
     }
-    assert!(last.contains(&format!("components {MAX_COMPONENTS} ")) && last.contains(&format!("controls {PAGE_SHARE_SPRITES} ")), "{last}");
+    assert!(last.contains(&format!("components {MAX_COMPONENTS} ")) && last.contains(&format!("controls {MAX_CONTROLS} ")), "{last}");
     assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "{} bytes held", container.host_bytes());
     assert!(container.stopped().is_none());
 }

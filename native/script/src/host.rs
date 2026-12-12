@@ -1219,14 +1219,17 @@ impl Host {
             | Op::BM_BLIT
             | Op::BM_TEXT
             | Op::BM_PRESENT => {
-                // A label waiting to leave, and the sprites' declaration a
-                // sprite's making or changing puts in the step's output,
-                // are what teletext stages whose size a script chooses.
-                let output = match op {
-                    Op::TT_SPRITE | Op::TT_SET | Op::TT_CONTROL => crate::teletext::sprites::limits::SPRITE_OUTPUT_BYTES.saturating_add(MAX_LABEL_BYTES),
-                    _ => 0,
+                // A label waiting to leave, and the sprites a sprite's making
+                // or changing keeps and declares in the step's output, are
+                // what teletext holds and stages whose size a script chooses.
+                let (state, output) = match op {
+                    Op::TT_SPRITE | Op::TT_SET | Op::TT_CONTROL => {
+                        let (state, output) = self.teletext.sprite_bounds(op);
+                        (state, output.saturating_add(MAX_LABEL_BYTES))
+                    }
+                    _ => (0, 0),
                 };
-                self.room(MAX_LABEL_BYTES, output)?;
+                self.room(MAX_LABEL_BYTES.saturating_add(state), output)?;
                 let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
                 let mut clock = crate::graphics::Clock::new(self.deadline);
                 let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick, &mut clock);

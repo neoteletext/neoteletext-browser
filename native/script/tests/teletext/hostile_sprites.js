@@ -8,7 +8,7 @@ for (let n = 0; n < 16; n++) { const id = "o" + n; tt.defineObject(id, tt.block(
 const one = (frames, more) => Object.assign({ frames, row: 1, column: 0, rows: 1, columns: 1 }, more);
 const held = [];
 nt.addEventListener("tick", (e) => {
-  attempt(() => tt.sprite("x", one(new Array(17).fill("o0"))));
+  attempt(() => tt.sprite("x", one(new Array(tt.limits.maxObjectFrames + 1).fill("o0"))));
   attempt(() => tt.sprite("x", one(["never-defined"])));
   attempt(() => tt.sprite("x", one([{ source: "global", objectNumber: 512 }])));
   attempt(() => tt.sprite("x", one(["o0"], { rows: 99 })));

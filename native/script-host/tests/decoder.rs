@@ -633,7 +633,9 @@ fn the_decoders_bounds_and_event_packing_are_the_script_librarys() {
     assert_eq!(limits::MAX_NAVIGATIONS_PER_SECOND, usize::try_from(library::MAX_NAVIGATIONS_PER_SECOND).unwrap());
     assert_eq!(limits::MAX_COLOUR_SETS_PER_SECOND, library::MAX_COLOUR_SETS_PER_SECOND);
     assert_eq!(limits::MAX_QUEUED_EVENTS, library::MAX_QUEUED_EVENTS);
-    assert_eq!((limits::NAPLPS_REPAINT_TICKS, limits::NAPLPS_MAX_BYTES_PER_SECOND), (naplps::NAPLPS_REPAINT_TICKS, naplps::NAPLPS_MAX_BYTES_PER_SECOND));
+    // The NAPLPS drawing the decoder holds a channel's scripts to is the
+    // renderer's work, which the decoder alone measures (DEC-8009 item 2).
+    assert_eq!(limits::NAPLPS_REPAINT_TICKS, naplps::NAPLPS_REPAINT_TICKS);
     assert_eq!(limits::SECOND_TICKS, u64::from(neoteletext_rules::limits::TICKS_PER_SECOND));
     let keys = [events::KEY_SHIFT, events::KEY_CTRL, events::KEY_ALT, events::KEY_META, events::KEY_REPEAT_OR_LOST];
     assert_eq!(keys, [KeyBit::SHIFT, KeyBit::CTRL, KeyBit::ALT, KeyBit::META, KeyBit::REPEAT_OR_LOST].map(KeyBit::number));

@@ -7,9 +7,7 @@ use neoteletext_audio::{MAX_FADE_MS, MIN_FADE_MS};
 use neoteletext_core::consts::COLOUR_TRANSPARENT;
 use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
 use neoteletext_rules::animate::{Operation, OperationKind};
-use neoteletext_rules::limits::{
-    AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_VARIANT,
-};
+use neoteletext_rules::limits::{AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, LAST_SUBCODE, MAX_GAIN, MAX_MIDI_DATA, MAX_VARIANT};
 use neoteletext_rules::table::{SOUND_LEVEL, Target, TargetKind};
 
 use super::batch::*;
@@ -888,8 +886,6 @@ fn a_section_with_one_item_too_many_is_not_read() {
         Counted { what: "too many triplets", tag: TELETEXT_ENHANCEMENT, most: MAX_LOCAL_TRIPLETS, before: Vec::new(), item: vec![0; 3] },
         Counted { what: "too many colours", tag: TELETEXT_SETTINGS, most: MAX_REDEFINED_COLOURS, before: vec![0; 9], item: vec![16, 0, 0] },
         Counted { what: "too many sprites", tag: SPRITES, most: MAX_SPRITES, before: Vec::new(), item: vec![0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0] },
-        Counted { what: "animate operations", tag: ANIMATE, most: MAX_ANIMATE_OPERATIONS, before: Vec::new(), item: vec![5, 2, 0, 1] },
-        Counted { what: "too many objects", tag: NAPLPS_OBJECTS, most: MAX_NAPLPS_OBJECTS, before: [vec![0], field(b"")].concat(), item: Vec::new() },
         Counted { what: "too many sound operations", tag: SOUND, most: MAX_SOUND_OPERATIONS, before: Vec::new(), item: vec![2, 0, 0, 5] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_WATCHED_PAINTINGS, before: vec![0b001], item: vec![0; 4] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_TRACKED_DRAWINGS, before: vec![0b010], item: vec![0; 4] },
@@ -911,7 +907,48 @@ fn a_section_with_one_item_too_many_is_not_read() {
     assert!(refused(&read_batch(&raw_batch(&[(SPRITES, list(1, &frames))])), "sprite frames"));
 }
 
-/// Every list at its bound is written and read back.
+/// Operations of one batch's section ANIMATE far past the 64 a step held
+/// before DEC-8009, each of the most bytes an operation takes: their
+/// bytes alone bound them.
+const MANY_OPERATIONS: usize = 4096;
+/// Objects of one batch's section `NAPLPS_OBJECTS` far past the 64 a page
+/// held before DEC-8009, each with every frame and the longest label.
+const MANY_OBJECTS: usize = 512;
+
+/// DEC-8009 item 1 and DEC-7745: the sections ANIMATE and `NAPLPS_OBJECTS` have
+/// no count but their two-byte field's, and a count the section's bytes
+/// cannot hold is refused by name before anything is made room for, so a
+/// script host cannot make the decoder make room for 65,535 things with a
+/// few bytes. The least bytes of a thing are what the smallest takes: one
+/// fewer byte is refused, those bytes are read.
+#[test]
+fn a_count_its_bytes_cannot_hold_is_refused_before_room_is_made() {
+    let show = vec![5, 2, 0, 1];
+    assert_eq!(show.len(), ANIMATE_OPERATION_LEAST_BYTES);
+    let animate = |count: usize, bytes: &[u8]| read_batch(&raw_batch(&[(ANIMATE, list(count, bytes))]));
+    assert!(refused(&animate(2, &show), "animate operations"), "{:?}", animate(2, &show));
+    assert!(refused(&animate(usize::from(u16::MAX), &show), "animate operations"));
+    assert!(animate(2, &show.repeat(2)).is_ok());
+
+    // The batch as written: the generation, the section's tag and length,
+    // its flag and empty title, the count, then the one object.
+    let one = Batch {
+        naplps_objects: Some(NaplpsObjects { one: false, title: String::new(), objects: vec![NaplpsObject { label: String::new(), ..region(1) }] }),
+        ..Batch::new(41)
+    };
+    let mut pipe = Vec::new();
+    write_to_decoder(&mut pipe, &FromScriptHost::Batch(Box::new(one))).unwrap();
+    let title = [vec![0], field(b"")].concat();
+    let object = pipe.get(HEADER_BYTES + 4 + 1 + 4 + title.len() + 2..).unwrap().to_vec();
+    assert_eq!(object.len(), NAPLPS_OBJECT_LEAST_BYTES, "a region with no label is the least an object takes: {object:02X?}");
+    let objects = |count: usize, bytes: &[u8]| read_batch(&raw_batch(&[(NAPLPS_OBJECTS, [title.as_slice(), &list(count, bytes)].concat())]));
+    assert!(refused(&objects(2, &object), "too many objects"), "{:?}", objects(2, &object));
+    assert!(refused(&objects(usize::from(u16::MAX), &object), "too many objects"));
+    assert!(objects(1, &object).is_ok());
+}
+
+/// Every list at its bound is written and read back; the sections bounded
+/// by their bytes alone, at many times the counts they had.
 #[test]
 fn a_section_at_its_bound_round_trips() {
     let most = |count: usize| u16::try_from(count).unwrap();
@@ -932,12 +969,12 @@ fn a_section_at_its_bound_round_trips() {
             sprites: Some((1..=most(MAX_SPRITES)).map(|number| Sprite { frames: vec![sprite(1).frames[0]; MAX_OBJECT_FRAMES], ..sprite(number) }).collect()),
             ..Batch::new(1)
         },
-        Batch { animate: Some(vec![operations()[6]; MAX_ANIMATE_OPERATIONS]), ..Batch::new(1) },
+        Batch { animate: Some(vec![operations()[6]; MANY_OPERATIONS]), ..Batch::new(1) },
         Batch {
             naplps_objects: Some(NaplpsObjects {
                 one: false,
                 title: "t".repeat(MAX_TITLE_BYTES),
-                objects: (1..=most(MAX_NAPLPS_OBJECTS))
+                objects: (1..=most(MANY_OBJECTS))
                     .map(|number| NaplpsObject { frames: vec![FIRST_MACRO; MAX_OBJECT_FRAMES], label: "l".repeat(MAX_LABEL_BYTES), ..naplps_object(number) })
                     .collect(),
             }),
@@ -1055,13 +1092,15 @@ fn a_teletext_section_one_past_a_bound_is_not_written() {
 fn a_drawing_section_one_past_a_bound_is_not_written() {
     let wrong: Vec<(&str, Change<Batch>)> = vec![
         ("animate operations", Box::new(|batch| batch.animate = Some(Vec::new()))),
-        ("animate operations", Box::new(|batch| batch.animate = Some(vec![operations()[0]; MAX_ANIMATE_OPERATIONS + 1]))),
+        ("animate operations", Box::new(|batch| batch.animate = Some(vec![operations()[0]; MOST_IN_SECTION + 1]))),
         ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: object(2), kind: OperationKind::Reset }]))),
         ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: Target::PAGE, kind: OperationKind::Show }]))),
         ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: object(2), kind: OperationKind::Frame(16) }]))),
         (
             "too many objects",
-            Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects = (1..=u16::try_from(MAX_NAPLPS_OBJECTS + 1).unwrap()).map(region).collect()),
+            Box::new(|batch| {
+                batch.naplps_objects.as_mut().unwrap().objects = (0..=MOST_IN_SECTION).map(|number| region(u16::try_from(number).unwrap_or(0))).collect();
+            }),
         ),
         ("one object", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().one = true)),
         ("one object", Box::new(|batch| batch.naplps_objects = Some(NaplpsObjects { one: true, title: "t".into(), objects: vec![region(1)] }))),
@@ -1371,7 +1410,6 @@ fn a_section_of_a_shape_no_writer_makes_is_not_read() {
 fn the_bounds_are_their_owners() {
     use neoteletext_web::records::naplps_objects as record;
     assert_eq!(MAX_BATCH_BYTES, neoteletext_web::consts::MAX_FRAME_BYTES);
-    assert_eq!(MAX_NAPLPS_OBJECTS, record::MAX_OBJECTS);
     assert_eq!(MAX_LABEL_BYTES, record::MAX_LABEL_BYTES);
     assert_eq!(MAX_TITLE_BYTES, record::MAX_TITLE_BYTES);
     assert_eq!((FIRST_MACRO, LAST_MACRO), (record::FIRST_MACRO, record::LAST_MACRO));
@@ -1379,6 +1417,10 @@ fn the_bounds_are_their_owners() {
     assert_eq!(MAX_OBJECT_FRAMES, record::MAX_OBJECT_FRAMES);
     assert_eq!(MAX_SPRITES, neoteletext_web::records::sprites::MAX_SPRITES);
     assert_eq!(MAX_WATCHED_PAINTINGS, regis::limits::MAX_WATCHED_PAINTINGS);
+    // The cycle ends a step tells are the ReGIS drawings a page holds,
+    // the most things of any renderer that may cycle at once (DEC-8009).
+    let regis_drawings = regis::limits::MAX_DRAWING_RECORD_BYTES / (regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES);
+    assert_eq!(MAX_CYCLE_ENDS, regis_drawings);
     assert_eq!(MAX_STEP_EVENTS, 32);
     assert_eq!((FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_SCRIPT_ROWS), (1, 23, 23));
     assert_eq!((MAX_LOCAL_TRIPLETS, MAX_OBJECT_NUMBER), (208, 511));

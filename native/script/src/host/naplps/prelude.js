@@ -206,7 +206,7 @@ const [naplpsApi, naplpsChannelShare, naplpsUnitPlace] = (function () {
   const displayArea = Object.freeze({ width: 1, height: NP_BOUND.DOTS_DOWN / NP_BOUND.DOTS_ACROSS });
   const limits = Object.freeze({
     rasterWidth: NP_BOUND.DOTS_ACROSS, rasterHeight: NP_BOUND.DOTS_DOWN, textColumns: NP_BOUND.GRID_COLUMNS, textRows: NP_BOUND.GRID_ROWS,
-    colorMapEntries: 16, objects: NP_BOUND.MAX_OBJECTS, objectFrames: NP_BOUND.MAX_OBJECT_FRAMES, macros: NP_BOUND.DEFINABLE_CODES,
+    colorMapEntries: 16, objectStateBytes: NP_BOUND.MAX_OBJECT_STATE_BYTES, objectFrames: NP_BOUND.MAX_OBJECT_FRAMES, macros: NP_BOUND.DEFINABLE_CODES,
     labelBytes: NP_BOUND.MAX_LABEL_BYTES,
   });
   function defineMacro(id, instructions, options) {

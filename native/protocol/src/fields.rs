@@ -146,6 +146,16 @@ impl<'a> Fields<'a> {
         if count > max { Err(ProtocolError::BadValue(reason)) } else { Ok(count) }
     }
 
+    /// A two-byte count of things none of which takes fewer than
+    /// `least_bytes` of what follows: a count the bytes left could not
+    /// hold is refused before anything is made room for, so that a
+    /// section is bounded by its bytes alone and a short one cannot ask
+    /// for the room of 65,535 things.
+    pub(crate) fn count_within(&mut self, least_bytes: usize, reason: &'static str) -> Result<usize, ProtocolError> {
+        let count = usize::from(self.u16()?);
+        if count.saturating_mul(least_bytes) > self.remaining() { Err(ProtocolError::BadValue(reason)) } else { Ok(count) }
+    }
+
     pub(crate) fn text(&mut self, max_bytes: usize) -> Result<String, ProtocolError> {
         let length = usize::from(self.u16()?);
         if length > max_bytes {

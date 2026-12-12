@@ -240,30 +240,7 @@ impl Receiver {
             self.take(append.new_generation, &append.bytes);
         }
         if let Some(record) = &batch.naplps_objects {
-            let objects: Vec<Object> = record
-                .objects
-                .iter()
-                .map(|object| Object {
-                    number: object.number,
-                    kind: if object.kind == NaplpsObjectKind::Region { ObjectKind::Region } else { ObjectKind::Macro },
-                    shown: object.shown,
-                    detectable: object.detectable,
-                    layer: object.layer,
-                    order: object.order,
-                    x: object.x,
-                    y: object.y,
-                    width: object.width,
-                    height: object.height,
-                    origin_x: object.origin.0,
-                    origin_y: object.origin.1,
-                    cover: object.cover,
-                    hover: object.looks[0],
-                    pressed: object.looks[1],
-                    alternative: object.looks[2],
-                    frames: object.frames.clone(),
-                    label: object.label.clone(),
-                })
-                .collect();
+            let objects = objects_of(record);
             if record.one {
                 self.state.remove(&objects[0].number);
                 self.terminal.replace_object(objects[0].clone()).unwrap();
@@ -382,4 +359,39 @@ pub fn expect(name: &str, canvas: &Canvas, colours: &[Rgb]) {
         let line = kept.lines().zip(text.lines()).position(|(kept, drawn)| kept != drawn);
         panic!("the picture {name} differs from the one kept, first at line {line:?} of the file");
     }
+}
+
+/// The renderer's objects of a batch's objects record.
+fn objects_of(record: &protocol::script::batch::NaplpsObjects) -> Vec<Object> {
+    record
+        .objects
+        .iter()
+        .map(|object| Object {
+            number: object.number,
+            kind: if object.kind == NaplpsObjectKind::Region { ObjectKind::Region } else { ObjectKind::Macro },
+            shown: object.shown,
+            detectable: object.detectable,
+            layer: object.layer,
+            order: object.order,
+            x: object.x,
+            y: object.y,
+            width: object.width,
+            height: object.height,
+            origin_x: object.origin.0,
+            origin_y: object.origin.1,
+            cover: object.cover,
+            hover: object.looks[0],
+            pressed: object.looks[1],
+            alternative: object.looks[2],
+            frames: object.frames.clone(),
+            label: object.label.clone(),
+        })
+        .collect()
+}
+
+/// The memory the receiver's NAPLPS renderer holds for a batch's objects
+/// record, as it counts it (`naplps::limits::object_state_bytes`), which
+/// the host holds a page's objects to (DEC-7745; DEC-8009 item 4).
+pub fn renderer_object_bytes(batch: &Batch) -> usize {
+    batch.naplps_objects.as_ref().map_or(0, |record| naplps::limits::object_state_bytes(objects_of(record).iter()))
 }

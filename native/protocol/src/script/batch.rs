@@ -21,9 +21,7 @@ pub use neoteletext_core::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
 pub use neoteletext_core::sprites::FrameRef;
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
-use neoteletext_rules::limits::{
-    AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, MAX_ANIMATE_OPERATIONS, MAX_GAIN, MAX_MIDI_DATA, MAX_POINTER_OBJECTS, MAX_VARIANT,
-};
+use neoteletext_rules::limits::{AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, MAX_GAIN, MAX_MIDI_DATA, MAX_POINTER_OBJECTS, MAX_VARIANT};
 
 use super::sound::{MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
 use super::{
@@ -101,9 +99,24 @@ pub const MAX_SPRITE_ROW: u8 = narrow(ROWS - 1);
 pub const MAX_SPRITE_WIDTH: u8 = narrow(COLUMNS);
 /// The tallest sprite, in cells: the page.
 pub const MAX_SPRITE_HEIGHT: u8 = narrow(ROWS);
-/// The most NAPLPS objects a sub-page has: the figure of the engine's
-/// `NAPLPS_OBJECTS` record, asserted equal in the tests.
-pub const MAX_NAPLPS_OBJECTS: usize = 64;
+/// The most things a section's two-byte count can name: the count's
+/// own range, the only count the sections ANIMATE and `NAPLPS_OBJECTS`
+/// have (DEC-8009 item 1; DEC-7745 for the objects, carried out with DEC-8009). What bounds them is their bytes: each
+/// is held to the bytes left in the batch before anything is made room
+/// for ([`ANIMATE_OPERATION_LEAST_BYTES`], [`NAPLPS_OBJECT_LEAST_BYTES`]),
+/// the batch to [`MAX_BATCH_BYTES`], and the decoder holds a channel's
+/// batches to its output rate.
+pub const MOST_IN_SECTION: usize = u16::MAX as usize;
+/// The fewest bytes an operation of the section ANIMATE takes: its code
+/// and its target (the engine's `OPERATION_FIXED`, ANIM-6), as `show` and
+/// `hide` are.
+pub const ANIMATE_OPERATION_LEAST_BYTES: usize = animate::OPERATION_FIXED;
+/// The fewest bytes an object of the section `NAPLPS_OBJECTS` takes: its
+/// number (2), kind, flags, layer and order (1 each), its rectangle and
+/// origin (2 each of six), its cover (1) and three looks, its frames'
+/// count (2) and its label's length (4), with no frame and no label, as
+/// a region has (`NaplpsObjects::write`).
+pub const NAPLPS_OBJECT_LEAST_BYTES: usize = 2 + 4 + 6 * 2 + 1 + LOOKS + 2 + 4;
 /// The widest NAPLPS object, in dots: the renderer's raster, 960 by 540
 /// (DEC-7715 item 4, DEC-7716 item 2), the figures of the engine's
 /// `NAPLPS_OBJECTS` record, asserted equal in the tests (the library
@@ -147,8 +160,11 @@ pub const MAX_DUCK: u8 = narrow(DUCK_PERCENT.len() - 1);
 const END_OF_EXCLUSIVE: u8 = 0xF7;
 /// The most things that take the wheel.
 pub const MAX_WHEEL_THINGS: usize = MAX_POINTER_OBJECTS;
-/// The most labels of one batch.
-pub const MAX_LABELS: usize = 128;
+/// The most labels of one batch: one for each thing of a teletext page
+/// that has one, its sprites and its controls, the engine's `MAX_SPRITES`
+/// and `MAX_CONTROLS` by name (DEC-8009 item 3). The script host keeps
+/// one label a thing waiting, so a batch carries no more.
+pub const MAX_LABELS: usize = MAX_SPRITES + neoteletext_core::controls::MAX_CONTROLS;
 /// The level of a log line a script made with `console.debug`.
 pub const LOG_DEBUG: u8 = 0;
 /// With `console.log` and `nt.log`.
@@ -369,7 +385,7 @@ pub struct NaplpsObjects {
     /// The picture's title: plain text of at most [`MAX_TITLE_BYTES`], or
     /// empty; always empty with `one`.
     pub title: String,
-    /// The objects, at most [`MAX_NAPLPS_OBJECTS`]; with `one`, exactly
+    /// The objects, as many as the batch's bytes hold; with `one`, exactly
     /// one.
     pub objects: Vec<NaplpsObject>,
 }
@@ -756,8 +772,13 @@ fn rising<T: PartialOrd + Copy>(numbers: impl Iterator<Item = T>) -> bool {
 
 /// Whether no two of `numbers` are the same. The lists it is given are a
 /// few dozen long at most.
+/// Whether no number is given twice: sorted, so that a section of many
+/// things, which only its bytes bound (DEC-8009), costs the reader no
+/// more than sorting them.
 fn distinct(numbers: &[u16]) -> bool {
-    numbers.iter().enumerate().all(|(place, number)| !numbers.iter().take(place).any(|earlier| earlier == number))
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable();
+    sorted.windows(2).all(|pair| pair.first() != pair.last())
 }
 
 fn push_flag_byte(body: &mut Vec<u8>, flags: [bool; 2]) {
@@ -945,8 +966,8 @@ fn check_operation(operation: &Operation) -> Result<(), ProtocolError> {
 }
 
 fn write_animate(operations: &[Operation], body: &mut Vec<u8>) -> Result<(), ProtocolError> {
-    hold((1..=MAX_ANIMATE_OPERATIONS).contains(&operations.len()), "animate operations")?;
-    push_count(body, operations.len(), MAX_ANIMATE_OPERATIONS, "animate operations")?;
+    hold(!operations.is_empty(), "animate operations")?;
+    push_count(body, operations.len(), MOST_IN_SECTION, "animate operations")?;
     for operation in operations {
         check_operation(operation)?;
         let mut bytes = [0_u8; MAX_OPERATION_BYTES];
@@ -957,7 +978,7 @@ fn write_animate(operations: &[Operation], body: &mut Vec<u8>) -> Result<(), Pro
 }
 
 fn read_animate(section: &mut Fields<'_>) -> Result<Vec<Operation>, ProtocolError> {
-    let count = section.count_u16(MAX_ANIMATE_OPERATIONS, "animate operations")?;
+    let count = section.count_within(ANIMATE_OPERATION_LEAST_BYTES, "animate operations")?;
     hold(count >= 1, "animate operations")?;
     let mut rest = section.rest();
     let mut operations = Vec::with_capacity(count);
@@ -1001,7 +1022,6 @@ impl NaplpsObject {
 
 impl NaplpsObjects {
     fn check(&self) -> Result<(), ProtocolError> {
-        hold(self.objects.len() <= MAX_NAPLPS_OBJECTS, "too many objects")?;
         hold(!self.one || (self.objects.len() == 1 && self.title.is_empty()), "one object")?;
         check_plain(&self.title, MAX_TITLE_BYTES, "title")?;
         self.objects.iter().try_for_each(NaplpsObject::check)?;
@@ -1013,7 +1033,7 @@ impl NaplpsObjects {
         self.check()?;
         body.push(u8::from(self.one));
         push_bytes(body, self.title.as_bytes())?;
-        push_count(body, self.objects.len(), MAX_NAPLPS_OBJECTS, "too many objects")?;
+        push_count(body, self.objects.len(), MOST_IN_SECTION, "too many objects")?;
         for object in &self.objects {
             body.extend_from_slice(&object.number.to_be_bytes());
             body.push(match object.kind {
@@ -1044,7 +1064,7 @@ impl NaplpsObjects {
     fn read(section: &mut Fields<'_>) -> Result<Self, ProtocolError> {
         let one = section.flag("one object")?;
         let title = section.string(MAX_TITLE_BYTES, "title")?;
-        let count = section.count_u16(MAX_NAPLPS_OBJECTS, "too many objects")?;
+        let count = section.count_within(NAPLPS_OBJECT_LEAST_BYTES, "too many objects")?;
         let mut objects = Vec::with_capacity(count);
         for _ in 0..count {
             let number = section.u16()?;

@@ -99,8 +99,24 @@ pub const MAX_EVENT_PAYLOAD_BYTES: usize = 4096;
 /// reports painted: the ReGIS renderer's `MAX_WATCHED_PAINTINGS`, asserted
 /// equal in the tests.
 pub const MAX_WATCHED_PAINTINGS: usize = 32;
-/// The most cycles that end in one step: every object that may cycle.
-pub const MAX_CYCLE_ENDS: usize = neoteletext_core::limits::MAX_CYCLING_OBJECTS;
+/// The most cycles whose end one step reports, and so the most things
+/// whose cycle that runs once the decoder watches: as many as the things
+/// of a page, in any renderer, that can hold an animation state and so run
+/// a cycle, since every one may cycle at once (DEC-8009 items 1 and 3; the
+/// engine withdraws its count of cycling objects, TODO-7749 step 14, 16,
+/// which this was). The most of them are ReGIS's: the drawings the ReGIS
+/// renderer's record bytes pay for, for both of a page's contexts
+/// together: its `MAX_DRAWING_RECORD_BYTES`, 4 MiB, over a drawing's
+/// record and extras, 345 bytes on a 64-bit target (the script host's
+/// `MOST_DRAWINGS`), asserted equal in the tests, which link that
+/// renderer. Teletext's,
+/// every sprite and every control (the engine's `MAX_SPRITES +
+/// MAX_CONTROLS`, 159), are asserted fewer here, and NAPLPS's, the objects
+/// the renderer's `MAX_OBJECT_STATE_BYTES` holds, in the script library,
+/// which links that renderer. Four bytes each in the step
+/// ([`STEP_CYCLE_END_BYTES`]).
+pub const MAX_CYCLE_ENDS: usize = 12_157;
+const _: () = assert!(neoteletext_core::limits::MAX_SPRITES + neoteletext_core::controls::MAX_CONTROLS <= MAX_CYCLE_ENDS);
 /// The most drawings whose bounds a step reports.
 pub const MAX_TRACKED_DRAWINGS: usize = 64;
 pub use sound::MAX_SOUND_REPORTS;
@@ -125,11 +141,15 @@ const CONTEXT_OPEN_FIXED: usize = 256;
 /// The bytes of an event outside its payload: its kind, four numbers and
 /// the payload's length.
 const EVENT_FIXED: usize = 1 + 4 * 4 + 4;
-/// The bytes of a step outside its events and its watched values: more
-/// than its numbers, its reports at their bounds and its faults take.
+/// The bytes of a step outside its events, its cycle ends and its watched
+/// values: more than its numbers, its other reports at their bounds and
+/// its faults take.
 const STEP_FIXED: usize = 40 * 1024;
 /// The bytes of a step's events at their bounds.
 const STEP_EVENT_BYTES: usize = MAX_STEP_EVENTS * (EVENT_FIXED + MAX_EVENT_PAYLOAD_BYTES);
+/// The bytes of a step's cycle ends at their bound: a handle, a signed
+/// 32-bit integer, each.
+const STEP_CYCLE_END_BYTES: usize = MAX_CYCLE_ENDS * 4;
 /// The bytes of one watched value in a step: a signed 32-bit integer.
 const WATCHED_VALUE_BYTES: usize = 4;
 /// The most values one context watches, metered and tracked together
@@ -137,7 +157,7 @@ const WATCHED_VALUE_BYTES: usize = 4;
 /// the list the context sent and the script's memory, DEC-7904 item 14):
 /// as many as the room a step has beside its events and its other fields
 /// carries for both contexts, so that every step fits one payload.
-pub const MAX_WATCH_ITEMS: usize = (MAX_PAYLOAD - STEP_FIXED - STEP_EVENT_BYTES) / (MAX_AUDIO_VALUE_LISTS * WATCHED_VALUE_BYTES);
+pub const MAX_WATCH_ITEMS: usize = (MAX_PAYLOAD - STEP_FIXED - STEP_EVENT_BYTES - STEP_CYCLE_END_BYTES) / (MAX_AUDIO_VALUE_LISTS * WATCHED_VALUE_BYTES);
 const _: () = assert!(MAX_WATCH_ITEMS >= MAX_WATCHED && MAX_WATCH_ITEMS <= u16::MAX as usize);
 
 // Every message fits one payload.
@@ -151,10 +171,9 @@ const _: () = assert!(
         <= MAX_PAYLOAD
 );
 const _: () = assert!(MAX_SOURCE_PIECE_BYTES + 16 <= MAX_PAYLOAD);
-const _: () = assert!(STEP_FIXED + STEP_EVENT_BYTES + MAX_AUDIO_VALUE_LISTS * MAX_WATCH_ITEMS * WATCHED_VALUE_BYTES <= MAX_PAYLOAD);
+const _: () = assert!(STEP_FIXED + STEP_EVENT_BYTES + STEP_CYCLE_END_BYTES + MAX_AUDIO_VALUE_LISTS * MAX_WATCH_ITEMS * WATCHED_VALUE_BYTES <= MAX_PAYLOAD);
 const _: () = assert!(
     4 + MAX_WATCHED_PAINTINGS * 4
-        + MAX_CYCLE_ENDS * 4
         + MAX_TRACKED_DRAWINGS * 20
         + MAX_SOUND_REPORTS * sound::MAX_REPORT_BYTES
         + MAX_STEP_FAULTS * (8 + MAX_BOUND_NAME_BYTES)

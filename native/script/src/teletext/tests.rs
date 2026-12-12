@@ -18,8 +18,7 @@ use protocol::script::batch::{Label, TeletextRow, TeletextSettings, TeletextSide
 use protocol::script::teletext::control_handle;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
-use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, TELETEXT_DEFINABLE_COLOURS};
-use super::sprites::limits::PAGE_SHARE_SPRITES;
+use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
 use super::{BOX_SHIFT, CONCEAL_SHIFT, FLASH_SHIFT, HOLD_SHIFT, MOSAIC_SHIFT, NONE, ON, SEPARATED};
 use crate::host::{Host, Payload, Reply};
 use crate::limits::TICKS_PER_SECOND;
@@ -615,18 +614,19 @@ fn controls_by_id_are_control_triplets_and_looks_follow_the_engines_numbering() 
     assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
     assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(0));
 
-    // The page's controls share its places with its sprites (section
-    // 5.7): one a cell along row 10 until the share is full, and one
-    // more refused, as a sprite is.
-    for column in 0..i32::try_from(PAGE_SHARE_SPRITES).unwrap() {
+    // The page's controls are at most `MAX_CONTROLS`, counted apart from
+    // its sprites (section 5.7; DEC-8009 items 3 and 4): one a cell along
+    // row 10 until they are full, and one more refused by that name,
+    // while a sprite is still made.
+    for column in 0..i32::try_from(MAX_CONTROLS).unwrap() {
         assert!(matches!(control(&mut host, [10, column, 1, 0], &format!(r#"{{"id":"c{column}"}}"#)), Reply::Int(_)));
     }
     let _ = batch(&mut host);
     let reply = control(&mut host, [11, 0, 1, 0], r#"{"id":"one-more"}"#);
-    refused(&mut host, &reply, "MAX_SPRITES");
+    refused(&mut host, &reply, "MAX_CONTROLS");
     let reply =
         text(&mut host, Op::TT_SPRITE, &[], r#"{"id":"s","sprite":{"frames":[{"source":"public","objectNumber":0}],"row":1,"column":1,"rows":1,"columns":1}}"#);
-    refused(&mut host, &reply, "MAX_SPRITES");
+    assert!(matches!(reply, Reply::Int(_)), "{reply:?}");
 }
 
 /// Section 3.3: a control made in a scope is removed when the scope ends.

@@ -6,19 +6,19 @@
 //! its value changes, with no script running.
 //!
 //! The objects' operations go where `nt.naplps.animation`'s go, bounded by
-//! `MAX_ANIMATE_OPERATIONS` a step, and change the object as the host
-//! holds it, so that `bounds` answers "at this tick, as the host-run
-//! animations have placed it" (section 7.11). The colours go through the
-//! picture stream's own writer, bounded by `NAPLPS_MAX_BYTES_PER_SECOND`,
-//! and so through the decoder's repaint meter (REQ-7617) as any NAPLPS
-//! the page appends does.
+//! the step's output and the host's state (DEC-8009 item 1), and change
+//! the object as the host holds it, so that `bounds` answers "at this
+//! tick, as the host-run animations have placed it" (section 7.11). The
+//! colours go through the picture stream's own writer, and so through the
+//! decoder's meter of the renderer's drawing work and its repaint meter
+//! (REQ-7617) as any NAPLPS the page appends does.
 
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::ContextId;
 
 use super::super::stream;
-use super::{Actor, MAX_ANIMATE_OPERATIONS, id_of, record_dots};
+use super::{Actor, id_of, record_dots};
 use crate::host::animation::{self, Blend, Property as Animated, Subject};
 use crate::host::{Host, Reply};
 use crate::json::{self, Fields, Path, Value};
@@ -189,9 +189,7 @@ impl Host {
         // The step's operations and the host's bytes, as a script's own
         // ANIMATE operations meet them; all of this tick's or none.
         let operations = kinds.len();
-        if cast.operations.len().saturating_add(operations) > MAX_ANIMATE_OPERATIONS
-            || self.room(operations.saturating_mul(size_of::<Operation>()), operations.saturating_mul(size_of::<Operation>())).is_err()
-        {
+        if self.room(operations.saturating_mul(size_of::<Operation>()), operations.saturating_mul(size_of::<Operation>())).is_err() {
             return false;
         }
         let cast = &mut self.naplps.cast;

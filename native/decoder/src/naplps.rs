@@ -1219,6 +1219,15 @@ impl NaplpsPages {
         self.pages.get(&(page, sub)).filter(|held| !held.lost).map(|held| (held.generation, held.next))
     }
 
+    /// The stream the sub-page `sub` of `page` draws, by page, sub-code and
+    /// generation, and the work its terminal has done drawing it
+    /// (`Terminal::work_spent`, which only rises): what a channel's scripts
+    /// are held to by their drawing meter (DEC-8009 item 2).
+    #[must_use]
+    pub fn drawn_work(&self, page: u16, sub: u16) -> Option<((u16, u16, u16), u64)> {
+        self.pages.get(&(page, sub)).map(|held| ((page, sub, held.generation), held.terminal.work_spent()))
+    }
+
     /// Whether the sub-page of `page` on screen is drawn in NAPLPS.
     #[must_use]
     pub fn holds(&self, page: u16, sub: Option<u16>) -> bool {

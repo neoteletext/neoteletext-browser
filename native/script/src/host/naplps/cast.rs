@@ -2,11 +2,15 @@
 //! work package N2, DEC-7247 item 4; its own choices are DEC-7377): what the format and NeoTeletext
 //! retain beside the backdrop. **Symbols** are macros the host names,
 //! written entirely in relative forms; **DRCS characters** and
-//! **textures** are one-bit bitmaps a painter draws; the **cast** is at
-//! most 64 actors and regions, the objects of the engine's
-//! `NAPLPS_OBJECTS` record (animation.md ANIM-11), moved, shown, ordered
-//! and cycled by `ANIMATE` operations the receiver applies (ANIM-6,
-//! ANIM-14).
+//! **textures** are one-bit bitmaps a painter draws; the **cast** is the
+//! actors and regions, the objects of the engine's `NAPLPS_OBJECTS` record
+//! (animation.md ANIM-11), moved, shown, ordered and cycled by `ANIMATE`
+//! operations the receiver applies (ANIM-6, ANIM-14). The cast is as large
+//! as the renderer's memory for objects, `MAX_OBJECT_STATE_BYTES`, as the
+//! renderer counts it, holds, the page's and the channel script's objects
+//! together; the operations a step sends are as many as its output holds
+//! (DEC-8009 items 1 and 4, and DEC-7745, which withdrew the counts of 64
+//! objects, 8 of them the channel's, and 64 operations a step).
 //!
 //! The host keeps each definition's bytes, because a new generation
 //! deletes the receiver's (RESET) and the host sends them again
@@ -17,15 +21,15 @@
 
 use std::fmt::Write as _;
 
-use neoteletext_rules::animate::{Operation, OperationKind};
+use std::collections::BTreeSet;
+
+use naplps::limits::{MAX_OBJECT_STATE_BYTES, object_state_bytes};
+use neoteletext_rules::animate::{MAX_OPERATION_BYTES, Operation, OperationKind};
 use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::batch::{MAX_WHEEL_THINGS, NaplpsObject, NaplpsObjectKind, NaplpsObjects};
 use protocol::script::{Batch, ContextId};
 
-use super::limits::{
-    CANVAS_HEIGHT, CHANNEL_SHARE_ACTORS, CHANNEL_SHARE_SYMBOLS, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD,
-    MAX_OBJECT_FRAMES, MAX_OBJECTS, NAPLPS_COLOURS, TEXTURE_MASKS,
-};
+use super::limits::{CANVAS_HEIGHT, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_CYCLE_PERIOD, MAX_OBJECT_FRAMES, NAPLPS_COLOURS, TEXTURE_MASKS};
 use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
 use super::writer::Definitions;
 use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL};
@@ -82,15 +86,51 @@ const RASTER_FOOT: i32 = CANVAS_HEIGHT;
 /// its 24 fixed bytes, a code for each frame and its label (ANIM-11).
 const OBJECT_RECORD_BYTES: usize = 24 + MAX_OBJECT_FRAMES + MAX_LABEL_BYTES;
 
-/// The symbols a page context may hold; the channel context's are the
-/// codes after them.
-const PAGE_SYMBOLS: usize = DEFINABLE_CODES - CHANNEL_SHARE_SYMBOLS;
-/// The objects a page context may hold.
-const PAGE_ACTORS: usize = MAX_OBJECTS - CHANNEL_SHARE_ACTORS;
+/// The most operations a step's taking adds for one object, beside the
+/// script's own: restoring its animation state after a whole record, a
+/// frame or its cycle's operation and its look ([`Cast::restore`]), and
+/// the frame its cycle shows ([`Cast::drive`]).
+const TAKEN_OPERATIONS_PER_OBJECT: usize = 3;
+
+// The host counts an operation it holds at its size in memory, which is
+// never less than the most bytes the link writes for one, so that a
+// step's operations never take more of its output than was counted.
+const _: () = assert!(size_of::<Operation>() >= MAX_OPERATION_BYTES);
+
+/// An actor as the renderer would hold it, in what its memory for objects
+/// counts (`naplps::limits::object_state_bytes`: an object, its frames and
+/// its label at their length); the fields it does not count are left at
+/// their least, since the record the receiver is sent is
+/// [`Cast::record`]'s.
+fn renderer_object(actor: &Actor) -> naplps::Object {
+    naplps::Object {
+        number: actor.number,
+        kind: if actor.region { naplps::ObjectKind::Region } else { naplps::ObjectKind::Macro },
+        shown: actor.shown,
+        detectable: actor.detectable,
+        layer: actor.layer,
+        order: actor.order,
+        x: actor.x,
+        y: actor.y,
+        width: actor.width,
+        height: actor.height,
+        origin_x: 0,
+        origin_y: 0,
+        cover: actor.cover,
+        hover: 0,
+        pressed: 0,
+        alternative: 0,
+        frames: actor.frames.iter().map(|slot| code_of(*slot)).collect(),
+        label: actor.label.clone(),
+    }
+}
 
 /// A symbol: a macro of the stream, the components' or the script's.
 #[derive(Clone, Debug)]
 struct Symbol {
+    /// The context that defined it, which alone may name or call it: the
+    /// 96 codes are one pool both contexts draw from (DEC-8009 item 4).
+    context: ContextId,
     height: i32,
     /// The macro's contents.
     body: Vec<u8>,
@@ -228,12 +268,18 @@ pub(super) fn code_of(slot: usize) -> u8 {
     FIRST_CODE.saturating_add(u8::try_from(slot).unwrap_or(0))
 }
 
-/// The slots of `context`'s symbols.
-const fn pool(context: ContextId) -> core::ops::Range<usize> {
-    match context {
-        ContextId::Page => 0..PAGE_SYMBOLS,
-        ContextId::Channel => PAGE_SYMBOLS..DEFINABLE_CODES,
-    }
+/// The slots of the symbols `context` defined, of the one pool of
+/// [`DEFINABLE_CODES`] the page and its channel script share: they belong
+/// to one channel and hold one budget (DEC-8009 item 4), so the page has
+/// all 96 when the channel script defines none, and neither names or calls
+/// the other's.
+fn pool(symbols: &[Option<Symbol>], context: ContextId) -> impl Iterator<Item = usize> + '_ {
+    symbols.iter().enumerate().filter_map(move |(slot, symbol)| symbol.as_ref().is_some_and(|symbol| symbol.context == context).then_some(slot))
+}
+
+/// The first slot of the pool that holds no symbol.
+fn free_slot(symbols: &[Option<Symbol>]) -> Option<usize> {
+    symbols.iter().position(Option::is_none)
 }
 
 fn handle(kind: i32, rest: i32) -> i32 {
@@ -253,6 +299,11 @@ pub(super) fn definition(definition: u8, code: u8, body: &[u8], out: &mut Vec<u8
 }
 
 impl Cast {
+    /// Whether `slot` holds a symbol `context` defined.
+    fn owns(&self, context: ContextId, slot: usize) -> bool {
+        self.symbols.get(slot).and_then(Option::as_ref).is_some_and(|symbol| symbol.context == context)
+    }
+
     /// The handle of the symbol in `slot`.
     fn symbol_handle(&self, slot: usize) -> i32 {
         let count = i32::from(self.counts.get(slot).copied().unwrap_or(0)) & COUNT_MASK;
@@ -308,10 +359,27 @@ impl Cast {
 
     /// The bytes waiting for the step's batch, beside the stream's: the
     /// operations, and the objects' record when one is owed, each object
-    /// at the most its record takes.
+    /// at the most its record takes; and the operations taking the step
+    /// may add for each object, which no count holds back to a later step.
     pub(super) fn staged_bytes(&self) -> usize {
         let objects = if self.whole || self.changed.len() > 1 { self.actors.len() } else { self.changed.len() };
-        self.operations.len().saturating_mul(size_of::<Operation>()).saturating_add(objects.saturating_mul(OBJECT_RECORD_BYTES))
+        let taken = self.actors.len().saturating_mul(TAKEN_OPERATIONS_PER_OBJECT).saturating_mul(MAX_OPERATION_BYTES);
+        self.operations.len().saturating_mul(size_of::<Operation>()).saturating_add(objects.saturating_mul(OBJECT_RECORD_BYTES)).saturating_add(taken)
+    }
+
+    /// Room in the renderer's memory for objects (`MAX_OBJECT_STATE_BYTES`,
+    /// as the renderer counts it) for the cast with `changed` in place of
+    /// the objects of the same numbers, or added: the page's and the
+    /// channel script's objects together, since the receiver holds them in
+    /// one record (DEC-7745; DEC-8009 item 4). A record past it the renderer
+    /// refuses whole, so the script is told here instead.
+    fn object_room(&self, changed: &[Actor]) -> Result<(), Reply> {
+        let replaced: BTreeSet<u16> = changed.iter().map(|actor| actor.number).collect();
+        let objects: Vec<naplps::Object> = self.actors.iter().filter(|actor| !replaced.contains(&actor.number)).chain(changed).map(renderer_object).collect();
+        if object_state_bytes(objects.iter()) > MAX_OBJECT_STATE_BYTES {
+            return Err(range("MAX_OBJECT_STATE_BYTES", "the page's objects and regions, with their frames and labels, would be more than the receiver holds"));
+        }
+        Ok(())
     }
 
     /// Every definition, written again for a new generation (section
@@ -433,8 +501,9 @@ impl Cast {
     }
 
     /// Moves what step `tick` changed into its batch: the objects, whole
-    /// or the one that changed, then the animation operations, as many as
-    /// a batch holds; the rest leave with the next. `title` is the page's.
+    /// or the one that changed, then the animation operations, all of
+    /// them, since each was counted against the step's output when it was
+    /// asked for ([`Self::staged_bytes`]). `title` is the page's.
     pub(super) fn take_batch(&mut self, batch: &mut Batch, title: &str, tick: u64) {
         self.changed.retain(|number| self.actors.iter().any(|actor| actor.number == *number));
         self.changed.dedup();
@@ -463,9 +532,7 @@ impl Cast {
         self.whole = false;
         self.changed.clear();
         if !self.operations.is_empty() {
-            let animate = batch.animate.get_or_insert_default();
-            let room = MAX_ANIMATE_OPERATIONS.saturating_sub(animate.len()).min(self.operations.len());
-            animate.extend(self.operations.drain(..room));
+            batch.animate.get_or_insert_default().append(&mut self.operations);
         }
         if core::mem::take(&mut self.wheel_changed) {
             let wheel = self.actors.iter().filter(|actor| actor.wheel).map(|actor| handle(KIND_ACTOR, i32::from(actor.number))).collect();
@@ -481,7 +548,7 @@ impl Cast {
     /// may be gone with the other context's generation.
     pub(super) fn keep_only(&self, context: ContextId) -> Self {
         let mut kept = Self { counts: self.counts.clone(), next_number: self.next_number, ..Self::default() };
-        for slot in pool(context) {
+        for slot in pool(&self.symbols, context) {
             if let (Some(to), Some(from)) = (kept.symbols.get_mut(slot), self.symbols.get(slot)) {
                 to.clone_from(from);
             }
@@ -505,7 +572,8 @@ impl Cast {
         self.originals.retain(|actor| actor.context != context);
         self.whole |= self.actors.len() != before;
         self.wheel_changed = true;
-        for slot in pool(context) {
+        let owned: Vec<usize> = pool(&self.symbols, context).collect();
+        for slot in owned {
             self.free_symbol(slot);
         }
     }
@@ -519,6 +587,13 @@ impl Cast {
         }
     }
 
+    /// The renderer's memory the objects take, as it counts it: the page's
+    /// and the channel script's together, one budget for both.
+    fn object_bytes(&self) -> usize {
+        let objects: Vec<naplps::Object> = self.actors.iter().map(renderer_object).collect();
+        object_state_bytes(objects.iter())
+    }
+
     /// Whether any actor draws with the symbol in `slot`.
     fn in_use(&self, slot: usize) -> bool {
         self.actors.iter().any(|actor| actor.frames.contains(&slot) || actor.looks.contains(&Some(slot)))
@@ -528,16 +603,18 @@ impl Cast {
     /// (section 3.7), for `context`'s share.
     pub(super) fn budget(&self, context: ContextId, out: &mut String) {
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let symbols = pool(context).filter(|slot| self.symbols.get(*slot).is_some_and(Option::is_some)).count();
+        // Both contexts draw on the one pool, so what is used is every
+        // context's.
+        let _ = context;
+        let symbols = self.symbols.iter().flatten().count();
         let drcs = self.drcs.iter().flatten().count();
         let textures = self.textures.iter().flatten().count();
-        let actors = self.actors.iter().filter(|actor| actor.context == context).count();
         let entries: [(&str, u64, u64); 5] = [
-            ("macros", count(symbols), count(pool(context).len())),
+            ("macros", count(symbols), count(DEFINABLE_CODES)),
             ("macroBytes", count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
             ("characters", count(drcs), count(DEFINABLE_CODES)),
             ("textures", count(textures), count(TEXTURE_MASKS)),
-            ("objects", count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
+            ("objectStateBytes", count(self.object_bytes()), count(MAX_OBJECT_STATE_BYTES)),
         ];
         for (name, used, limit) in entries {
             let _ = write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
@@ -569,14 +646,13 @@ impl Cast {
     /// A symbol of the components' own, in the page context's share:
     /// its slot. The caller appends its definition to the stream.
     pub(super) fn ui_symbol(&mut self, height: i32, body: Vec<u8>) -> Result<usize, Reply> {
-        let slot = pool(ContextId::Page)
-            .find(|slot| self.symbols.get(*slot).is_some_and(Option::is_none))
+        let slot = free_slot(&self.symbols)
             .ok_or_else(|| range("DEFINABLE_CODES", "the page has as many symbols as it may, and a component needs one for its highlight, caret or thumb"))?;
         if self.symbol_bytes().saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
             return Err(range("MAX_ALL_MACRO_BYTES", "the symbols together are too long"));
         }
         if let Some(held) = self.symbols.get_mut(slot) {
-            *held = Some(Symbol { height, body, scope: 0, script: None });
+            *held = Some(Symbol { context: ContextId::Page, height, body, scope: 0, script: None });
         }
         Ok(slot)
     }
@@ -594,16 +670,10 @@ impl Cast {
     }
 
     /// Makes an object of a component, or redefines the one numbered
-    /// `existing`; its number. It counts against the page's share of the
-    /// cast as a script's own actor does.
+    /// `existing`; its number. It counts against the renderer's memory for
+    /// objects as a script's own actor does.
     pub(super) fn ui_object(&mut self, existing: Option<u16>, object: UiObject) -> Result<u16, Reply> {
         let place = existing.and_then(|number| self.actors.iter().position(|actor| actor.number == number));
-        if place.is_none() && self.actors.iter().filter(|actor| actor.context == ContextId::Page).count() >= PAGE_ACTORS {
-            return Err(range(
-                "MAX_OBJECTS",
-                "the page has as many actors and regions as it may, and a component needs one for each part the pointer takes, its highlight, caret or thumb",
-            ));
-        }
         let narrow = |value: i32| i16::try_from(value).unwrap_or(0);
         let side = |value: i32| u16::try_from(value.max(1)).unwrap_or(1);
         let number = if let Some(actor) = place.and_then(|place| self.actors.get(place)) {
@@ -644,6 +714,12 @@ impl Cast {
             cycle: object.cycle.map(|period| Cycle::new(0, 1, period, false)),
             look: 0,
         };
+        self.object_room(core::slice::from_ref(&actor)).map_err(|_| {
+            range(
+                "MAX_OBJECT_STATE_BYTES",
+                "the page's objects and regions are as many as the receiver holds, and a component needs one for each part the pointer takes, its highlight, caret or thumb",
+            )
+        })?;
         match place.and_then(|place| self.actors.get_mut(place)) {
             Some(held) => *held = actor,
             None => self.actors.push(actor),
@@ -661,16 +737,12 @@ impl Cast {
 
     /// Moves an object of a component to a place, by an `ANIMATE`
     /// operation: nothing is painted again.
-    pub(super) fn ui_move(&mut self, number: u16, x: i32, y: i32) -> Result<(), Reply> {
-        if self.operations.len() >= MAX_ANIMATE_OPERATIONS {
-            return Err(range("MAX_ANIMATE_OPERATIONS", "the step has as many animation operations as it may"));
-        }
+    pub(super) fn ui_move(&mut self, number: u16, x: i32, y: i32) {
         let narrow = |value: i32| i16::try_from(value).unwrap_or(0);
-        let Some(actor) = self.actors.iter_mut().find(|actor| actor.number == number) else { return Ok(()) };
+        let Some(actor) = self.actors.iter_mut().find(|actor| actor.number == number) else { return };
         (actor.x, actor.y) = (narrow(x), narrow(y));
         let kind = OperationKind::Move { relative: false, x: actor.x, y: actor.y };
         self.operations.push(Operation { target: AnimateTarget::object(number), kind });
-        Ok(())
     }
 
     /// The number of the object `handle` names, when it names one.
@@ -685,7 +757,7 @@ pub(super) struct Defined<'a>(pub &'a Cast, pub ContextId);
 
 impl Definitions for Defined<'_> {
     fn symbol(&self, handle: i32) -> Option<(u8, i32)> {
-        let slot = self.0.symbol_slot(handle).filter(|slot| pool(self.1).contains(slot))?;
+        let slot = self.0.symbol_slot(handle).filter(|&slot| self.0.owns(self.1, slot))?;
         Some((code_of(slot), self.0.symbols.get(slot)?.as_ref()?.height))
     }
 
@@ -703,7 +775,7 @@ impl Definitions for Defined<'_> {
 
     fn calls(&self, code: u8) -> bool {
         let slot = usize::from(code.wrapping_sub(FIRST_CODE));
-        pool(self.1).contains(&slot) && self.0.symbols.get(slot).is_some_and(Option::is_some)
+        self.0.owns(self.1, slot)
     }
 }
 
@@ -769,7 +841,7 @@ pub(super) struct Known<'a>(pub &'a Cast, pub ContextId);
 
 impl stream::Definitions for Known<'_> {
     fn macro_named(&self, id: &str) -> Option<MacroUse> {
-        pool(self.1).find_map(|slot| {
+        pool(&self.0.symbols, self.1).find_map(|slot| {
             let symbol = self.0.symbols.get(slot)?.as_ref()?;
             let script = symbol.script.as_ref().filter(|script| script.id == id)?;
             Some(MacroUse { code: code_of(slot), entry: script.entry, effect: script.effect.clone(), depth: script.depth })
@@ -778,7 +850,7 @@ impl stream::Definitions for Known<'_> {
 
     fn macro_coded(&self, code: u8) -> Option<MacroUse> {
         let slot = usize::from(code.checked_sub(FIRST_CODE)?);
-        if !pool(self.1).contains(&slot) {
+        if !self.0.owns(self.1, slot) {
             return None;
         }
         let symbol = self.0.symbols.get(slot)?.as_ref()?;
@@ -824,7 +896,7 @@ impl Cast {
     /// whether its body is unchanged (section 7.6: an unchanged DEF MACRO
     /// body sends nothing).
     pub(super) fn macro_slot(&self, context: ContextId, made: &ScriptMacro, body: &[u8], path: &Path) -> Result<(usize, bool), Reply> {
-        let held = pool(context)
+        let held = pool(&self.symbols, context)
             .find(|slot| self.symbols.get(*slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.id == made.id));
         let old = held.and_then(|slot| self.symbols.get(slot)?.as_ref()).map_or(0, |symbol| symbol.body.len());
         if self.symbol_bytes().saturating_sub(old).saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
@@ -838,18 +910,15 @@ impl Cast {
                 .is_some_and(|symbol| symbol.body == body && symbol.script.as_ref().is_some_and(|script| script.entry == made.entry));
             return Ok((slot, unchanged));
         }
-        let slot = pool(context)
-            .find(|slot| self.symbols.get(*slot).is_some_and(Option::is_none))
-            .ok_or_else(|| path.range("DEFINABLE_CODES", "every code of the macro set this context may use holds a macro"))?;
+        let slot = free_slot(&self.symbols).ok_or_else(|| path.range("DEFINABLE_CODES", "every code of the macro set holds a macro"))?;
         Ok((slot, false))
     }
 
     /// Keeps a script's macro in `slot`. An empty body is the null
     /// definition: the id keeps its code (section 7.6).
     pub(super) fn store_macro(&mut self, context: ContextId, slot: usize, made: ScriptMacro, body: Vec<u8>) {
-        let _ = context;
         if let Some(held) = self.symbols.get_mut(slot) {
-            *held = Some(Symbol { height: 0, body, scope: 0, script: Some(made) });
+            *held = Some(Symbol { context, height: 0, body, scope: 0, script: Some(made) });
         }
         // Every object drawn by it changes (section 7.6): the receiver
         // runs the new contents; the record is unchanged.
@@ -914,7 +983,7 @@ impl Cast {
     /// The slot of `context`'s script macro `id` that an object may run:
     /// one defined at the power-up lengths (section 7.2).
     fn object_macro(&self, context: ContextId, id: &str, path: &Path) -> Result<usize, Reply> {
-        let slot = pool(context)
+        let slot = pool(&self.symbols, context)
             .find(|slot| self.symbols.get(*slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.id == id))
             .ok_or_else(|| path.type_error(&format!("no macro has the id {}; defineMacro makes one", json::quote(id))))?;
         let default = self.symbols.get(slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.default_domain);
@@ -1228,10 +1297,6 @@ impl Host {
         fields.finish(&["id", member])?;
         let cast = &self.naplps.cast;
         let place = cast.object_place(context, &id);
-        let share = if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS };
-        if place.is_none() && cast.actors.iter().filter(|actor| actor.context == context).count() >= share {
-            return Err(path.range("MAX_OBJECTS", "the context has as many objects and regions as it may"));
-        }
         let number = if let Some(actor) = place.and_then(|place| cast.actors.get(place)) {
             actor.number
         } else {
@@ -1271,6 +1336,7 @@ impl Host {
         };
         cast.read_fields(context, &mut actor, body, &body_path, true)?;
         cast.wheel_room(core::slice::from_ref(&actor))?;
+        cast.object_room(core::slice::from_ref(&actor))?;
         let more = size_of::<Actor>().saturating_mul(2).saturating_add(actor.label.len());
         self.room(more, OBJECT_RECORD_BYTES)?;
         let handle = handle(KIND_ACTOR, i32::from(number));
@@ -1306,6 +1372,7 @@ impl Host {
             updated.push(actor);
         }
         cast.wheel_room(&updated)?;
+        cast.object_room(&updated)?;
         let count = updated.len();
         let written = animated::written_by(changes);
         for actor in &updated {
@@ -1424,12 +1491,14 @@ impl Host {
                 Some(OperationKind::Move { relative: false, x: actor.x, y: actor.y })
             }
         };
+        if kind.is_some() {
+            // An operation is held to the step's output and the host's
+            // state, which bound how many a step sends (DEC-8009 item 1).
+            self.room(size_of::<Operation>(), size_of::<Operation>())?;
+        }
         let cast = &mut self.naplps.cast;
         match kind {
             Some(kind) => {
-                if cast.operations.len() >= MAX_ANIMATE_OPERATIONS {
-                    return Err(path.range("MAX_ANIMATE_OPERATIONS", "the step has as many animation operations as it may"));
-                }
                 cast.operations.push(Operation { target: AnimateTarget::object(actor.number), kind });
             }
             None => cast.changed.push(actor.number),
@@ -1471,7 +1540,8 @@ impl Host {
             cast.whole = true;
             cast.wheel_changed = true;
         }
-        for slot in pool(context) {
+        let owned: Vec<usize> = pool(&cast.symbols, context).collect();
+        for slot in owned {
             if cast.symbols.get(slot).and_then(Option::as_ref).is_some_and(|symbol| symbol.scope == scope) && !cast.in_use(slot) {
                 cast.free_symbol(slot);
             }

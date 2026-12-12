@@ -72,7 +72,7 @@ use self::limits::{
     BLIT_CODES, FIRST_ROW, LAST_COLOUR8, LAST_COLUMN, LAST_DOUBLE_HEIGHT_ROW, LAST_ROW, LOCAL_TRIPLETS, MAX_CONTROLS, PLANE_ROWS, TELETEXT_DEFINABLE_COLOURS,
 };
 use self::model::{Control, Model, PlaneCell, Rect, foreground_at};
-use self::sprites::limits::{CHANNEL_SHARE_SPRITES, CONTROL_SHARE_OPERATIONS, MAX_ANIMATED_OBJECTS, MAX_SPRITES, PAGE_SHARE_SPRITES};
+use self::sprites::limits::{MAX_SPRITES, SPRITE_DECLARED_BYTES};
 use self::sprites::{Matching, SpriteOwn, Sprites, ThingOperation, WRITTEN_ALL, class_of, has_class, label_of, overlap};
 use self::text::Languages;
 use crate::host::{Payload, Reply};
@@ -575,25 +575,14 @@ const OPERATION_MEMBERS: [(&str, &[&str]); 9] = [
 /// (section 3.1).
 const CHANNEL_REFUSED: &str = "only the page context draws on the page plane, the local enhancement data's program and the Colour Map: the channel context draws in the overlay alone, its sprites, its controls and the Local Objects its sprites show (section 3.1)";
 
-/// How many of `controls` are `context`'s: those whose first cell is in
-/// `channel_cells` are the channel context's, the rest the page context's.
-fn owned_controls(controls: &[Control], channel_cells: &[(u8, u8)], context: ContextId) -> usize {
-    controls.iter().filter(|control| channel_cells.contains(&(control.row, control.column)) == (context == ContextId::Channel)).count()
-}
-
-/// The channel context's share of the page's places is full.
-fn channel_things_full() -> Reply {
-    range("CHANNEL_SHARE_SPRITES", &format!("the channel context has at most {CHANNEL_SHARE_SPRITES} of a page's {MAX_SPRITES} sprites and controls"))
-}
-
-/// The `RangeError` of a page context whose sprites and controls hold
-/// its whole share of `MAX_SPRITES` (section 5.7: the record's places are
-/// shared with controls).
-fn things_full() -> Reply {
-    range(
-        "MAX_SPRITES",
-        &format!("a page has at most {MAX_SPRITES} sprites and controls, of which {CHANNEL_SHARE_SPRITES} are kept for the channel context's sprites"),
-    )
+/// The `RangeError` of a page whose controls are as many as the engine
+/// keeps, `MAX_CONTROLS`: the page's and the channel script's together,
+/// one budget for both, and apart from the sprites', since the receiver
+/// holds an animation state for every sprite and every control (DEC-8009
+/// items 3 and 4, which withdrew the channel's share of 4 and the
+/// sprites' and controls' shared places).
+fn controls_full() -> Reply {
+    range("MAX_CONTROLS", &format!("a page has at most {MAX_CONTROLS} controls, the page script's and the channel script's together"))
 }
 
 /// One ANIMATE operation as strict JSON: the thing's id and the
@@ -671,10 +660,6 @@ pub struct Teletext {
     /// The handles of the things removed since the host last asked, whose
     /// listeners go with them.
     removed: Vec<i32>,
-    /// The control numbers the receiver holds an animation state for: it
-    /// keeps one from a number's first look on (ANIM-6), and the page's
-    /// sprites share its few.
-    control_states: [bool; MAX_CONTROLS],
     /// The page and sub-code the state is of.
     shown: (u16, u16),
     /// Whether the page context is open on it, and whether the channel
@@ -722,7 +707,6 @@ impl Teletext {
             names: Vec::new(),
             written: Vec::new(),
             removed: Vec::new(),
-            control_states: [false; MAX_CONTROLS],
             shown,
             page_open: false,
             channel_shown: false,
@@ -743,7 +727,7 @@ impl Teletext {
             .saturating_add(size_of::<[[u8; COLUMNS]; PLANE_ROWS]>())
             .saturating_add(LOCAL_TRIPLETS.saturating_mul(size_of::<Triplet>()).saturating_mul(2))
             .saturating_add(self.languages.state_bytes())
-            .saturating_add(Sprites::state_bytes())
+            .saturating_add(self.sprites.state_bytes())
             .saturating_add(MAX_CONTROLS.saturating_mul(size_of::<ControlName>().saturating_add(limits::MAX_ID_BYTES.saturating_mul(2))))
             .saturating_add(MAX_SPRITES_AND_CONTROLS.saturating_mul(size_of::<(u16, u8)>().saturating_add(size_of::<i32>())))
             .saturating_add(size_of::<bitmap::Bitmap>())
@@ -756,17 +740,6 @@ impl Teletext {
     /// sections.
     fn batch_bytes(&self) -> usize {
         self.labels.iter().fold(self.sprites.batch_bytes(), |sum, label| sum.saturating_add(size_of::<Label>()).saturating_add(label.label.len()))
-    }
-
-    /// The animation states the receiver holds, or will after this step,
-    /// for the page's controls: one for each control number that has
-    /// ever been told a look or now has one (ANIM-6).
-    fn control_states(&self) -> usize {
-        let mut held = self.control_states;
-        for (slot, control) in held.iter_mut().zip(self.model.controls_in_order()) {
-            *slot |= control.look != 0 || control.hidden;
-        }
-        held.iter().filter(|held| **held).count()
     }
 
     /// The `RangeError` of a change that would take `used` triplets.
@@ -1076,11 +1049,6 @@ impl Teletext {
         self.names.iter().find(|name| name.cell == cell).map_or(ContextId::Page, |name| name.owner)
     }
 
-    /// How many of the page's controls are `context`'s.
-    fn controls_of(&self, context: ContextId) -> usize {
-        owned_controls(&self.model.controls, &self.channel_cells(), context)
-    }
-
     /// The first cells of the channel context's controls.
     fn channel_cells(&self) -> Vec<(u8, u8)> {
         self.names.iter().filter(|name| name.owner == ContextId::Channel).map(|name| name.cell).collect()
@@ -1110,8 +1078,6 @@ impl Teletext {
             return Err(type_error("joined is true or false"));
         }
         let held = self.control_named(context, &id);
-        let room = self.control_room(context);
-        let channel_cells = self.channel_cells();
         let above = if joined == 1 {
             let above = self
                 .model
@@ -1140,8 +1106,8 @@ impl Teletext {
             if model.control_over(line, start, start.saturating_add(width)) {
                 return Err(type_error("a control already holds one of those cells"));
             }
-            if owned_controls(&model.controls, &channel_cells, context) >= room {
-                return Err(if context == ContextId::Page { things_full() } else { channel_things_full() });
+            if model.controls.len() >= MAX_CONTROLS {
+                return Err(controls_full());
             }
             model.controls.push(Control { row: line, column: start, width, height: 1, look: 0, hidden: false, scope });
             Ok((line, start))
@@ -1182,15 +1148,6 @@ impl Teletext {
         going.iter().filter_map(|(row, column)| control_handle(*row, *column)).collect()
     }
 
-    /// How many controls `context` may hold with its sprites: its share
-    /// of `MAX_SPRITES`, which its sprites and controls share (section
-    /// 5.7), the page context's `PAGE_SHARE_SPRITES` and the channel
-    /// context's `CHANNEL_SHARE_SPRITES`.
-    pub(super) fn control_room(&self, context: ContextId) -> usize {
-        let share = if context == ContextId::Page { PAGE_SHARE_SPRITES } else { CHANNEL_SHARE_SPRITES };
-        share.saturating_sub(self.sprites.count(context))
-    }
-
     /// Stages a label for the thing `handle` names, in place of one
     /// waiting.
     fn stage_label(&mut self, handle: i32, label: String) {
@@ -1219,7 +1176,7 @@ impl Teletext {
             return Err(at.type_error("a control has the id: a sprite and a control are named apart (section 3.9)"));
         }
         if !self.sprites.has(context, &id) {
-            self.sprites.room(context, self.controls_of(context))?;
+            self.sprites.room()?;
         }
         let model = &self.model;
         let made = self.sprites.define(context, scope, &id, sprite, &sprite_at, &|local| Self::local_kind(model, context, local))?;
@@ -1292,8 +1249,7 @@ impl Teletext {
         let document = json::parse(call, json_of(op, payload)?)?;
         let (id, operation) = read_operation(&document, &Path::root(call))?;
         if self.sprites.has(context, &id) {
-            let states = self.control_states();
-            let written = self.sprites.operate(context, &id, operation, states, self.tick)?;
+            let written = self.sprites.operate(context, &id, operation, self.tick)?;
             self.written.push(written);
             return Ok(Reply::Undefined);
         }
@@ -1306,19 +1262,10 @@ impl Teletext {
             ThingOperation::Reset => (0, false),
             _ => return Err(type_error("a control takes the animation operations show, hide, look and reset (section 5.7)")),
         };
+        // Every control may hold an animation state: the receiver holds
+        // one for each sprite and control (DEC-8009 item 3).
         if let Some(control) = self.model.controls.get_mut(place) {
             (control.look, control.hidden) = after;
-        }
-        // The control's animation state is one of the few the page's
-        // sprites and controls share (ANIM-6).
-        if self.control_states().saturating_add(self.sprites.lasting_states()) > MAX_ANIMATED_OBJECTS {
-            if let Some(control) = self.model.controls.get_mut(place) {
-                (control.look, control.hidden) = before;
-            }
-            return Err(range(
-                "MAX_ANIMATED_OBJECTS",
-                &format!("a page's sprites and controls hold at most {MAX_ANIMATED_OBJECTS} animation states, and a control's look or hiding is one"),
-            ));
         }
         Ok(Reply::Undefined)
     }
@@ -1521,9 +1468,9 @@ impl Teletext {
         // number, and numbers controls in the order their triplets come:
         // a control made or removed renumbers those after it. So what is
         // told is the look and the hiding each number is to have,
-        // wherever that differs from what the number was last told; past
-        // the controls' share of the record, the rest wait for the next
-        // step.
+        // wherever that differs from what the number was last told: at
+        // most two operations for each of the `MAX_CONTROLS`, all in this
+        // step (DEC-8009 item 1 withdrew the count of a step's operations).
         let mut looks = [(0_u8, false); MAX_CONTROLS];
         for (look, control) in looks.iter_mut().zip(self.model.controls_in_order()) {
             *look = (control.look, control.hidden);
@@ -1537,14 +1484,8 @@ impl Teletext {
             if hidden != told.1 {
                 kinds.push(if hidden { OperationKind::Hide } else { OperationKind::Show });
             }
-            if kinds.is_empty() || operations.len().saturating_add(kinds.len()) > CONTROL_SHARE_OPERATIONS {
-                continue;
-            }
             *told = (look, hidden);
             operations.extend(kinds.into_iter().map(|kind| Operation { target: Target::control(number), kind }));
-            if let Some(held) = self.control_states.get_mut(usize::from(number.saturating_sub(1))) {
-                *held = true;
-            }
         }
         if !operations.is_empty() {
             batch.animate.get_or_insert_default().append(&mut operations);
@@ -1552,8 +1493,7 @@ impl Teletext {
         if !self.labels.is_empty() {
             batch.labels.get_or_insert_default().append(&mut self.labels);
         }
-        let states = self.control_states();
-        self.sprites.fill(batch, states, self.tick, &layout);
+        self.sprites.fill(batch, self.tick, &layout);
     }
 }
 
@@ -1719,6 +1659,16 @@ impl Slot {
         })
     }
 
+    /// The most a call of `op` may add, for the sprites, to the bytes held
+    /// and to the step's output (see [`Sprites::state_bound`] and
+    /// [`Sprites::output_bound`]); one sprite's for a page that has no
+    /// teletext state yet.
+    #[must_use]
+    pub fn sprite_bounds(&self, op: Op) -> (usize, usize) {
+        let all = op == Op::TT_SET;
+        self.0.as_ref().map_or((sprites::SPRITE_HELD_BYTES, SPRITE_DECLARED_BYTES), |held| (held.sprites.state_bound(all), held.sprites.output_bound(all)))
+    }
+
     /// What the last call wrote of each sprite, by its number, as
     /// [`sprites::WRITTEN_ALL`]'s bits, now taken: the host ends the
     /// running animations of what a script writes itself (section 3.9).
@@ -1733,14 +1683,12 @@ impl Slot {
     }
 
     /// `context`'s sprite `id` as a host-run animation starts on it (see
-    /// [`Sprites::animation_own`]), and whether a frame past the first
-    /// would find room for its animation state; none for no such sprite
-    /// or a page `context` may not draw on.
+    /// [`Sprites::animation_own`]); none for no such sprite or a page
+    /// `context` may not draw on.
     #[must_use]
-    pub fn animation_own(&self, context: ContextId, id: &str) -> Option<(SpriteOwn, bool)> {
+    pub fn animation_own(&self, context: ContextId, id: &str) -> Option<SpriteOwn> {
         let held = self.drawn_by(context)?;
-        let own = held.sprites.animation_own(context, id, held.tick)?;
-        Some((own, held.sprites.frame_room(own.number, held.control_states())))
+        held.sprites.animation_own(context, id, held.tick)
     }
 
     /// Whether `owner`'s sprite `id` is still the sprite `number` an
