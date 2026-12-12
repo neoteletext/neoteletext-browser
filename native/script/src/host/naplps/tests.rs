@@ -346,3 +346,61 @@ fn measure_gives_the_unit_screen() {
     let (width, height) = measure_text("ab", &Path::root("test"), None, "en").unwrap();
     assert!((width - 0.05).abs() < 1e-12 && (height - 0.039_062_5).abs() < 1e-12);
 }
+
+const CHANNEL: i32 = 1;
+
+/// Section 3.1 (TODO-7961): the channel context defines the macros its
+/// objects use, in its own share of the macro set, and draws an object
+/// by one; it may not execute a macro into the picture stream (DEFP
+/// MACRO), and a macro of the page's is not its to name, nor its the
+/// page's. This failed on 50771b6d, which refused every definition from
+/// the channel context.
+#[test]
+fn the_channel_context_defines_its_macros_and_draws_its_objects_by_them() {
+    let mut host = host();
+    let page_dot = r#"{ "id": "dot", "instructions": [{ "op": "point", "to": [[0, 0]] }] }"#;
+    assert_eq!(call(&mut host, Op::NP_DEFINE_MACRO, page_dot), Reply::Undefined);
+    let page_bytes = host.take_batch(0, &[]).naplps.unwrap().bytes;
+    host.begin_callback(ContextId::Channel, Some(EventKind::TICK), 0);
+    let channel = |host: &mut Host, op: Op, ints: &[i32], document: &str| host.call(CHANNEL, op.number(), ints, Payload::Text(document.as_bytes()));
+    let beacon = r#"{ "id": "lamp", "instructions": [{ "op": "setRectangle", "pairs": [[[0, 0], [0.0625, 0.0625]]], "filled": true }] }"#;
+    assert_eq!(channel(&mut host, Op::NP_DEFINE_MACRO, &[], beacon), Reply::Undefined);
+    let bytes = host.take_batch(1, &[]).naplps.unwrap().bytes;
+    // DEF MACRO, a code of the channel's own share (the last
+    // CHANNEL_SHARE_SYMBOLS of the 96), not the page's first.
+    let at_definition = bytes.windows(2).position(|window| window == [0x1B, 0x40]).expect("a DEF MACRO");
+    let code = bytes[at_definition + 2];
+    assert!(usize::from(code - 0x20) >= limits::DEFINABLE_CODES - limits::CHANNEL_SHARE_SYMBOLS, "the channel's macro code {code:#04X}");
+    assert!(page_bytes.windows(3).any(|window| window == [0x1B, 0x40, 0x20]), "the page's took the first code");
+    reads_clean(&bytes);
+    // An object drawn by it, and host-run animation of it.
+    let object = r#"{ "id": "beacon", "object": { "frames": ["lamp"], "x": 0.9, "y": 0.5, "width": 0.0625, "height": 0.0625, "layer": 3 } }"#;
+    let made = channel(&mut host, Op::NP_OBJECT, &[1], object);
+    assert!(matches!(made, Reply::Int(handle) if handle > 0), "{made:?}");
+    let record = host.take_batch(2, &[]).naplps_objects.unwrap();
+    assert_eq!(record.objects.iter().map(|one| one.frames.clone()).collect::<Vec<_>>(), vec![vec![code]]);
+    let animated = channel(
+        &mut host,
+        Op::NP_ANIMATION_START,
+        &[],
+        r#"{ "id": "beacon", "keyframes": [{ "shown": true }, { "shown": false }], "timing": { "duration": 1000 } }"#,
+    );
+    assert!(matches!(animated, Reply::Int(_)), "{animated:?}");
+    // What is the page's is not the channel's: DEFP MACRO draws into the
+    // picture stream, the page's macro is not its to call, and its own
+    // macro is not the page's.
+    let executed = channel(&mut host, Op::NP_DEFINE_MACRO, &[], r#"{ "id": "now", "instructions": [], "options": { "execute": true } }"#);
+    assert!(matches!(&executed, Reply::Type(message) if message.contains("DEFP MACRO")), "{executed:?}");
+    let theirs = channel(&mut host, Op::NP_OBJECT, &[1], r#"{ "id": "other", "object": { "frames": ["dot"], "x": 0, "y": 0, "width": 0.1, "height": 0.1 } }"#);
+    assert!(matches!(&theirs, Reply::Type(message) if message.contains("no macro has the id")), "{theirs:?}");
+    let painted = channel(&mut host, Op::NP_PAINT, &[], r#"[{ "op": "clearScreen" }]"#);
+    assert!(matches!(&painted, Reply::Type(message) if message.contains("page context's")), "{painted:?}");
+    at(&mut host, 3);
+    let mine = host.call(
+        PAGE,
+        Op::NP_OBJECT.number(),
+        &[1],
+        Payload::Text(br#"{ "id": "other", "object": { "frames": ["lamp"], "x": 0, "y": 0, "width": 0.1, "height": 0.1 } }"#),
+    );
+    assert!(matches!(&mine, Reply::Type(message) if message.contains("no macro has the id")), "{mine:?}");
+}

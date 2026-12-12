@@ -10,8 +10,9 @@
 // Both shares are made in every context, before the context knows its
 // level or its page (TODO-7704 step 3); naplpsNow, below, gives each
 // context its own. The page context of a NAPLPS page has all of it. The
-// channel context has its share of the objects record while the page
-// shown is a NAPLPS page. A page of another renderer has none of it.
+// channel context has its share while the page shown is a NAPLPS page:
+// the objects record, the macros its objects use and host-run animation
+// of them (section 3.1). A page of another renderer has none of it.
 const [naplpsApi, naplpsChannelShare] = (function () {
 
   // Raw bytes: a Uint8Array or an array of integers, sent as an array.
@@ -160,9 +161,17 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     colorMapEntries: 16, objects: NP_BOUND.MAX_OBJECTS, objectFrames: NP_BOUND.MAX_OBJECT_FRAMES, macros: NP_BOUND.DEFINABLE_CODES,
     labelBytes: NP_BOUND.MAX_LABEL_BYTES,
   });
-  const shared = { displayArea, limits, object, region, set, remove, animation, on, bounds, overlaps, hits, measure, cell };
+  function defineMacro(id, instructions, options) {
+    host(OP.NP_DEFINE_MACRO, json(options === undefined ? { id, instructions } : { id, instructions, options }));
+  }
+  // Host-run animation (sections 3.9 and 7.11): the host sends each
+  // tick's operations with no script running.
+  function animate(id, keyframes, timing) { return core.animation(host(OP.NP_ANIMATION_START, json({ id, keyframes, timing }))); }
+  const shared = { displayArea, limits, object, region, set, remove, animation, animate, defineMacro, on, bounds, overlaps, hits, measure, cell };
 
-  // The channel context has the objects record only (section 3.1).
+  // The channel context has the objects record, the macros its objects
+  // use and their animation (section 3.1); the host refuses it a DEFP
+  // MACRO, which draws into the picture stream.
   const channelShare = Object.freeze(shared);
 
   // The picture stream's own thing, which the host's painted event names.
@@ -186,14 +195,8 @@ const [naplpsApi, naplpsChannelShare] = (function () {
       return Object.freeze({ remove() { stream.removeEventListener("painted", listener); } });
     },
     colorMap,
-    defineMacro(id, instructions, options) {
-      host(OP.NP_DEFINE_MACRO, json(options === undefined ? { id, instructions } : { id, instructions, options }));
-    },
     defineCharacter(id, instructions) { host(OP.NP_DEFINE_CHARACTER, json({ id, instructions })); },
     defineTexture(pattern, mask, instructions) { host(OP.NP_DEFINE_TEXTURE, json({ pattern, mask, instructions })); },
-    // Host-run animation (sections 3.9 and 7.11): the host sends each
-    // tick's operations with no script running.
-    animate(id, keyframes, timing) { return core.animation(host(OP.NP_ANIMATION_START, json({ id, keyframes, timing }))); },
     animateColor(entry, keyframes, timing) { return core.animation(host(OP.NP_ANIMATE_COLOR, json({ entry, keyframes, timing }))); },
   }), channelShare];
 })();
