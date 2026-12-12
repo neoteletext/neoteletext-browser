@@ -629,7 +629,7 @@ dependencies = [
 [[package]]
 name = "neoteletext-audio"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 dependencies = [
  "neoteletext-core",
 ]
@@ -637,12 +637,12 @@ dependencies = [
 [[package]]
 name = "neoteletext-core"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 
 [[package]]
 name = "neoteletext-formats"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 dependencies = [
  "neoteletext-core",
 ]
@@ -650,7 +650,7 @@ dependencies = [
 [[package]]
 name = "neoteletext-input"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 dependencies = [
  "neoteletext-audio",
  "neoteletext-core",
@@ -660,12 +660,12 @@ dependencies = [
 [[package]]
 name = "neoteletext-local-access"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 
 [[package]]
 name = "neoteletext-rules"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 
 [[package]]
 name = "neoteletext-updater"
@@ -700,7 +700,7 @@ dependencies = [
 [[package]]
 name = "neoteletext-web"
 version = "0.1.0"
-source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=ba97e441b10fdf77b8cddea9e88c04f50b28711f#ba97e441b10fdf77b8cddea9e88c04f50b28711f"
+source = "git+file:///Users/andrewstuart/devel/neoteletext-renderer-teletext?rev=42ea7992bb1e38d785cdf968078a1286e34f5438#42ea7992bb1e38d785cdf968078a1286e34f5438"
 dependencies = [
  "embedded-io",
  "neoteletext-audio",
