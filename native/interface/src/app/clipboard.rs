@@ -52,7 +52,7 @@ fn bounded(mut text: String) -> String {
     text
 }
 
-/// The system clipboard: AppKit's pasteboard on macOS and the Win32
+/// The system clipboard: `AppKit`'s pasteboard on macOS and the Win32
 /// clipboard on Windows.
 #[cfg(not(target_os = "linux"))]
 pub(super) type SystemClipboard = arboard::Clipboard;

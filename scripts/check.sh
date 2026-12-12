@@ -298,7 +298,7 @@ check_file_allowances() {
 # the same commit of the same repository.
 check_engine_pin() {
     step "every renderer dependency names its repository at one commit (requirement 2.5)"
-    local manifest line target sources="" unread="" outside="" patched="" locked
+    local manifest line target sources="" unread="" outside="" missing="" patched="" locked
     # The engine's crates, the ReGIS renderer's (DEC-6335) and the NAPLPS renderer's (DEC-6407).
     local -r engine_line='^(neoteletext-[a-z0-9-]+|regis|regis-fonts|naplps|naplps-fonts) = \{ git = "([^"]+)", rev = "([0-9a-f]{40})"(, [^{}]*)? \}$'
     local root
@@ -311,8 +311,16 @@ check_engine_pin() {
             elif [[ "$line" == *'git = '* || "$line" =~ ^\[.*dependencies\. ]]; then
                 unread+="$manifest: $line"$'\n'
             elif [[ "$line" =~ path\ =\ \"([^\"]+)\" ]]; then
-                target="$(realpath -m "$(dirname "$manifest")/${BASH_REMATCH[1]}")"
-                [[ "$target" == "$root"/* ]] || outside+="$manifest: $line"$'\n'
+                # The folder as it is on disk, every symbolic link
+                # resolved, so that a link inside this repository cannot
+                # lead to a working tree of the engine. `cd` and `pwd -P`
+                # are POSIX: macOS's realpath has no -m. A path that names
+                # no folder is no dependency Cargo could build, so it fails.
+                if target="$(CDPATH="" cd -- "$(dirname "$manifest")/${BASH_REMATCH[1]}" 2>/dev/null && pwd -P)"; then
+                    [[ "$target" == "$root"/* ]] || outside+="$manifest: $line"$'\n'
+                else
+                    missing+="$manifest: $line"$'\n'
+                fi
             elif [[ "$line" =~ ^neoteletext-[a-z0-9-]+\ = && "$line" != *'workspace = true'* ]]; then
                 unread+="$manifest: $line"$'\n'
             fi
@@ -324,6 +332,8 @@ $patched"
 $unread"
     [[ -z "$outside" ]] || fail "these name a path outside this repository, such as a working tree of the engine:
 $outside"
+    [[ -z "$missing" ]] || fail "these name a path that is no folder:
+$missing"
     sources="$(sort -u <<<"$sources" | sed '/^$/d')"
     # One commit of each renderer repository: the engine's, and the ReGIS
     # renderer's where a workspace uses it.
@@ -402,8 +412,9 @@ tree_packages() {
 # Their names alone.
 tree_names() { tree_packages "$@" | sed 's/ .*//' | sort -u; }
 # The engine's crates among them: those from a git source, which
-# check_engine_pin holds to the engine's one commit.
-engine_names() { tree_packages "$@" | sed -n 's/^\([^ ]*\) v[^ ]* (\(https\|file\):.*/\1/p' | sort -u; }
+# check_engine_pin holds to the engine's one commit. An extended
+# expression, since `\|` in a basic one is GNU sed's alone.
+engine_names() { tree_packages "$@" | sed -E -n 's/^([^ ]*) v[^ ]* \((https|file):.*/\1/p' | sort -u; }
 
 check_dependency_trees() {
     step "the trusted core's engine crates, no instrument in the sound helper, no interpreter or toolkit where none may be, and no compiler in a shipped program (requirements 1.3, 2.2 and 3.2; DEC-7699 item 4)"
@@ -647,6 +658,8 @@ check_compiles() {
     check_page_range_literals
     check_url_faulty_functions
     check_engine_pin
+    step "the renderer pin check's own tests, on this machine's tools"
+    scripts/test-engine-pin.sh
     check_desktop_codecs
     check_release_versions
     # The fuzz crate has a lockfile of its own, which a dependency change

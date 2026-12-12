@@ -79,9 +79,20 @@ pub fn config() -> Config {
 /// package 0, 4 KiB for x86-64 and 16 KiB for aarch64-apple-darwin. Linux
 /// takes 64 KiB, the largest page an `AArch64` Linux kernel may use; macOS
 /// 16 KiB, the most ld64 allows a `__TEXT` section (asked for more, it
-/// reduces it with a warning); Windows 8 KiB, the most a COFF section can
-/// ask for (`IMAGE_SCN_ALIGN_8192BYTES`).
-pub const IMAGE_ALIGNMENTS: [(&str, usize); 3] = [("linux", 64 * 1024), ("macos", 16 * 1024), ("windows", 8 * 1024)];
+/// reduces it with a warning); Windows the Microsoft linker's section
+/// alignment, [`MICROSOFT_LINKER_SECTION_ALIGNMENT`].
+pub const IMAGE_ALIGNMENTS: [(&str, usize); 3] = [("linux", 64 * 1024), ("macos", 16 * 1024), ("windows", MICROSOFT_LINKER_SECTION_ALIGNMENT)];
+
+/// The section alignment the Microsoft linker gives a program unless
+/// `/ALIGN` says otherwise: the 4 KiB page of x64 and ARM64 Windows
+/// (Microsoft's linker reference, `/ALIGN`). An object section that asks
+/// for more stops the link with LNK1164, "section alignment greater than
+/// /ALIGN value", which a COFF section's own limit of 8 KiB
+/// (`IMAGE_SCN_ALIGN_8192BYTES`) does not prevent: asked for 8 KiB, every
+/// program holding the image failed to link (13 December 2026). The image
+/// takes the page the loader maps anyway rather than every Windows program
+/// taking a larger `/ALIGN`.
+pub const MICROSOFT_LINKER_SECTION_ALIGNMENT: usize = 4 * 1024;
 
 /// The image's alignment on `target_os`; none for a system the browser is
 /// not built for.
@@ -123,4 +134,18 @@ pub fn largest_section_alignment(image: &[u8]) -> Option<u64> {
         let at = headers.checked_add(index.checked_mul(header_bytes)?)?.checked_add(SECTION_ALIGNMENT_AT)?;
         Some(word(at)?.max(largest))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MICROSOFT_LINKER_SECTION_ALIGNMENT, image_alignment};
+
+    #[test]
+    fn the_windows_image_asks_no_more_than_the_microsoft_linkers_section_alignment() {
+        let windows = image_alignment("windows").expect("the browser is built for Windows");
+        assert!(
+            windows <= MICROSOFT_LINKER_SECTION_ALIGNMENT,
+            "the image asks for {windows}-byte alignment, which stops the Microsoft linker at {MICROSOFT_LINKER_SECTION_ALIGNMENT}"
+        );
+    }
 }

@@ -153,7 +153,10 @@ fn an_offer_is_shown_only_where_remembering_can_be() {
     assert!(!strip.can_remember && !strip.keep_offer);
     test.core.known_request(KnownRequest::Panel(true)).unwrap();
     let view = test.last_known();
-    assert!(!view.can_remember && view.notice.contains(NO_KEYCHAIN), "{}", view.notice);
+    // The reason names the flag that would change it: on macOS the
+    // Keychain is asked only when started with --keychain.
+    let flag = if KEYCHAIN_BY_DEFAULT { NO_KEYCHAIN } else { KEYCHAIN };
+    assert!(!view.can_remember && view.notice.contains(flag), "{}", view.notice);
 }
 
 /// VS-204: a `STATE_END` deletes the key only when it names it.

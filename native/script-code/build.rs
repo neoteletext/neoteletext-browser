@@ -43,8 +43,24 @@ const SNAPSHOT_NO_STACK_LIMIT: i32 = 0;
 const SNAPSHOT_EPOCH_TICKS: u64 = u64::MAX / 2;
 /// WASI's error number for a bad file descriptor (`__wasi_errno_t`).
 const ERRNO_BADF: i32 = 8;
+/// The stack the build's work runs on. Cranelift compiling the module and
+/// the interpreter making the snapshot, both built unoptimised for a build
+/// script, need more than the 1 MiB Windows gives a program's main thread:
+/// there, and on Linux under `ulimit -s 1024`, the script overflowed it.
+/// 8 MiB is the main thread's stack on Linux (`ulimit -s`, 8,192 KiB),
+/// where the build has always run.
+const BUILD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() {
+    let work = std::thread::Builder::new().name(String::from("build")).stack_size(BUILD_STACK_BYTES).spawn(build).expect("the build's thread starts");
+    if let Err(panic) = work.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Checks the module, compiles it into the image and makes the snapshot
+/// after the prelude, on the thread `main` gives it.
+fn build() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo names the manifest's folder"));
     let module_path = manifest.join("../script/qjs/nt-quickjs.wasm");
     let recorded_path = manifest.join("../script/qjs/nt-quickjs.wasm.sha256");

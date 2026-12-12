@@ -16,7 +16,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -521,7 +521,12 @@ fn redirects_across_origins_and_partitions_are_bounded() {
 /// time (DNS rebinding), each connection's address being checked anew.
 #[test]
 fn a_redirect_or_a_second_resolution_does_not_lead_to_this_computer() {
-    let local = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    // This computer's other address. macOS's loopback answers only
+    // 127.0.0.1 of 127.0.0.0/8, so there it is IPv6's loopback.
+    #[cfg(not(target_os = "macos"))]
+    let local = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
+    #[cfg(target_os = "macos")]
+    let local = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
     let reached = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&reached);
     let inside = raw_server_at(local, move |mut socket| {
@@ -530,7 +535,7 @@ fn a_redirect_or_a_second_resolution_does_not_lead_to_this_computer() {
         let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nrouter");
     });
     let server = serve(move |asked| match asked.target.as_str() {
-        "/a/to-address" => Reply::to(302, &format!("http://127.0.0.2:{inside}/admin")),
+        "/a/to-address" => Reply::to(302, &format!("http://{}/admin", SocketAddr::new(local, inside))),
         "/a/to-name" => Reply::to(302, &format!("http://router.test:{inside}/admin")),
         _ => Reply::ok("public").header("connection", "close"),
     });
