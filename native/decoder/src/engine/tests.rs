@@ -1342,7 +1342,17 @@ fn a_key_to_a_hexadecimal_page_is_kept_and_a_page_without_links_says_so() {
 #[test]
 fn the_audio_receiver_reports_its_sizes_and_meets_level_b() {
     let limits = Engine::new().audio_limits();
-    assert_eq!(limits, ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS, local_capacity: None });
+    assert_eq!(
+        limits,
+        ReceiverLimits {
+            store_bytes: AUDIO_ARENA,
+            objects: AUDIO_OBJECTS,
+            records_in_flight: AUDIO_RECORDS,
+            local_capacity: None,
+            local_devices: 0,
+            opus_decoders: neoteletext_audio::MIN_OPUS_DECODERS,
+        }
+    );
     assert_eq!(limits, AUDIO_LIMITS);
     assert!(limits.meets(&LEVEL_B_MINIMUM), "{limits:?} against {LEVEL_B_MINIMUM:?}");
 }

@@ -865,10 +865,10 @@ fn kinds(out: &mut String) {
         for (number, field) in (0_u16..).zip(watch::settings(kind.code, kind.variant).unwrap_or(&[])) {
             let values: Vec<String> = field.values.iter().map(|value| quoted(value)).collect();
             let start = crate::host::sound::default_value(kind.code, kind.variant, number).unwrap_or(field.least);
-            // script-api.md section 3.5.4: inert is why, or null. The
-            // devices' core marks the field and its family document says
-            // why (hallreverb's HR-5).
-            let inert = if field.inert { quoted(INERT) } else { "null".to_owned() };
+            // script-api.md section 3.5.4: inert is why, or null, in the
+            // words of the family document the engine quotes (hallreverb's
+            // HR-5).
+            let inert = field.inert.map_or_else(|| "null".to_owned(), quoted);
             let priority = if field.priority == Priority::Main { "1" } else { "null" };
             let law = match field.law {
                 Law::None => "null".to_owned(),
@@ -906,11 +906,6 @@ fn kinds(out: &mut String) {
     }
     out.push_str("});\n");
 }
-
-/// What `describe` gives as an inert setting's reason (script-api.md
-/// section 3.5.4): the devices' core marks a setting inert and its family
-/// document gives the particular reason (hallreverb's HR-5).
-const INERT: &str = "accepted and changes nothing (the family document says why)";
 
 /// A linear law as `describe` shows it: the amount in its unit from the
 /// value `v`, as the devices' core's `Linear::amount` computes it.

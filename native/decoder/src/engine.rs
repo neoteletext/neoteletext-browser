@@ -99,9 +99,16 @@ const AUDIO_RECORDS: usize = 8;
 /// What the receiver built from these holds. The sound helper renders
 /// every local sound on the mixer's clock, so the port has no capacity of
 /// local sounds to refuse past (the engine's DEC-7888: only a port with
-/// no clock names one).
-const AUDIO_LIMITS: ReceiverLimits =
-    ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS, local_capacity: None };
+/// no clock names one). It lends no device table: a script's devices are
+/// kept by the decoder, and the receiver's own (gap M6) are not used yet.
+const AUDIO_LIMITS: ReceiverLimits = ReceiverLimits {
+    store_bytes: AUDIO_ARENA,
+    objects: AUDIO_OBJECTS,
+    records_in_flight: AUDIO_RECORDS,
+    local_capacity: None,
+    local_devices: 0,
+    opus_decoders: neoteletext_audio::MIN_OPUS_DECODERS,
+};
 // REQ-AUD-017: a desktop receiver, audio Level B, holds at least that
 // level's minimum, which the engine names once (its DEC-2372).
 const _: () = assert!(AUDIO_LIMITS.meets(&LEVEL_B_MINIMUM), "the audio receiver is smaller than audio Level B's minimum");

@@ -17,7 +17,7 @@
 
 use std::ops::RangeInclusive;
 
-use neoteletext_audio::{LIVE_RING_BLOCKS, MAX_RECORD, OPUS_DECODERS, OPUS_FRAME_SAMPLES, OPUS_RATE};
+use neoteletext_audio::{LIVE_RING_BLOCKS, MAX_RECORD, MIN_OPUS_DECODERS, OPUS_FRAME_SAMPLES, OPUS_RATE};
 pub use neoteletext_core::consts::{MAX_SOUND_FILE_BYTES, MAX_SOUND_NAME, MAX_SOUNDS_PER_FILE};
 use neoteletext_core::types::SoundName;
 
@@ -52,7 +52,7 @@ pub const MAX_SOUND_LOADS_IN_FLIGHT: usize = 2;
 pub const MAX_SOUND_LOADS_PER_SECOND: u32 = 4;
 /// Streams open in a container at once: one of the receiver's Opus
 /// decoders stays free for stored sounds.
-pub const MAX_STREAMS: usize = OPUS_DECODERS - 1;
+pub const MAX_STREAMS: usize = MIN_OPUS_DECODERS - 1;
 const _: () = assert!(MAX_STREAMS >= 1);
 /// The longest stream, in seconds: four hours.
 pub const MAX_STREAM_SECONDS: u32 = 14_400;
