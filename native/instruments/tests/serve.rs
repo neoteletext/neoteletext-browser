@@ -45,7 +45,7 @@ fn render(local: u32, sequence: u32, midi: Vec<[u8; 3]>) -> Render {
 
 /// A whole block's request with `placed` messages.
 fn placed(local: u32, sequence: u32, placed: Vec<Placed>) -> Render {
-    Render { local, sequence, release: None, samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(TapBlock::NONE) }
+    Render { local, sequence, release: None, fewer_voices: false, samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(TapBlock::NONE) }
 }
 
 /// An effect's start: no banks, and `setup` as its setup block.
@@ -295,4 +295,107 @@ fn a_release_takes_effect_at_its_own_sample() {
     let without = plain.render(&placed(1, 1, note));
     assert_eq!(with_release.samples(), without.samples(), "the note after the release sounds on");
     assert!(without.samples().iter().any(|&sample| sample != 0) || plain.render(&render(1, 2, Vec::new())).samples().iter().any(|&sample| sample != 0));
+}
+
+/// The envelope stage the meter carries is the engine's own stage code,
+/// Release its greatest (`protocol::instruments::MAX_ENVELOPE_STAGE`,
+/// RULE-27): what the
+/// instrument process writes is what a page's rules read.
+#[test]
+fn the_meter_stage_codes_are_the_rules_own() {
+    use neoteletext_audio_instruments::midi::{MeterStage, StageCode as _};
+    assert_eq!(MeterStage::Release.code(), protocol::instruments::MAX_ENVELOPE_STAGE);
+}
+
+/// DEC-7888 step (a), gap M6: a request with `fewer_voices` holds the
+/// family to half its voices through its own "most voices", which
+/// releases the oldest held notes as the instrument steals them, and one
+/// without it gives them back. synth7's default voice releases at rate
+/// 99, so a released note is silent and its voice free within the blocks
+/// let pass here.
+#[test]
+fn fewer_voices_halves_the_voices_and_restores_them() {
+    const KEYS: u8 = 16;
+    // Blocks enough for a released note of the default voice to end.
+    const SETTLE_BLOCKS: u32 = 100;
+    let mut instruments = Instruments::default();
+    assert!(instruments.start(start(1)));
+    let mut sequence = 0;
+    let mut settled = |instruments: &mut Instruments, fewer_voices: bool, notes: Vec<[u8; 3]>| {
+        sequence += 1;
+        let mut block = instruments.render(&Render { fewer_voices, ..render(1, sequence, notes) });
+        for _ in 0..SETTLE_BLOCKS {
+            sequence += 1;
+            block = instruments.render(&Render { fewer_voices, ..render(1, sequence, Vec::new()) });
+        }
+        block.meters[0].voices
+    };
+    let notes = |from: u8| (from..from + KEYS).map(|key| [0x90, key, 100]).collect::<Vec<_>>();
+    assert_eq!(settled(&mut instruments, false, notes(40)), KEYS, "synth7's 16 voices, every key held");
+    assert_eq!(settled(&mut instruments, true, Vec::new()), KEYS / 2, "half the voices while the ladder holds it");
+    assert_eq!(settled(&mut instruments, false, notes(60)), KEYS, "all 16 again once restored");
+}
+
+/// S106-42, gap M5: synth60's arpeggio on the timing clock plays nothing
+/// while no clock comes, and steps once MIDI's start and timing clocks
+/// arrive as real-time messages placed in the request.
+#[test]
+fn synth60s_arpeggio_follows_the_timing_clock() {
+    use neoteletext_audio_instruments::midi::Message as Midi;
+    use neoteletext_audio_instruments::synth106::interface::{Model, setting_messages};
+    use neoteletext_audio_instruments::watch;
+    const SYNTH106: u8 = 14;
+    const SYNTH60: u8 = 1;
+    let number = |name: &str| {
+        let fields = watch::settings(SYNTH106, SYNTH60).unwrap();
+        u16::try_from(fields.iter().position(|field| field.name == name).unwrap()).unwrap()
+    };
+    // The arpeggio on, stepped every sixteenth of the timing clock, as
+    // its setting messages give it.
+    let mut setup = Vec::new();
+    for (name, value) in [("arpeggio", 1), ("arpeggio_clock", 3)] {
+        for message in setting_messages(Model::Synth60, 0, number(name), value).unwrap().iter() {
+            let Midi::Channel(channel) = message else { panic!("synth60's settings are control changes") };
+            setup.extend([0, channel.status, channel.data1, channel.data2]);
+        }
+    }
+    let mut instruments = Instruments::default();
+    assert!(instruments.start(Start { local: 1, family: SYNTH106, variant: SYNTH60, option: 0, split: 0, banks: Vec::new(), setup }));
+    let held = instruments.render(&render(1, 1, vec![[0x90, 60, 100], [0x90, 64, 100]]));
+    let waiting = instruments.render(&render(1, 2, Vec::new()));
+    assert!(held.samples().iter().chain(waiting.samples()).all(|&sample| sample == 0), "no clock, no step");
+    // Start, then a timing clock a block: the step's key goes down at the
+    // first clock and up half a step (three clocks) later. Twelve blocks
+    // are two steps at six clocks a step.
+    let clocked_blocks = 12;
+    let real_time = |status: u8| Placed { offset: 0, message: Message::Channel([status, 0, 0]) };
+    let mut heard = false;
+    for block in 0..clocked_blocks {
+        let clocks = if block == 0 { vec![real_time(0xFA), real_time(0xF8)] } else { vec![real_time(0xF8)] };
+        heard |= instruments.render(&placed(1, 3 + block, clocks)).samples().iter().any(|&sample| sample != 0);
+    }
+    assert!(heard, "the first step sounds");
+}
+
+/// S7-41, gap M7: a 32-voice dump placed as a system exclusive message is
+/// held as the bank synth7's programs choose among: a program then plays
+/// its voice, here one silenced, where the default voice sounds without it.
+#[test]
+fn a_dx7_bank_sent_is_the_bank_its_programs_choose_among() {
+    use neoteletext_audio_instruments::synth7::sysex::{bank_dump, read_voice_dump};
+    use neoteletext_audio_instruments::{packing, watch};
+    let fields = watch::settings(SYNTH7, 0).unwrap();
+    let level = u16::try_from(fields.iter().position(|field| field.name == "op1_output_level").unwrap()).unwrap();
+    let mut voice = [0_u8; packing::MOST_PATCH_FORM_BYTES];
+    let length = packing::pack(SYNTH7, 0, &[(level, 0)], &mut voice).unwrap();
+    let (_, silent) = read_voice_dump(&voice[..length]).unwrap();
+    let dump = bank_dump(&[silent; 32]);
+    let program_and_note = |instruments: &mut Instruments, sequence: u32| instruments.render(&render(1, sequence, vec![[0xC0, 0, 0], NOTE_ON]));
+    let mut bare = Instruments::default();
+    assert!(bare.start(start(1)));
+    assert!(program_and_note(&mut bare, 1).samples().iter().any(|&sample| sample != 0), "no bank: the default voice sounds");
+    let mut banked = Instruments::default();
+    assert!(banked.start(start(1)));
+    let _ = banked.render(&placed(1, 1, vec![Placed { offset: 0, message: Message::SystemExclusive(dump[1..].to_vec()) }]));
+    assert!(program_and_note(&mut banked, 2).samples().iter().all(|&sample| sample == 0), "voice 1 of the bank sent, silenced");
 }

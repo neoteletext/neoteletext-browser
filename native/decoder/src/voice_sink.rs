@@ -26,8 +26,9 @@ use std::collections::BTreeMap;
 use neoteletext_audio::port::{LocalStart, SoundFormat, SoundId, Start, VoiceSink};
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
-use neoteletext_audio_instruments::watch::Watched;
-use protocol::audio::{AT_UNITS_PER_MS, Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, MIDI_KIND_MASK, MOST_SCHEDULED_BYTES, Sound};
+use neoteletext_audio_instruments::midi::status::SYSTEM_EXCLUSIVE;
+use neoteletext_audio_instruments::watch::{self, Watched};
+use protocol::audio::{AT_UNITS_PER_MS, Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, MIDI_KIND_MASK, MOST_SCHEDULED_BYTES, Sound, hold_bank};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
@@ -49,6 +50,9 @@ struct Device {
     variant: u8,
     /// Its tracker (RULE-30), fed its setup and every message given it.
     tracker: Box<Watched>,
+    /// The bank its programs choose among: synth7's 32-voice dump a script
+    /// sent it (`Dx7.bank`, gap M7), as the instrument process holds it.
+    banks: Vec<Vec<u8>>,
 }
 
 /// What a message given a tracker later is.
@@ -115,7 +119,7 @@ impl ChannelSound {
             return Some((tracker, &self.banks));
         }
         let found = self.devices.iter_mut().find(|held| held.id == device)?;
-        Some((&mut found.tracker, &[]))
+        Some((&mut found.tracker, &found.banks))
     }
 
     /// A channel on which nothing plays, its gain standing.
@@ -225,6 +229,17 @@ impl Heard {
             }
             return;
         }
+        if let Pending::Exclusive(bytes) = what
+            && let Some(found) = heard.devices.iter_mut().find(|held| held.id == device)
+        {
+            let whole: Vec<u8> = core::iter::once(SYSTEM_EXCLUSIVE).chain(bytes.iter().copied()).collect();
+            if watch::bank_message(found.family, &whole) {
+                // The internal memory its programs 0 to 31 choose among
+                // from now on (S7-50), as the instrument process holds it.
+                hold_bank(&mut found.banks, whole);
+                return;
+            }
+        }
         let Some((tracker, banks)) = heard.tracker(device) else { return };
         let images: Vec<&[u8]> = banks.iter().map(Vec::as_slice).collect();
         let banks = Banks::new(&images);
@@ -281,7 +296,7 @@ impl Heard {
         let none = Banks::new(&[]);
         if let Some(mut tracker) = Watched::new(family, variant, &none) {
             tracker.take_block(setup, &none);
-            heard.devices.push(Device { id, family, variant, tracker: Box::new(tracker) });
+            heard.devices.push(Device { id, family, variant, tracker: Box::new(tracker), banks: Vec::new() });
         }
     }
 

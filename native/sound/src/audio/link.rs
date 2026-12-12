@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use protocol::audio::LocalStart;
 use protocol::instruments::{
-    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_INSTRUMENTS, MAX_RENDER_BYTES, METER_PARTS, PartMeter, PlacedBytes, Start, TAP_CHANNELS,
-    TapBlock, ToInstruments, encode_render, read_from_instruments, write_to_instruments,
+    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_INSTRUMENTS, MAX_RENDER_BYTES, METER_PARTS, PartMeter, PlacedBytes, RenderHead, Start,
+    TAP_CHANNELS, TapBlock, ToInstruments, encode_render, read_from_instruments, write_to_instruments,
 };
 
 use super::resample::MIX_RATE_HZ;
@@ -289,17 +289,18 @@ impl Link {
     }
 
     /// Asks for the next block of local sound `local`, `samples` long, with
-    /// the messages `placed` in it, every note released at `release`, and
-    /// an effect's `taps`: the request is written and not waited for
-    /// (DEC-7888 item 3). On the audio thread: no allocation, and no wait
-    /// for the pipe, which a start may hold.
-    pub(super) fn ask(&self, local: u32, release: Option<u8>, samples: usize, placed: &PlacedBytes, taps: &TapBlock) -> Asked {
+    /// the messages `placed` in it, every note released at `release`, held
+    /// to half its voices while `fewer_voices`, and an effect's `taps`:
+    /// the request is written and not waited for (DEC-7888 item 3). On the
+    /// audio thread: no allocation, and no wait for the pipe, which a start
+    /// may hold.
+    pub(super) fn ask(&self, local: u32, release: Option<u8>, fewer_voices: bool, samples: usize, placed: &PlacedBytes, taps: &TapBlock) -> Asked {
         if self.failed() {
             return Asked::Lost;
         }
         let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
         let mut request = [0_u8; MAX_RENDER_BYTES];
-        let Ok(length) = encode_render(&mut request, local, sequence, release, samples, placed, taps) else {
+        let Ok(length) = encode_render(&mut request, RenderHead { local, sequence, release, fewer_voices, samples }, placed, taps) else {
             // Only a block out of the mixer's bounds: every message was
             // checked as it was placed.
             return Asked::Busy;

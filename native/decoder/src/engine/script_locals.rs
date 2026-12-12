@@ -18,6 +18,7 @@
 use neoteletext_audio::record::{Control, Operation as ControlOperation};
 use neoteletext_audio::{CHANNELS, DUCK_PERCENT};
 use neoteletext_audio_instruments::midi::block::{Events, Read};
+use neoteletext_audio_instruments::midi::status::SYSTEM_EXCLUSIVE;
 use neoteletext_audio_instruments::midi::{ChannelMessage, Message};
 use neoteletext_audio_instruments::watch;
 use neoteletext_rules::table::{
@@ -344,23 +345,8 @@ impl Engine {
                     self.audio.rule_command(&command, &mut Outbox::at(&mut self.sounds, &mut self.heard, at));
                 }
                 SoundOperation::LocalStart { .. } => self.script_device_start(operation),
-                &SoundOperation::Midi { local, status, data1, data2, at } => {
-                    let Some(device) = self.script_device(local) else { continue };
-                    let message = Message::Channel(ChannelMessage { status, data1, data2 });
-                    if watch::accepts(device.code, device.variant, &message)
-                        && self.script_send(Audio::LocalMidi { channel: device.channel, device: device.device, at, status, data1, data2 })
-                    {
-                        self.heard.schedule(device.channel, device.device, at, Pending::Channel { status, data1, data2 });
-                    }
-                }
-                SoundOperation::SystemExclusive { local, bytes, at } => {
-                    let Some(device) = self.script_device(*local) else { continue };
-                    if watch::accepts(device.code, device.variant, &Message::SystemExclusive(bytes))
-                        && self.script_send(Audio::LocalSystemExclusive { channel: device.channel, device: device.device, at: *at, bytes: bytes.clone() })
-                    {
-                        self.heard.schedule(device.channel, device.device, *at, Pending::Exclusive(bytes.clone()));
-                    }
-                }
+                &SoundOperation::Midi { local, status, data1, data2, at } => self.script_midi(local, [status, data1, data2], at),
+                SoundOperation::SystemExclusive { local, bytes, at } => self.script_exclusive(*local, bytes, *at),
                 &SoundOperation::LocalStop { local, fade_ms, at } => {
                     let Some(device) = self.script_device(local) else { continue };
                     // The device ends at its time and the channel plays on
@@ -399,6 +385,35 @@ impl Engine {
     /// is no count of devices (DEC-7904 item 14, `MOST_LOCAL_SOUNDS`
     /// withdrawn). A start refused here is told as one the instrument
     /// process refused.
+    /// Operation 33 (section 3.5.7): one channel message, or a system
+    /// real-time message (gap M5), to the script's device `local`.
+    fn script_midi(&mut self, local: u16, [status, data1, data2]: [u8; 3], at: u16) {
+        let Some(device) = self.script_device(local) else { return };
+        // A real-time message is the arpeggiators' clock: sent, and
+        // nothing a tracker reads (RULE-29).
+        let real_time = protocol::audio::is_real_time(status);
+        let message = if real_time { Message::RealTime(status) } else { Message::Channel(ChannelMessage { status, data1, data2 }) };
+        if watch::accepts(device.code, device.variant, &message)
+            && self.script_send(Audio::LocalMidi { channel: device.channel, device: device.device, at, status, data1, data2 })
+            && !real_time
+        {
+            self.heard.schedule(device.channel, device.device, at, Pending::Channel { status, data1, data2 });
+        }
+    }
+
+    /// Operation 34 (section 3.5.7): one system exclusive message to the
+    /// script's device `local`.
+    fn script_exclusive(&mut self, local: u16, bytes: &[u8], at: u16) {
+        let Some(device) = self.script_device(local) else { return };
+        // synth7's 32-voice dump is the device's bank (gap M7), which no
+        // family's `accepts` takes as a message.
+        let whole: Vec<u8> = core::iter::once(SYSTEM_EXCLUSIVE).chain(bytes.iter().copied()).collect();
+        let taken = watch::accepts(device.code, device.variant, &Message::SystemExclusive(bytes)) || watch::bank_message(device.code, &whole);
+        if taken && self.script_send(Audio::LocalSystemExclusive { channel: device.channel, device: device.device, at, bytes: bytes.to_vec() }) {
+            self.heard.schedule(device.channel, device.device, at, Pending::Exclusive(bytes.to_vec()));
+        }
+    }
+
     fn script_device_start(&mut self, operation: &SoundOperation) {
         let SoundOperation::LocalStart { local, channel, code, variant, gain, fade_ms, duck, option, split, setup, at, .. } = operation else { return };
         let (local, channel, code, variant) = (*local, *channel, *code, *variant);

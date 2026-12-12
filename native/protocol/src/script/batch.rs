@@ -493,7 +493,9 @@ pub enum SoundOperation {
     Midi {
         /// The local sound.
         local: u16,
-        /// The status, one of [`MIDI_STATUSES`] with any MIDI channel.
+        /// The status, one of [`MIDI_STATUSES`] with any MIDI channel, or
+        /// one of [`crate::audio::REAL_TIME_STATUSES`] (the arpeggiators'
+        /// clock, DEC-7960).
         status: u8,
         /// The first data byte.
         data1: u8,
@@ -1093,7 +1095,7 @@ impl SoundOperation {
                     && *duck <= MAX_DUCK
                     && setup.len() <= MOST_SETUP_BYTES
             }
-            Self::Midi { local, status, data1, data2, at } => *local != 0 && crate::audio::check_midi(*status, *data1, *data2).is_ok() && *at <= MOST_AT,
+            Self::Midi { local, status, data1, data2, at } => *local != 0 && crate::audio::check_device_midi(*status, *data1, *data2).is_ok() && *at <= MOST_AT,
             Self::SystemExclusive { local, bytes, at } => *local != 0 && whole_system_exclusive(bytes) && *at <= MOST_AT,
             Self::LocalStop { local, fade_ms, at } => *local != 0 && fade(*fade_ms) && *at <= MOST_AT,
             Self::Clear { local } => *local != 0,

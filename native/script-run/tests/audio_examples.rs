@@ -30,9 +30,8 @@
 //! | `radio.ttau` | a stream: 330 Hz for eight seconds | `neottx sound stream --label Radio` |
 //! | `talk.ttau` | a stream: 220 Hz for four seconds | `neottx sound stream --label Talk` |
 //!
-//! a07 and a17 start the CS-80 from its preset tones and a19 gives the
-//! DX7 a whole bank: they wait for the engine's gaps M4 and M7
-//! (script-api.md section 3.5.13), and are ignored tests naming them.
+//! a07 and a17 start the CS-80 from its preset tones (gap M4), a17 moves
+//! its ribbon (gap M5), and a19 gives the DX7 a whole bank (gap M7).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "tests")]
 
 mod common;
@@ -217,33 +216,76 @@ fn a18_the_sid_player_sounds() {
     assert!(heard(include_str!("pages/audio-examples/a18.js"), None).energy(1, 60) > 0);
 }
 
-/// a07 and a17: the CS-80 started from two of its preset tones, which
-/// wait for the families' packers and the preset tones' table (gap M4);
-/// a17's ribbon waits for its controller (gap M5) and its key pressure
-/// for RULE-21's reader (gap M1). Asked for, they fail at the start.
+/// a07 and a17: the CS-80 started from two of its preset tones (S80-42,
+/// gap M4) sounds; a17's key pressure (gap M1) and ribbon (S80-48, gap
+/// M5) are taken, and S swaps a07's second tone for another preset.
 #[test]
-#[ignore = "waits for the engine's gap M4 (the CS-80's preset tones), and a17 for M1 and M5, of script-api.md section 3.5.13"]
 fn a07_and_a17_the_cs80_from_its_preset_tones() {
     assert!(heard(include_str!("pages/audio-examples/a07.js"), None).energy(1, 180) > 0);
+    assert!(heard(include_str!("pages/audio-examples/a07.js"), Some("60 key s\n")).energy(61, 180) > 0, "the preset tone swapped");
     assert!(heard(include_str!("pages/audio-examples/a17.js"), None).energy(1, 60) > 0);
 }
 
-/// a19: a DX7 32-voice bank fetched and given whole to the device, which
-/// waits for messages up to the family's largest (gap M7). The bank
-/// served is 32 voices of zeros named VOICE 1 to VOICE 32, in S7-41's
-/// form. Asked for, it fails.
+/// a19: a DX7 32-voice bank fetched and given whole to the device (gap
+/// M7) is the bank its programs choose among: voice 1 sounds. The bank
+/// served is 32 voices named VOICE 1 to VOICE 32, in S7-41's form, each
+/// six carriers at full level; a device with no bank plays the default
+/// voice, so the first program of a bank of silent voices is silent.
 #[test]
-#[ignore = "waits for the engine's gap M7 (a synth7 bank given to a device) of script-api.md section 3.5.13"]
 fn a19_the_dx7_plays_from_its_bank() {
+    assert!(a19_with(PACKED_SINE).energy(30, 120) > 0, "voice 1 of the bank sounds");
+    assert!(a19_with(PACKED_SILENT).silent(), "voice 1 of a bank of silent voices");
+}
+
+/// S7-41's packed voice (the DX7's own table, 128 bytes): each operator's
+/// 17 bytes, operator 6 first (four rates, four levels, break point, two
+/// depths, the curves, rate scaling and detune, the two sensitivities,
+/// output level, mode and coarse frequency, fine frequency), then the
+/// pitch envelope's four rates and four levels, algorithm, feedback and
+/// sync, the LFO's five bytes, transpose and the name. Here every operator
+/// at rate 99, levels 99, 99, 99 and 0, output level 99 and ratio 1, under
+/// algorithm 32 (stored 31: all six carriers), transpose 24 (none).
+const PACKED_SINE: [u8; 118] = {
+    const OPERATOR: [u8; 17] = [99, 99, 99, 99, 99, 99, 99, 0, 0, 0, 0, 0, 7 << 3, 0, 99, 1 << 1, 0];
+    let mut voice = [0_u8; 118];
+    let mut place = 0;
+    while place < 102 {
+        voice[place] = OPERATOR[place % 17];
+        place += 1;
+    }
+    // Pitch envelope: rates 99, levels 50 (no movement); algorithm 32;
+    // LFO speed 35, its wave a triangle; transpose 24.
+    let tail = [99, 99, 99, 99, 50, 50, 50, 50, 31, 1 << 3, 35, 0, 0, 0, 0, 24];
+    let mut at = 0;
+    while at < tail.len() {
+        voice[102 + at] = tail[at];
+        at += 1;
+    }
+    voice
+};
+/// The same voice with every operator's output level 0.
+const PACKED_SILENT: [u8; 118] = {
+    let mut voice = PACKED_SINE;
+    let mut operator = 0;
+    while operator < 6 {
+        voice[operator * 17 + 14] = 0;
+        operator += 1;
+    }
+    voice
+};
+
+/// a19 run with a bank of 32 voices `voice`, named VOICE 1 to VOICE 32.
+fn a19_with(voice: [u8; 118]) -> Heard {
     // S7-41: F0 43 0n 09 20 00, 32 packed voices of 128 bytes, the
     // checksum, F7; a voice's name is its last ten bytes.
     const VOICES: usize = 32;
     const PACKED_VOICE_BYTES: usize = 128;
     const NAME_BYTES: usize = 10;
     let mut data = vec![0_u8; VOICES * PACKED_VOICE_BYTES];
-    for voice in 0..VOICES {
-        let name = format!("{:<10}", format!("VOICE {}", voice + 1));
-        let end = (voice + 1) * PACKED_VOICE_BYTES;
+    for one in 0..VOICES {
+        let name = format!("{:<10}", format!("VOICE {}", one + 1));
+        let end = (one + 1) * PACKED_VOICE_BYTES;
+        data[end - PACKED_VOICE_BYTES..end - NAME_BYTES].copy_from_slice(&voice);
         data[end - NAME_BYTES..end].copy_from_slice(name.as_bytes());
     }
     let sum = data.iter().fold(0_u8, |sum, byte| sum.wrapping_add(*byte));
@@ -265,6 +307,9 @@ fn a19_the_dx7_plays_from_its_bank() {
     assert_eq!(status(&made), Status::Matched, "{log:#?}");
     assert!(!log.iter().any(|line| line.contains("uncaught") || line.contains("Error")), "{log:#?}");
     assert!(log.iter().any(|line| line.ends_with("1 VOICE 1   ")), "the names are listed from the dump: {log:#?}");
+    let wav = find(&made, SOUND_FILE).unwrap();
+    let samples = wav[WAV_HEADER_BYTES..].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+    Heard { samples, log }
 }
 
 /// a02, a05, a11 and a14 load a sound file, which the runner serves from
