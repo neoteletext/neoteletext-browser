@@ -136,34 +136,46 @@ const [naplpsApi, naplpsChannelShare, naplpsUnitPlace] = (function () {
     }
     return { x, y, localX: x, localY: y };
   }
-  // The event as nt.naplps.on gives it, by the object's id: its point is
-  // the unit screen's already (unitPlace).
-  function unitEvent(event, id) {
+  // The event as nt.naplps.on gives it, by the object's id and as the
+  // type it was listened for: its point is the unit screen's already
+  // (unitPlace).
+  function unitEvent(type, event, id) {
     const x = event.x;
     const y = event.y;
     const at = bounds(id);
     return Object.freeze({
-      type: event.type, id, path: Object.freeze([id]), x, y, localX: at ? x - at.x : 0, localY: at ? y - at.y : 0,
+      type, id, path: Object.freeze([id]), x, y, localX: at ? x - at.x : 0, localY: at ? y - at.y : 0,
       button: event.button, buttons: event.buttons, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
       deltaX: event.deltaX, deltaY: event.deltaY,
       preventDefault() { event.preventDefault(); },
       stopPropagation() { event.stopPropagation(); },
     });
   }
+  // The pointer types an object or region is listened to for (sections
+  // 4.2 and 7.10); `click` is heard as the release over the thing that was
+  // pressed, which is the press's own target, as on ReGIS and teletext
+  // (TODO-7978 item 3: it was registered as a type nothing raises).
+  const POINTER_TYPES = ["click", "pointerdown", "pointerup", "pointerenter", "pointerleave", "pointermove"];
   function on(type, target, handler) {
     if (typeof handler !== "function") throw new TypeError("a handler is a function");
+    const pointer = POINTER_TYPES.includes(type);
+    if (!pointer && type !== "wheel" && type !== "cycleend") {
+      throw new TypeError("nt.naplps.on: " + JSON.stringify(type) + " is not an event of an object or region; they are " + POINTER_TYPES.join(", ") + ", wheel and cycleend (sections 4.2 and 7.10)");
+    }
     const found = matching(target);
     if (found.length === 0) throw new TypeError("no object or region matches " + target);
     // Section 4.3: picking never reports what is not detectable.
-    if (found.some((held) => !held.detectable)) throw new TypeError("a pointer listener is on a detectable object or region only: " + target);
+    if (pointer && found.some((held) => !held.detectable)) throw new TypeError("a pointer listener is on a detectable object or region only: " + target);
+    const heard = type === "click" ? "pointerup" : type;
     const added = [];
     for (const [id, held] of byId) {
       if (!found.includes(held)) continue;
-      const listener = (event) => handler(unitEvent(event, id));
-      held.target.addEventListener(type, listener);
+      // A once cycle's end carries the thing's id alone (section 4.2).
+      const listener = type === "cycleend" ? () => handler(Object.freeze({ type, id })) : (event) => handler(unitEvent(type, event, id));
+      held.target.addEventListener(heard, listener);
       added.push([held.target, listener]);
     }
-    return Object.freeze({ remove() { for (const [thing, listener] of added) thing.removeEventListener(type, listener); } });
+    return Object.freeze({ remove() { for (const [thing, listener] of added) thing.removeEventListener(heard, listener); } });
   }
 
   const animation = Object.freeze({

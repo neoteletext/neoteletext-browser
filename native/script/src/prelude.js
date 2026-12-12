@@ -941,7 +941,13 @@ class Nt extends EventTarget {
   get page() { return isPage() ? ownPage() : pageNow(); }
   get keys() { return keys; }
   get pointer() {
-    const [x, y, buttons, inside, handle] = host(OP.POINTER_STATE).split(",").map(Number);
+    const [dotX, dotY, buttons, inside, handle] = host(OP.POINTER_STATE).split(",").map(Number);
+    // Section 3.4: in the renderer's own coordinates, as section 4.4 gives
+    // them; on a NAPLPS page the unit screen's point, y up, not the host's
+    // dot (TODO-7969 did this for the events). A pointer the host has no
+    // place for is all zero, as section 3.4 says.
+    const known = inside === 1 || dotX !== 0 || dotY !== 0;
+    const { x, y } = known && renderer() === "naplps" ? naplpsUnitPlace(dotX, dotY, null) : { x: dotX, y: dotY };
     return { x, y, buttons, inside: inside === 1, target: things.get(handle) || null };
   }
   get shared() { return shared; }
