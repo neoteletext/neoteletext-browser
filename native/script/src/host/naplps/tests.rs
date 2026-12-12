@@ -629,3 +629,23 @@ fn removing_an_object_leaves_every_other_cycle_in_phase() {
     let expected: Vec<u64> = core::iter::once(0).chain(REMOVALS.iter().map(|(at, _)| *at)).collect();
     assert_eq!(whole_at, expected, "a record of every object first, then at each removal and only there");
 }
+
+/// A call that throws changes nothing (script-api.md's conventions), and
+/// the first one that would open a generation is no exception: its RESET
+/// is not left staged, so the page file's picture stays (the fuzz target
+/// `script_raw_escape`'s seed `naplps-reset`). A call that succeeds after
+/// it opens the generation as before.
+#[test]
+fn a_refused_first_call_opens_no_generation() {
+    let mut host = host();
+    let refused = call(&mut host, Op::NP_PAINT, r#"[{ "op": "raw", "bytes": [14, 32, 127, 127] }]"#);
+    assert!(matches!(refused, Reply::Type(_)), "{refused:?}");
+    let refused_macro = call(&mut host, Op::NP_DEFINE_MACRO, r#"{ "id": "m", "instructions": [{ "op": "raw", "bytes": [14, 32, 127, 127] }] }"#);
+    assert!(matches!(refused_macro, Reply::Type(_)), "{refused_macro:?}");
+    assert_eq!(host.take_batch(0, &[]).naplps, None, "a refused call staged the generation's opening");
+    at(&mut host, 1);
+    assert_eq!(call(&mut host, Op::NP_PAINT, r#"[{ "op": "selectColor", "entry": 7 }]"#), Reply::Undefined);
+    let opened = host.take_batch(1, &[]).naplps.expect("the accepted paint is staged");
+    assert!(opened.new_generation, "the first accepted call opens the generation");
+    assert!(opened.bytes.starts_with(&[0x0E, 0x20, 0x7F, 0x7F]), "with its RESET: {:?}", opened.bytes);
+}

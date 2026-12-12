@@ -71,6 +71,13 @@ fn main() {
     let mut settings = config::config();
     settings.target(&target).expect("Cranelift compiles for the target");
     settings.cranelift_opt_level(wasmtime::OptLevel::Speed);
+    // The program's engine takes wasmtime's default, ASan-compatible code
+    // exactly when wasmtime is built with AddressSanitizer, and refuses an
+    // image whose setting differs (`Config::asan_compatible_code`, part of
+    // the image's compatibility key). This script is never built with the
+    // sanitizer, even when the program is (the fuzz targets), so the image
+    // takes the target's setting, which Cargo gives as `sanitize` cfg.
+    settings.asan_compatible_code(target_has_address_sanitizer());
     let engine = wasmtime::Engine::new(&settings).expect("the engine's settings are accepted");
     let image = engine.precompile_module(&module).expect("the module compiles");
     let largest = config::largest_section_alignment(&image).expect("the image is a 64-bit little-endian ELF file");
@@ -106,6 +113,12 @@ fn main() {
         println!("cargo:rustc-env=NT_SNAPSHOT_STALE=1");
     }
     fs::write(out.join("nt-prelude.snapshot"), made).expect("the snapshot is written");
+}
+
+/// Whether the program is built with the address sanitizer: Cargo gives the
+/// target's `sanitize` cfg values, comma-separated, to build scripts.
+fn target_has_address_sanitizer() -> bool {
+    env::var("CARGO_CFG_SANITIZE").is_ok_and(|sanitizers| sanitizers.split(',').any(|sanitizer| sanitizer == "address"))
 }
 
 /// The SHA-256 of `bytes`: the snapshot's identity.
