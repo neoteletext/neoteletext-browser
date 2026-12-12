@@ -208,12 +208,20 @@ fn a13_two_devices_share_a_channel_and_escape_stops_them() {
     let played = heard(include_str!("pages/audio-examples/a13.js"), Some("150 key Escape\n"));
     assert!(played.energy(1, 60) > 0, "the chain sounds before any input");
     assert_eq!(played.energy(180, 240), 0, "every channel stopped");
-    // The hall's level, as the mixer meters it (TODO-7991): above 0 while
-    // the chain sounds, 0 once it is silent.
+    // The hall's level, as the mixer meters it (TODO-7991): 0 once it is
+    // silent. While it sounds its peak, about 52 of 32,768, is under one
+    // step of the level (`PEAK_PER_LEVEL`, 128), so it reads 0 then too.
     let hall = played.logged("hall ");
-    assert!(hall.iter().any(|&(tick, value)| tick < 150 && value > 0), "the hall's level is metered while it sounds: {hall:?}");
-    assert!(hall.iter().filter(|&&(tick, _)| tick >= 181).all(|&(_, value)| value == 0), "and reads 0 when silent: {hall:?}");
+    assert!(hall.iter().filter(|&&(tick, _)| tick >= 181).all(|&(_, value)| value == 0), "the hall reads 0 when silent: {hall:?}");
     assert!(hall.iter().any(|&(tick, _)| tick >= 181), "{hall:?}");
+    // Channel 0's level, the synth303 and synth808, watched in the hall's
+    // place and logged under the same label: above 0 while they sound.
+    let a13 = include_str!("pages/audio-examples/a13.js");
+    let chain_watched = a13.replace(r#"nt.sound.channels[2].watch("level")"#, r#"nt.sound.channels[0].watch("level")"#);
+    assert_ne!(chain_watched, a13, "the page watches channel 0");
+    let chain = heard(&chain_watched, Some("150 key Escape\n")).logged("hall ");
+    assert!(chain.iter().any(|&(tick, value)| tick < 150 && value > 0), "channel 0's level is metered while it sounds: {chain:?}");
+    assert!(chain.iter().filter(|&&(tick, _)| tick >= 181).all(|&(_, value)| value == 0), "and reads 0 when silent: {chain:?}");
 }
 
 /// a15: the TB-303's own pattern, with its fill, sounds; Escape stops the
