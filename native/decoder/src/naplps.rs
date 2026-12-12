@@ -176,6 +176,12 @@ struct Page {
     /// Its objects as the channel defined them, in raster dots (ANIM-11,
     /// RAS-4), with their labels.
     objects: Vec<Object>,
+    /// Each object's number and its place in `objects`, in order of
+    /// number and then place: an object is found by one binary search,
+    /// whose steps grow by one each time the objects double (DEC-8009),
+    /// where a search of `objects` grew with them. `objects` keeps the
+    /// order the channel gave, which the labels are told in.
+    keys: Vec<(u16, usize)>,
     /// The stream's own picture: the background its objects lie over
     /// (ANIM-12).
     canvas: Canvas,
@@ -323,6 +329,7 @@ impl Page {
             lost: false,
             terminal,
             objects: Vec::new(),
+            keys: Vec::new(),
             canvas,
             presented: Canvas::new(width, height, VIEW).ok()?,
             player,
@@ -386,7 +393,10 @@ impl Page {
         if self.terminal.set_objects(&objects).is_err() {
             return false;
         }
+        let mut keys: Vec<(u16, usize)> = objects.iter().enumerate().map(|(place, object)| (object.number, place)).collect();
+        keys.sort_unstable();
         self.objects = objects;
+        self.keys = keys;
         // The renderer forgets every pointer look with the objects it had,
         // and every animation state: the cursor is shown, and its blink
         // begins again if the object is still there.
@@ -403,9 +413,12 @@ impl Page {
             return false;
         }
         let number = object.number;
-        match self.objects.iter_mut().find(|held| held.number == number) {
-            Some(held) => *held = object,
-            None => self.objects.push(object),
+        if let Some(held) = self.place_of(number).and_then(|place| self.objects.get_mut(place)) {
+            *held = object;
+        } else {
+            let key = self.keys.partition_point(|&(held, _)| held < number);
+            self.keys.insert(key, (number, self.objects.len()));
+            self.objects.push(object);
         }
         // The renderer forgets the redefined object's pointer look, and its
         // animation state: a cursor redefined is shown, and blinks afresh.
@@ -452,9 +465,15 @@ impl Page {
         self.point(viewer);
     }
 
+    /// The place in `objects` of the first object of `number`.
+    fn place_of(&self, number: u16) -> Option<usize> {
+        let key = self.keys.get(self.keys.partition_point(|&(held, _)| held < number))?;
+        (key.0 == number).then_some(key.1)
+    }
+
     /// The object of `number` as the channel defined it.
     fn object(&self, number: u16) -> Option<&Object> {
-        self.objects.iter().find(|object| object.number == number)
+        self.objects.get(self.place_of(number)?)
     }
 
     /// The colour map's sixteen colours at the tick reached, with each
@@ -1599,6 +1618,59 @@ mod tests {
             frames: Vec::new(),
             label: label.into(),
         }
+    }
+
+    /// DEC-8009: a sub-page's objects are found by number at the same cost
+    /// however many it holds. They were found by searching them in turn,
+    /// so a page of hundreds of objects, which DEC-8009's bytes allow where
+    /// the count allowed 64, paid for each one on every lookup. Redefining
+    /// keeps the first of a number found, and an object added is found.
+    #[test]
+    fn an_object_is_found_at_the_same_cost_however_many_objects_there_are() {
+        use std::time::{Duration, Instant};
+        /// Lookups timed at each size, spread over every number held.
+        const LOOKUPS: u32 = 4096;
+        /// Runs at each size, of which the quickest is taken, as one run
+        /// on a busy machine may be slowed by anything.
+        const RUNS: u32 = 7;
+        /// The sizes compared: a page's few objects, and many: 256 of one
+        /// frame fit the renderer's state bound, `MAX_OBJECT_STATE_BYTES`,
+        /// which holds 300 (DEC-8027).
+        const FEW: u16 = 16;
+        const MANY: u16 = 256;
+        /// How much slower the lookups among many may be: a binary search
+        /// takes four steps more, a search in turn 16 times as many.
+        const MOST_RATIO: u32 = 4;
+        let least = |count: u16| {
+            let mut pages = NaplpsPages::default();
+            pages.read(&record(0x100, 1, 0, b"A"));
+            pages.set_objects(0x100, 0, 1, Scope::Whole, None, (1..=count).map(|number| Object { shown: false, ..square(number, "") }).collect());
+            let page = &pages.pages[&(0x100, 0)];
+            assert_eq!(page.objects.len(), usize::from(count), "the renderer took every object");
+            let mut least = Duration::MAX;
+            for _ in 0..RUNS {
+                let started = Instant::now();
+                for lookup in 0..LOOKUPS {
+                    let number = u16::try_from(lookup % u32::from(count)).unwrap() + 1;
+                    assert_eq!(std::hint::black_box(page.object(number)).map(|object| object.number), Some(number));
+                }
+                least = least.min(started.elapsed());
+            }
+            least
+        };
+        let few = least(FEW);
+        let many = least(MANY);
+        assert!(many <= few.max(Duration::from_micros(1)) * MOST_RATIO, "{many:?} among {MANY} objects against {few:?} among {FEW}");
+
+        let mut pages = NaplpsPages::default();
+        pages.read(&record(0x100, 1, 0, b"A"));
+        pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![square(9, "Nine"), square(3, "Three")]);
+        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![square(3, "Three again")]);
+        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![square(5, "Five")]);
+        let page = &pages.pages[&(0x100, 0)];
+        let label = |number: u16| page.object(number).map(|object| object.label.as_str());
+        assert_eq!((label(9), label(3), label(5), label(4)), (Some("Nine"), Some("Three again"), Some("Five"), None));
+        assert_eq!(pages.labels(0x100, 0), vec![(9, "Nine"), (3, "Three again"), (5, "Five")], "told in the order they came");
     }
 
     /// DEC-7716 item 1: an object placed at raster dots is drawn on
