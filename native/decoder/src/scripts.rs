@@ -409,10 +409,10 @@ impl Scripts {
                 // Only over a thing a script made to take the wheel
                 // (section 4.2; the batch's watch list): anywhere else no
                 // event is sent.
-                let things = self.target(engine).map(|at| engine.script_pick(at, x, y)).unwrap_or_default();
-                let thing = self.reports.wheel_thing(&things);
+                let hit = self.target(engine).map(|at| engine.script_hit(at, x, y)).unwrap_or_default();
+                let thing = self.reports.wheel_thing(&hit.things);
                 let claimed = self.claimed(|manifest| manifest.wheel) && thing.is_some();
-                let event = Event { kind: EventKind::Wheel, numbers: [i32::from(delta_x), i32::from(delta_y), thing.unwrap_or(0), 0], payload: Vec::new() };
+                let event = events::wheel((delta_x, delta_y), thing.unwrap_or(0), &hit);
                 let _ = sequence;
                 self.enqueue(claimed, event, None, false, out)?;
             }

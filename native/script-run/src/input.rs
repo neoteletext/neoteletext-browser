@@ -20,7 +20,7 @@
 //! key whose name is no word can be given: the space bar, whose W3C UI
 //! Events key value is one space, is `\s` (TODO-7415).
 //! | `pointer ACTION X Y [button=N] [buttons=N] [type=mouse\|touch\|pen] [id=N] [secondary] [thing=H] [local=X,Y] [under=H,H,...]` | `pointerdown`, `pointerup`, `pointermove`, `pointerenter`, `pointerleave`, `pointercancel` for the actions `down`, `up`, `move`, `enter`, `leave`, `cancel` |
-//! | `wheel DX DY [thing=H]` | `wheel` |
+//! | `wheel DX DY [thing=H] [at=X,Y] [local=X,Y]` | `wheel`: the amounts in 1/120ths of a wheel step, as the browser sends them (`WHEEL_UNITS_PER_LINE`), so that a smooth device's fractions are given; the pointer at X,Y of the renderer's coordinates, and at the local X,Y of the thing |
 //! | `focus`, `blur` | `focus`, `blur` |
 //! | `hide`, `show` | `visibilitychange`: the tab hidden (the step is the last before the pause), or shown again |
 //! | `navigate CAUSE DESTINATION` | `navigate`; the cause is `script`, `link`, `key` or `browser` |
@@ -245,6 +245,35 @@ fn handles(list: &str) -> Result<Vec<i32>, String> {
     list.split(',').map(|word| whole(word, "the handle")).collect()
 }
 
+/// A wheel line's event.
+fn wheel(words: &[&str]) -> Result<Event, String> {
+    let [delta_x, delta_y, options @ ..] = words else { return Err("a wheel line is `wheel DX DY [thing=H] [at=X,Y] [local=X,Y]`".into()) };
+    let (mut thing, mut at, mut local) = (0, (0, 0), (0, 0));
+    for option in options {
+        match option.split_once('=') {
+            Some(("thing", value)) => thing = whole(value, "the thing's handle")?,
+            Some(("at", value)) => at = pair(value, "`at=` takes X,Y")?,
+            Some(("local", value)) => local = pair(value, "`local=` takes X,Y")?,
+            _ => return Err(format!("`{option}` is not an option of a wheel line: thing=H, at=X,Y or local=X,Y")),
+        }
+    }
+    // The decoder's payload (section 4.2: a wheel event carries the
+    // pointer's fields): the mouse's pointer id, its place, its place
+    // within the thing.
+    let ints = [decoder::scripts::events::POINTER_ID, at.0, at.1, local.0, local.1];
+    Ok(Event {
+        kind: EventKind::Wheel,
+        numbers: [whole(delta_x, "the wheel's x")?, whole(delta_y, "the wheel's y")?, thing, 0],
+        payload: ints.into_iter().flat_map(i32::to_be_bytes).collect(),
+    })
+}
+
+/// Reads `X,Y` of a line's option.
+fn pair(value: &str, what: &str) -> Result<(i32, i32), String> {
+    let (x, y) = value.split_once(',').ok_or(what)?;
+    Ok((whole(x, "the x")?, whole(y, "the y")?))
+}
+
 fn pointer(words: &[&str]) -> Result<Item, String> {
     let [action, x, y, options @ ..] = words else { return Err("a pointer line is `pointer ACTION X Y` and its options".into()) };
     let action = match *action {
@@ -329,20 +358,7 @@ fn items(kind: &str, rest: &str) -> Result<Vec<Item>, String> {
             event(text_event(EventKind::Text, [0; 4], &text))
         }
         "pointer" => Ok(vec![pointer(&words)?]),
-        "wheel" => {
-            let (delta_x, delta_y, thing) = match words.as_slice() {
-                [delta_x, delta_y] => (delta_x, delta_y, 0),
-                [delta_x, delta_y, option] => {
-                    (delta_x, delta_y, whole(option.strip_prefix("thing=").ok_or("a wheel line's option is `thing=H`")?, "the thing's handle")?)
-                }
-                _ => return Err("a wheel line is `wheel DX DY [thing=H]`".into()),
-            };
-            event(Event {
-                kind: EventKind::Wheel,
-                numbers: [whole(delta_x, "the wheel's x")?, whole(delta_y, "the wheel's y")?, thing, 0],
-                payload: Vec::new(),
-            })
-        }
+        "wheel" => event(wheel(&words)?),
         "focus" => none(Item::Event(plain(EventKind::Focus))),
         "blur" => none(Item::Event(plain(EventKind::Blur))),
         "hide" => none(Item::Hide),

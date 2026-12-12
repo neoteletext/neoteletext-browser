@@ -186,7 +186,7 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
           seen.push(["pointerdown", e.x, e.y, e.button, e.buttons, e.pointerId, e.pointerType, e.isPrimary, e.localX, e.localY, e.things.length, e.target === nt, p.x, p.y, p.buttons, p.inside, p.target, "pressure" in e].join());
         });
         nt.addEventListener("pointermove", (e) => seen.push(["pointermove", e.x, e.y].join()));
-        nt.addEventListener("wheel", (e) => seen.push(["wheel", e.deltaX, e.deltaY].join()));
+        nt.addEventListener("wheel", (e) => seen.push(["wheel", e.deltaX, e.deltaY, e.x, e.y, e.localX, e.localY, e.pointerId, e.pointerType, e.row, e.column].join()));
         nt.addEventListener("focus", () => seen.push("focus"));
         nt.addEventListener("blur", () => seen.push("blur"));
         let ticks = 0;
@@ -200,7 +200,7 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
             "text,héllo,true",
             "pointerdown,12,7,1,2,5,touch,true,3,4,0,true,12,7,2,true,,false",
             "pointermove,13,8",
-            "wheel,0,-3",
+            "wheel,0.25,-3.25,12,7,2,3,1,mouse,7,12",
             "focus", "blur",
           ].join(" | "));
           done();
@@ -219,7 +219,10 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
         // Button 1, a touch (type 1 in bits 8 and 9), the primary pointer (bit 10).
         pointer(PointerAction::DOWN, (1 << 4) | (1 << 8) | (1 << 10), 12, 7),
         pointer(PointerAction::MOVE, 0, 13, 8),
-        plain_event(EventKind::Wheel, [0, -3, 0, 0]),
+        // Section 4.2 (TODO-7978 item 2): in 1/120ths of a step, a quarter
+        // across and three and a quarter up, with the pointer's number, its
+        // cell and its place within the thing hit.
+        ints_event(EventKind::Wheel, [30, -390, 0, 0], &[1, 12, 7, 2, 3]),
         plain_event(EventKind::Focus, [0; 4]),
         plain_event(EventKind::Blur, [0; 4]),
     ];
@@ -255,7 +258,7 @@ fn two_contexts_share_only_the_store() {
                 });
                 nt.addEventListener("keydown", (e) => { console.log("channel keydown " + e.key + " " + e.target); if (e.key === "a") e.preventDefault(); });
                 nt.addEventListener("sharedchange", (e) => console.log("channel sharedchange " + e.key + "=" + JSON.stringify(nt.shared.get(e.key))));
-                nt.addEventListener("pagehide", (e) => { console.log("channel pagehide " + e.page.number); done(); });
+                nt.addEventListener("pagehide", (e) => { console.log("channel pagehide " + e.page.number + " " + e.page.url + " " + e.page.renderer); done(); });
                 "#,
             )
             .as_bytes(),
@@ -310,7 +313,9 @@ fn two_contexts_share_only_the_store() {
             "channel keydown Enter null",
             // The page did not claim "a"; the channel did, and cancels it.
             "channel keydown a null",
-            "channel pagehide 100",
+            // Section 4.2: the same fields as pageshow's (the audit of 13
+            // December 2026: it had no url or renderer).
+            "channel pagehide 100 https://example.test/chan/100.tti teletext",
         ]
     );
     // Enter: heard, not cancelled. "a": cancelled by the channel context.

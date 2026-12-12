@@ -150,6 +150,18 @@ pub fn pointer(action: PointerAction, button: u8, hit: &crate::ScriptHit, which:
     }
 }
 
+/// The wheel's event (section 10.3, kind 6): the amounts across and down
+/// in 1/120ths of a step (`protocol::script::WHEEL_UNITS_PER_LINE`), the
+/// thing that takes the wheel, and as its payload the mouse's number, and
+/// where the pointer is in the renderer's own units and within the thing
+/// hit (section 4.2: a wheel event carries the pointer event's fields;
+/// TODO-7978 item 2).
+#[must_use]
+pub fn wheel((delta_x, delta_y): (i16, i16), thing: i32, hit: &crate::ScriptHit) -> Event {
+    let ((x, y), (local_x, local_y)) = (hit.at, hit.local);
+    Event { kind: EventKind::Wheel, numbers: [i32::from(delta_x), i32::from(delta_y), thing, 0], payload: ints([POINTER_ID, x, y, local_x, local_y]) }
+}
+
 /// The pointer came onto a thing or went off it (section 4.2:
 /// `pointerenter`, `pointerleave`, which carry a press's fields), as the
 /// trusted core's picking of a ReGIS drawing says: `at` is the pointer's

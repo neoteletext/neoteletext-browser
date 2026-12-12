@@ -155,7 +155,8 @@ const CustomEvent = eventClass("CustomEvent", ["detail"]);
 const KeyboardEvent = eventClass("KeyboardEvent", ["key", "repeat", "shiftKey", "ctrlKey", "altKey", "metaKey", "lost"]);
 // No pressure, size, tilt, screen or client coordinates (departure D19).
 const PointerEvent = eventClass("PointerEvent", ["pointerId", "pointerType", "isPrimary", "button", "buttons", "x", "y", "localX", "localY", "things"]);
-const WheelEvent = eventClass("WheelEvent", ["deltaX", "deltaY", "x", "y"]);
+// The pointer event's fields and the amounts (section 4.2).
+const WheelEvent = eventClass("WheelEvent", ["deltaX", "deltaY", "pointerId", "pointerType", "isPrimary", "button", "buttons", "x", "y", "localX", "localY", "things"]);
 const NtTextEvent = eventClass("NtTextEvent", ["data"]);
 const NtTickEvent = eventClass("NtTickEvent", ["tick", "missed"]);
 const NtNavigateEvent = eventClass("NtNavigateEvent", ["destination", "cause"]);
@@ -1082,7 +1083,21 @@ function dispatch(kind, a, b, c, d, payload) {
     }
     case EV.WHEEL: {
       const thing = things.get(c) || null;
-      event = new WheelEvent("wheel", { deltaX: a, deltaY: b });
+      // Section 4.2: the pointer event's fields, its place in the
+      // renderer's own coordinates as a pointer event has it (section 4.4),
+      // and the amounts in wheel steps with their fractions, sent in
+      // 1/120ths of a step (TODO-7978 item 2).
+      const [pointerId, dotX, dotY, localX, localY] = payload || [];
+      const place = renderer() === "naplps" ? naplpsUnitPlace(dotX | 0, dotY | 0, thing) : { x: dotX | 0, y: dotY | 0, localX: localX | 0, localY: localY | 0 };
+      event = new WheelEvent("wheel", {
+        deltaX: a / BOUND.WHEEL_UNITS_PER_LINE, deltaY: b / BOUND.WHEEL_UNITS_PER_LINE,
+        pointerId: pointerId | 0, pointerType: "mouse", isPrimary: true, x: place.x, y: place.y, localX: place.localX, localY: place.localY,
+        things: Object.freeze(thing ? [thing] : []),
+      });
+      if (renderer() === "teletext") {
+        Object.defineProperty(event, "row", { value: dotY | 0, enumerable: true });
+        Object.defineProperty(event, "column", { value: dotX | 0, enumerable: true });
+      }
       if (thing) target = thing;
       bubbles = true;
       break;
@@ -1120,9 +1135,17 @@ function dispatch(kind, a, b, c, d, payload) {
       // What a renderer's part drew for the channel context goes with
       // the page (section 3.1), before a listener hears of it.
       for (const hidden of core.pageHides) hidden();
-      event = withFields(new Event("pagehide"), {
-        page: Object.freeze({ number: (a + 0x1000).toString(16).slice(1).toUpperCase(), subpage: b <= 0 ? null : (b + 0x10000).toString(16).slice(1).toUpperCase() }),
-      });
+      {
+        // Section 4.2: the same fields as pageshow. The host holds the
+        // page shown until the next is, so this is the page left.
+        const left = pageNow();
+        event = withFields(new Event("pagehide"), {
+          page: Object.freeze({
+            number: (a + 0x1000).toString(16).slice(1).toUpperCase(), subpage: b <= 0 ? null : (b + 0x10000).toString(16).slice(1).toUpperCase(),
+            url: left ? left.url : "", renderer: left ? left.renderer : "teletext",
+          }),
+        });
+      }
       break;
     case EV.CLOSE:
       event = new Event("close");

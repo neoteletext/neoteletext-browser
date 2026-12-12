@@ -33,6 +33,14 @@ extern crate alloc;
 /// (25 October 2026): who holds the copyright, and how to reach him.
 pub const COPYRIGHT: &str = "Copyright \u{00A9} 2026 Andrew Stuart, andrew.stuart@supercoders.com.au";
 
+/// The unit of the wheel's amounts in an intent (`input::Intent::Wheel`):
+/// 1/120th of a line, a line being at least a notch of a wheel that moves
+/// in notches (DOC-1938). The trusted core keeps it to the script host,
+/// which gives a script wheel steps with their fractions (script-api.md
+/// section 4.2). Here and not in `input`, which typing's feature gates,
+/// because the script host reads it without that feature.
+pub const WHEEL_UNITS_PER_LINE: i32 = 120;
+
 pub mod browser;
 pub mod canvas;
 pub mod channel;

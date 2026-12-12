@@ -78,9 +78,6 @@ pub const MOUSE_POINTER: u8 = 1;
 /// followed at once, and a further touch is not reported").
 pub const MAX_CONTACTS: usize = (MAX_POINTERS - MOUSE_POINTER) as usize;
 
-/// A unit of the wheel's turning in an intent: 1/120th of a line (DOC-1938).
-const WHEEL_UNITS_PER_LINE: i32 = 120;
-
 /// The most navigations a channel's scripts may ask in any second
 /// (sections 3.3 and 10.5's `MAX_NAVIGATIONS_PER_SECOND`). The decoder
 /// holds the same bound over its script host, counted in ticks
@@ -287,11 +284,13 @@ impl Gate {
             }
             Intent::Touch { phase, contact, at } => self.touch(key, claimed.pointer, *phase, *contact, dot(at, picture), now, &mut given),
             Intent::Wheel { dx, dy, at } => {
-                let lines =
-                    |units: i32| i16::try_from(units.checked_div(WHEEL_UNITS_PER_LINE).unwrap_or(0)).unwrap_or(if units < 0 { i16::MIN } else { i16::MAX });
+                // The intent's own unit, 1/120th of a line, so that a
+                // smooth device's fractions of a step reach the script
+                // (section 4.2); held to what the order carries.
+                let units = |units: i32| i16::try_from(units).unwrap_or(if units < 0 { i16::MIN } else { i16::MAX });
                 if let (true, Some((x, y))) = (claimed.wheel, dot(at, picture)) {
                     let sequence = self.next_sequence();
-                    given.push(tell(ScriptOrder::Wheel { sequence, x, y, delta_x: lines(*dx), delta_y: lines(*dy) }));
+                    given.push(tell(ScriptOrder::Wheel { sequence, x, y, delta_x: units(*dx), delta_y: units(*dy) }));
                 }
             }
             // An input method's preedit is not committed text, and a

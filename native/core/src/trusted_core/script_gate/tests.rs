@@ -420,6 +420,9 @@ fn a_script_page_is_given_the_text_pointer_and_wheel_it_claims() {
     viewer.input(Intent::Mouse { action: MouseAction::Press, button: 0, at: point(100, 120) });
     viewer.input(Intent::Mouse { action: MouseAction::Release, button: 0, at: point(101, 121) });
     viewer.input(Intent::Wheel { dx: -120, dy: 240, at: point(100, 120) });
+    // A smooth device's fraction of a step (section 4.2), which a whole
+    // count of lines lost.
+    viewer.input(Intent::Wheel { dx: 0, dy: 30, at: point(100, 120) });
     let given = viewer.given();
     let pointers: Vec<ScriptPointer> =
         given.iter().filter_map(|message| if let ToDecoder::Script(ScriptOrder::Pointer(pointer)) = message { Some(*pointer) } else { None }).collect();
@@ -432,7 +435,15 @@ fn a_script_page_is_given_the_text_pointer_and_wheel_it_claims() {
     assert_eq!((pointers[0].action, pointers[0].x, pointers[0].y), (PointerAction::Move, 10, 10));
     assert_eq!((pointers[1].action, pointers[1].x, pointers[1].y), (PointerAction::Press, 100, 120));
     assert_eq!((pointers[2].action, pointers[2].x, pointers[2].y), (PointerAction::Release, 101, 121));
-    assert!(given.iter().any(|message| matches!(message, ToDecoder::Script(ScriptOrder::Wheel { x: 100, y: 120, delta_x: -1, delta_y: 2, .. }))), "{given:?}");
+    // The wheel in the intent's unit, 1/120th of a step, fractions and all.
+    let wheels: Vec<(u16, u16, i16, i16)> =
+        given
+            .iter()
+            .filter_map(|message| {
+                if let ToDecoder::Script(ScriptOrder::Wheel { x, y, delta_x, delta_y, .. }) = message { Some((*x, *y, *delta_x, *delta_y)) } else { None }
+            })
+            .collect();
+    assert_eq!(wheels, [(100, 120, -120, 240), (100, 120, 0, 30)], "{given:?}");
     // A press and a release are waited for, and have no default here.
     viewer.interface();
     assert_eq!(viewer.core.script_gate.input.pending.len(), 2, "the press and the release");
