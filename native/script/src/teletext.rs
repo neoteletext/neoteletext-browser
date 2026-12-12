@@ -1772,11 +1772,15 @@ impl Slot {
         self.0.as_ref().map_or(0, |held| held.batch_bytes())
     }
 
-    /// The tick the page next needs a step at with no input: when a
-    /// colour that waits for its rate can be applied.
+    /// The tick `context` next needs a step at with no input: for the
+    /// page context, when a colour that waits for its rate can be
+    /// applied; for either, when a cycle of its sprites that the host
+    /// runs has a frame to send or can be started again in phase.
     #[must_use]
-    pub fn next_due(&self, tick: u64) -> Option<u64> {
-        self.0.as_ref().and_then(|held| held.colours.next_due(tick))
+    pub fn next_due(&self, context: ContextId, tick: u64) -> Option<u64> {
+        let colours = if context == ContextId::Page { self.0.as_ref().and_then(|held| held.colours.next_due(tick)) } else { None };
+        let sprites = self.drawn_by(context).and_then(|held| held.sprites.next_drive(context, tick));
+        [colours, sprites].into_iter().flatten().min()
     }
 
     /// Adds the step's teletext sections to `batch`.
