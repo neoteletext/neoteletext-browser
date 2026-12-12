@@ -103,19 +103,6 @@ fn hidden_characters_are_cleaned() {
     assert_eq!(exchange_text("GET", "https://a.example/100.tti", 200, 512, 12_345), "GET https://a.example/100.tti 200 512 bytes 12 ms");
 }
 
-/// Script API section 3.8: a script's log line, at most `MAX_LOG_CHARS`
-/// characters, is shown whole after its source's label, even when every
-/// character takes four bytes (the documentation audit of 13 December
-/// 2026: the console cut it at 240 bytes). Fails on the code before it.
-#[test]
-fn a_scripts_longest_log_line_is_kept_whole() {
-    let mut console = Console::default();
-    let line = format!("channel script: {}", "\u{1F600}".repeat(protocol::script::MAX_LOG_CHARS));
-    console.log(Some(1), Level::Info, 0, &line);
-    console.set_open(true);
-    assert_eq!(console.updates(Some(1))[0].entries[0].text, line);
-}
-
 /// The owner, 27 October 2026: a Stats tab of what a channel sent and
 /// received. Pushes, fetches, packets, the audio channel's packets as the
 /// engine tells them, input sent and pages are counted from the start, and

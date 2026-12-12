@@ -9,6 +9,9 @@ use protocol::{ToInterface, clean};
 
 use super::Core;
 
+/// What a line of the channel's log that names no page starts with.
+pub(super) const CHANNEL_LOG_LABEL: &str = "channel: ";
+
 impl Core {
     #[allow(clippy::too_many_lines, reason = "one arm a message a decoder sends, each a line or two")]
     pub(super) fn decoded(&mut self, channel: u32, message: FromDecoder) -> Result<(), String> {
@@ -161,12 +164,20 @@ impl Core {
         Ok(())
     }
 
-    /// A line of the channel's log, at `level`, of `page` if it names one.
+    /// A line of the channel's log, at `level`, of `page` if it names one,
+    /// held to the decoder's bound for a log line of its own.
     pub(super) fn channel_log(&mut self, channel: u32, level: Level, page: Option<u16>, text: &str) {
-        let text = clean(text, protocol::decoder::MAX_CHANNEL_LOG);
+        self.channel_log_within(channel, level, page, text, protocol::decoder::MAX_CHANNEL_LOG);
+    }
+
+    /// A line of the channel's log held to `most` bytes, for a line whose
+    /// writer bounds it otherwise: a script's line is the script host's
+    /// `MAX_LOG_CHARS`, which the decoder's bound would cut.
+    pub(super) fn channel_log_within(&mut self, channel: u32, level: Level, page: Option<u16>, text: &str, most: usize) {
+        let text = clean(text, most);
         let line = match page {
             Some(page) => format!("channel, page {page:03X}: {text}"),
-            None => format!("channel: {text}"),
+            None => format!("{CHANNEL_LOG_LABEL}{text}"),
         };
         let at = self.now();
         self.console.log(Some(channel), level, at, &line);

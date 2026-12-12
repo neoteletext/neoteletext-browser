@@ -590,6 +590,23 @@ fn a_program_that_stops_while_no_page_is_reported_open_is_told_as_stopped() {
     assert_eq!(viewer.core.script_gate.told.map(|view| view.run), Some(ScriptRun::Stopped));
 }
 
+/// Script API section 3.8: a script's log line, at most `MAX_LOG_CHARS`
+/// characters, reaches the channel's console whole after its labels,
+/// even when every character takes four bytes. The documentation audit
+/// of 13 December 2026 (TODO-8028): the trusted core cut it to the
+/// decoder's own `MAX_CHANNEL_LOG`, 200 bytes, and the console's entry to
+/// 240. Fails on the code before it.
+#[test]
+fn a_scripts_longest_log_line_reaches_the_console_whole() {
+    let mut viewer = Viewer::new();
+    let channel = viewer.channel();
+    let line = "\u{1F600}".repeat(protocol::script::MAX_LOG_CHARS);
+    viewer.report(ScriptReport::Log { level: 0, context: protocol::script::ContextId::Channel, text: line.clone() });
+    viewer.core.console.set_open(true);
+    let shown: Vec<String> = viewer.core.console.updates(Some(channel)).into_iter().flat_map(|update| update.entries).map(|entry| entry.text).collect();
+    assert!(shown.contains(&format!("channel: channel script: {line}")), "{:?}", shown.iter().map(String::len).collect::<Vec<_>>());
+}
+
 /// TODO-7410: the Log tab says why a channel's scripts stopped, in the
 /// browser's own words for the reason, with the script host's text
 /// beside it cleaned and bounded; also when the trusted core's relay,
