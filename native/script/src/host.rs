@@ -307,6 +307,13 @@ pub struct Host {
     regis: regis::Regis,
     /// The host-run animations of every renderer (section 3.9).
     animations: animation::Animations,
+    /// The deadline of the entry whose host call runs now, which the
+    /// machine sets before each call: the graphics functions read the
+    /// clock against it inside long loops ([`crate::graphics`]).
+    pub(crate) deadline: Option<std::time::Instant>,
+    /// Whether the last call stopped at that deadline: the machine then
+    /// ends the entry as time.
+    time_up: bool,
 }
 
 /// The whole numbers of a host call, read with their count checked.
@@ -456,6 +463,8 @@ impl Host {
             web: web::Web::default(),
             naplps: naplps::Naplps::default(),
             teletext: crate::teletext::Slot::default(),
+            deadline: None,
+            time_up: false,
             ui: crate::ui::Ui::default(),
             regis: regis::Regis::new(),
             animations: animation::Animations::default(),
@@ -959,6 +968,13 @@ impl Host {
         handles
     }
 
+    /// Whether the last call stopped at its entry's deadline inside a
+    /// graphics function, now taken: the machine ends the entry as time
+    /// ([`crate::graphics`]).
+    pub fn take_time_up(&mut self) -> bool {
+        core::mem::take(&mut self.time_up)
+    }
+
     /// One host call of `context`: operation `op` with its whole numbers
     /// and payload.
     pub fn call(&mut self, context: i32, op: i32, ints: &[i32], payload: Payload<'_>) -> Reply {
@@ -1117,7 +1133,12 @@ impl Host {
                     .ok_or_else(|| type_error("a sound file's name is a letter or digit, then letters, digits, hyphens and full stops, ending .ttau"))?;
                 self.sound_operation(context, op, ints, Payload::None, Some(name))
             }
-            Op::TEXT_MEASURE | Op::TEXT_WRAP => self.text_tool(context, op, ints, payload),
+            Op::TEXT_RUNS | Op::TEXT_MEASURE | Op::TEXT_WRAP => {
+                let mut clock = crate::graphics::Clock::new(self.deadline);
+                let reply = self.text_tool(context, op, ints, payload, &mut clock);
+                self.time_up |= clock.expired();
+                reply
+            }
             Op::ANIMATION_CANCEL => {
                 let [id] = ints.exactly()?;
                 no_payload(op, payload)?;
@@ -1181,6 +1202,11 @@ impl Host {
             | Op::TT_ENHANCEMENT_COST
             | Op::TT_OBJECT_DEFINE
             | Op::TT_OBJECT_REMOVE
+            | Op::TT_PROGRAM
+            | Op::TT_SURFACE
+            | Op::TT_SURFACE_DRAW
+            | Op::TT_SURFACE_PRESENT
+            | Op::TT_SURFACE_REMOVE
             | Op::BM_ROWS
             | Op::BM_CLEAR
             | Op::BM_SET
@@ -1199,7 +1225,9 @@ impl Host {
                 };
                 self.room(MAX_LABEL_BYTES, output)?;
                 let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
-                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick);
+                let mut clock = crate::graphics::Clock::new(self.deadline);
+                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick, &mut clock);
+                self.time_up |= clock.expired();
                 // What a script writes itself ends the animations of it
                 // (section 3.9: one writer a property), and a thing
                 // removed has no listeners left to count.

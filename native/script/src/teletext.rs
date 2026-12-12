@@ -34,17 +34,23 @@
 //! host hold more for teletext than a page (section 10.1 rule 7).
 //!
 //! Every operation validates all of its arguments and the page's triplet
-//! budget before it changes anything (rule 3): a change is made to a copy
-//! of the page, the copy's enhancement data is written and counted, and
-//! only a copy within the budget replaces the page.
+//! budget before it changes anything (rule 3). A change of the plane
+//! alone is made in place with a copy of the plane kept to restore; any
+//! other is made to a copy of the page. Either way only the rows that
+//! changed are laid out again and the page's triplets are counted from
+//! the rows kept ([`count`], G0 of DEC-7699 item 10), and a change past
+//! the budget is undone.
 
 pub mod bitmap;
 pub mod colours;
+pub mod count;
 pub mod encoders;
 pub mod enhancement;
 pub mod limits;
 pub mod model;
+pub mod program;
 pub mod sprites;
+pub mod surface;
 pub mod text;
 pub mod ui;
 
@@ -131,6 +137,8 @@ pub fn prelude_numbers() -> Vec<(&'static str, i64)> {
         ("MODE_G0_NO_DIACRITIC", i64::from(neoteletext_core::consts::MODE_G0_NO_DIACRITIC)),
     ];
     numbers.extend(sprites::prelude_numbers());
+    numbers.extend(program::prelude_numbers());
+    numbers.extend(surface::prelude_numbers());
     numbers.extend(limit_numbers());
     numbers
 }
@@ -138,8 +146,8 @@ pub fn prelude_numbers() -> Vec<(&'static str, i64)> {
 /// `nt.teletext.limits` (script-api.md section 10.6; the limits card
 /// `nt-teletext.limits.json`), each from the constant that defines it, as
 /// the prelude's table `TT` carries them under `LIMIT_` and the card's
-/// name. The bounds of cell programs and mosaic surfaces are TODO-7705's,
-/// which defines them when it builds them.
+/// name. The bounds of cell programs and mosaic surfaces are with their
+/// numbers ([`program::prelude_numbers`], [`surface::prelude_numbers`]).
 fn limit_numbers() -> Vec<(&'static str, i64)> {
     use neoteletext_core::consts::{
         COLOUR_MAP_ENTRIES, DOUBLE_HEIGHT_LAST_ROW, OBJECT_BODY_TRIPLETS, OBJECT_INVOCATIONS_PER_TYPE, OBJECT_NUMBER_BITS, SIDE_PANEL_HALF_COLUMNS,
@@ -421,6 +429,100 @@ impl Style {
     }
 }
 
+/// What one `put` writes (section 5.1): its row, the first column of its
+/// attributes, and its cells, attributes included.
+struct PutPlan {
+    /// Its row.
+    line: u8,
+    /// The first cell it writes: its first attribute's, or its text's.
+    first: u8,
+    /// What it writes there, in order.
+    cells: Vec<PlaneCell>,
+}
+
+/// Plans `page.put` on `plane` as it is, checking everything and changing
+/// nothing: `ints` are operation 100's row, column, foreground,
+/// background, size, flags and language. A cell program's RUNS plans each
+/// run with it on the plane as the program's earlier sub-operations left
+/// it (section 5.9).
+fn put_plan(languages: &Languages, plane: &model::Plane, ints: [i32; 7], text: &str) -> Result<PutPlan, Reply> {
+    let [row, column, foreground, background, size, flags, language] = ints;
+    let (line, at) = (row_of(row)?, column_of(column)?);
+    if !(0..PUT_FLAGS_END).contains(&flags) {
+        return Err(type_error("the style holds a member this host does not know"));
+    }
+    let style = Style {
+        foreground: optional(foreground, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
+        background: optional(background, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
+        size: Size::of(size)?,
+        flash: on_off(flags, FLASH_SHIFT, "flash")?,
+        conceal: on_off(flags, CONCEAL_SHIFT, "conceal")?,
+        boxed: on_off(flags, BOX_SHIFT, "box")?,
+        mosaic: match member(flags, MOSAIC_SHIFT) {
+            NOT_GIVEN => None,
+            OFF => Some(Mosaic::Off),
+            ON => Some(Mosaic::Contiguous),
+            _ => Some(Mosaic::Separated),
+        },
+        hold: on_off(flags, HOLD_SHIFT, "holdMosaics")?,
+    };
+    if style.size.is_some_and(Size::tall) && row > LAST_DOUBLE_HEIGHT_ROW {
+        return Err(range(
+            "DOUBLE_HEIGHT_LAST_ROW",
+            &format!(
+                "double height and double size take the row below, so they start on rows {FIRST_ROW} to {LAST_DOUBLE_HEIGHT_ROW}, not {row} (Table 26; the engine's decision E.15)"
+            ),
+        ));
+    }
+    let cells = plane.get(usize::from(line.saturating_sub(limits::FIRST_ROW_BYTE))).ok_or_else(|| type_error("no such row"))?;
+    // The attributes' number does not depend on the row; the ink that
+    // restores the foreground does.
+    let needed = style.attributes(COLOUR_BLACK).len();
+    let Some(start) = usize::from(at).checked_sub(needed) else {
+        return Err(range(
+            "TELETEXT_ATTRIBUTE_CELL",
+            &format!("the style needs {needed} attribute cells before row {row}, column {column}, and the row has {column} cells there"),
+        ));
+    };
+    let attributes = style.attributes(foreground_at(cells, start));
+    // A cell an attribute goes in is free: it holds a space, or the very
+    // attribute already, as it does when the same text is put again.
+    for ((place, cell), attribute) in cells.iter().enumerate().skip(start).zip(&attributes) {
+        if cell.code != SPACE && (cell.code != *attribute || cell.mark.is_some()) {
+            return Err(range(
+                "TELETEXT_ATTRIBUTE_CELL",
+                &format!("row {row}, column {place} holds the code {}, and the style needs that cell for a spacing attribute", cell.code),
+            ));
+        }
+    }
+    let before = cells.get(..usize::from(at)).unwrap_or_default();
+    let mut written = languages.plane(line, at, text, language, before)?;
+    if style.size.is_some_and(Size::wide) {
+        // Each character covers the next cell, whose own character is not
+        // shown (Annex C.3), so a space follows each; one in column 39 is
+        // drawn at normal width (rule 1), so the last space may fall off
+        // the row.
+        let room = COLUMNS.saturating_sub(usize::from(at));
+        if written.len() > room.div_ceil(2) {
+            return Err(range(
+                "COLUMNS",
+                &format!("double width takes two cells a character, so {} characters from column {column} pass the row's last column, 39", written.len()),
+            ));
+        }
+        written = written.into_iter().flat_map(|cell| [cell, PlaneCell::code(SPACE)]).take(room).collect();
+    }
+    let first = u8::try_from(start).unwrap_or(at);
+    let cells = attributes.iter().map(|code| PlaneCell::code(*code)).chain(written).collect();
+    Ok(PutPlan { line, first, cells })
+}
+
+/// Whether `size`, operation 100's int, is one that takes the row below
+/// (Annex C.3): what a RUNS checks against the rows the bitmap and the
+/// surfaces own.
+fn tall(size: i32) -> bool {
+    matches!(Size::of(size), Ok(Some(size)) if size.tall())
+}
+
 /// `TT_QUERY`'s kinds (section 10.2): a thing's bounds, whether two
 /// overlap, and what a thing hits.
 const QUERY_BOUNDS: i32 = 0;
@@ -542,6 +644,9 @@ pub struct Teletext {
     model: Box<Model>,
     /// The triplets its local enhancement data takes.
     used: usize,
+    /// Each plane row's own triplets, from which `used` is counted
+    /// (G0 of DEC-7699 item 10).
+    laid: count::Laid,
     colours: ColourMap,
     languages: Languages,
     /// The receiver's presentation level: 10, 15, 25 or 35.
@@ -585,6 +690,8 @@ pub struct Teletext {
     ui_drawn: Vec<(i32, Rect)>,
     /// The sixel bitmap's two buffers (section 5.7).
     bitmap: Box<bitmap::Bitmap>,
+    /// The page's mosaic surfaces (section 5.10; DEC-7699 item 10's G2).
+    surfaces: surface::Surfaces,
 }
 
 impl Teletext {
@@ -602,6 +709,7 @@ impl Teletext {
         Box::new(Self {
             model: Model::new(),
             used: 0,
+            laid: count::Laid::default(),
             colours: ColourMap::default(),
             languages: Languages::new(language),
             level: level.code(),
@@ -622,6 +730,7 @@ impl Teletext {
             ui_parts: Vec::new(),
             ui_drawn: Vec::new(),
             bitmap: bitmap::Bitmap::new(),
+            surfaces: surface::Surfaces::default(),
         })
     }
 
@@ -637,7 +746,9 @@ impl Teletext {
             .saturating_add(Sprites::state_bytes())
             .saturating_add(MAX_CONTROLS.saturating_mul(size_of::<ControlName>().saturating_add(limits::MAX_ID_BYTES.saturating_mul(2))))
             .saturating_add(MAX_SPRITES_AND_CONTROLS.saturating_mul(size_of::<(u16, u8)>().saturating_add(size_of::<i32>())))
-            .saturating_add(size_of::<bitmap::Bitmap>());
+            .saturating_add(size_of::<bitmap::Bitmap>())
+            .saturating_add(surface::Surfaces::state_bytes())
+            .saturating_add(self.laid.state_bytes());
         fixed.saturating_add(self.batch_bytes())
     }
 
@@ -658,103 +769,91 @@ impl Teletext {
         held.iter().filter(|held| **held).count()
     }
 
+    /// The `RangeError` of a change that would take `used` triplets.
+    fn over_budget(&self, used: usize) -> Reply {
+        range(
+            "LOCAL_TRIPLETS",
+            &format!(
+                "the page's local enhancement data and Local Objects would take {used} triplets, past the {LOCAL_TRIPLETS} of 16 packets X/26 of 13 triplets (EN 300 706 clauses 9.4 and 10.3.1); they hold {} now",
+                self.used
+            ),
+        )
+    }
+
     /// Makes a change to a copy of the page and keeps the copy only when
     /// its local enhancement data and Local Objects fit the page's
     /// triplets (sections 5.2 and 5.3): otherwise `RangeError
-    /// LOCAL_TRIPLETS` and nothing has changed. The whole is laid out
-    /// again for each change, which costs microseconds for 208 triplets;
-    /// the running count of section 5.3 is not built.
+    /// LOCAL_TRIPLETS` and nothing has changed. Only the rows the change
+    /// touched are laid out again, and the page is counted from the rows
+    /// kept (G0 of DEC-7699 item 10; [`count`]). A change of the plane
+    /// alone takes [`Self::change_plane`], which makes no copy of the page.
     fn change<T>(&mut self, edit: impl FnOnce(&mut Model) -> Result<T, Reply>) -> Result<T, Reply> {
         let mut next = self.model.clone();
         let value = edit(&mut next)?;
-        let used = next.layout(self.languages.page_value()).triplets.len();
+        let fresh = count::Laid::relay(&self.model, &next, self.languages.page_value());
+        let used = self.laid.count_with(&fresh, &next.enhancement);
         if used > LOCAL_TRIPLETS {
-            return Err(range(
-                "LOCAL_TRIPLETS",
-                &format!(
-                    "the page's local enhancement data and Local Objects would take {used} triplets, past the {LOCAL_TRIPLETS} of 16 packets X/26 of 13 triplets (EN 300 706 clauses 9.4 and 10.3.1); they hold {} now",
-                    self.used
-                ),
-            ));
+            return Err(self.over_budget(used));
         }
         self.model = next;
+        self.laid.install(fresh);
         self.used = used;
         Ok(value)
     }
 
+    /// A change of the page plane's cells alone, made in place: a copy of
+    /// the plane is kept, the rows whose cells changed are laid out again
+    /// and the page counted, and the plane is restored when `edit` fails
+    /// or the page would pass `LOCAL_TRIPLETS` (G0 of DEC-7699 item 10).
+    /// `edit` is given the plane and nothing else to change, so nothing
+    /// else can change, and the page's languages to encode text with.
+    fn change_plane<T>(&mut self, edit: impl FnOnce(&mut model::Plane, &Languages) -> Result<T, Reply>) -> Result<T, Reply> {
+        let before = self.model.plane;
+        let value = match edit(&mut self.model.plane, &self.languages) {
+            Ok(value) => value,
+            Err(error) => {
+                self.model.plane = before;
+                return Err(error);
+            }
+        };
+        let fresh = count::Laid::relay_plane(&before, &self.model, self.languages.page_value());
+        let used = self.laid.count_with(&fresh, &self.model.enhancement);
+        if used > LOCAL_TRIPLETS {
+            self.model.plane = before;
+            return Err(self.over_budget(used));
+        }
+        self.laid.install(fresh);
+        self.used = used;
+        Ok(value)
+    }
+
+    /// Every row laid out again and the page counted, after a change made
+    /// outside [`Self::change`] (a scope's controls removed) or a change of
+    /// the page's language.
+    fn resync(&mut self) {
+        self.laid.rebuild(&self.model, self.languages.page_value());
+        self.used = self.laid.count_with(&count::Fresh::new(), &self.model.enhancement);
+    }
+
     /// `page.put` (section 5.1).
     fn put(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
-        let [row, column, foreground, background, size, flags, language] = exactly(op, ints)?;
+        let ints = exactly::<7>(op, ints)?;
         let text = text_of(op, payload)?;
-        let (line, at) = (row_of(row)?, column_of(column)?);
-        if !(0..PUT_FLAGS_END).contains(&flags) {
-            return Err(type_error("the style holds a member this host does not know"));
+        let planned = put_plan(&self.languages, &self.model.plane, ints, text)?;
+        let count = planned.cells.len();
+        // A double-height text hides the row below (Annex C.3), which may
+        // not be a surface's either (section 5.10).
+        let [.., size, _, _] = ints;
+        let rows = if tall(size) { 2 } else { 1 };
+        if let Some(why) = u8::try_from(count)
+            .ok()
+            .filter(|count| *count > 0)
+            .and_then(|columns| self.surfaces.refuses_rect(Rect { row: planned.line, column: planned.first, rows, columns }))
+        {
+            return Err(Reply::Type(why));
         }
-        let style = Style {
-            foreground: optional(foreground, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
-            background: optional(background, LAST_COLOUR8, "COLOURS", "a Level 1 colour")?,
-            size: Size::of(size)?,
-            flash: on_off(flags, FLASH_SHIFT, "flash")?,
-            conceal: on_off(flags, CONCEAL_SHIFT, "conceal")?,
-            boxed: on_off(flags, BOX_SHIFT, "box")?,
-            mosaic: match member(flags, MOSAIC_SHIFT) {
-                NOT_GIVEN => None,
-                OFF => Some(Mosaic::Off),
-                ON => Some(Mosaic::Contiguous),
-                _ => Some(Mosaic::Separated),
-            },
-            hold: on_off(flags, HOLD_SHIFT, "holdMosaics")?,
-        };
-        if style.size.is_some_and(Size::tall) && row > LAST_DOUBLE_HEIGHT_ROW {
-            return Err(range(
-                "DOUBLE_HEIGHT_LAST_ROW",
-                &format!(
-                    "double height and double size take the row below, so they start on rows {FIRST_ROW} to {LAST_DOUBLE_HEIGHT_ROW}, not {row} (Table 26; the engine's decision E.15)"
-                ),
-            ));
-        }
-        let cells = self.model.row(line).ok_or_else(|| type_error("no such row"))?;
-        // The attributes' number does not depend on the row; the ink that
-        // restores the foreground does.
-        let needed = style.attributes(COLOUR_BLACK).len();
-        let Some(start) = usize::from(at).checked_sub(needed) else {
-            return Err(range(
-                "TELETEXT_ATTRIBUTE_CELL",
-                &format!("the style needs {needed} attribute cells before row {row}, column {column}, and the row has {column} cells there"),
-            ));
-        };
-        let attributes = style.attributes(foreground_at(cells, start));
-        // A cell an attribute goes in is free: it holds a space, or the
-        // very attribute already, as it does when the same text is put
-        // again.
-        for ((place, cell), attribute) in cells.iter().enumerate().skip(start).zip(&attributes) {
-            if cell.code != SPACE && (cell.code != *attribute || cell.mark.is_some()) {
-                return Err(range(
-                    "TELETEXT_ATTRIBUTE_CELL",
-                    &format!("row {row}, column {place} holds the code {}, and the style needs that cell for a spacing attribute", cell.code),
-                ));
-            }
-        }
-        let before = cells.get(..usize::from(at)).unwrap_or_default();
-        let mut written = self.languages.plane(line, at, text, language, before)?;
-        if style.size.is_some_and(Size::wide) {
-            // Each character covers the next cell, whose own character is
-            // not shown (Annex C.3), so a space follows each; one in
-            // column 39 is drawn at normal width (rule 1), so the last
-            // space may fall off the row.
-            let room = COLUMNS.saturating_sub(usize::from(at));
-            if written.len() > room.div_ceil(2) {
-                return Err(range(
-                    "COLUMNS",
-                    &format!("double width takes two cells a character, so {} characters from column {column} pass the row's last column, 39", written.len()),
-                ));
-            }
-            written = written.into_iter().flat_map(|cell| [cell, PlaneCell::code(SPACE)]).take(room).collect();
-        }
-        let count = attributes.len().saturating_add(written.len());
-        let first = u8::try_from(start).unwrap_or(at);
-        self.change(|model| {
-            model.write(line, first, attributes.iter().map(|code| PlaneCell::code(*code)).chain(written));
+        self.change_plane(|plane, _| {
+            model::write(plane, planned.line, planned.first, planned.cells.into_iter());
             Ok(())
         })?;
         Ok(Reply::Int(i32::try_from(count).unwrap_or(i32::MAX)))
@@ -776,8 +875,15 @@ impl Teletext {
                     return Err(range("COLUMNS", &format!("{} codes from column {column} would pass the row's last column, 39", codes.len())));
                 }
                 seven_bits(codes)?;
-                self.change(|model| {
-                    model.write(line, at, codes.iter().map(|code| PlaneCell::code(*code)));
+                if let Some(why) = u8::try_from(codes.len())
+                    .ok()
+                    .filter(|count| *count > 0)
+                    .and_then(|columns| self.surfaces.refuses_rect(Rect { row: line, column: at, rows: 1, columns }))
+                {
+                    return Err(Reply::Type(why));
+                }
+                self.change_plane(|plane, _| {
+                    model::write(plane, line, at, codes.iter().map(|code| PlaneCell::code(*code)));
                     Ok(())
                 })?;
             }
@@ -788,8 +894,8 @@ impl Teletext {
                     return Err(range("BLIT_CODES", &format!("the plane is exactly {BLIT_CODES} codes, {PLANE_ROWS} rows of {COLUMNS}, not {}", codes.len())));
                 }
                 seven_bits(codes)?;
-                self.change(|model| {
-                    model.blit(codes);
+                self.change_plane(|plane, _| {
+                    model::blit(plane, codes);
                     Ok(())
                 })?;
             }
@@ -813,11 +919,11 @@ impl Teletext {
                 if top > bottom {
                     return Err(range("TELETEXT_ROWS", &format!("the first row, {first}, is after the last, {last}")));
                 }
-                self.change(|model| {
+                self.change_plane(|plane, _| {
                     if op == Op::TT_CLEAR {
-                        model.clear_rows(top, bottom);
+                        model::clear_rows(plane, top, bottom);
                     } else {
-                        model.scroll(top, bottom, rows);
+                        model::scroll(plane, top, bottom, rows);
                     }
                     Ok(())
                 })?;
@@ -866,6 +972,15 @@ impl Teletext {
                 let call = "nt.teletext.enhancement.put";
                 let document = json::parse(call, json_of(op, payload)?)?;
                 let put = encoders::put(&self.model, &self.languages, line, at, &document, &Path::root(call))?;
+                if let Some(why) = put
+                    .fallback
+                    .as_ref()
+                    .and_then(|fallback| u8::try_from(fallback.len()).ok())
+                    .filter(|count| *count > 0)
+                    .and_then(|columns| self.surfaces.refuses_rect(Rect { row: line, column: at, rows: 1, columns }))
+                {
+                    return Err(Reply::Type(why));
+                }
                 let reply = documents(&put.elements);
                 self.change(|model| {
                     if let Some(fallback) = put.fallback {
@@ -1063,7 +1178,7 @@ impl Teletext {
             return Vec::new();
         }
         self.model.controls.retain(|control| !going.contains(&(control.row, control.column)));
-        self.used = self.model.layout(self.languages.page_value()).triplets.len();
+        self.resync();
         going.iter().filter_map(|(row, column)| control_handle(*row, *column)).collect()
     }
 
@@ -1279,7 +1394,17 @@ impl Teletext {
     /// context's, and of the channel context's those of the overlay:
     /// sprites, controls and the Local Objects its sprites show (section
     /// 3.1).
-    fn operate(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32, tick: u64) -> Result<Reply, Reply> {
+    #[allow(clippy::too_many_arguments, reason = "the host call's parts, the scope and tick it runs at, and its graphics clock")]
+    fn operate(
+        &mut self,
+        context: ContextId,
+        op: Op,
+        ints: &[i32],
+        payload: Payload<'_>,
+        scope: i32,
+        tick: u64,
+        clock: &mut crate::graphics::Clock,
+    ) -> Result<Reply, Reply> {
         self.tick = tick;
         match op {
             Op::TT_SPRITE => return self.sprite(context, op, ints, payload, scope),
@@ -1297,8 +1422,12 @@ impl Teletext {
             }
             _ => {}
         }
-        // The page plane writes no row the sixel bitmap owns (section 5.7).
+        // The page plane writes no row the sixel bitmap owns (section 5.7),
+        // and no cell a mosaic surface owns (section 5.10).
         if let Some(why) = self.bitmap.refuses(op, ints) {
+            return Err(Reply::Type(why));
+        }
+        if let Some(why) = self.surfaces.refuses(op, ints) {
             return Err(Reply::Type(why));
         }
         match op {
@@ -1306,6 +1435,8 @@ impl Teletext {
                 self.bitmap_operate(op, ints, payload)
             }
             Op::TT_PUT => self.put(op, ints, payload),
+            Op::TT_PROGRAM => self.program(op, ints, payload, clock),
+            Op::TT_SURFACE | Op::TT_SURFACE_DRAW | Op::TT_SURFACE_PRESENT | Op::TT_SURFACE_REMOVE => self.surface_operate(op, ints, payload, clock),
             Op::TT_CODES | Op::TT_BLIT | Op::TT_AT | Op::TT_CLEAR | Op::TT_SCROLL | Op::TT_SETTINGS => self.plane(op, ints, payload),
             Op::TT_ENHANCEMENT_PROGRAM | Op::TT_ENHANCEMENT_PUT | Op::TT_ENHANCEMENT_FILL | Op::TT_ENHANCEMENT_CLEAR | Op::TT_ENHANCEMENT_COST => {
                 self.enhancement(context, op, ints, payload)
@@ -1367,7 +1498,7 @@ impl Teletext {
         if !rows.is_empty() {
             batch.teletext_rows = Some(rows);
         }
-        let layout = self.model.layout(self.languages.page_value());
+        let layout = self.laid.layout(&self.model.enhancement);
         let stream: Vec<Triplet> = layout.triplets.iter().map(|triplet| Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }).collect();
         if stream != self.stream_told {
             self.stream_told.clone_from(&stream);
@@ -1460,6 +1591,8 @@ impl Slot {
                 held.languages = Languages::new(&open.language);
                 held.level = open.level.code();
                 held.page_open = true;
+                // The rows' sets are written against the page's own.
+                held.resync();
             }
             None => self.0 = Some(Teletext::new(open)),
         }
@@ -1565,7 +1698,7 @@ impl Slot {
         if !going.is_empty() {
             held.model.controls.retain(|control| !going.contains(&(control.row, control.column)));
             held.names.retain(|name| !going.contains(&name.cell));
-            held.used = held.model.stream(held.languages.page_value()).len();
+            held.resync();
             handles.extend(going.iter().filter_map(|(row, column)| control_handle(*row, *column)));
         }
         held.labels.retain(|staged| !handles.contains(&staged.handle));
@@ -1670,12 +1803,23 @@ impl Slot {
     }
 
     /// One teletext operation of `context`, at the presentation tick
-    /// `tick`, with `scope` the scope new things belong to (0 for none).
+    /// `tick`, with `scope` the scope new things belong to (0 for none),
+    /// and `clock` the call's graphics clock ([`crate::graphics`]).
     ///
     /// # Errors
     /// The `RangeError` or `TypeError` the script is thrown; nothing has
     /// then changed.
-    pub fn call(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32, tick: u64) -> Result<Reply, Reply> {
+    #[allow(clippy::too_many_arguments, reason = "the host call's parts, the scope and tick it runs at, and its graphics clock")]
+    pub fn call(
+        &mut self,
+        context: ContextId,
+        op: Op,
+        ints: &[i32],
+        payload: Payload<'_>,
+        scope: i32,
+        tick: u64,
+        clock: &mut crate::graphics::Clock,
+    ) -> Result<Reply, Reply> {
         let Some(held) = self.0.as_mut() else {
             return Err(type_error("the page shown is not a teletext page with a script of its own"));
         };
@@ -1701,7 +1845,7 @@ impl Slot {
                 "the page shown is not a teletext page this context has been opened on or shown"
             }));
         }
-        held.operate(context, op, ints, payload, scope, tick)
+        held.operate(context, op, ints, payload, scope, tick, clock)
     }
 }
 

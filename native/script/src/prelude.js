@@ -902,10 +902,23 @@ function uiNow() {
   return uiApi;
 }
 
-// The text tools (section 3.10; operations 401 and 402): widths in the
-// renderer's own unit and line breaks in UTF-16 offsets, measured by the
-// host with the renderer's own encoder.
+// The text tools (section 3.10; operations 400 to 402): runs of one
+// character set, widths in the renderer's own unit and line breaks, with
+// offsets in UTF-16 code units, worked out by the host with the
+// renderer's own encoder.
 const text = Object.freeze({
+  runs(string, options) {
+    // Section 10.2's document: the text and, of the options, the
+    // language alone (runs are the teletext encoder's).
+    const document = { text: String(string) };
+    if (options !== undefined) {
+      if (options === null || typeof options !== "object") throw new TypeError("the options are an object");
+      for (const name of Object.keys(options)) if (name !== "language") throw new TypeError("runs' options have no member " + JSON.stringify(name) + "; they have language");
+      if (options.language !== undefined) document.language = options.language;
+    }
+    const bytes = host(OP.TEXT_RUNS, JSON.stringify(document));
+    return new Int32Array(bytes.slice().buffer);
+  },
   measure(strings, options) {
     const list = Array.from(strings, String);
     const bytes = host(OP.TEXT_MEASURE, JSON.stringify(options === undefined ? { strings: list } : { strings: list, options }));

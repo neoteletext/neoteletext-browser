@@ -171,6 +171,14 @@ impl Colours {
         (under.ink, under.paper)
     }
 
+    /// Whether the plane's row at `line` (0 for row 1) has the same
+    /// colours here as in `other`: what G0's running count asks before it
+    /// lays the row out again (DEC-7699 item 10).
+    #[must_use]
+    pub fn same_row(&self, other: &Self, line: usize) -> bool {
+        self.0.get(line) == other.0.get(line)
+    }
+
     /// Forgets the colours of `row`.
     fn clear_row(&mut self, row: u8) {
         if let Some(line) = index(row).and_then(|line| self.0.get_mut(line)) {
@@ -203,12 +211,12 @@ impl Bitmap {
     }
 
     /// Whether the bitmap owns `row`.
-    fn owns(&self, row: i32) -> bool {
+    pub(super) fn owns(&self, row: i32) -> bool {
         self.rows.is_some_and(|(first, last)| (i32::from(first)..=i32::from(last)).contains(&row))
     }
 
     /// Whether the bitmap owns any of the rows `first` to `last`.
-    fn owns_any(&self, first: i32, last: i32) -> bool {
+    pub(super) fn owns_any(&self, first: i32, last: i32) -> bool {
         self.rows.is_some_and(|(top, bottom)| first <= i32::from(bottom) && i32::from(top) <= last)
     }
 
@@ -400,6 +408,11 @@ impl Teletext {
             }
             Some((top, bottom))
         };
+        // A mosaic surface's rows are not the bitmap's to take (section
+        // 5.10).
+        if let Some(why) = wanted.and_then(|(top, bottom)| self.surfaces.refuses_rows(top, bottom)) {
+            return Err(type_error(&format!("the bitmap owns whole rows: {why}")));
+        }
         if wanted.is_some() && self.model.settings.substitution {
             return Err(type_error(
                 "the bitmap owns no row while black background colour substitution is on: its rows are encoded from a black start; turn it off with page.settings",
@@ -495,6 +508,10 @@ impl Teletext {
             ));
         }
         let (first, last) = self.bitmap.rows.unwrap_or((super::limits::FIRST_ROW_BYTE, u8::try_from(LAST_ROW).unwrap_or(u8::MAX)));
+        // Taking rows 1 to 23 by default takes no surface's (section 5.10).
+        if first_present && let Some(why) = self.surfaces.refuses_rows(first, last) {
+            return Err(type_error(&format!("the bitmap owns whole rows, rows 1 to 23 when given none: {why}")));
+        }
         // The page with the bitmap's rows empty: what everything else on
         // the page needs of the page's triplets, the Termination Marker
         // included, is what the bitmap cannot have.

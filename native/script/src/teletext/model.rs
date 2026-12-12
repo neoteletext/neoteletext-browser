@@ -271,6 +271,59 @@ pub struct Model {
     pub enhancement: Enhancement,
 }
 
+/// The page plane's cells, rows 1 to 23 of forty.
+pub type Plane = [[PlaneCell; COLUMNS]; PLANE_ROWS];
+
+/// Writes `cells` on `row` of `plane` from `column`; the caller has held
+/// them to the row. The edits a plane-only change makes (G0 of DEC-7699
+/// item 10: [`super::Teletext::change_plane`] keeps a copy of the plane
+/// alone) are these functions, on the plane and nothing else.
+pub fn write(plane: &mut Plane, row: u8, column: u8, cells: impl Iterator<Item = PlaneCell>) {
+    if let Some(line) = plane.get_mut(index(row)) {
+        for (slot, cell) in line.iter_mut().skip(usize::from(column)).zip(cells) {
+            *slot = cell;
+        }
+    }
+}
+
+/// Fills the rows `first` to `last` of `plane` with spaces.
+pub fn clear_rows(plane: &mut Plane, first: u8, last: u8) {
+    for line in plane.iter_mut().skip(index(first)).take(usize::from(last.saturating_sub(first)).saturating_add(1)) {
+        *line = [PlaneCell::BLANK; COLUMNS];
+    }
+}
+
+/// Moves the rows of the band `first` to `last` down by `rows`, or up
+/// when it is negative; the rows vacated are spaces, and rows moved out of
+/// the band are gone.
+pub fn scroll(plane: &mut Plane, first: u8, last: u8, rows: i32) {
+    let (top, bottom) = (index(first), index(last));
+    let Some(band) = plane.get_mut(top..=bottom) else { return };
+    let distance = usize::try_from(rows.unsigned_abs()).unwrap_or(usize::MAX).min(band.len());
+    if rows < 0 {
+        band.rotate_left(distance);
+        let kept = band.len().saturating_sub(distance);
+        for line in band.iter_mut().skip(kept) {
+            *line = [PlaneCell::BLANK; COLUMNS];
+        }
+    } else {
+        band.rotate_right(distance);
+        for line in band.iter_mut().take(distance) {
+            *line = [PlaneCell::BLANK; COLUMNS];
+        }
+    }
+}
+
+/// Replaces the whole of `plane` with `codes`, row by row; the caller has
+/// held their number and each code.
+pub fn blit(plane: &mut Plane, codes: &[u8]) {
+    for (line, codes) in plane.iter_mut().zip(codes.chunks(COLUMNS)) {
+        for (slot, code) in line.iter_mut().zip(codes) {
+            *slot = PlaneCell::code(*code & MAX_ROW_CODE);
+        }
+    }
+}
+
 /// The place of `row` among the plane's rows.
 fn index(row: u8) -> usize {
     usize::from(row.saturating_sub(FIRST_SCRIPT_ROW))
@@ -309,49 +362,25 @@ impl Model {
     /// Writes `cells` on `row` from `column`; the caller has held them to
     /// the row.
     pub fn write(&mut self, row: u8, column: u8, cells: impl Iterator<Item = PlaneCell>) {
-        if let Some(line) = self.plane.get_mut(index(row)) {
-            for (slot, cell) in line.iter_mut().skip(usize::from(column)).zip(cells) {
-                *slot = cell;
-            }
-        }
+        write(&mut self.plane, row, column, cells);
     }
 
     /// Fills the rows `first` to `last` with spaces.
     pub fn clear_rows(&mut self, first: u8, last: u8) {
-        for line in self.plane.iter_mut().skip(index(first)).take(usize::from(last.saturating_sub(first)).saturating_add(1)) {
-            *line = [PlaneCell::BLANK; COLUMNS];
-        }
+        clear_rows(&mut self.plane, first, last);
     }
 
     /// Moves the rows of the band `first` to `last` down by `rows`, or up
     /// when it is negative; the rows vacated are spaces, and rows moved
     /// out of the band are gone.
     pub fn scroll(&mut self, first: u8, last: u8, rows: i32) {
-        let (top, bottom) = (index(first), index(last));
-        let Some(band) = self.plane.get_mut(top..=bottom) else { return };
-        let distance = usize::try_from(rows.unsigned_abs()).unwrap_or(usize::MAX).min(band.len());
-        if rows < 0 {
-            band.rotate_left(distance);
-            let kept = band.len().saturating_sub(distance);
-            for line in band.iter_mut().skip(kept) {
-                *line = [PlaneCell::BLANK; COLUMNS];
-            }
-        } else {
-            band.rotate_right(distance);
-            for line in band.iter_mut().take(distance) {
-                *line = [PlaneCell::BLANK; COLUMNS];
-            }
-        }
+        scroll(&mut self.plane, first, last, rows);
     }
 
     /// Replaces the whole plane with `codes`, row by row; the caller has
     /// held their number and each code.
     pub fn blit(&mut self, codes: &[u8]) {
-        for (line, codes) in self.plane.iter_mut().zip(codes.chunks(COLUMNS)) {
-            for (slot, code) in line.iter_mut().zip(codes) {
-                *slot = PlaneCell::code(*code & MAX_ROW_CODE);
-            }
-        }
+        blit(&mut self.plane, codes);
     }
 
     /// The overlay cells of `rect`, each given to `change`.
@@ -422,6 +451,31 @@ impl Model {
             }
         }
         out
+    }
+
+    /// The column triplets of the plane's row at `line` (0 for row 1),
+    /// written to `out` as [`Self::plane_stream`] writes that row after its
+    /// Set Active Position: what G0's running count keeps for each row
+    /// (DEC-7699 item 10; [`super::count`]).
+    pub fn row_triplets(&self, line: usize, page_value: u8, out: &mut Vec<Triplet>) {
+        out.clear();
+        if let (Some(plane), Some(overlay)) = (self.plane.get(line), self.overlay.get(line)) {
+            self.row_stream(row_at(line), plane, overlay, page_value, out);
+        }
+    }
+
+    /// Whether what [`Self::row_triplets`] writes for the row at `line`
+    /// may differ between `self` and `other`: its cells, its overlay, the
+    /// bitmap's colours under it, or a control on it differ. The page's
+    /// settings, which every row reads, are compared by the caller.
+    #[must_use]
+    pub fn row_differs(&self, other: &Self, line: usize) -> bool {
+        let row = row_at(line);
+        let on_row = |control: &&Control| row >= control.row && row < control.row.saturating_add(control.height);
+        self.plane.get(line) != other.plane.get(line)
+            || self.overlay.get(line) != other.overlay.get(line)
+            || !self.bitmap.same_row(&other.bitmap, line)
+            || !self.controls.iter().filter(on_row).eq(other.controls.iter().filter(on_row))
     }
 
     /// The page's packets X/26 laid out whole: the page plane's triplets

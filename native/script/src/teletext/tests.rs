@@ -26,12 +26,12 @@ use crate::limits::TICKS_PER_SECOND;
 use crate::ops::{EventKind, Op};
 use crate::random::SEED_BYTES;
 
-const PAGE: i32 = 2;
-const CHANNEL: i32 = 1;
+pub(super) const PAGE: i32 = 2;
+pub(super) const CHANNEL: i32 = 1;
 /// The page's language in these tests unless a test names another.
 const ENGLISH: &str = "en";
 
-fn opening(context: ContextId, renderer: Renderer, language: &str) -> ContextOpen {
+pub(super) fn opening(context: ContextId, renderer: Renderer, language: &str) -> ContextOpen {
     ContextOpen {
         context,
         api: 1,
@@ -58,7 +58,7 @@ fn opening(context: ContextId, renderer: Renderer, language: &str) -> ContextOpe
 
 /// A host with both contexts open on a teletext page in `language`, in a
 /// callback of the page context at tick 0.
-fn host_in(language: &str) -> Host {
+pub(super) fn host_in(language: &str) -> Host {
     let mut host = Host::new();
     host.open(opening(ContextId::Channel, Renderer::Teletext, language), 1);
     host.open(opening(ContextId::Page, Renderer::Teletext, language), 1);
@@ -67,15 +67,15 @@ fn host_in(language: &str) -> Host {
     host
 }
 
-fn host() -> Host {
+pub(super) fn host() -> Host {
     host_in(ENGLISH)
 }
 
-fn call(host: &mut Host, op: Op, ints: &[i32]) -> Reply {
+pub(super) fn call(host: &mut Host, op: Op, ints: &[i32]) -> Reply {
     host.call(PAGE, op.number(), ints, Payload::None)
 }
 
-fn text(host: &mut Host, op: Op, ints: &[i32], text: &str) -> Reply {
+pub(super) fn text(host: &mut Host, op: Op, ints: &[i32], text: &str) -> Reply {
     host.call(PAGE, op.number(), ints, Payload::Text(text.as_bytes()))
 }
 
@@ -95,16 +95,16 @@ fn animate(host: &mut Host, document: &str) -> Reply {
     text(host, Op::TT_ANIMATE, &[], document)
 }
 
-fn put(host: &mut Host, row: i32, column: i32, words: &str, style: [i32; 4]) -> Reply {
+pub(super) fn put(host: &mut Host, row: i32, column: i32, words: &str, style: [i32; 4]) -> Reply {
     let [ink, paper, height, flags] = style;
     text(host, Op::TT_PUT, &[row, column, ink, paper, height, flags, NONE], words)
 }
 
 /// A style of no member.
-const PLAIN: [i32; 4] = [NONE, NONE, 0, 0];
+pub(super) const PLAIN: [i32; 4] = [NONE, NONE, 0, 0];
 
 /// The place of the language `tag` in `nt.teletext.languages()`.
-fn language(host: &mut Host, tag: &str) -> i32 {
+pub(super) fn language(host: &mut Host, tag: &str) -> i32 {
     let Reply::Text(json) = call(host, Op::TT_LANGUAGES, &[]) else { panic!("no languages") };
     let before = json.split(&format!("\"tag\":\"{tag}\"")).next().unwrap();
     assert!(before.len() < json.len(), "the engine has no language {tag}");
@@ -114,7 +114,7 @@ fn language(host: &mut Host, tag: &str) -> i32 {
 /// Asserts a refusal: a `RangeError` whose message begins with `bound`
 /// and a colon, and nothing staged for the decoder by the call.
 #[track_caller]
-fn refused(host: &mut Host, reply: &Reply, bound: &str) {
+pub(super) fn refused(host: &mut Host, reply: &Reply, bound: &str) {
     match reply {
         Reply::Range(message) => assert!(message.starts_with(&format!("{bound}: ")), "{message}"),
         other => panic!("not a RangeError naming {bound}: {other:?}"),
@@ -124,7 +124,7 @@ fn refused(host: &mut Host, reply: &Reply, bound: &str) {
 
 /// Asserts a `TypeError` and nothing staged.
 #[track_caller]
-fn type_refused(host: &mut Host, reply: &Reply) {
+pub(super) fn type_refused(host: &mut Host, reply: &Reply) {
     assert!(matches!(reply, Reply::Type(_)), "{reply:?}");
     unchanged(host);
 }
@@ -132,7 +132,7 @@ fn type_refused(host: &mut Host, reply: &Reply) {
 /// Asserts the next batch holds no teletext section: nothing changed
 /// since the last batch was taken.
 #[track_caller]
-fn unchanged(host: &mut Host) {
+pub(super) fn unchanged(host: &mut Host) {
     let batch = host.take_batch(9, &[]);
     assert_eq!((batch.teletext_rows, batch.teletext_enhancement, batch.teletext_settings, batch.animate, batch.labels), (None, None, None, None, None));
 }
