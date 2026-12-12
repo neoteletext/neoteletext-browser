@@ -16,7 +16,7 @@ use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
 use protocol::script::batch::{Label, TeletextRow, TeletextSettings, TeletextSidePanels};
 use protocol::script::teletext::control_handle;
-use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
+use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, MAX_LABEL_BYTES, Renderer};
 
 use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
 use super::{BOX_SHIFT, CONCEAL_SHIFT, FLASH_SHIFT, HOLD_SHIFT, MOSAIC_SHIFT, NONE, ON, SEPARATED};
@@ -586,7 +586,7 @@ fn controls_by_id_are_control_triplets_and_looks_follow_the_engines_numbering() 
     refused(&mut host, &reply, "COLUMNS");
     let reply = control(&mut host, [9, 30, 0, 0], r#"{"id":"other"}"#);
     refused(&mut host, &reply, "COLUMNS");
-    let reply = control(&mut host, [9, 30, 1, 0], &format!(r#"{{"id":"other","label":"{}"}}"#, "l".repeat(65)));
+    let reply = control(&mut host, [9, 30, 1, 0], &format!(r#"{{"id":"other","label":"{}"}}"#, "l".repeat(MAX_LABEL_BYTES + 1)));
     refused(&mut host, &reply, "MAX_LABEL_BYTES");
     let reply = control(&mut host, [9, 30, 1, 0], r#"{"id":"other","label":"two\nlines"}"#);
     type_refused(&mut host, &reply);
@@ -674,7 +674,7 @@ fn the_colour_map_defines_entries_and_never_entry_8() {
     refused(&mut host, &reply, "MAX_RGB12");
     let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[-1, 0], "none");
     refused(&mut host, &reply, "MAX_RGB12");
-    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0, 0], &"n".repeat(65));
+    let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0, 0], &"n".repeat(MAX_LABEL_BYTES + 1));
     refused(&mut host, &reply, "MAX_LABEL_BYTES");
     let reply = text(&mut host, Op::TT_COLOUR_DEFINE, &[0, 2], "level");
     type_refused(&mut host, &reply);

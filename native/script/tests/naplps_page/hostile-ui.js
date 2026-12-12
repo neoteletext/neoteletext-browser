@@ -22,7 +22,7 @@ function flood() {
   attempt(() => ui.text({ at: { row: 1, column: 0, columns: 4 }, text: "too long to fit", fit: "refuse" }));
   attempt(() => ui.band({ at: { row: 2, column: 0, columns: 40 }, text: "x", paper: 16 }));
   for (let index = 0; index < 70; index++)
-    attempt(() => made.push(ui.button({ at: { row: 1 + (index % 23), column: (index % 3) * 13, columns: 12 }, text: "Button " + index, label: "x".repeat(64) })));
+    attempt(() => made.push(ui.button({ at: { row: 1 + (index % 23), column: (index % 3) * 13, columns: 12 }, text: "Button " + index, label: "x".repeat(255) })));
   for (let index = 0; index < 20; index++) attempt(() => made.push(ui.clock({ at: { row: 23, column: index * 2, columns: 2 } })));
   attempt(() => made.push(ui.menu({ at: { row: 1, column: 0, columns: 40, rows: 23 }, items })));
   attempt(() => made.push(ui.table({ at: { row: 1, column: 0, columns: 40, rows: 23 }, selectable: true, columns: [{ title: "Port", width: 30 }, { title: "High", width: 10 }], rows })));

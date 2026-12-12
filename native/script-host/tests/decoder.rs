@@ -266,19 +266,22 @@ fn a_naplps_script_page_draws_in_the_decoder() {
 }
 
 /// The security review's hostile script `toploop.js` against the
-/// decoder's side (TODO-7336; section 3.2 rule 5): a script whose top
-/// level never returns is stopped for good, the decoder tells the
-/// trusted core, nothing of it is drawn, and the page file stays.
+/// decoder's side (TODO-7336; section 3.2 rules 4 and 5, REQ-7744 item
+/// 3): a script whose top level never returns is interrupted at
+/// `INTERRUPT_TIME_LIMIT`, its top level abandoned with the error in the
+/// page's log, and the context goes on: the script is not stopped, and
+/// the page file stays.
 #[test]
-fn a_script_that_never_returns_is_stopped_and_the_page_file_stays() {
+fn a_script_whose_top_level_never_returns_is_interrupted_and_the_page_file_stays() {
     let page = PageSub::new(0x100, 0);
     let script = b"/*! nt {\"api\":1,\"keys\":[\"1\"]} */ nt.teletext.page.put(5, 0, 'NEVER'); for (;;) {}";
     let mut browser = Browser::new(b"PN,10000\nSC,0000\nPS,8000\nOL,1,FILE ROW ONE\n");
     browser.open(page, "100.js", script);
-    assert!(browser.run_until(|browser| browser.scripts.stopped().is_some()), "reports: {:?}", browser.reports);
-    assert!(browser.reports.iter().any(|report| matches!(report, ScriptReport::Stopped { reason: FailReason::Time, .. })), "{:?}", browser.reports);
-    assert!(matches!(browser.reports.last(), Some(ScriptReport::Claims(claims)) if !claims.running), "{:?}", browser.reports);
-    assert_eq!((browser.row(0x100, 1), browser.row(0x100, 5)), ("FILE ROW ONE".into(), String::new()));
+    let interrupted = |browser: &mut Browser| browser.logged().iter().any(|line| line.starts_with("INTERRUPT_TIME_LIMIT: "));
+    assert!(browser.run_until(interrupted), "reports: {:?}", browser.reports);
+    assert!(!browser.reports.iter().any(|report| matches!(report, ScriptReport::Stopped { .. })), "{:?}", browser.reports);
+    assert_eq!(browser.scripts.stopped(), None);
+    assert_eq!(browser.row(0x100, 1), "FILE ROW ONE");
 }
 
 /// Section 3.1's table of lifetimes, end to end through the real script
@@ -467,10 +470,10 @@ fn a_scripts_log_lines_keep_their_levels() {
 /// Section 4.1 and principle 5 ("Fail open"), timed end to end through
 /// the real script host (work package F5, TODO-7294): a script that
 /// takes a key and never answers does not hold it. Its handler never
-/// returns; the script host is ended for time, and the decoder reports
-/// the key as not cancelled, so the trusted core takes its default. How
-/// long that took is printed and not held to a bound here: the script
-/// host stops the handler after `RUNAWAY_TIME_LIMIT` of its own
+/// returns; the handler is interrupted and the context goes on, and the
+/// decoder reports the key as not cancelled, so the trusted core takes
+/// its default. How long that took is printed and not held to a bound
+/// here: the script host interrupts the handler after `INTERRUPT_TIME_LIMIT` of its own
 /// processor time (REQ-7744 item 3), which on a busy machine is longer on the wall clock,
 /// and the bound the viewer has is the trusted core's own, twice
 /// [`STEP_DEADLINE`] (`script_gate::VERDICT_DEADLINE`), which holds
@@ -495,11 +498,14 @@ fn a_key_a_script_takes_and_never_answers_keeps_its_default_in_time() {
     assert!(browser.run_until(answered), "the key was never answered: {:?}", browser.reports);
     let waited = pressed.elapsed();
     assert!(browser.reports.contains(&ScriptReport::Verdict { sequence: 77, cancelled: false, handled: false }), "{:?}", browser.reports);
-    assert!(browser.run_until(|browser| browser.scripts.stopped().is_some()));
-    assert_eq!(browser.scripts.stopped(), Some(FailReason::Time));
+    // The handler was interrupted (REQ-7744 item 3), not the script host
+    // stopped: the context goes on, and the next key is the script's again,
+    // answered with its default once that handler is interrupted too.
+    assert!(browser.logged().iter().any(|line| line.starts_with("INTERRUPT_TIME_LIMIT: ")), "{:?}", browser.reports);
+    assert_eq!(browser.scripts.stopped(), None);
     assert_eq!(browser.row(0x100, 1), "FILE ROW ONE");
-    // A key after it is answered at once: nothing is the script's.
     browser.key(page, 78, '1');
+    assert!(browser.run_until(|browser| browser.reports.iter().any(|report| matches!(report, ScriptReport::Verdict { sequence: 78, .. }))));
     assert!(browser.reports.contains(&ScriptReport::Verdict { sequence: 78, cancelled: false, handled: false }));
     println!("from the key to its default: {waited:?} (the trusted core takes the default itself at {:?})", 2 * STEP_DEADLINE);
 }

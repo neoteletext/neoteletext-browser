@@ -55,10 +55,10 @@ throws("frame beyond", RangeError, "MAX_OBJECT_FRAMES: ", () => tt.animation.fra
 throws("a look is a control's", TypeError, "", () => tt.animation.look("boat", "hover"));
 throws("no row", TypeError, "nt.teletext.sprite", () => tt.sprite("other", { frames: ["hull"], column: 1, rows: 1, columns: 1 }));
 throws("no frames", RangeError, "MAX_OBJECT_FRAMES: ", () => tt.sprite("other", { frames: [], row: 1, column: 1, rows: 1, columns: 1 }));
-throws("seventeen frames", RangeError, "MAX_OBJECT_FRAMES: ", () => tt.sprite("other", { frames: new Array(17).fill("hull"), row: 1, column: 1, rows: 1, columns: 1 }));
+throws("frames past the bound", RangeError, "MAX_OBJECT_FRAMES: ", () => tt.sprite("other", { frames: new Array(256).fill("hull"), row: 1, column: 1, rows: 1, columns: 1 }));
 throws("an object the page has not defined", TypeError, "nt.teletext.sprite", () => tt.sprite("other", { frames: ["nothing"], row: 1, column: 1, rows: 1, columns: 1 }));
 throws("a member the schema has not", TypeError, "nt.teletext.sprite", () => tt.sprite("other", { frames: ["hull"], row: 1, column: 1, rows: 1, columns: 1, kind: "passive" }));
-throws("label bytes", RangeError, "MAX_LABEL_BYTES: ", () => tt.set("boat", { label: "x".repeat(65) }));
+throws("label bytes", RangeError, "MAX_LABEL_BYTES: ", () => tt.set("boat", { label: "x".repeat(256) }));
 throws("rows", RangeError, "TELETEXT_ROWS: ", () => tt.set("boat", { rows: 24 }));
 throws("an id no sprite has", TypeError, "nt.teletext.set", () => tt.set("nothing", { row: 1 }));
 equal("a class none has changes nothing", tt.set(".nothing", { row: 1 }), 0);
@@ -86,7 +86,7 @@ equal("hits by class", JSON.stringify(tt.hits("boat", ".fleet")), '["flagship"]'
 equal("hits leave out the sprite itself", JSON.stringify(tt.hits("flagship", ".fleet")), "[]");
 
 // The budget report (3.7).
-equal("sprites", JSON.stringify(nt.budget().renderer.sprites), '{"used":2,"limit":32,"unit":"sprites","source":{"kind":"record","reference":"ANIM-7"}}');
+equal("sprites", JSON.stringify(nt.budget().renderer.sprites), '{"used":2,"limit":' + tt.limits.maxSprites + ',"unit":"sprites","source":{"kind":"record","reference":"ANIM-7"}}');
 
 // Events: a sprite is heard, then nt.
 let heard = "";
@@ -102,10 +102,11 @@ equal("removed", tt.remove("gone"), 1);
 equal("removed twice", tt.remove("gone"), 0);
 throws("removed has no bounds", TypeError, "nt.teletext.bounds", () => tt.bounds("gone"));
 
-// The page's share of the sprites: 28, the channel context's four kept.
-for (let n = 2; n < 28; n++) tt.sprite("many-" + n, { class: "many", frames: ["two"], row: 1, column: n, rows: 1, columns: 1 });
-throws("the page's share", RangeError, "MAX_SPRITES: ", () => tt.sprite("one-more", { frames: ["two"], row: 1, column: 1, rows: 1, columns: 1 }));
-equal("removed by class", tt.remove(".many"), 26);
+// The page may use the whole of the sprites: the per-context shares are
+// withdrawn (DEC-8009 item 3), and no channel script is open here.
+for (let n = 2; n < tt.limits.maxSprites; n++) tt.sprite("many-" + n, { class: "many", frames: ["two"], row: 1, column: n % 40, rows: 1, columns: 1 });
+throws("the whole budget", RangeError, "MAX_SPRITES: ", () => tt.sprite("one-more", { frames: ["two"], row: 1, column: 1, rows: 1, columns: 1 }));
+equal("removed by class", tt.remove(".many"), tt.limits.maxSprites - 2);
 equal("released", nt.budget().renderer.sprites.used, 2);
 
 // Controls by id, apart from sprites.

@@ -271,9 +271,13 @@ fn a_page_that_makes_components_without_end_is_told_by_naplps_bounds() {
         assert_eq!(container.stop_reason(), None, "tick {at}");
     }
     assert!(said.iter().all(|line| line.starts_with("flood ")), "{said:?}");
-    // Each bound a component can meet on NAPLPS was met, by its name.
+    // Each bound a component can meet on NAPLPS was met, by its name. The
+    // renderer's memory for objects, MAX_OBJECT_STATE_BYTES, is since
+    // DEC-8027 what the largest objects record holds, more than
+    // MAX_COMPONENTS components with the longest labels make, so it is no
+    // longer one of them; the check above holds every batch within it.
     let all = said.join("\n");
-    for bound in ["MAX_OBJECT_STATE_BYTES", "MAX_COMPONENTS", "NAPLPS_COLOURS", "COLUMNS"] {
+    for bound in ["MAX_COMPONENTS", "NAPLPS_COLOURS", "COLUMNS"] {
         assert!(all.contains(bound), "no refusal by {bound}: {all}");
     }
 }

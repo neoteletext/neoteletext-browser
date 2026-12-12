@@ -38,7 +38,7 @@ fn the_realm_holds_nt_and_none_of_the_hosts_own_names() {
         equal("page url", nt.page.url, "https://example.test/chan/100.tti");
         nt.page.title = "Scores";
         equal("page title", nt.page.title, "Scores");
-        throws("title bound", RangeError, "MAX_TITLE_BYTES: ", () => { nt.page.title = "t".repeat(65); });
+        throws("title bound", RangeError, "MAX_TITLE_BYTES: ", () => { nt.page.title = "t".repeat(256); });
         equal("hidden", nt.hidden, false);
         equal("now", nt.now(), 0);
         check("nt is an EventTarget", nt instanceof EventTarget);

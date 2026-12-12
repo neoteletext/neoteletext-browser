@@ -177,7 +177,15 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 // The frames of one object are the record's; the renderer shows every
 // frame the record carries.
 const _: () = assert!(MAX_OBJECT_FRAMES == protocol::script::batch::MAX_OBJECT_FRAMES);
-const _: () = assert!(MAX_FRAME as usize + 1 == MAX_OBJECT_FRAMES && MAX_OBJECT_FRAMES <= naplps::limits::MAX_OBJECT_FRAMES);
+// DEC-8017: frame numbers are 0 to MAX_FRAME (255), and an object has at
+// most the record's count byte of frames (255), so the frames a record
+// carries are within the numbers an operation can name, not equal to them.
+const _: () = assert!(MAX_OBJECT_FRAMES <= MAX_FRAME as usize + 1 && MAX_OBJECT_FRAMES <= naplps::limits::MAX_OBJECT_FRAMES);
+// The renderer derives MAX_OBJECT_STATE_BYTES from the largest objects
+// record (DEC-8027); the record it measures is the engine's, which the
+// decoder reads: the same body bound and the same most frames an object.
+const _: () = assert!(naplps::limits::OBJECTS_RECORD_MAX_BODY_BYTES == neoteletext_web::records::naplps_objects::MAX_BYTES);
+const _: () = assert!(naplps::limits::OBJECTS_RECORD_MOST_FRAMES == neoteletext_web::records::naplps_objects::MAX_OBJECT_FRAMES);
 // One WAIT's operand fits one PDI.
 const _: () = assert!(WAIT_INTERVAL_TENTHS == 0x3F);
 // A symbol's handle holds its slot in eight bits.

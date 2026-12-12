@@ -75,10 +75,13 @@ const _: () = assert!(MAX_TICK_DIVISOR as u32 == TICKS_PER_SECOND);
 /// The longest language tag, in bytes.
 pub const MAX_LANGUAGE_BYTES: usize = 16;
 /// The longest title, a channel's or a page's, in bytes of UTF-8: the
-/// renderers' limit.
-pub const MAX_TITLE_BYTES: usize = 64;
-/// The longest label of a thing, in bytes of UTF-8: the renderers' limit.
-pub const MAX_LABEL_BYTES: usize = 64;
+/// renderers' limit, every length a record's one-byte title length gives
+/// (the engine's and the NAPLPS renderer's DEC-7745; this crate cannot
+/// name them, and `the_bounds_are_their_owners` holds them equal).
+pub const MAX_TITLE_BYTES: usize = u8::MAX as usize;
+/// The longest label of a thing, in bytes of UTF-8: the renderers' limit,
+/// every length a record's one-byte label length gives (DEC-7745).
+pub const MAX_LABEL_BYTES: usize = u8::MAX as usize;
 /// The bytes of the seed a context's random numbers start from.
 pub const SEED_BYTES: usize = 32;
 /// The farthest zone from UTC either way, in minutes: less than a day.

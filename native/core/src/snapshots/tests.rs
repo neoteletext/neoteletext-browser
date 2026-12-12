@@ -116,7 +116,11 @@ fn the_store_is_bounded_in_count_and_bytes_dropping_the_oldest() {
     // Bytes: the largest bodies, past 32 MiB all together.
     store.clear(None);
     let large = MAX_SNAPSHOT_BYTES / PACKET_BYTES;
-    let fit = usize::try_from(MAX_SNAPSHOT_STORE_BYTES).unwrap() / (large * PACKET_BYTES + MAX_HEAD);
+    // As many bodies as the bound holds, counted without their heads, so
+    // that one more is surely past it whatever the head's length: with the
+    // head's longest counted, the bound may hold the one more of a real
+    // head's file, as it did once MAX_SNAPSHOT_BYTES became 1,966,818.
+    let fit = usize::try_from(MAX_SNAPSHOT_STORE_BYTES).unwrap() / (large * PACKET_BYTES);
     for index in 0..=fit {
         store.write(&place(0x200 + u16::try_from(index).unwrap()), &snapshot(i64::try_from(index).unwrap(), large)).unwrap();
     }

@@ -33,8 +33,8 @@ pub(crate) const MAX_PICTURED_SUBPAGE_FILE: usize = MAX_SUBPAGE_FILE + MAX_PICTU
 pub(crate) const MAX_PICTURED_PAGE_FILE: usize = DEFAULT_PAGE_LIMIT + MAX_PICTURE_RECORDS_BYTES;
 // The engine's `neottx` names both (its `MAX_PICTURED_SUBPAGE_FILE` and
 // `MAX_PICTURED_PAGE_FILE`), and DOC-2034 states their figures.
-const _: () = assert!(MAX_PICTURED_SUBPAGE_FILE == 1_965_054, "DOC-2034's largest NNN/SSSS.t42");
-const _: () = assert!(MAX_PICTURED_PAGE_FILE == 2_224_090, "DOC-2034's largest NNN.t42 with a picture");
+const _: () = assert!(MAX_PICTURED_SUBPAGE_FILE == 1_966_818, "DOC-2034's largest NNN/SSSS.t42");
+const _: () = assert!(MAX_PICTURED_PAGE_FILE == 2_225_854, "DOC-2034's largest NNN.t42 with a picture");
 const _: () = assert!(MAX_PICTURED_SUBPAGE_FILE <= MAX_PICTURED_PAGE_FILE, "a sub-page's file is within a page file's bound");
 
 /// The most bytes one page message carries: its payload is the origin

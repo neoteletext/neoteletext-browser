@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use neoteletext_core::packet::{Packet, PacketMeta};
-use neoteletext_core::sprites::{FrameRef, Sprite};
+use neoteletext_core::sprites::{FrameRef, FrameSpan, Sprite};
 use neoteletext_core::types::{PageAddress, SubCode};
 use neoteletext_rules::animate::Operation;
 use neoteletext_web::records::frame::{FrameChange, FrameRecord, OpenFrames};
@@ -79,6 +79,8 @@ pub enum Held {
         sub: u16,
         /// Its sprites, all of them.
         sprites: Vec<Sprite>,
+        /// Their frames, which each sprite's span names (DEC-8017).
+        frames: Vec<FrameRef>,
     },
     /// A NAPLPS sub-page's objects (ANIM-11).
     Objects {
@@ -168,20 +170,23 @@ pub enum Taken {
     Mark(FrameRecord),
 }
 
-/// A sprite of the engine core from a SPRITES record's: `None` when a
-/// frame's reference is not an object reference, which the record's
-/// reader refused first.
-fn sprite(record: &neoteletext_web::records::sprites::Sprite<'_>) -> Option<Sprite> {
-    let mut frames = record.frames().map(|reference| FrameRef::from_reference(reference.bits()));
-    let mut made = Sprite::new(record.number, (record.row, record.column), (record.height, record.width), frames.next()??);
-    made.shown = record.shown;
-    made.detectable = record.detectable;
-    made.layer = record.layer;
-    made.order = record.order;
-    for frame in frames {
-        made.frames.push(frame?).then_some(())?;
+/// The sprites of the engine core from a SPRITES record's, with their
+/// frames in one pool (DEC-8017): `None` when a frame's reference is not
+/// an object reference, or the record holds more than a sub-page may,
+/// which the record's reader refused first.
+fn sprites(record: &neoteletext_web::records::sprites::SpritesRecord<'_>) -> Option<(Vec<Sprite>, Vec<FrameRef>)> {
+    let (mut sprites, mut frames) = (Vec::new(), Vec::new());
+    for each in record.sprites() {
+        let sprite = Sprite {
+            shown: each.shown,
+            detectable: each.detectable,
+            layer: each.layer,
+            order: each.order,
+            ..Sprite::new(each.number, (each.row, each.column), (each.height, each.width), FrameSpan::new(0, 0))
+        };
+        super::teletext::pooled(&mut sprites, &mut frames, sprite, each.frames().map(|reference| FrameRef::from_reference(reference.bits())))?;
     }
-    Some(made)
+    Some((sprites, frames))
 }
 
 /// An object of the NAPLPS renderer from a `NAPLPS_OBJECTS` record's,
@@ -236,11 +241,10 @@ impl Taken {
             ChannelRecord::Naplps(record) => stream(Language::Naplps, record),
             ChannelRecord::RegisCursor(record) => Held::Cursor { page: record.page.mpp(), sub: record.subcode.value(), drawing: record.drawing },
             ChannelRecord::Animate(record) => Held::Animate { page: record.page.mpp(), sub: record.subcode.value(), operations: record.operations().collect() },
-            ChannelRecord::Sprites(record) => Held::Sprites {
-                page: record.page.mpp(),
-                sub: record.subcode.value(),
-                sprites: record.sprites().map(|each| sprite(&each)).collect::<Option<Vec<Sprite>>>()?,
-            },
+            ChannelRecord::Sprites(record) => {
+                let (sprites, frames) = sprites(record)?;
+                Held::Sprites { page: record.page.mpp(), sub: record.subcode.value(), sprites, frames }
+            }
             ChannelRecord::NaplpsObjects(record) => Held::Objects {
                 page: record.page.mpp(),
                 sub: record.subcode.value(),
@@ -304,7 +308,9 @@ impl Held {
             Self::Stream { data, .. } | Self::Sheet { data, .. } => data.len(),
             Self::Cursor { .. } => size_of::<u16>(),
             Self::Animate { operations, .. } => operations.len().saturating_mul(neoteletext_rules::animate::MAX_OPERATION_BYTES),
-            Self::Sprites { sprites, .. } => sprites.len().saturating_mul(size_of::<Sprite>()),
+            Self::Sprites { sprites, frames, .. } => {
+                sprites.len().saturating_mul(size_of::<Sprite>()).saturating_add(frames.len().saturating_mul(size_of::<FrameRef>()))
+            }
             Self::Objects { objects, .. } => objects.len().saturating_mul(size_of::<naplps::Object>()),
             Self::Paint { .. } => neoteletext_web::records::paint::BYTES,
             // It carries no bytes of its own.

@@ -6,7 +6,7 @@ mod common;
 use common::{claim, engine, key, lines, opening, plain_event, text_event, tick, with_events};
 use neoteletext_script::limits::{MAX_SCRIPT_BYTES, MAX_STEP_EVENTS};
 use neoteletext_script::{InProcess, LinkError, ScriptLink, Settings, TimeLimits};
-use protocol::script::{ContextId, ContextOpen, EventKind, MAX_KEY_ASKS, Step};
+use protocol::script::{ContextId, ContextOpen, EventKind, MAX_KEY_ASKS, MAX_TITLE_BYTES, Step};
 use protocol::web::{FromWebClient, MAX_URL_BYTES};
 
 fn link() -> InProcess {
@@ -74,7 +74,7 @@ fn a_message_out_of_its_bounds_is_refused_before_anything_runs() {
     assert_eq!(refused(&mut link, &|open| open.tick_divisor = 61, script), Err(LinkError::Refused("tick divisor")));
     assert_eq!(refused(&mut link, &|open| open.language = "x".repeat(17), script), Err(LinkError::Refused("language")));
     assert_eq!(refused(&mut link, &|open| open.page_url = "x".repeat(MAX_URL_BYTES + 1), script), Err(LinkError::Refused("page address")));
-    assert_eq!(refused(&mut link, &|open| open.channel_title = "x".repeat(65), script), Err(LinkError::Refused("channel title")));
+    assert_eq!(refused(&mut link, &|open| open.channel_title = "x".repeat(MAX_TITLE_BYTES + 1), script), Err(LinkError::Refused("channel title")));
     assert_eq!(refused(&mut link, &|open| open.page = 0x900, script), Err(LinkError::Refused("page number")));
     assert!(link.container().is_none(), "a refused opening made a container");
     let source = b"nt.addEventListener('tick', () => console.log('ran'));";

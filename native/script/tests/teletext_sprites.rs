@@ -384,6 +384,14 @@ fn the_two_levels_local_objects_and_controls_are_apart() {
     assert!(!picture.contains("02 text |  p") && picture.contains("03 text |   c"), "{picture}");
 }
 
+/// What the hostile sprite page's host may hold beside what it held
+/// before, a sprite: the page's sprites are all `MAX_SPRITES` of them by the
+/// flood's end (127 since the engine's DEC-8009 item 3), each at most its
+/// entry, the flood's sixteen frames and their names, under 512 bytes
+/// (about 300 measured on 13 December 2026). A leak of what the refused
+/// calls asked for would pass it with the 4,096 bytes left for the rest.
+const HELD_SPRITE_BYTES: usize = 512;
+
 /// The security review's leads on host memory and on bounds (TODO-7272,
 /// as TODO-7336 gives them to this work package; section 10.1 rules 3, 4
 /// and 7): a page that asks on every tick for far more sprites and frames
@@ -422,7 +430,7 @@ fn a_hostile_page_cannot_pass_the_sprites_or_grow_the_host() {
     }
     println!("{last}");
     assert!(
-        container.host_bytes() <= before + 4096 && container.host_bytes() <= MAX_HOST_STATE_BYTES,
+        container.host_bytes() <= before + MAX_SPRITES * HELD_SPRITE_BYTES + 4096 && container.host_bytes() <= MAX_HOST_STATE_BYTES,
         "{} bytes held, {before} before",
         container.host_bytes()
     );

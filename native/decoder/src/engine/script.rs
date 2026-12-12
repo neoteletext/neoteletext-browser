@@ -111,17 +111,28 @@ pub struct ScriptPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotApplied(pub &'static str);
 
-/// A sprite of the engine from a batch's (TODO-7382 step 2(d)): each
-/// frame the object the script host named, with the fields of an Object
-/// Invocation triplet (ANIM-7).
-fn sprite_of(declared: &protocol::script::batch::Sprite) -> Option<neoteletext_core::sprites::Sprite> {
-    use neoteletext_core::sprites::Sprite;
-    let (first, rest) = declared.frames.split_first()?;
-    let mut sprite = Sprite::new(declared.number, (declared.row, declared.column), (declared.height, declared.width), *first);
-    for frame in rest {
-        sprite.frames.push(*frame).then_some(())?;
+/// The sprites of the engine from a batch's (TODO-7382 step 2(d)), with
+/// their frames in one pool, as the engine's frame-pool constructor
+/// `Sprites::new` takes them (DEC-8017): each frame the object the script
+/// host named, with the fields of an Object Invocation triplet (ANIM-7).
+/// None when the engine could not hold them: a sprite with no frame or
+/// more than a sprite has, more frames than a sub-page pools, or a set
+/// `Sprites::new` refuses.
+fn sprites_of(declared: &[protocol::script::batch::Sprite]) -> Option<(Vec<neoteletext_core::sprites::Sprite>, Vec<neoteletext_core::sprites::FrameRef>)> {
+    use neoteletext_core::sprites::{FrameSpan, Sprite, Sprites};
+    let (mut sprites, mut frames) = (Vec::new(), Vec::new());
+    for each in declared {
+        let sprite = Sprite {
+            shown: each.shown,
+            detectable: each.detectable,
+            layer: each.layer,
+            order: each.order,
+            ..Sprite::new(each.number, (each.row, each.column), (each.height, each.width), FrameSpan::new(0, 0))
+        };
+        crate::animation::teletext::pooled(&mut sprites, &mut frames, sprite, each.frames.iter().copied().map(Some))?;
     }
-    Some(Sprite { shown: declared.shown, detectable: declared.detectable, layer: declared.layer, order: declared.order, ..sprite })
+    Sprites::new(&sprites, &frames).ok()?;
+    Some((sprites, frames))
 }
 
 /// An object of the NAPLPS renderer from a batch's.
@@ -499,9 +510,12 @@ impl Engine {
         // enhancement data gives (TODO-7362 item 2(d)).
         // A batch whose sprite the engine could not hold is refused whole,
         // before anything of it is applied.
-        if !batch.sprites.iter().flatten().all(|sprite| sprite_of(sprite).is_some()) {
-            return Err(NotApplied("a batch's sprite has no frame, or more than a sprite has"));
-        }
+        let sprites = match &batch.sprites {
+            Some(declared) => Some(
+                sprites_of(declared).ok_or(NotApplied("a batch's sprites are more than a sub-page holds, or one has no frame or more than a sprite has"))?,
+            ),
+            None => None,
+        };
         // A batch of sprites or operations alone changes the page too: its
         // page file's look is kept before it, as before rows.
         if at.renderer == Renderer::Teletext && (batch.sprites.is_some() || batch.animate.is_some()) {
@@ -540,8 +554,8 @@ impl Engine {
         // them (TODO-7382 step 2(e)): declaring them forgets every
         // sprite's animation state, as the engine's record does, since
         // the script host says each sprite's state again after it.
-        if let Some(sprites) = &batch.sprites {
-            items.push(Held::Sprites { page, sub, sprites: sprites.iter().filter_map(sprite_of).collect() });
+        if let Some((sprites, frames)) = sprites {
+            items.push(Held::Sprites { page, sub, sprites, frames });
         }
         if let Some(operations) = &batch.animate {
             items.push(Held::Animate { page, sub, operations: operations.clone() });

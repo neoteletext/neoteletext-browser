@@ -912,8 +912,9 @@ fn a_section_with_one_item_too_many_is_not_read() {
 /// bytes alone bound them.
 const MANY_OPERATIONS: usize = 4096;
 /// Objects of one batch's section `NAPLPS_OBJECTS` far past the 64 a page
-/// held before DEC-8009, each with every frame and the longest label.
-const MANY_OBJECTS: usize = 512;
+/// held before DEC-8009, each with every frame and the longest label: as
+/// many as one payload carries, each about 540 bytes with labels of 255.
+const MANY_OBJECTS: usize = 448;
 
 /// DEC-8009 item 1 and DEC-7745: the sections ANIMATE and `NAPLPS_OBJECTS` have
 /// no count but their two-byte field's, and a count the section's bytes
@@ -1095,7 +1096,14 @@ fn a_drawing_section_one_past_a_bound_is_not_written() {
         ("animate operations", Box::new(|batch| batch.animate = Some(vec![operations()[0]; MOST_IN_SECTION + 1]))),
         ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: object(2), kind: OperationKind::Reset }]))),
         ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: Target::PAGE, kind: OperationKind::Show }]))),
-        ("animate operation", Box::new(|batch| batch.animate = Some(vec![Operation { target: object(2), kind: OperationKind::Frame(16) }]))),
+        // Every frame a byte holds is one (the engine's DEC-8017), so the
+        // frame bound is a cycle's: its first frame past its last.
+        (
+            "animate operation",
+            Box::new(|batch| {
+                batch.animate = Some(vec![Operation { target: object(2), kind: OperationKind::Cycle { first: 1, last: 0, period: 1, once: false } }]);
+            }),
+        ),
         (
             "too many objects",
             Box::new(|batch| {

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use neoteletext_core::controls::Controls;
-use neoteletext_core::sprites::{Animation, Applied, ForcedLook, Operation, Placements, Sprite, Sprites, Target};
+use neoteletext_core::sprites::{Animation, Applied, ForcedLook, FrameRef, FrameSpan, Operation, Placements, Sprite, Sprites, Target};
 use neoteletext_rules::animate;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
 use neoteletext_rules::table::TargetKind;
@@ -29,6 +29,26 @@ const _: () = assert!(neoteletext_core::limits::LAST_FRAME == neoteletext_rules:
 const _: () = assert!(neoteletext_core::limits::MAX_CYCLE_PERIOD == neoteletext_rules::limits::MAX_CYCLE_PERIOD);
 const _: () = assert!(neoteletext_core::limits::KEEP_LAYER == neoteletext_rules::limits::KEEP_LAYER);
 const _: () = assert!(neoteletext_core::limits::LAST_LAYER == neoteletext_rules::limits::MAX_LAYER);
+
+/// Adds `sprite` to `sprites` with `frames`, which go on the end of
+/// their pool `pool`, its span naming them there, as a SPRITES record
+/// gives each sprite's frames in turn and the engine pools them (DEC-8017).
+/// None, adding nothing that counts, when a frame is none, or the sprite
+/// has no frame or more than `MAX_OBJECT_FRAMES`, or the pool would pass
+/// `MAX_POOLED_FRAMES`: the engine would refuse it, so the caller refuses
+/// the set.
+pub fn pooled(sprites: &mut Vec<Sprite>, pool: &mut Vec<FrameRef>, sprite: Sprite, frames: impl IntoIterator<Item = Option<FrameRef>>) -> Option<()> {
+    let first = pool.len();
+    for frame in frames {
+        if pool.len() >= neoteletext_core::limits::MAX_POOLED_FRAMES || pool.len().saturating_sub(first) >= neoteletext_core::limits::MAX_OBJECT_FRAMES {
+            return None;
+        }
+        pool.push(frame?);
+    }
+    let count = u8::try_from(pool.len().saturating_sub(first)).ok().filter(|count| *count > 0)?;
+    sprites.push(Sprite { frames: FrameSpan::new(u16::try_from(first).ok()?, count), ..sprite });
+    Some(())
+}
 
 /// An operation as the engine core applies it: `None` when its target is
 /// neither a control nor an object, or a field is outside the range the
@@ -141,13 +161,14 @@ impl Teletext {
         held.changed = true;
     }
 
-    /// Gives a sub-page all its sprites, replacing any it had (ANIM-7);
-    /// the state of the sprites replaced is forgotten, and its controls'
-    /// state stays (ANIM-6). More sprites than a sub-page may have, or two
+    /// Gives a sub-page all its sprites, with `frames` the pool their
+    /// spans name (DEC-8017), replacing any it had (ANIM-7); the state of
+    /// the sprites replaced is forgotten, and its controls' state stays
+    /// (ANIM-6). More sprites or frames than a sub-page may have, or two
     /// of one number, are refused whole, as the record's reader refuses
     /// them first.
-    pub fn set_sprites(&mut self, page: u16, sub: u16, sprites: &[Sprite]) {
-        let Ok(sprites) = Sprites::new(sprites) else { return };
+    pub fn set_sprites(&mut self, page: u16, sub: u16, sprites: &[Sprite], frames: &[FrameRef]) {
+        let Ok(sprites) = Sprites::new(sprites, frames) else { return };
         let held = self.entry((page, sub));
         held.sprites = sprites;
         held.animation.clear_objects();

@@ -21,7 +21,14 @@ use neoteletext_audio::{LIVE_RING_BLOCKS, MAX_RECORD, MIN_OPUS_DECODERS, OPUS_FR
 pub use neoteletext_core::consts::{MAX_SOUND_FILE_BYTES, MAX_SOUND_NAME, MAX_SOUNDS_PER_FILE};
 use neoteletext_core::types::SoundName;
 
-use super::{MAX_BOUND_NAME_BYTES, MAX_LABEL_BYTES, check_bound_name, check_plain};
+use super::{MAX_BOUND_NAME_BYTES, check_bound_name, check_plain};
+
+/// The longest label of a sound or of a stream's metadata, in bytes of
+/// UTF-8: the audio format's (`neoteletext_audio::record::MAX_LABEL`, 64,
+/// REQ-AUD-004), which the sound files and streams carry. It is not the
+/// renderers' `MAX_LABEL_BYTES` (255 since the engine's DEC-7745): twelve
+/// reports of 32 sounds each at 255 bytes would not fit a step's payload.
+pub const MAX_SOUND_LABEL_BYTES: usize = neoteletext_audio::record::MAX_LABEL;
 use crate::coded::coded;
 use crate::{Fields, ProtocolError, push_bytes, push_count};
 
@@ -226,7 +233,7 @@ pub struct LoadedSound {
     /// Whether it is a local sound, which a play starts and answers with
     /// its object (version 3).
     pub local: bool,
-    /// Its label: plain text of at most [`MAX_LABEL_BYTES`], not empty.
+    /// Its label: plain text of at most [`MAX_SOUND_LABEL_BYTES`], not empty.
     pub label: String,
 }
 
@@ -274,7 +281,7 @@ pub struct StreamReport {
     /// What is held ahead of its place, in milliseconds.
     pub buffered_ms: u32,
     /// Its label, with [`StreamState::Metadata`] only: plain text of at
-    /// most [`MAX_LABEL_BYTES`].
+    /// most [`MAX_SOUND_LABEL_BYTES`].
     pub label: String,
 }
 
@@ -282,7 +289,7 @@ pub struct StreamReport {
 pub(super) const REPORT_LOADED: u8 = 3;
 pub(super) const REPORT_STREAM: u8 = 4;
 /// The bytes of a report at its longest, for the step's own bound.
-pub(super) const MAX_REPORT_BYTES: usize = 1 + 2 + 1 + 2 + MAX_SOUNDS_PER_FILE * (1 + 4 + 3 + 4 + MAX_LABEL_BYTES) + 4 + MAX_BOUND_NAME_BYTES;
+pub(super) const MAX_REPORT_BYTES: usize = 1 + 2 + 1 + 2 + MAX_SOUNDS_PER_FILE * (1 + 4 + 3 + 4 + MAX_SOUND_LABEL_BYTES) + 4 + MAX_BOUND_NAME_BYTES;
 /// Event 24 gives a stream's duration as −1 while it is unknown: a length
 /// past the longest stream says so on the wire.
 const NO_DURATION: u32 = u32::MAX;
@@ -293,7 +300,7 @@ fn hold(condition: bool, what: &'static str) -> Result<(), ProtocolError> {
 }
 
 fn check_label(label: &str) -> Result<(), ProtocolError> {
-    check_plain(label, MAX_LABEL_BYTES, "sound label")
+    check_plain(label, MAX_SOUND_LABEL_BYTES, "sound label")
 }
 
 impl LoadOutcome {
@@ -349,7 +356,7 @@ pub(super) fn read_loaded(fields: &mut Fields<'_>) -> Result<(u16, LoadOutcome),
                     1 => true,
                     _ => return Err(ProtocolError::BadValue("loaded sound's local flag")),
                 };
-                sounds.push(LoadedSound { handle, duration_ms, codec, variant, local, label: fields.string(MAX_LABEL_BYTES, "sound label")? });
+                sounds.push(LoadedSound { handle, duration_ms, codec, variant, local, label: fields.string(MAX_SOUND_LABEL_BYTES, "sound label")? });
             }
             LoadOutcome::Loaded(sounds)
         }
@@ -383,7 +390,7 @@ impl StreamReport {
         let state = StreamState::of(fields.u8()?)?;
         let position_ms = fields.u32()?;
         let duration_ms = Some(fields.u32()?).filter(|&duration| duration != NO_DURATION);
-        let report = Self { stream, state, position_ms, duration_ms, buffered_ms: fields.u32()?, label: fields.string(MAX_LABEL_BYTES, "stream label")? };
+        let report = Self { stream, state, position_ms, duration_ms, buffered_ms: fields.u32()?, label: fields.string(MAX_SOUND_LABEL_BYTES, "stream label")? };
         report.check()?;
         Ok(report)
     }
@@ -774,7 +781,7 @@ mod tests {
                 codec: 20,
                 variant: 0,
                 local: true,
-                label: "l".repeat(MAX_LABEL_BYTES),
+                label: "l".repeat(MAX_SOUND_LABEL_BYTES),
             })
             .collect();
         let step = Step {

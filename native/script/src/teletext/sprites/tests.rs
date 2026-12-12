@@ -10,7 +10,7 @@ use neoteletext_rules::table::Target;
 use protocol::script::batch::FrameRef;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
-use super::limits::{DEFAULT_SPRITE_LAYER, KEEP_LAYER};
+use super::limits::{DEFAULT_SPRITE_LAYER, KEEP_LAYER, MAX_OBJECT_FRAMES};
 use crate::host::{Host, Input, InputPayload, Payload, Reply};
 use crate::ops::{EventKind, Op};
 use crate::random::SEED_BYTES;
@@ -273,7 +273,7 @@ fn an_unknown_id_and_a_value_out_of_range_change_nothing() {
     }
     for (made, bound) in [
         (r#"{"frames":[],"row":1,"column":1,"rows":1,"columns":1}"#, "MAX_OBJECT_FRAMES"),
-        (&*of_public(17, 1, 1, ""), "MAX_OBJECT_FRAMES"),
+        (&*of_public(u16::try_from(MAX_OBJECT_FRAMES + 1).unwrap(), 1, 1, ""), "MAX_OBJECT_FRAMES"),
         (&*of_public(1, 25, 1, ""), "MAX_SPRITE_ROW"),
         (&*of_public(1, 1, -40, ""), "MAX_SPRITE_COLUMN"),
         (&*of_public(1, 1, 1, r#","layer":4"#), "LAST_LAYER"),

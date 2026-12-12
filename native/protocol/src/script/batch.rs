@@ -1022,6 +1022,8 @@ impl NaplpsObject {
 
 impl NaplpsObjects {
     fn check(&self) -> Result<(), ProtocolError> {
+        // The count first, before any object's own check is paid for.
+        hold(self.objects.len() <= MOST_IN_SECTION, "too many objects")?;
         hold(!self.one || (self.objects.len() == 1 && self.title.is_empty()), "one object")?;
         check_plain(&self.title, MAX_TITLE_BYTES, "title")?;
         self.objects.iter().try_for_each(NaplpsObject::check)?;

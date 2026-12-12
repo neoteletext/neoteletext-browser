@@ -12,7 +12,7 @@ use neoteletext_core::config::{Config, PresentationLevel};
 use neoteletext_core::enhance;
 use neoteletext_core::level1::{DisplayOptions, Grid, build_grid};
 use neoteletext_core::packet::PacketMeta;
-use neoteletext_core::sprites::{Animation, Applied, ForcedLook, Operation, Placements, Sprite, Sprites, Target};
+use neoteletext_core::sprites::{Animation, Applied, ForcedLook, FrameRef, FrameSpan, Operation, Placements, Sprite, Sprites, Target};
 use neoteletext_core::types::{Instant, Magazine, PageAddress, SubCode};
 use neoteletext_rules::animate::OperationKind;
 use neoteletext_rules::table::TargetKind;
@@ -56,17 +56,24 @@ impl SpriteReceiver {
     pub fn take(&mut self, batch: &Batch, tick: u32) {
         self.page.take(batch);
         if let Some(declared) = &batch.sprites {
+            // Each sprite's frames in turn in one pool, its span naming
+            // them there, as a SPRITES record gives them (DEC-8017).
+            let mut frames: Vec<FrameRef> = Vec::new();
             let sprites: Vec<Sprite> = declared
                 .iter()
                 .map(|one| {
-                    let mut sprite = Sprite::new(one.number, (one.row, one.column), (one.height, one.width), one.frames[0]);
-                    for frame in &one.frames[1..] {
-                        assert!(sprite.frames.push(*frame));
+                    let span = FrameSpan::new(u16::try_from(frames.len()).unwrap(), u8::try_from(one.frames.len()).unwrap());
+                    frames.extend_from_slice(&one.frames);
+                    Sprite {
+                        shown: one.shown,
+                        detectable: one.detectable,
+                        layer: one.layer,
+                        order: one.order,
+                        ..Sprite::new(one.number, (one.row, one.column), (one.height, one.width), span)
                     }
-                    Sprite { shown: one.shown, detectable: one.detectable, layer: one.layer, order: one.order, ..sprite }
                 })
                 .collect();
-            self.sprites = Sprites::new(&sprites).expect("the engine takes the sprites declared");
+            self.sprites = Sprites::new(&sprites, &frames).expect("the engine takes the sprites declared");
             self.animation.clear_objects();
         }
         for operation in batch.animate.iter().flatten() {

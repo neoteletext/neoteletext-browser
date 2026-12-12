@@ -25,7 +25,7 @@ const KIND_ENDED: u8 = 213;
 /// (`docs/tab-thumbnails.md` section 11). The fetcher stops past it, the
 /// trusted core counts the pieces against it, and the store keeps a body of
 /// at most it.
-pub const MAX_SNAPSHOT_BYTES: usize = 1_965_054;
+pub const MAX_SNAPSHOT_BYTES: usize = 1_966_818;
 
 /// How a snapshot's fetch ended: one byte of kind, and a status for a
 /// refusal, never text from outside.

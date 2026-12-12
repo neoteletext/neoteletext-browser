@@ -103,7 +103,7 @@ tt.animation.look("forecast", null);
 throws("look", TypeError, "nt.teletext.animation", () => tt.animation.look("forecast", "alternative"));
 throws("a control does not move", TypeError, "", () => tt.animation.move("forecast", 1, 1));
 throws("over another", TypeError, "a control already holds", () => tt.control("other", 4, 10, 3));
-throws("label bound", RangeError, "MAX_LABEL_BYTES: ", () => tt.control("tides", 5, 30, 5, { label: "l".repeat(65) }));
+throws("label bound", RangeError, "MAX_LABEL_BYTES: ", () => tt.control("tides", 5, 30, 5, { label: "l".repeat(256) }));
 throws("joined to another id", TypeError, "nt.teletext.control", () => tt.control("other", 6, 1, 19, { joined: true }));
 let heard = [];
 tt.on("pointerup", "forecast", (event) => heard.push("control " + (event.id === "forecast")));

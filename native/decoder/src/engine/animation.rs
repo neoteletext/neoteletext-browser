@@ -183,7 +183,7 @@ impl Engine {
                     self.naplps.set_cursor(page, sub, drawing);
                 }
                 Held::Animate { page, sub, operations } => self.animate_record(page, sub, &operations),
-                Held::Sprites { page, sub, sprites } => self.animation.teletext.set_sprites(page, sub, &sprites),
+                Held::Sprites { page, sub, sprites, frames } => self.animation.teletext.set_sprites(page, sub, &sprites, &frames),
                 Held::Objects { page, sub, generation, scope, title, objects } => {
                     let before = self.naplps.title(page).map(String::from);
                     self.naplps.set_objects(page, sub, generation, scope, title, objects);

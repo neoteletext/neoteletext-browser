@@ -14,7 +14,7 @@ nt.addEventListener("tick", (e) => {
   attempt(() => ui.text({ at: { row: 1, column: ui.grid.columns - 2, columns: 4 }, text: "x" }));
   attempt(() => ui.text({ at: { row: 1, column: 20, columns: 4 }, text: { toString() { return "x"; } } }));
   attempt(() => ui.text({ at: { row: 1, column: 20, columns: 4 }, text: "x", ink: 16 }));
-  attempt(() => ui.button({ at: { row: 1, column: 20, columns: 4 }, text: "x", label: "l".repeat(65) }));
+  attempt(() => ui.button({ at: { row: 1, column: 20, columns: 4 }, text: "x", label: "l".repeat(256) }));
   // Menus of 256 rows: the page's drawings run out long before its components do.
   for (let n = 0; n < 7; n++) attempt(() => ui.menu({ at: { row: 1 + (n % 23), column: 18, columns: 18, rows: 1 }, items: plain(256), selected: n }));
   for (let n = 0; n < 10 && e.tick === 0; n++) attempt(() => ui.text({ at: { row: 1 + (n % 23), column: 0, columns: 8 }, text: "y".repeat(14000), fit: "cut" }));
