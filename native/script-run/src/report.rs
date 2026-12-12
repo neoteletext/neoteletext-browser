@@ -21,8 +21,10 @@ use crate::network::Counts;
 /// they follow the wall clock, so they are reported and not kept. The
 /// audio thread's `renderShare` is among them: the runner never measures
 /// it (its limit is null, 3.5.11), and in the browser it is the thread's
-/// time.
-pub const TIMED_ENTRIES: [&str; 5] = ["callbackPercent", "callbackPercentMax", "stepPercentMax", "secondPercent", "renderShare"];
+/// time. So is `slowedSteps`, the steps the scripts were slowed in for
+/// passing their share of the second (REQ-7744), which only a run with
+/// `--strict-time` can have.
+pub const TIMED_ENTRIES: [&str; 6] = ["callbackPercent", "callbackPercentMax", "stepPercentMax", "secondPercent", "slowedSteps", "renderShare"];
 /// The budget's entries that measure the script library's own footprint
 /// with the page's: the engine's heap and the host's bytes hold the
 /// prelude, which grows with every API added to it. They are reported

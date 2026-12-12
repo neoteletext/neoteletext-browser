@@ -22,11 +22,10 @@ use protocol::web::{ErrorKind, FromWebClient, Head, Reason, ResponseType, write_
 /// busy machine under the fuzzer's instruments, short enough that an
 /// input costs little.
 const LIMITS: TimeLimits = TimeLimits {
-    start: Duration::from_secs(20),
+    runaway: Duration::from_secs(20),
     callback: Duration::from_secs(2),
     step: Duration::from_secs(2),
     second: Duration::from_secs(60),
-    close: Duration::from_secs(2),
 };
 /// The most steps one input is given, and the most answers before each.
 const MAX_STEPS: u32 = 12;

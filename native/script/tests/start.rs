@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::{container, opening, timed};
-use neoteletext_script::limits::START_TIME_LIMIT;
+use neoteletext_script::limits::RUNAWAY_TIME_LIMIT;
 use neoteletext_script::ops::{Parts, prelude_of};
 use protocol::script::ContextId;
 
@@ -115,8 +115,8 @@ fn where_a_contexts_start_goes() {
     }
     let all = opening_takes(";", Parts::ALL);
     println!(
-        "with every part, as the browser opens it, it opens in {all:?}: {:.1}% of the start limit",
-        all.as_secs_f64() * 100.0 / START_TIME_LIMIT.as_secs_f64()
+        "with every part, as the browser opens it, it opens in {all:?}: {:.1}% of the runaway bound",
+        all.as_secs_f64() * 100.0 / RUNAWAY_TIME_LIMIT.as_secs_f64()
     );
     // What compiling alone costs: each source held in a function that is
     // never called, as the script of a context with the core alone.

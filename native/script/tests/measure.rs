@@ -11,7 +11,7 @@ mod common;
 use std::time::Instant;
 
 use common::{Opens as _, claim, limited as container, opening, tick};
-use neoteletext_script::limits::START_TIME_LIMIT;
+use neoteletext_script::limits::RUNAWAY_TIME_LIMIT;
 use protocol::script::ContextId;
 
 const WORK: &[(&str, &str)] = &[
@@ -95,8 +95,8 @@ fn overruns() {
     for (name, source) in WORK {
         let mut container = container();
         let (result, took) = common::timed(|| container.open_with(opening(ContextId::Page), source.as_bytes()));
-        let past = took.running.saturating_sub(START_TIME_LIMIT);
-        println!("{name:22} ran {:>9.3?}, {:>9.3?} past the start limit, stop {:?}", took.running, past, result.err().map(|error| error.to_string()));
+        let past = took.running.saturating_sub(RUNAWAY_TIME_LIMIT);
+        println!("{name:22} ran {:>9.3?}, {:>9.3?} past the runaway bound, stop {:?}", took.running, past, result.err().map(|error| error.to_string()));
     }
 }
 

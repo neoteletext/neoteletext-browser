@@ -120,7 +120,9 @@ const WASM_PAGE_BYTES: usize = 64 * 1024;
 /// Why a container was stopped for good.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
-    /// An entry passed its time limit, or the container its budget.
+    /// An entry ran past its time limit without returning: for a
+    /// script's own code the runaway bound, `RUNAWAY_TIME_LIMIT` (REQ-7744
+    /// item 3). Budgets of time slow the scripts and never stop them.
     Time,
     /// QuickJS's heap was full, or the container's memory was refused.
     Memory,
@@ -149,7 +151,7 @@ impl Stop {
 impl core::fmt::Display for Stop {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Time => write!(formatter, "the script ran past its time limit and was stopped"),
+            Self::Time => write!(formatter, "the script ran past its time limit without returning (RUNAWAY_TIME_LIMIT) and was stopped"),
             Self::Memory => write!(formatter, "the script used all the memory it may and was stopped"),
             Self::Stack => write!(formatter, "the script's calls nested past the engine's stack limit and it was stopped"),
             Self::Trap(message) => write!(formatter, "the container trapped and was stopped: {message}"),

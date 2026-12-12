@@ -389,7 +389,7 @@ fn signal(pid: u32, signal: &str) {
 /// time, so a script is stopped for the work it did and never for time
 /// its process had no processor. The process is held still (`SIGSTOP`,
 /// which is to it exactly a machine with no processor free) for more
-/// than twice `START_TIME_LIMIT` while a page's top level is running, a
+/// than twice `RUNAWAY_TIME_LIMIT` while a page's top level is running, a
 /// top level that needs a fraction of that limit; let go, the script
 /// finishes and answers. On the wall clock the limit had passed while
 /// it was held, and the script was stopped for time it never had. What
@@ -398,7 +398,7 @@ fn signal(pid: u32, signal: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_script_whose_process_had_no_processor_is_not_stopped_for_time() {
-    use neoteletext_script::limits::START_TIME_LIMIT;
+    use neoteletext_script::limits::RUNAWAY_TIME_LIMIT;
     use std::process::{Command, Stdio};
     /// The turns of the page's top level: 4,000,000 took 0.18 seconds of
     /// the compiled module's work on chunko at a load of 4 (6 December
@@ -420,7 +420,7 @@ fn a_script_whose_process_had_no_processor_is_not_stopped_for_time() {
     // Once the top level is under way the process is given no processor.
     std::thread::sleep(Duration::from_millis(40));
     signal(pid, "-STOP");
-    let held = 2 * START_TIME_LIMIT + Duration::from_millis(200);
+    let held = 2 * RUNAWAY_TIME_LIMIT + Duration::from_millis(200);
     std::thread::sleep(held);
     signal(pid, "-CONT");
     let began = Instant::now();

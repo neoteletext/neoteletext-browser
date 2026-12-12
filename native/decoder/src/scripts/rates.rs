@@ -3,7 +3,11 @@
 //! 5): the script host holds each itself and tells the author at the
 //! call, but "a host that has been subverted cannot be relied on to
 //! count", so a batch that passes one here is never applied, and its
-//! script host is failed.
+//! script host is failed. The one exception is the output rate,
+//! `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`: a batch it has no room for is
+//! held, and no step asked, until it has (REQ-7744), so that the scripts
+//! are slowed and the rate still holds; only a batch larger than a
+//! second's output fails.
 //!
 //! Each rate is counted over any [`SECOND_TICKS`] consecutive ticks of
 //! the page's clock, the tick being the one the batch's step was asked
@@ -114,6 +118,33 @@ pub fn output_bytes(batch: &Batch) -> usize {
 }
 
 impl Rates {
+    /// Whether `bytes` more of renderer output fit
+    /// `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND` at `tick`. A batch that does
+    /// not is held until they do, and no step is asked meanwhile: the
+    /// scripts are slowed, not stopped (REQ-7744 item 1).
+    pub fn output_fits(&mut self, tick: u64, bytes: usize) -> bool {
+        self.output.forget(tick);
+        self.output.total.saturating_add(bytes) <= MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND
+    }
+
+    /// The first tick at which `bytes` more of renderer output fit the
+    /// rate, once enough of what the second holds is a second old (0 when
+    /// they fit already); none when they never can, being more than a
+    /// second's output alone.
+    #[must_use]
+    pub fn output_fits_at(&self, bytes: usize) -> Option<u64> {
+        let mut total = self.output.total;
+        let mut fits_at = 0;
+        for &(at, amount) in &self.output.added {
+            if total.saturating_add(bytes) <= MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND {
+                return Some(fits_at);
+            }
+            total = total.saturating_sub(amount);
+            fits_at = at.saturating_add(SECOND_TICKS);
+        }
+        (total.saturating_add(bytes) <= MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND).then_some(fits_at)
+    }
+
     /// Counts `batch`, the answer to a step asked at `tick`, against every
     /// rate.
     ///

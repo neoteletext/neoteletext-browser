@@ -962,6 +962,7 @@ fn the_budget_report_names_every_entry_with_its_limit() {
         format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
         format!("\"secondPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
+        "\"slowedSteps\":{\"used\":0,\"limit\":null}".to_owned(),
         format!("\"batchBytes\":{{\"used\":0,\"limit\":{MAX_BATCH_BYTES}}}"),
         format!("\"failures\":{{\"used\":0,\"limit\":{MAX_CONSECUTIVE_FAILURES}}}"),
     ] {

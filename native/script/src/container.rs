@@ -7,22 +7,39 @@
 //! A step runs, in order: the input events of the step, each to the page
 //! context and then the channel context; network events that arrived;
 //! timers that are due; and the tick. Microtasks run to exhaustion after
-//! each callback, inside its limit. Three limits hold the time, all on
-//! the monotonic wall clock from entry to exit, so that time inside a
-//! host call is the script's time:
+//! each callback, inside its limit. Three bounds hold the time, all on
+//! the scripts' clock (`crate::clock`) from entry to exit, so that time
+//! inside a host call is the script's time. Only the first stops
+//! anything; the others slow the scripts (REQ-7744, DEC-7745 item 2):
 //!
-//! - [`START_TIME_LIMIT`] for a context's top level and
-//!   [`CALLBACK_TIME_LIMIT`] for one callback: passing either stops the
-//!   container for good;
+//! - [`RUNAWAY_TIME_LIMIT`] for any one entry, a context's top level, a
+//!   callback with its microtasks or the handling of `close`: an entry
+//!   that runs past it without returning, an infinite loop, is
+//!   interrupted and the container stopped for good, since the module's
+//!   state after a trap is not trusted;
 //! - [`STEP_TIME_BUDGET`] for everything a step runs: once it is used no
 //!   further callback of the step starts, and the rest waits for the next
-//!   step (lost releases alone are never held back);
+//!   step (lost releases are not held back by it);
 //! - [`SECOND_TIME_BUDGET`] over any [`TICKS_PER_SECOND`] consecutive
-//!   ticks: passing it stops the container for good. A context's top level
-//!   and the handling of its `close` run outside any step, and their time
-//!   joins the window at the next step's tick, so that opening one page
-//!   after another counts as a step's work does (finding P09-3 of the
-//!   security review of 3 December 2026, TODO-7595 section 2).
+//!   ticks, the scripts' share of the processor: once their window holds
+//!   it they are slowed. No callback, top level or step of theirs starts,
+//!   lost releases and the host's own reports included, until their use
+//!   over the window is back under it. Input, timers, network events and
+//!   reports wait in their order and within their bounds, a tick that
+//!   could not start is counted in the next one's `missed`, an opening
+//!   waits with its source, and the budget report counts the steps slowed
+//!   (`slowedSteps`, section 3.7). A context's top level and the handling
+//!   of its `close` run outside any step, and their time joins the window
+//!   at the next step's tick, so that opening one page after another
+//!   counts as a step's work does (finding P09-3 of the security review of
+//!   3 December 2026, TODO-7595 section 2). A step's time is counted from
+//!   the tick it ended at, the ticks its own time spans after the tick it
+//!   was asked at, so that a long entry stays in the window for a whole
+//!   window after it, which is what holds the scripts to their share
+//!   whatever the length of an entry up to the runaway bound
+//!   ([`RUNAWAY_TIME_LIMIT`]'s derivation).
+//!
+//! [`CALLBACK_TIME_LIMIT`] is a figure of the budget report only.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -33,8 +50,8 @@ use protocol::web::{FromWebClient, ToWebClient};
 use crate::host::{Host, percent};
 use crate::host::{Input, InputPayload};
 use crate::limits::{
-    CALLBACK_TIME_LIMIT, CLOSE_TIME_LIMIT, MAX_EVENTS_PER_TICK, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_NETWORK_EVENTS_PER_STEP, MAX_POINTER_OBJECTS,
-    MAX_QUEUED_EVENTS, MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES, SECOND_TIME_BUDGET, START_TIME_LIMIT, STEP_TIME_BUDGET, TICKS_PER_SECOND,
+    CALLBACK_TIME_LIMIT, MAX_EVENTS_PER_TICK, MAX_KEY_NAME_BYTES, MAX_KEYS_DOWN, MAX_NETWORK_EVENTS_PER_STEP, MAX_POINTER_OBJECTS, MAX_QUEUED_EVENTS,
+    MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES, RUNAWAY_TIME_LIMIT, SECOND_TIME_BUDGET, STEP_TIME_BUDGET, TICK_TIME, TICKS_PER_SECOND,
 };
 use crate::link::{Context as _, DISPATCH_ORDER, LinkError, check_open};
 use crate::machine::{Engine, Entry, Given, Machine, Stop};
@@ -44,8 +61,11 @@ use crate::watchdog::Watchdog;
 
 /// The log levels the container itself writes at: a warning, an error.
 const LEVEL_WARN: u8 = protocol::script::batch::LOG_WARN;
-/// What the log says when the scripts pass the second's budget.
-const SECOND_BUDGET_PASSED: &str = "SECOND_TIME_BUDGET: the scripts used more time in a second than they may";
+/// What the log says when the scripts' window first holds the second's
+/// budget: they are slowed, never stopped (REQ-7744).
+const SECOND_BUDGET_SLOWING: &str = "SECOND_TIME_BUDGET: the scripts used their share of a second's time and are slowed: nothing of theirs starts until their use over the second is back under it";
+/// What the log says of a context closed while the scripts were slowed.
+const CLOSE_NOT_RUN: &str = "SECOND_TIME_BUDGET: the context closed while the scripts were slowed, and its close handler was not run";
 const LEVEL_ERROR: u8 = protocol::script::batch::LOG_ERROR;
 /// The bits of a pointer event's first whole number that hold the action.
 const POINTER_ACTION_MASK: i32 = 0x0F;
@@ -65,21 +85,22 @@ const UNHURRIED: Duration = Duration::from_secs(3600);
 /// default, which is the named constants and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeLimits {
-    /// A context's top level: [`START_TIME_LIMIT`].
-    pub start: Duration,
-    /// One callback with its microtasks: [`CALLBACK_TIME_LIMIT`].
+    /// Any one entry, after which it is interrupted and the container
+    /// stopped: [`RUNAWAY_TIME_LIMIT`].
+    pub runaway: Duration,
+    /// The figure one callback's time is reported against:
+    /// [`CALLBACK_TIME_LIMIT`]. It stops nothing.
     pub callback: Duration,
     /// Everything one step runs: [`STEP_TIME_BUDGET`].
     pub step: Duration,
-    /// Script time in any second of ticks: [`SECOND_TIME_BUDGET`].
+    /// Script time in any second of ticks, past which the scripts are
+    /// slowed: [`SECOND_TIME_BUDGET`].
     pub second: Duration,
-    /// The one handling of `close`: [`CLOSE_TIME_LIMIT`].
-    pub close: Duration,
 }
 
 impl Default for TimeLimits {
     fn default() -> Self {
-        Self { start: START_TIME_LIMIT, callback: CALLBACK_TIME_LIMIT, step: STEP_TIME_BUDGET, second: SECOND_TIME_BUDGET, close: CLOSE_TIME_LIMIT }
+        Self { runaway: RUNAWAY_TIME_LIMIT, callback: CALLBACK_TIME_LIMIT, step: STEP_TIME_BUDGET, second: SECOND_TIME_BUDGET }
     }
 }
 
@@ -92,7 +113,7 @@ impl TimeLimits {
     /// Never for a script that is not the author's own.
     #[must_use]
     pub const fn unhurried() -> Self {
-        Self { start: UNHURRIED, callback: UNHURRIED, step: UNHURRIED, second: UNHURRIED, close: UNHURRIED }
+        Self { runaway: UNHURRIED, callback: UNHURRIED, step: UNHURRIED, second: UNHURRIED }
     }
 }
 
@@ -121,6 +142,9 @@ pub struct Costs {
     pub longest_callback: Duration,
     /// The callbacks run.
     pub callbacks: u64,
+    /// The steps in which the scripts were slowed: nothing of theirs
+    /// started, because their window held the second's budget.
+    pub slowed_steps: u64,
 }
 
 /// Which contexts a waiting event is still owed to.
@@ -146,6 +170,38 @@ struct Waiting {
     lost: bool,
 }
 
+/// What a container's scripts have used of their share of the processor:
+/// the window over a second of ticks and what was used outside steps since
+/// the last. A script host that ends a container when its last context
+/// closes gives this to the next one it makes ([`Container::share`],
+/// [`Container::carry_share`]), so that closing every context and opening
+/// another restores no budget: a channel with page scripts alone does
+/// that at every change of page (REQ-7744; finding P09-3).
+#[derive(Debug, Clone, Default)]
+pub struct Share {
+    second: VecDeque<(u64, Duration)>,
+    last_tick: Option<u64>,
+    unstepped: Duration,
+    slowed: bool,
+    slowed_steps: u64,
+}
+
+impl Share {
+    /// Nothing used: a script host's first container.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { second: VecDeque::new(), last_tick: None, unstepped: Duration::ZERO, slowed: false, slowed_steps: 0 }
+    }
+}
+
+/// An opening that waits while the scripts are slowed: its top level is
+/// run at the first step they are not.
+struct Pending {
+    open: ContextOpen,
+    source: Vec<u8>,
+    parts: Parts,
+}
+
 /// One container.
 pub struct Container {
     /// The engine the container was made by, for the prelude's bytecode.
@@ -153,8 +209,27 @@ pub struct Container {
     machine: Machine,
     time: TimeLimits,
     queue: VecDeque<Waiting>,
-    /// The script time used at each of the last second's ticks.
+    /// The script time each step used, at the tick it ended at: the tick
+    /// it was asked at and the ticks its own time spans
+    /// ([`ended_at`]). Only what is within a second of ticks of the last
+    /// step is kept.
     second: VecDeque<(u64, Duration)>,
+    /// The tick of the last step, by which the window is read between
+    /// steps.
+    last_tick: Option<u64>,
+    /// Whether the last step was slowed, so that the log says so once
+    /// each time the scripts are slowed.
+    slowed: bool,
+    /// Openings that wait while the scripts are slowed, in the order they
+    /// came: at most one a context.
+    pending: VecDeque<Pending>,
+    /// The ends of host-run animations taken from the host and not yet
+    /// told, in the order they ended: they wait while the scripts are
+    /// slowed. At most the animations the host holds.
+    ends: VecDeque<(ContextId, i32, bool)>,
+    /// A change of visibility the scripts have not been told because they
+    /// were slowed: the latest; a change back cancels it.
+    visibility_owed: Option<i32>,
     /// The script time the step running has used.
     step_used: Duration,
     /// The tick of the step running; none between steps.
@@ -267,6 +342,11 @@ impl Container {
             time: settings.time,
             queue: VecDeque::new(),
             second: VecDeque::new(),
+            last_tick: None,
+            slowed: false,
+            pending: VecDeque::new(),
+            ends: VecDeque::new(),
+            visibility_owed: None,
             step_used: Duration::ZERO,
             step_tick: None,
             unstepped: Duration::ZERO,
@@ -281,10 +361,30 @@ impl Container {
         &self.costs
     }
 
-    /// Whether `context` is open.
+    /// What the scripts have used of their share, for the next container
+    /// the same script host makes.
+    #[must_use]
+    pub fn share(&self) -> Share {
+        Share { second: self.second.clone(), last_tick: self.last_tick, unstepped: self.unstepped, slowed: self.slowed, slowed_steps: self.costs.slowed_steps }
+    }
+
+    /// Takes on what the scripts of the script host's last container used
+    /// of their share, before any context of this one opens.
+    pub fn carry_share(&mut self, share: Share) {
+        let Share { second, last_tick, unstepped, slowed, slowed_steps } = share;
+        self.second = second;
+        self.last_tick = last_tick;
+        self.unstepped = self.unstepped.saturating_add(unstepped);
+        self.slowed = slowed;
+        self.costs.slowed_steps = slowed_steps;
+        self.machine.host().figures.slowed_steps = slowed_steps;
+    }
+
+    /// Whether `context` is open, or its opening waits for the scripts to
+    /// be slowed no more.
     #[must_use]
     pub fn is_open(&self, context: ContextId) -> bool {
-        self.machine.host_ref().is_open(context)
+        self.machine.host_ref().is_open(context) || self.pending.iter().any(|pending| pending.open.context == context)
     }
 
     /// Why the container was stopped for good, if it was.
@@ -330,10 +430,12 @@ impl Container {
         host.log_line(LEVEL_ERROR, running, &stop.to_string());
     }
 
-    /// Opens a context and runs `source`'s top level in it, all within
-    /// [`START_TIME_LIMIT`]. A top level that throws is logged and counted
-    /// as a failure of the context, which stays open with whatever it had
-    /// set up, as on the web.
+    /// Opens a context and runs `source`'s top level in it, interrupted
+    /// only past [`RUNAWAY_TIME_LIMIT`]. A top level that throws is logged
+    /// and counted as a failure of the context, which stays open with
+    /// whatever it had set up, as on the web. While the scripts are slowed
+    /// the opening waits, with its source, and its top level runs at the
+    /// first step they are not (REQ-7744 item 4).
     ///
     /// # Errors
     /// When a field is past its bound, the context is already open, or
@@ -359,10 +461,19 @@ impl Container {
         if let Some(error) = self.stopped_error() {
             return Err(error);
         }
-        let context = open.context;
-        if self.is_open(context) {
+        if self.is_open(open.context) {
             return Err(LinkError::Context("is already open"));
         }
+        if self.slowed_between_steps() {
+            self.pending.push_back(Pending { open, source: source.to_vec(), parts });
+            return Ok(());
+        }
+        self.run_open(open, source, parts)
+    }
+
+    /// Runs an opening's prelude and top level.
+    fn run_open(&mut self, open: ContextOpen, source: &[u8], parts: Parts) -> Result<(), LinkError> {
+        let context = open.context;
         // The prelude's bytecode is the engine's, made once and before
         // the script's start is timed: compiling the browser's own source
         // is no work of the script's.
@@ -376,7 +487,7 @@ impl Container {
         // The opening's wall-clock time is its cost, for the measurements;
         // its limit is counted on the scripts' clock.
         let began = Instant::now();
-        let deadline = crate::clock::after(self.time.start);
+        let deadline = crate::clock::after(self.time.runaway);
         let name = if open.script_url.is_empty() { UNNAMED_SCRIPT.to_owned() } else { open.script_url.clone() };
         let seed = math_seed(&open.seed);
         let result = (|| {
@@ -423,23 +534,35 @@ impl Container {
         }
     }
 
-    /// Ends a context: one handling of `close` within
-    /// [`CLOSE_TIME_LIMIT`], then every handle, listener and timer of it
+    /// Ends a context: one handling of `close`, interrupted only past
+    /// [`RUNAWAY_TIME_LIMIT`], then every handle, listener and timer of it
     /// is dropped, its sound released and its realm freed. What the
-    /// handling staged leaves in the next batch, or by [`Self::drain`].
+    /// handling staged leaves in the next batch, or by [`Self::drain`]. An
+    /// opening still waiting is dropped with its source: its script never
+    /// ran. While the scripts are slowed the handling of `close` is not
+    /// run, and the log says so: a close cannot wait, and running it then
+    /// would let a channel that opens and closes pages use more than its
+    /// share (REQ-7744).
     pub fn close(&mut self, context: ContextId) {
+        if let Some(index) = self.pending.iter().position(|pending| pending.open.context == context) {
+            self.pending.remove(index);
+            return;
+        }
         if !self.is_open(context) {
             return;
         }
-        if self.machine.stopped().is_none() {
-            // Not a step's callback: the close has its own limit, and its
-            // time counts in the second's window, not the step's budget.
-            if let Ok(Some(entry)) = self.deliver(context, EventKind::CLOSE, [0; 4], Given::None, self.time.close) {
+        self.ends.retain(|(owner, _, _)| *owner != context);
+        if self.slowed_between_steps() {
+            self.machine.host().log_line(LEVEL_WARN, Some(context), CLOSE_NOT_RUN);
+        } else if self.machine.stopped().is_none() {
+            // Not a step's callback: its time counts in the second's
+            // window, not the step's budget.
+            if let Ok(Some(entry)) = self.deliver(context, EventKind::CLOSE, [0; 4], Given::None) {
                 self.unstep(&entry);
             }
         }
         if self.machine.stopped().is_none()
-            && let Err(stop) = self.machine.close_context(context, crate::clock::after(self.time.close))
+            && let Err(stop) = self.machine.close_context(context, crate::clock::after(self.time.runaway))
         {
             self.note_stop(&stop, Some(context));
         }
@@ -476,9 +599,29 @@ impl Container {
         self.unstepped = self.unstepped.saturating_add(entry.elapsed);
     }
 
-    /// Whether the step has time left for another callback to start.
+    /// Whether the step has time left for another callback to start: its
+    /// own budget is not used and the scripts are not slowed.
     fn has_time(&self) -> bool {
-        self.step_used < self.time.step
+        self.step_used < self.time.step && !self.window_spent()
+    }
+
+    /// Whether the scripts' window holds the second's budget during a
+    /// step, so that nothing of theirs may start: they are slowed.
+    fn window_spent(&self) -> bool {
+        self.second_left().is_some_and(|left| left.is_zero())
+    }
+
+    /// Whether the scripts are slowed between steps, read at the last
+    /// step's tick with what they used outside steps since.
+    fn slowed_between_steps(&self) -> bool {
+        self.last_tick.is_some_and(|tick| self.window_at(tick).saturating_add(self.unstepped) >= self.time.second)
+    }
+
+    /// The script time the window holds at `tick`: every step counted at a
+    /// tick less than a second of ticks before it, or after it (a step
+    /// that ended after the tick a later step was asked at).
+    fn window_at(&self, tick: u64) -> Duration {
+        self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > tick).fold(Duration::ZERO, |sum, (_, used)| sum.saturating_add(*used))
     }
 
     /// Accounts for an entry that returned: its time, its failure or
@@ -502,14 +645,14 @@ impl Container {
         }
     }
 
-    /// Gives `context` one event as a callback within `limit`, unless the
-    /// context is not running or has no listener for the kind (a timer
-    /// always has one). The entry, or none when the context was not
-    /// entered.
+    /// Gives `context` one event as a callback, interrupted only past the
+    /// runaway bound, unless the context is not running or has no
+    /// listener for the kind (a timer always has one). The entry, or none
+    /// when the context was not entered.
     ///
     /// # Errors
     /// The stop, when the container is or becomes stopped.
-    fn deliver(&mut self, context: ContextId, kind: EventKind, numbers: [i32; 4], payload: Given<'_>, limit: Duration) -> Result<Option<Entry>, Stop> {
+    fn deliver(&mut self, context: ContextId, kind: EventKind, numbers: [i32; 4], payload: Given<'_>) -> Result<Option<Entry>, Stop> {
         if let Some(stop) = self.machine.stopped() {
             return Err(stop.clone());
         }
@@ -526,15 +669,14 @@ impl Container {
         if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
-        // An entry's deadline is its own limit or what is left of the
-        // second's budget, whichever is less (DEC-7699 item 6), so that a
-        // callback cannot run on past the budget before the host notices.
-        let left = self.second_left();
-        let cut_by_second = left.is_some_and(|left| left < limit);
-        let limit = left.map_or(limit, |left| left.min(limit));
+        // An entry's deadline is the runaway bound alone (REQ-7744): what
+        // is left of the second's budget no longer cuts it, as it did
+        // (DEC-7699 item 6), since passing the budget slows the scripts
+        // and the bound's derivation holds them to their share with an
+        // entry of any length up to it.
         self.machine.host().begin_callback(context, Some(kind), numbers[0]);
         let began = crate::clock::now();
-        let result = self.machine.event(context, kind.number(), numbers, payload, crate::clock::after(limit));
+        let result = self.machine.event(context, kind.number(), numbers, payload, crate::clock::after(self.time.runaway));
         self.machine.host().end_callback();
         if result.is_err() {
             // A callback that was stopped used its time as one that
@@ -548,13 +690,6 @@ impl Container {
                 self.after_entry(context, &entry);
                 Ok(Some(entry))
             }
-            Err(Stop::Time) if cut_by_second => {
-                // The second's budget, not the callback's own limit: the
-                // stop the step's end would have made.
-                self.machine.host().log_line(LEVEL_WARN, None, SECOND_BUDGET_PASSED);
-                self.note_stop(&Stop::Time, None);
-                Err(Stop::Time)
-            }
             Err(stop) => {
                 self.note_stop(&stop, Some(context));
                 Err(stop)
@@ -563,13 +698,11 @@ impl Container {
     }
 
     /// What is left of the second's budget during a step: the budget less
-    /// the time the window's earlier ticks, this step and the time outside
+    /// the time the window's earlier steps, this step and the time outside
     /// steps since the last one have used. None between steps.
     fn second_left(&self) -> Option<Duration> {
         let tick = self.step_tick?;
-        let earlier =
-            self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > tick).fold(Duration::ZERO, |sum, (_, used)| sum.saturating_add(*used));
-        Some(self.time.second.saturating_sub(earlier.saturating_add(self.step_used).saturating_add(self.unstepped)))
+        Some(self.time.second.saturating_sub(self.window_at(tick).saturating_add(self.step_used).saturating_add(self.unstepped)))
     }
 
     /// Tells the other context of each change of the shared store, while
@@ -578,7 +711,7 @@ impl Container {
     fn tell_shared(&mut self) -> Result<(), Stop> {
         while self.has_time() {
             let Some((context, key)) = self.machine.host().take_shared_notice() else { break };
-            self.deliver(context, EventKind::SHARED, [0; 4], Given::Text(&key), self.time.callback)?;
+            self.deliver(context, EventKind::SHARED, [0; 4], Given::Text(&key))?;
         }
         Ok(())
     }
@@ -665,8 +798,7 @@ impl Container {
             }
             if context == ContextId::Channel
                 && waiting.owed == Owed::Both
-                && !waiting.lost
-                && !self.has_time()
+                && ((!waiting.lost && !self.has_time()) || self.window_spent())
                 && self.machine.host_ref().runs(ContextId::Channel)
             {
                 return Ok((bits, true));
@@ -712,7 +844,7 @@ impl Container {
                 }
             }
             let payload = if matches!(event.payload, InputPayload::Ints(_)) { Given::Ints(&ints_given) } else { payload };
-            if let Some(entry) = self.deliver(context, event.kind, numbers, payload, self.time.callback)? {
+            if let Some(entry) = self.deliver(context, event.kind, numbers, payload)? {
                 bits |= entry.dispatch & (DispatchBit::CANCELLED.number() | DispatchBit::HANDLED.number());
             }
             self.tell_shared()?;
@@ -780,8 +912,10 @@ impl Container {
         }
         let mut handled = 0_usize;
         while let Some(waiting) = self.queue.front() {
-            // Lost releases are delivered first and never held back.
-            if !waiting.lost && (!self.has_time() || handled >= MAX_EVENTS_PER_TICK) {
+            // Lost releases are delivered first and never held back by the
+            // step's budget; while the scripts are slowed they wait too, at
+            // the queue's front.
+            if self.window_spent() || (!waiting.lost && (!self.has_time() || handled >= MAX_EVENTS_PER_TICK)) {
                 break;
             }
             let Some(waiting) = self.queue.pop_front() else { break };
@@ -816,7 +950,7 @@ impl Container {
                 InputPayload::Bytes(bytes) => Given::Bytes(bytes),
                 InputPayload::Ints(ints) => Given::Ints(ints),
             };
-            self.deliver(event.context, event.kind, event.ints, payload, self.time.callback)?;
+            self.deliver(event.context, event.kind, event.ints, payload)?;
             self.tell_shared()?;
         }
         Ok(())
@@ -837,7 +971,7 @@ impl Container {
                 if !self.machine.host().fire_timer(context, id) {
                     continue;
                 }
-                self.deliver(context, EventKind::TIMER, [id, 0, 0, 0], Given::None, self.time.callback)?;
+                self.deliver(context, EventKind::TIMER, [id, 0, 0, 0], Given::None)?;
                 self.tell_shared()?;
             }
         }
@@ -867,39 +1001,68 @@ impl Container {
                 *slot = 0;
             }
             let tick = i32::try_from(now & TICK_MASK).unwrap_or(0);
-            self.deliver(context, EventKind::TICK, [tick, i32::try_from(missed).unwrap_or(i32::MAX), 0, 0], Given::None, self.time.callback)?;
+            self.deliver(context, EventKind::TICK, [tick, i32::try_from(missed).unwrap_or(i32::MAX), 0, 0], Given::None)?;
             self.tell_shared()?;
         }
         Ok(())
     }
 
-    /// Tells both contexts something with one whole number.
-    fn tell_both(&mut self, kind: EventKind, first: i32) -> Result<(), Stop> {
+    /// Tells both contexts of a change of visibility, `hidden` 1 or 0;
+    /// while the scripts are slowed it is owed instead, and a change back
+    /// before they are told cancels it.
+    fn tell_visibility(&mut self, hidden: i32) -> Result<(), Stop> {
+        if self.window_spent() {
+            self.visibility_owed = if self.visibility_owed.is_some() { None } else { Some(hidden) };
+            return Ok(());
+        }
         for context in DISPATCH_ORDER {
-            self.deliver(context, kind, [first, 0, 0, 0], Given::None, self.time.callback)?;
+            self.deliver(context, EventKind::VISIBILITY, [hidden, 0, 0, 0], Given::None)?;
         }
         Ok(())
     }
 
+    /// Runs the openings that waited while the scripts were slowed, in
+    /// their order, while they are not. A stop is noted where it happens.
+    fn run_pending(&mut self) {
+        while !self.window_spent() && self.machine.stopped().is_none() {
+            let Some(Pending { open, source, parts }) = self.pending.pop_front() else { break };
+            let _ = self.run_open(open, &source, parts);
+        }
+    }
+
     fn run_phases(&mut self, step: &Step, events: Vec<Input>, verdicts: &mut [u8]) -> Result<(), Stop> {
+        if let Some(hidden) = self.visibility_owed.filter(|_| !self.window_spent()) {
+            self.visibility_owed = None;
+            self.tell_visibility(hidden)?;
+        }
         if step.flags.resumed {
             self.machine.host().set_hidden(false);
-            self.tell_both(EventKind::VISIBILITY, 0)?;
+            self.tell_visibility(0)?;
         }
+        self.run_pending();
         // A ReGIS commit the last step's end refused is told first, so
         // that a script hears of it before it draws again (section 6.2).
+        // While the scripts are slowed it stays with the host.
         for context in DISPATCH_ORDER {
+            if self.window_spent() {
+                break;
+            }
             if let Some(message) = self.machine.host().regis_take_failure(context) {
-                self.deliver(context, EventKind::RG_COMMIT_FAILED, [0; 4], Given::Text(&message), self.time.callback)?;
+                self.deliver(context, EventKind::RG_COMMIT_FAILED, [0; 4], Given::Text(&message))?;
             }
         }
         // The host-run animations that ended at the last step's end, each
         // told to the context that started it, in the order they ended,
-        // before it runs again (section 3.9: `finished` resolves).
+        // before it runs again (section 3.9: `finished` resolves). While
+        // the scripts are slowed they wait, in their order.
         for context in DISPATCH_ORDER {
             for (id, completed) in self.machine.host().take_animation_ends(context) {
-                self.deliver(context, EventKind::ANIMATION_END, [id, i32::from(completed), 0, 0], Given::None, self.time.callback)?;
+                self.ends.push_back((context, id, completed));
             }
+        }
+        while !self.window_spent() {
+            let Some((context, id, completed)) = self.ends.pop_front() else { break };
+            self.deliver(context, EventKind::ANIMATION_END, [id, i32::from(completed), 0, 0], Given::None)?;
         }
         self.run_input(step, events, verdicts)?;
         self.run_network()?;
@@ -912,7 +1075,7 @@ impl Container {
             // item 2, TODO-7757 step 2): its held note offs are sent now so
             // that none hangs while its scripts are paused (TODO-7759).
             self.machine.host().set_hidden(true);
-            self.tell_both(EventKind::VISIBILITY, 1)?;
+            self.tell_visibility(1)?;
             self.machine.host().sound_pausing();
         }
         Ok(())
@@ -934,8 +1097,21 @@ impl Container {
         }
         self.step_used = Duration::ZERO;
         self.step_tick = Some(step.tick);
+        self.last_tick = Some(step.tick);
         self.machine.host().begin_step(step.tick);
         self.machine.host().regis_reports(step);
+        // Slowed: the window holds the second's budget, so nothing of the
+        // scripts' starts in this step (REQ-7744 item 1). What the step
+        // brings waits in the queue, and its tick is counted as missed.
+        let slowed = self.window_spent();
+        if slowed {
+            self.costs.slowed_steps = self.costs.slowed_steps.saturating_add(1);
+            self.machine.host().figures.slowed_steps = self.costs.slowed_steps;
+            if !self.slowed {
+                self.machine.host().log_line(LEVEL_WARN, None, SECOND_BUDGET_SLOWING);
+            }
+        }
+        self.slowed = slowed;
         let mut verdicts = vec![0_u8; step.events.len()];
         // A stop is noted where it happens; the step is answered either way.
         let _ = self.run_phases(step, events, &mut verdicts);
@@ -952,26 +1128,22 @@ impl Container {
         self.step_used = self.step_used.saturating_add(crate::clock::since(began));
         self.costs.last_step = self.step_used;
         self.costs.longest_step = self.costs.longest_step.max(self.step_used);
-        // The budget over a second: this tick's time joins the window,
-        // with what the scripts used outside a step since the last one.
+        // The budget over a second: this step's time joins the window,
+        // with what the scripts used outside a step since the last one,
+        // at the tick it ended at.
         let tick = step.tick;
         let used_now = self.step_used.saturating_add(std::mem::take(&mut self.unstepped));
+        let at = ended_at(tick, used_now);
         match self.second.back_mut() {
-            Some((at, used)) if *at == tick => *used = used.saturating_add(used_now),
-            _ => self.second.push_back((tick, used_now)),
+            Some((last, used)) if *last == at => *used = used.saturating_add(used_now),
+            _ => self.second.push_back((at, used_now)),
         }
-        while self.second.front().is_some_and(|(at, _)| at.saturating_add(TICKS_PER_SECOND) <= tick) {
-            self.second.pop_front();
-        }
-        let in_second = self.second.iter().fold(Duration::ZERO, |sum, (_, used)| sum.saturating_add(*used));
+        self.second.retain(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > tick);
+        let in_second = self.window_at(tick);
         let (step_used, time) = (self.step_used, self.time);
         let figures = &mut self.machine.host().figures;
         figures.step_percent_max = figures.step_percent_max.max(percent(step_used, time.step));
         figures.second_percent = percent(in_second, time.second);
-        if in_second > time.second && self.machine.stopped().is_none() {
-            self.machine.host().log_line(LEVEL_WARN, None, SECOND_BUDGET_PASSED);
-            self.note_stop(&Stop::Time, None);
-        }
         Ok(self.machine.host().take_batch(step.sequence, &verdicts))
     }
 
@@ -980,6 +1152,16 @@ impl Container {
     pub fn stop_reason(&self) -> Option<FailReason> {
         self.machine.stopped().map(Stop::reason)
     }
+}
+
+/// The tick a step asked at `tick` that used `used` is counted at: the
+/// ticks its own time spans after it, whole ticks of [`TICK_TIME`]. The
+/// scripts' clock runs no faster than the wall clock, so the step ended
+/// at this tick or later, and its time stays in the window for at least
+/// a window after it ended.
+fn ended_at(tick: u64, used: Duration) -> u64 {
+    let spanned = used.as_nanos().checked_div(TICK_TIME.as_nanos()).unwrap_or(0);
+    tick.saturating_add(u64::try_from(spanned).unwrap_or(u64::MAX))
 }
 
 /// Event 23 of a load's outcome (section 10.3): the load, its result and

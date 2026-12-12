@@ -57,7 +57,7 @@ pub mod web;
 /// withdrawn (DEC-7208 item 3).
 pub const API_VERSION: u16 = 3;
 
-pub use container::{Container, Costs, Settings, TimeLimits};
+pub use container::{Container, Costs, Settings, Share, TimeLimits};
 pub use link::{InProcess, LinkError, ScriptLink};
 pub use machine::{Engine, PreludeBytecode, SnapshotOverlay, Stop};
 pub use process::ProcessLink;

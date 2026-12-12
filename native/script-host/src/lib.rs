@@ -50,7 +50,7 @@
 use std::io::{Read, Write};
 
 use neoteletext_script::limits::MAX_SCRIPT_BYTES;
-use neoteletext_script::{API_VERSION, Container, Engine, LinkError, Settings};
+use neoteletext_script::{API_VERSION, Container, Engine, LinkError, Settings, Share};
 use protocol::ProtocolError;
 use protocol::script::relay::{HostInput, read_host_input};
 use protocol::script::{
@@ -66,24 +66,26 @@ const _: () = assert!(confine::SCRIPT_MEMORY_BYTES == neoteletext_script::limits
 // hung are a backstop behind the library's own limits, never in their
 // place (sections 3.2 and 11.1; DEC-7357 as revised): each is at least
 // ten times everything the library allows before the answer it waits
-// for.
+// for. The runaway bound is the longest any one entry runs (REQ-7744).
 const _: () = assert!(
     10 * (neoteletext_script::limits::CONTAINER_START_LIMIT.as_millis()
-        + neoteletext_script::limits::START_TIME_LIMIT.as_millis()
+        + neoteletext_script::limits::RUNAWAY_TIME_LIMIT.as_millis()
         + neoteletext_script::limits::WATCHDOG_GRACE.as_millis())
         <= protocol::script::relay::START_HUNG_AFTER.as_millis()
 );
 const _: () = assert!(
     10 * (neoteletext_script::limits::STEP_TIME_BUDGET.as_millis()
-        + neoteletext_script::limits::CALLBACK_TIME_LIMIT.as_millis()
+        + neoteletext_script::limits::RUNAWAY_TIME_LIMIT.as_millis()
         + neoteletext_script::limits::WATCHDOG_GRACE.as_millis())
         <= protocol::script::relay::STEP_HUNG_AFTER.as_millis()
 );
-// A callback at its limit, and the watchdog's grace after it, are within
-// the time a step's answer is waited for on a machine with a processor
-// free.
+// A step at its budget, and the watchdog's grace after it, are within the
+// time a step's answer is waited for on a machine with a processor free.
+// A callback that runs longer, up to the runaway bound, is not stopped
+// (REQ-7744 item 2): the page goes on without its answer, and the trusted
+// core takes the defaults of its events, as for any late answer.
 const _: () = assert!(
-    neoteletext_script::limits::CALLBACK_TIME_LIMIT.as_millis() + neoteletext_script::limits::WATCHDOG_GRACE.as_millis()
+    neoteletext_script::limits::STEP_TIME_BUDGET.as_millis() + neoteletext_script::limits::WATCHDOG_GRACE.as_millis()
         < protocol::script::relay::STEP_DEADLINE.as_millis()
 );
 // A script's source is collected whole before its context opens.
@@ -128,6 +130,10 @@ struct Serving<'a> {
     /// The number of the last step answered, which a close's batch
     /// carries.
     last_sequence: u32,
+    /// What the scripts of the last container used of their share of the
+    /// processor, carried to the next container so that closing every
+    /// context restores no budget (REQ-7744).
+    share: Share,
 }
 
 /// What handling one message decided.
@@ -265,7 +271,10 @@ impl Serving<'_> {
         let Some(Arriving { open, source }) = self.arriving.get_mut(slot).and_then(Option::take) else { return Next::Go };
         if self.container.is_none() {
             match Container::new(self.engine, self.settings, open.zone_minutes) {
-                Ok(container) => self.container = Some(container),
+                Ok(mut container) => {
+                    container.carry_share(core::mem::take(&mut self.share));
+                    self.container = Some(container);
+                }
                 Err(stop) => return self.stopped(stop.reason(), &stop.to_string(), Some(context)),
             }
         }
@@ -332,6 +341,7 @@ impl Serving<'_> {
         // The last context gone, the container goes with it (section
         // 3.1); the next opening makes another.
         if !ContextId::ALL.iter().any(|&context| container.is_open(context)) {
+            self.share = container.share();
             self.container = None;
         }
         Next::Go
@@ -345,7 +355,17 @@ impl Serving<'_> {
 /// seed is made fresh with `entropy`. `output` is flushed after each
 /// message handled, so that a batch leaves when its step is done.
 pub fn serve(input: &mut dyn Read, output: &mut dyn Write, engine: &Engine, settings: &Settings, entropy: Entropy<'_>) -> End {
-    let mut serving = Serving { engine, settings, entropy, output, container: None, arriving: [const { None }; CONTEXTS], greeted: false, last_sequence: 0 };
+    let mut serving = Serving {
+        engine,
+        settings,
+        entropy,
+        output,
+        container: None,
+        arriving: [const { None }; CONTEXTS],
+        greeted: false,
+        last_sequence: 0,
+        share: Share::new(),
+    };
     if let Err(error) = serving.say(&FromScriptHost::Ready { link_version: LINK_VERSION, api_max: API_VERSION }).and_then(|()| Ok(serving.output.flush()?)) {
         return End::Link(error.to_string());
     }
