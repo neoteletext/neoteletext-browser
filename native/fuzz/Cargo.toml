@@ -784,3 +784,24 @@ path = "fuzz_targets/script_text_tools.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "script_triplet_count"
+path = "fuzz_targets/script_triplet_count.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_cells_program"
+path = "fuzz_targets/script_cells_program.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_mosaic_surface"
+path = "fuzz_targets/script_mosaic_surface.rs"
+test = false
+doc = false
+bench = false

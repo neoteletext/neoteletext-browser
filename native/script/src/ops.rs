@@ -196,6 +196,11 @@ numbered! {
     /// which section 10.2 leaves free: 120 is `TT_PROGRAM`, the cell
     /// programs (section 5.9).
     TT_BLOCK_TEXT = 121,
+    /// Teletext: a cell program, an `Int32Array` of FILL, COPY, CODES, RUNS
+    /// and BOX sub-operations on the plane, checked whole then applied with
+    /// the host's differencing; gives the cells changed (section 5.9;
+    /// DEC-7699 item 10's G1).
+    TT_PROGRAM = 120,
     /// Teletext: appends a JSON array of `TeletextTriplet` to the local enhancement data; gives the triplets used.
     TT_ENHANCEMENT_PROGRAM = 150,
     /// Teletext: text in non-spacing attributes as X/26 triplets; gives them as JSON.
@@ -242,6 +247,14 @@ numbered! {
     BM_TEXT = 137,
     /// The sixel bitmap: shows the back buffer; the cells changed plus 65,536 times the cells that lost detail.
     BM_PRESENT = 138,
+    /// Teletext: a mosaic surface over a rectangle of cells: row, column, rows, columns, foreground, background, separated; gives its handle (section 5.10; DEC-7699 item 10's G2).
+    TT_SURFACE = 140,
+    /// Teletext: a surface program on a mosaic surface: the handle, and an `Int32Array` of CLEAR, SET, LINE, RECT and BITS (section 5.10).
+    TT_SURFACE_DRAW = 141,
+    /// Teletext: a mosaic surface's pixels made its cells' G1 codes through the cell programs' differencing: the handle; gives the cells changed (section 5.10).
+    TT_SURFACE_PRESENT = 142,
+    /// Teletext: ends a mosaic surface; its cells keep what they show (section 5.10).
+    TT_SURFACE_REMOVE = 143,
     /// ReGIS: allocates an output-map location, 8 to 14, and sets it: JSON `{ name, color }`; gives the location (section 6.3).
     RG_OUTPUT_MAP_DEFINE = 200,
     /// ReGIS: sets an output-map location: the location, and JSON `RegisColor` (section 6.3).

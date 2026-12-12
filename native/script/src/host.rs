@@ -1193,6 +1193,11 @@ impl Host {
             | Op::TT_ENHANCEMENT_COST
             | Op::TT_OBJECT_DEFINE
             | Op::TT_OBJECT_REMOVE
+            | Op::TT_PROGRAM
+            | Op::TT_SURFACE
+            | Op::TT_SURFACE_DRAW
+            | Op::TT_SURFACE_PRESENT
+            | Op::TT_SURFACE_REMOVE
             | Op::BM_ROWS
             | Op::BM_CLEAR
             | Op::BM_SET
@@ -1211,7 +1216,9 @@ impl Host {
                 };
                 self.room(MAX_LABEL_BYTES, output)?;
                 let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
-                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick);
+                let mut clock = crate::graphics::Clock::new(self.deadline);
+                let reply = self.teletext.call(context, op, ints.ints, payload, scope, self.tick, &mut clock);
+                self.time_up |= clock.expired();
                 // What a script writes itself ends the animations of it
                 // (section 3.9: one writer a property), and a thing
                 // removed has no listeners left to count.

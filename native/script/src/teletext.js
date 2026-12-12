@@ -94,6 +94,176 @@ let teletextSprites;
     for (const name of Object.keys(options)) if (!known.includes(name)) throw new TypeError(what + " has no member " + JSON.stringify(name) + "; it has " + known.join(", "));
   };
 
+  // A whole number an Int32Array carries exactly: the host refuses what
+  // is out of its bounds, but cannot see a value the array would have
+  // truncated or wrapped, so that is refused here.
+  const int32 = (value, name) => {
+    const number = whole(value, undefined, name);
+    if (number === undefined || number < -0x80000000 || number > 0x7fffffff) throw new TypeError(name + " is a whole number of 32 bits");
+    return number;
+  };
+  const booleanOf = (value, name) => {
+    if (value === undefined) return 0;
+    if (typeof value !== "boolean") throw new TypeError(name + " is true or false");
+    return value ? 1 : 0;
+  };
+  // Bytes as section 10.2's programs carry them: their length, then four
+  // to a word, least significant first.
+  const pushBytes = (words, bytes) => {
+    words.push(bytes.length);
+    for (let at = 0; at < bytes.length; at += 4) {
+      words.push((bytes[at] | ((bytes[at + 1] || 0) << 8) | ((bytes[at + 2] || 0) << 16) | ((bytes[at + 3] || 0) << 24)) | 0);
+    }
+  };
+  // A string as programs carry it: its length in code points, then each.
+  const pushString = (words, text) => {
+    const points = Array.from(text, (character) => character.codePointAt(0));
+    words.push(points.length);
+    for (const point of points) words.push(point);
+  };
+  // A program's words, held to MAX_PROGRAM_WORDS and MAX_PROGRAM_OPERATIONS
+  // as they are added, so a script hears of a bound at the call that
+  // passes it; the host checks both again (sections 5.9 and 5.10).
+  class ProgramWords {
+    constructor(what) { this.what = what; this.words = []; this.operations = 0; }
+    add(words) {
+      if (this.operations >= TT.MAX_PROGRAM_OPERATIONS) throw new RangeError("MAX_PROGRAM_OPERATIONS: " + this.what + " is at most " + TT.MAX_PROGRAM_OPERATIONS + " sub-operations");
+      if (this.words.length + words.length > TT.MAX_PROGRAM_WORDS) throw new RangeError("MAX_PROGRAM_WORDS: " + this.what + " is at most " + TT.MAX_PROGRAM_WORDS + " words");
+      for (const word of words) this.words.push(word);
+      this.operations += 1;
+    }
+    take() {
+      const words = new Int32Array(this.words);
+      this.words = [];
+      this.operations = 0;
+      return words;
+    }
+    get empty() { return this.operations === 0; }
+  }
+
+  // A cell program (section 5.9; operation 120): each call adds one
+  // sub-operation; commit sends them as one Int32Array.
+  class TeletextCellProgram {
+    #words = new ProgramWords("a cell program");
+    #sent = false;
+    #add(words) {
+      if (this.#sent) throw new TypeError("the cell program was committed; start another with page.program()");
+      this.#words.add(words);
+      return this;
+    }
+    fill(row, column, rows, columns, code) {
+      return this.#add([TT.PROGRAM_FILL, int32(row, "row"), int32(column, "column"), int32(rows, "rows"), int32(columns, "columns"), int32(code, "code")]);
+    }
+    copy(row, column, rows, columns, toRow, toColumn) {
+      return this.#add([TT.PROGRAM_COPY, int32(row, "row"), int32(column, "column"), int32(rows, "rows"), int32(columns, "columns"), int32(toRow, "toRow"), int32(toColumn, "toColumn")]);
+    }
+    codes(row, column, rows, columns, codes) {
+      const words = [TT.PROGRAM_CODES, int32(row, "row"), int32(column, "column"), int32(rows, "rows"), int32(columns, "columns")];
+      pushBytes(words, codesOf(codes));
+      return this.#add(words);
+    }
+    runs(row, runs) {
+      if (!Array.isArray(runs)) throw new TypeError("runs is an array of { column, text, style? }");
+      const words = [TT.PROGRAM_RUNS, int32(row, "row"), runs.length];
+      for (const run of runs) {
+        if (run === null || typeof run !== "object") throw new TypeError("a run is { column, text, style? }");
+        closed(run, ["column", "text", "style"], "a run");
+        const o = optionsOf(run.style);
+        closed(o, ["foreground", "background", "size", "flash", "conceal", "box", "mosaic", "holdMosaics", "language"], "a spacing style");
+        const flags = onOff(o.flash, TT.FLASH_SHIFT, "flash") | onOff(o.conceal, TT.CONCEAL_SHIFT, "conceal") | onOff(o.box, TT.BOX_SHIFT, "box")
+          | onOff(o.holdMosaics, TT.HOLD_SHIFT, "holdMosaics") | mosaicOf(o.mosaic);
+        words.push(int32(run.column, "column"), colour8(o.foreground, "foreground"), colour8(o.background, "background"), sizeOf(o.size), flags, languageOf(o.language));
+        pushString(words, textOf(run.text));
+      }
+      return this.#add(words);
+    }
+    box(row, column, rows, columns, foreground, separated) {
+      return this.#add([TT.PROGRAM_BOX, int32(row, "row"), int32(column, "column"), int32(rows, "rows"), int32(columns, "columns"), colour8(foreground, "foreground"), booleanOf(separated, "separated")]);
+    }
+    commit() {
+      if (this.#sent) throw new TypeError("the cell program was committed");
+      this.#sent = true;
+      return host(OP.TT_PROGRAM, this.#words.take());
+    }
+  }
+
+  // A mosaic surface (section 5.10; operations 140 to 143). Drawing calls
+  // are gathered into one surface program, checked here against the
+  // surface's size so that a coordinate outside it is refused at the call
+  // that gives it, and sent before present, before the program would pass
+  // its bounds, and never after remove; the host checks everything again.
+  class TeletextMosaicSurface {
+    #handle;
+    #width;
+    #height;
+    #words = new ProgramWords("a surface's drawing");
+    #removed = false;
+    constructor(handle, width, height) { this.#handle = handle; this.#width = width; this.#height = height; }
+    #inside(value, extent, name) {
+      const number = int32(value, name);
+      if (number < 0 || number >= extent) throw new RangeError("MOSAIC_SURFACE: " + name + " is 0 to " + (extent - 1) + " on this surface, not " + number + "; nothing is clipped");
+      return number;
+    }
+    #span(value, start, extent, name) {
+      const number = int32(value, name);
+      if (number < 1 || number > extent - start) throw new RangeError("MOSAIC_SURFACE: " + name + " is 1 to " + (extent - start) + " from there on this surface, not " + number + "; nothing is clipped");
+      return number;
+    }
+    #add(words) {
+      if (this.#removed) throw new TypeError("the mosaic surface was removed");
+      // A full program is sent first, so that the call that would pass the
+      // bounds starts the next one.
+      if (this.#words.operations >= TT.MAX_PROGRAM_OPERATIONS || this.#words.words.length + words.length > TT.MAX_PROGRAM_WORDS) this.#flush();
+      this.#words.add(words);
+    }
+    #flush() {
+      if (!this.#words.empty) host(OP.TT_SURFACE_DRAW, this.#handle, this.#words.take());
+    }
+    clear() { this.#add([TT.SURFACE_CLEAR]); }
+    set(x, y, on) {
+      if (typeof on !== "boolean") throw new TypeError("on is true or false");
+      this.#add([TT.SURFACE_SET, this.#inside(x, this.#width, "x"), this.#inside(y, this.#height, "y"), on ? 1 : 0]);
+    }
+    line(x0, y0, x1, y1) {
+      this.#add([TT.SURFACE_LINE, this.#inside(x0, this.#width, "x0"), this.#inside(y0, this.#height, "y0"), this.#inside(x1, this.#width, "x1"), this.#inside(y1, this.#height, "y1")]);
+    }
+    rect(x, y, width, height, options) {
+      const o = optionsOf(options);
+      closed(o, ["fill"], "rect's options");
+      const left = this.#inside(x, this.#width, "x");
+      const top = this.#inside(y, this.#height, "y");
+      this.#add([TT.SURFACE_RECT, left, top, this.#span(width, left, this.#width, "width"), this.#span(height, top, this.#height, "height"), booleanOf(o.fill, "fill")]);
+    }
+    bits(x, y, width, height, data) {
+      const left = this.#inside(x, this.#width, "x");
+      const top = this.#inside(y, this.#height, "y");
+      const across = this.#span(width, left, this.#width, "width");
+      const down = this.#span(height, top, this.#height, "height");
+      const words = [TT.SURFACE_BITS, left, top, across, down];
+      pushBytes(words, codesOf(data));
+      this.#add(words);
+    }
+    present() {
+      if (this.#removed) throw new TypeError("the mosaic surface was removed");
+      this.#flush();
+      return host(OP.TT_SURFACE_PRESENT, this.#handle);
+    }
+    remove() {
+      if (this.#removed) return;
+      this.#removed = true;
+      this.#words.take();
+      host(OP.TT_SURFACE_REMOVE, this.#handle);
+    }
+  }
+  const mosaic = (row, column, rows, columns, style) => {
+    const o = optionsOf(style);
+    closed(o, ["foreground", "background", "separated"], "a mosaic surface's style");
+    if (o.foreground === undefined) throw new TypeError("a mosaic surface's style has a foreground, its Mosaic colour");
+    const handle = host(OP.TT_SURFACE, int32(row, "row"), int32(column, "column"), int32(rows, "rows"), int32(columns, "columns"),
+      colour8(o.foreground, "foreground"), colour8(o.background, "background"), booleanOf(o.separated, "separated"));
+    return Object.freeze(new TeletextMosaicSurface(handle, columns * TT.SIXELS_ACROSS, rows * TT.SIXELS_DOWN));
+  };
+
   const page = Object.freeze({
     put(row, column, text, style) {
       const o = optionsOf(style);
@@ -109,6 +279,8 @@ let teletextSprites;
     scroll(firstRow, lastRow, rows) { host(OP.TT_SCROLL, firstRow, lastRow, rows); },
     // Packet X/28/0 Format 1, each field by Table 4's name.
     settings(settings) { host(OP.TT_SETTINGS, JSON.stringify(optionsOf(settings))); },
+    // A cell program (section 5.9).
+    program() { return new TeletextCellProgram(); },
   });
 
   // The local enhancement data (sections 5.2 and 5.3): each encoder gives
@@ -186,6 +358,8 @@ let teletextSprites;
     bounds(id) { return teletextSprites.bounds(id); },
     overlaps(a, b) { return teletextSprites.overlaps(a, b); },
     hits(id, target) { return teletextSprites.hits(id, target); },
+    // A mosaic surface (section 5.10; operation 140).
+    mosaic,
     bitmap: teletextBitmap,
     get level() { return LEVELS[host(OP.TT_LEVEL)]; },
     measure(text, options) { return host(OP.TT_MEASURE, languageOf(optionsOf(options).language), textOf(text)); },

@@ -612,6 +612,53 @@ fn placed(plane: &[Triplet]) -> Vec<((u8, u8), Triplet)> {
     out
 }
 
+/// Where [`merge_into`] puts what it lays out: kept as elements for
+/// [`Enhancement::layout`], or only counted for the page's running count
+/// (G0 of DEC-7699 item 10; TODO-7705). One walk serves both, so the count
+/// is the layout's length by construction.
+trait Sink {
+    /// A triplet the merge writes itself: a plane triplet, or the Set
+    /// Active Position before one.
+    fn fixed(&mut self, triplet: Triplet);
+    /// One of the program's own elements.
+    fn element(&mut self, element: &Element);
+}
+
+impl Sink for Vec<Element> {
+    fn fixed(&mut self, triplet: Triplet) {
+        self.push(Element::Fixed(triplet));
+    }
+
+    fn element(&mut self, element: &Element) {
+        self.push(element.clone());
+    }
+}
+
+/// A [`Sink`] that counts.
+struct Count(usize);
+
+impl Sink for Count {
+    fn fixed(&mut self, _: Triplet) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    fn element(&mut self, _: &Element) {
+        self.0 = self.0.saturating_add(1);
+    }
+}
+
+/// The plane triplets of one row, `triplets` as [`super::model::Model::row_triplets`]
+/// writes them (column triplets only, by column), each with the cell it is
+/// at: what [`placed`] gives for that row of the whole stream, whose Set
+/// Active Position before the row puts the active position at the row's
+/// column 0.
+pub fn placed_in_row(row: u8, triplets: &[Triplet]) -> impl Iterator<Item = ((u8, u8), Triplet)> + '_ {
+    triplets.iter().scan((row, 0_u8), |at, triplet| {
+        *at = position_after(*triplet, *at);
+        Some((*at, *triplet))
+    })
+}
+
 /// The program with the plane's triplets merged into it by position, so
 /// that the whole is in the order of increasing address Annex A.4 asks
 /// for wherever the program itself is: a plane triplet goes before the
@@ -620,17 +667,26 @@ fn placed(plane: &[Triplet]) -> Vec<((u8, u8), Triplet)> {
 /// change the row a program's column triplet acts on.
 fn merge(program: &[Element], plane: &[Triplet]) -> Vec<Element> {
     let placed = placed(plane);
-    let mut pending = placed.iter().peekable();
     let mut out = Vec::with_capacity(program.len().saturating_add(placed.len()));
-    let mut at = (0_u8, 0_u8);
-    let emit = |out: &mut Vec<Element>, at: &mut (u8, u8), cell: (u8, u8), triplet: Triplet| {
+    merge_into(program, placed.into_iter(), &mut out);
+    out
+}
+
+/// [`merge`]'s walk, with the plane's triplets already placed and what it
+/// lays out given to `out`.
+fn merge_into(program: &[Element], placed: impl Iterator<Item = ((u8, u8), Triplet)>, out: &mut impl Sink) {
+    /// A plane triplet at `cell`, after a Set Active Position when the
+    /// active position is on another row or past its column.
+    fn emit(out: &mut impl Sink, at: &mut (u8, u8), cell: (u8, u8), triplet: Triplet) {
         if at.0 != cell.0 || at.1 > cell.1 {
-            out.push(Element::Fixed(set_active_position(cell.0, 0)));
+            out.fixed(set_active_position(cell.0, 0));
             *at = (cell.0, 0);
         }
-        out.push(Element::Fixed(triplet));
+        out.fixed(triplet);
         *at = (cell.0, at.1.max(cell.1));
-    };
+    }
+    let mut pending = placed.peekable();
+    let mut at = (0_u8, 0_u8);
     for element in program {
         if let Element::Fixed(triplet) = element
             && moves(*triplet)
@@ -638,18 +694,17 @@ fn merge(program: &[Element], plane: &[Triplet]) -> Vec<Element> {
             let target = position_after(*triplet, at);
             let row_too = sets_row(*triplet);
             while let Some((cell, plane)) = pending.next_if(|(cell, _)| *cell <= target && (row_too || cell.0 == at.0)) {
-                emit(&mut out, &mut at, *cell, *plane);
+                emit(out, &mut at, cell, plane);
             }
         }
-        out.push(element.clone());
+        out.element(element);
         if let Element::Fixed(triplet) = element {
             at = position_after(*triplet, at);
         }
     }
     for (cell, plane) in pending {
-        emit(&mut out, &mut at, *cell, *plane);
+        emit(out, &mut at, cell, plane);
     }
-    out
 }
 
 /// The local object number of the triplet at `index` of the packets X/26:
@@ -738,6 +793,30 @@ impl Enhancement {
             }
         }
         Ok(())
+    }
+
+    /// The number of triplets [`Self::layout`] would give for the plane
+    /// triplets `placed` (as [`placed_in_row`] gives them, row after
+    /// row), counted without writing them: the page's running count (G0
+    /// of DEC-7699 item 10; TODO-7705; script-api.md section 5.3). It
+    /// follows `layout` step by step: the merged data, the Termination
+    /// Marker, each Local Object's definition and triplets, and the
+    /// closing marker where there is room.
+    #[must_use]
+    pub fn count(&self, placed: impl Iterator<Item = ((u8, u8), Triplet)>) -> usize {
+        let mut data = Count(0);
+        merge_into(&self.program, placed, &mut data);
+        if data.0 == 0 && self.objects.is_empty() {
+            return 0;
+        }
+        let mut total = data.0.saturating_add(1);
+        for (_, object) in &self.objects {
+            total = total.saturating_add(object.elements.len()).saturating_add(1);
+        }
+        if !self.objects.is_empty() && total < LOCAL {
+            total = total.saturating_add(1);
+        }
+        total
     }
 
     /// The page's packets X/26 with `plane`, the page plane's own triplets
