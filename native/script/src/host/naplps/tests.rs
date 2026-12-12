@@ -497,3 +497,135 @@ fn a_channel_macro_on_a_page_with_no_generation_opens_none() {
         generation.bytes
     );
 }
+
+/// The tick the test's cycles start at: their operations are applied at
+/// tick 0, and a cycle starts at the tick after (ANIM-14).
+const CYCLE_START: u32 = 1;
+
+/// ANIM-14's frame of a cycle of frames 0 and 1, `period` ticks a frame,
+/// started at [`CYCLE_START`], with the engine's own reckoning.
+fn cycle_frame(period: u16, tick: u32) -> u8 {
+    neoteletext_rules::animate::Cycle { first: 0, last: 1, period, once: false, start: CYCLE_START }.frame_at(tick).0
+}
+
+/// A record of the objects makes the receiver forget every object's
+/// animation state (ANIM-6, ANIM-11), but removing one object leaves the
+/// others' cycles running as they were started (script-api.md section
+/// 7.10, `remove`; ANIM-14): the channel context's beacon, cycled every 60
+/// ticks, and the page's gull, every 15, keep their phase while the page
+/// removes two of its moving kites (TODO-7993). The receiver here is the
+/// engine's own animation state, given each step's batch at the step's
+/// tick as the decoder gives it, and the host is stepped only at the
+/// page's ticks, every other one, and the ticks the host asks to be
+/// stepped at. On every tick each object shows ANIM-14's frame for the
+/// cycle as the script started it, except that on the last tick of a
+/// round, where the host may start the receiver's cycle again in phase,
+/// the operation shows the first frame a tick early (ANIM-14: the frame
+/// is `first` from the operation's own tick). On d5d23b5f the host sent
+/// each cycle again from its first frame with the record, so the beacon
+/// started again at each removal.
+#[test]
+fn removing_an_object_leaves_every_other_cycle_in_phase() {
+    const BEACON_PERIOD: u16 = 60;
+    const GULL_PERIOD: u16 = 15;
+    const PAGE_TICKS: u64 = 2;
+    const REMOVALS: [(u64, &str); 2] = [(100, "kite-0"), (230, "kite-1")];
+    const LAST_TICK: u64 = 400;
+    const KITE_DRIFT: f64 = 0.001;
+    let mut host = host();
+    let made = |reply: Reply| match reply {
+        Reply::Int(handle) => cast::Cast::object_number(handle).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let square = |id: &str, filled: bool| {
+        format!(r#"{{ "id": "{id}", "instructions": [{{ "op": "setRectangle", "pairs": [[[0, 0], [0.01, 0.01]]], "filled": {filled} }}] }}"#)
+    };
+    for (id, filled) in [("up", true), ("down", false), ("kite", true)] {
+        assert_eq!(call(&mut host, Op::NP_DEFINE_MACRO, &square(id, filled)), Reply::Undefined);
+    }
+    let gull = made(host.call(
+        PAGE,
+        Op::NP_OBJECT.number(),
+        &[1],
+        Payload::Text(br#"{ "id": "gull", "object": { "frames": ["up", "down"], "x": 0.1, "y": 0.2, "width": 0.05, "height": 0.025, "layer": 2 } }"#),
+    ));
+    let cycle = |id: &str, period: u16| format!(r#"{{ "operation": "cycle", "id": "{id}", "first": 0, "last": 1, "periodTicks": {period} }}"#);
+    assert_eq!(call(&mut host, Op::NP_ANIMATE, &cycle("gull", GULL_PERIOD)), Reply::Undefined);
+    let mut kites: Vec<(String, f64)> = Vec::new();
+    for index in 0_u8..3 {
+        let id = format!("kite-{index}");
+        let x = 0.9 - f64::from(index) * 0.1;
+        let object = format!(r#"{{ "id": "{id}", "object": {{ "frames": ["kite"], "x": {x}, "y": 0.3, "width": 0.03, "height": 0.05, "layer": 1 }} }}"#);
+        made(host.call(PAGE, Op::NP_OBJECT.number(), &[1], Payload::Text(object.as_bytes())));
+        kites.push((id, x));
+    }
+    host.end_callback();
+    host.begin_callback(ContextId::Channel, Some(EventKind::TICK), 0);
+    let channel = |host: &mut Host, op: Op, ints: &[i32], document: &str| host.call(CHANNEL, op.number(), ints, Payload::Text(document.as_bytes()));
+    for (id, filled) in [("lit", true), ("dark", false)] {
+        assert_eq!(channel(&mut host, Op::NP_DEFINE_MACRO, &[], &square(id, filled)), Reply::Undefined);
+    }
+    let beacon = made(channel(
+        &mut host,
+        Op::NP_OBJECT,
+        &[1],
+        r#"{ "id": "beacon", "object": { "frames": ["lit", "dark"], "x": 0.95, "y": 0.5, "width": 0.02, "height": 0.02, "layer": 3 } }"#,
+    ));
+    assert_eq!(channel(&mut host, Op::NP_ANIMATE, &[], &cycle("beacon", BEACON_PERIOD)), Reply::Undefined);
+    host.end_callback();
+
+    let mut states: std::collections::BTreeMap<u16, neoteletext_rules::animate::AnimationState> = std::collections::BTreeMap::new();
+    let mut whole_at = Vec::new();
+    let mut tick = 0_u64;
+    let mut batch = host.take_batch(0, &[]);
+    for shown in 0..=LAST_TICK {
+        let receiver_tick = u32::try_from(shown).unwrap();
+        if shown == tick {
+            // The decoder's order: the record, then the operations.
+            if let Some(record) = &batch.naplps_objects {
+                if record.one {
+                    states.remove(&record.objects[0].number);
+                } else {
+                    states.clear();
+                    whole_at.push(shown);
+                }
+            }
+            for operation in batch.animate.iter().flatten() {
+                states.entry(operation.target.number).or_default().apply(operation.kind, (0, 0), receiver_tick);
+            }
+        }
+        for (number, period, name) in [(beacon, BEACON_PERIOD, "beacon"), (gull, GULL_PERIOD, "gull")] {
+            let frame = states.get(&number).map_or(0, |state| state.frame_at(receiver_tick));
+            let expected = cycle_frame(period, receiver_tick);
+            // Two frames a round.
+            let round_ends = (receiver_tick + 1 - CYCLE_START).is_multiple_of(u32::from(period) * 2);
+            assert!(
+                frame == expected || (round_ends && frame == 0),
+                "the {name} shows frame {frame} at tick {shown}, where its cycle shows {expected}; the records of every object went at ticks {whole_at:?}"
+            );
+        }
+        if shown == tick {
+            let page_tick = (tick / PAGE_TICKS + 1) * PAGE_TICKS;
+            let due = [host.next_due(ContextId::Channel), host.next_due(ContextId::Page)].into_iter().flatten().filter(|due| *due > tick).min();
+            tick = due.map_or(page_tick, |due| due.min(page_tick));
+            if tick.is_multiple_of(PAGE_TICKS) {
+                at(&mut host, tick);
+                if let Some(&(_, id)) = REMOVALS.iter().find(|(at, _)| *at == tick) {
+                    assert_eq!(call(&mut host, Op::NP_REMOVE, id), Reply::Int(1));
+                    kites.retain(|(kite, _)| kite != id);
+                }
+                for (id, x) in &mut kites {
+                    *x -= KITE_DRIFT;
+                    let moved = format!(r#"{{ "operation": "move", "id": "{id}", "x": {x}, "y": 0.3 }}"#);
+                    assert_eq!(call(&mut host, Op::NP_ANIMATE, &moved), Reply::Undefined);
+                }
+                host.end_callback();
+            } else {
+                host.begin_step(tick);
+            }
+            batch = host.take_batch(u32::try_from(tick).unwrap(), &[]);
+        }
+    }
+    let expected: Vec<u64> = core::iter::once(0).chain(REMOVALS.iter().map(|(at, _)| *at)).collect();
+    assert_eq!(whole_at, expected, "a record of every object first, then at each removal and only there");
+}

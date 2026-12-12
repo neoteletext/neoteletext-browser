@@ -137,13 +137,91 @@ struct Texture {
     body: Vec<u8>,
 }
 
-/// A frame cycle as it was last started (ANIM-14).
+/// A frame cycle as it was last started (ANIM-14), with what the host
+/// knows of the receiver's: when it started, and whether the receiver
+/// still runs it.
+///
+/// A record of every object, and a record of one object for that object,
+/// makes the receiver forget the cycle (ANIM-6: "a `NAPLPS_OBJECTS` record
+/// ... forget[s] the state of what [it] replace[s]"), and a `cycle`
+/// operation can only start one again from its first frame at the tick
+/// after it (ANIM-14). A cycle that the script did not end is kept in its
+/// phase across such a record (TODO-7993): the host gives the receiver
+/// each frame by a `frame` operation at the tick the cycle would have
+/// shown it, until the tick before a tick on which the cycle would come
+/// round to its first frame, and there sends the `cycle` operation, which
+/// the receiver then runs in phase by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cycle {
     first: u8,
     last: u8,
     period: u16,
     once: bool,
+    /// The receiver's tick the cycle started at (ANIM-14's `s`: the tick
+    /// after the step whose batch carried the operation); none until its
+    /// operation is sent.
+    start: Option<u64>,
+    /// The frame the receiver shows while the host, not the receiver,
+    /// runs the cycle: none while the receiver runs it.
+    driven: Option<u8>,
+}
+
+impl Cycle {
+    /// A cycle the script starts, not yet sent.
+    const fn new(first: u8, last: u8, period: u16, once: bool) -> Self {
+        Self { first, last, period, once, start: None, driven: None }
+    }
+
+    /// The operation that starts it.
+    const fn operation(&self) -> OperationKind {
+        OperationKind::Cycle { first: self.first, last: self.last, period: self.period, once: self.once }
+    }
+
+    /// Its period in ticks; the operation's bound keeps it at least 1.
+    fn period_ticks(&self) -> u64 {
+        u64::from(self.period.max(1))
+    }
+
+    /// The ticks a whole round of its frames takes: ANIM-14's `p` times `c`.
+    fn round_ticks(&self) -> u64 {
+        self.period_ticks().saturating_mul(u64::from(self.last.saturating_sub(self.first)).saturating_add(1))
+    }
+
+    /// The frame at tick `tick` of a cycle started at `start`, and whether
+    /// a cycle that runs once has ended (ANIM-14: with `p` the period and
+    /// `c = last - first + 1`, `first + ((t - s) / p) mod c`; with `once`,
+    /// `min(first + (t - s) / p, last)`, ending when `last` is reached;
+    /// before the start, `first`).
+    fn frame_at(&self, start: u64, tick: u64) -> (u8, bool) {
+        let steps = tick.saturating_sub(start).checked_div(self.period_ticks()).unwrap_or(0);
+        let span = u64::from(self.last.saturating_sub(self.first));
+        let (offset, ended) = if self.once { (steps.min(span), steps >= span) } else { (steps.checked_rem(span.saturating_add(1)).unwrap_or(0), false) };
+        (self.first.saturating_add(u8::try_from(offset).unwrap_or(u8::MAX)).min(self.last), ended)
+    }
+
+    /// Whether a `cycle` operation applied at tick `tick` starts the
+    /// receiver's cycle in phase with one started at `start`: its start,
+    /// `tick + 1`, is `start`, or for a cycle that repeats a whole number
+    /// of rounds after it.
+    fn in_phase_at(&self, start: u64, tick: u64) -> bool {
+        let after = tick.saturating_add(1).saturating_sub(start);
+        if self.once { after == 0 } else { after.checked_rem(self.round_ticks()) == Some(0) }
+    }
+
+    /// The next tick after `tick` at which the host, running the cycle
+    /// started at `start`, has something to send: the next change of
+    /// frame, or the tick it may start the receiver's cycle in phase.
+    fn next_send(&self, start: u64, tick: u64) -> u64 {
+        let period = self.period_ticks();
+        let changes = if tick < start { 1 } else { tick.saturating_sub(start).checked_div(period).unwrap_or(0).saturating_add(1) };
+        let change = start.saturating_add(changes.saturating_mul(period));
+        if self.once {
+            return change;
+        }
+        let round = self.round_ticks();
+        let rounds = tick.saturating_add(1).saturating_sub(start).checked_div(round).unwrap_or(0).saturating_add(1);
+        change.min(start.saturating_add(rounds.saturating_mul(round)).saturating_sub(1))
+    }
 }
 
 /// An actor or a region, as its state stands.
@@ -401,12 +479,19 @@ impl Cast {
         }
     }
 
-    /// The operations that give an object sent again its frame, cycle
-    /// and forced look back: the record carries the rest of its state.
-    fn restore(actor: &Actor, out: &mut Vec<Operation>) {
+    /// The operations that give an object sent again in step `tick` its
+    /// frame, cycle and forced look back: the record carries the rest of
+    /// its state. A cycle not yet sent is started; one the receiver ran
+    /// is left to [`Self::drive`] from the frame the record leaves shown,
+    /// frame 0 (ANIM-6), so that it keeps its phase.
+    fn restore(actor: &mut Actor, tick: u64, out: &mut Vec<Operation>) {
         let target = AnimateTarget::object(actor.number);
-        match actor.cycle {
-            Some(Cycle { first, last, period, once }) => out.push(Operation { target, kind: OperationKind::Cycle { first, last, period, once } }),
+        match &mut actor.cycle {
+            Some(cycle) if cycle.start.is_none() => {
+                out.push(Operation { target, kind: cycle.operation() });
+                cycle.start = Some(tick.saturating_add(1));
+            }
+            Some(cycle) => cycle.driven = Some(0),
             None if actor.frame != 0 => out.push(Operation { target, kind: OperationKind::Frame(actor.frame) }),
             None => {}
         }
@@ -415,10 +500,54 @@ impl Cast {
         }
     }
 
-    /// Moves what the step changed into its batch: the objects, whole or
-    /// the one that changed, then the animation operations, as many as a
-    /// batch holds; the rest leave with the next. `title` is the page's.
-    pub(super) fn take_batch(&mut self, batch: &mut Batch, title: &str) {
+    /// The operation step `tick` sends for an actor whose cycle the host
+    /// runs (see [`Cycle`]): the cycle's own operation on the tick that
+    /// starts the receiver's in phase, else its frame when it changed. A
+    /// cycle that ran once to its end leaves the actor on its last frame.
+    fn drive(actor: &mut Actor, tick: u64, out: &mut Vec<Operation>) {
+        let Some(cycle) = actor.cycle else { return };
+        let (Some(start), Some(shown)) = (cycle.start, cycle.driven) else { return };
+        let target = AnimateTarget::object(actor.number);
+        if cycle.in_phase_at(start, tick) {
+            out.push(Operation { target, kind: cycle.operation() });
+            actor.cycle = Some(Cycle { start: Some(tick.saturating_add(1)), driven: None, ..cycle });
+            return;
+        }
+        let (frame, ended) = cycle.frame_at(start, tick);
+        if frame != shown {
+            out.push(Operation { target, kind: OperationKind::Frame(frame) });
+        }
+        if ended {
+            (actor.frame, actor.cycle) = (frame, None);
+        } else {
+            actor.cycle = Some(Cycle { driven: Some(frame), ..cycle });
+        }
+    }
+
+    /// The next tick after `tick` at which a cycle of one of `context`'s
+    /// actors that the host runs has something to send.
+    pub(super) fn next_drive(&self, context: ContextId, tick: u64) -> Option<u64> {
+        self.actors
+            .iter()
+            .filter(|actor| actor.context == context)
+            .filter_map(|actor| {
+                let cycle = actor.cycle?;
+                let (Some(start), Some(_)) = (cycle.start, cycle.driven) else { return None };
+                Some(cycle.next_send(start, tick))
+            })
+            .min()
+    }
+
+    /// The frame an actor shows at tick `tick` as the host knows it: its
+    /// cycle's, or its own.
+    fn frame_now(actor: &Actor, tick: u64) -> u8 {
+        actor.cycle.and_then(|cycle| Some(cycle.frame_at(cycle.start?, tick).0)).unwrap_or(actor.frame)
+    }
+
+    /// Moves what step `tick` changed into its batch: the objects, whole
+    /// or the one that changed, then the animation operations, as many as
+    /// a batch holds; the rest leave with the next. `title` is the page's.
+    pub(super) fn take_batch(&mut self, batch: &mut Batch, title: &str, tick: u64) {
         self.changed.retain(|number| self.actors.iter().any(|actor| actor.number == *number));
         self.changed.dedup();
         if self.whole || self.changed.len() > 1 {
@@ -427,16 +556,21 @@ impl Cast {
             // so the operations still waiting are spent and each object's
             // frame, cycle and look are given back.
             self.operations.clear();
-            for actor in &self.actors {
-                Self::restore(actor, &mut self.operations);
+            for actor in &mut self.actors {
+                Self::restore(actor, tick, &mut self.operations);
             }
             batch.naplps_objects =
                 Some(NaplpsObjects { one: false, title: title.to_owned(), objects: self.actors.iter().map(|actor| self.record(actor)).collect() });
-        } else if let Some(actor) = self.changed.first().and_then(|number| self.actors.iter().find(|actor| actor.number == *number)) {
+        } else if let Some(actor) = self.changed.first().and_then(|number| self.actors.iter_mut().find(|actor| actor.number == *number)) {
             let target = AnimateTarget::object(actor.number);
             self.operations.retain(|operation| operation.target != target);
-            Self::restore(actor, &mut self.operations);
-            batch.naplps_objects = Some(NaplpsObjects { one: true, title: String::new(), objects: vec![self.record(actor)] });
+            Self::restore(actor, tick, &mut self.operations);
+            let number = actor.number;
+            let objects = self.actors.iter().filter(|actor| actor.number == number).map(|actor| self.record(actor)).collect();
+            batch.naplps_objects = Some(NaplpsObjects { one: true, title: String::new(), objects });
+        }
+        for actor in &mut self.actors {
+            Self::drive(actor, tick, &mut self.operations);
         }
         self.whole = false;
         self.changed.clear();
@@ -619,7 +753,7 @@ impl Cast {
             frames: object.frames,
             label: object.label,
             frame: 0,
-            cycle: object.cycle.map(|period| Cycle { first: 0, last: 1, period, once: false }),
+            cycle: object.cycle.map(|period| Cycle::new(0, 1, period, false)),
             look: 0,
         };
         match place.and_then(|place| self.actors.get_mut(place)) {
@@ -1309,6 +1443,7 @@ impl Host {
         let operation = json::one_of(operation, &operation_path, &["show", "hide", "order", "frame", "cycle", "stopCycle", "look", "reset", "move"])?;
         let (id, id_path) = fields.required("id")?;
         let id = id_of(id, &id_path)?;
+        let tick = self.naplps.tick;
         let cast = &self.naplps.cast;
         let place = cast.object_place(context, id).ok_or_else(|| id_path.type_error(&format!("no object or region has the id {}", json::quote(id))))?;
         let mut actor = cast.actors.get(place).cloned().ok_or_else(|| type_error("no such object"))?;
@@ -1344,13 +1479,21 @@ impl Host {
                 let period = u16::try_from(json::integer(value, &at, 1, i64::from(MAX_CYCLE_PERIOD), "MAX_CYCLE_PERIOD")?).unwrap_or(1);
                 let once = fields.optional("once").map(|(value, at)| json::boolean(value, &at)).transpose()?.unwrap_or(false);
                 fields.finish(&["operation", "id", "first", "last", "periodTicks", "once"])?;
-                actor.cycle = Some(Cycle { first, last, period, once });
+                // It leaves with this step's batch, and the receiver's
+                // cycle starts at the tick after (ANIM-14).
+                actor.cycle = Some(Cycle { start: Some(tick.saturating_add(1)), ..Cycle::new(first, last, period, once) });
                 Some(OperationKind::Cycle { first, last, period, once })
             }
             "stopCycle" => {
                 fields.finish(&["operation", "id"])?;
+                // The receiver keeps the frame the cycle shows at this
+                // tick (ANIM-6), and so does the host, for the record
+                // sent again. While the host runs the cycle the receiver
+                // has none to stop, and is given that frame.
+                let driven = actor.cycle.is_some_and(|cycle| cycle.driven.is_some());
+                actor.frame = Cast::frame_now(&actor, tick);
                 actor.cycle = None;
-                Some(OperationKind::StopCycle)
+                Some(if driven { OperationKind::Frame(actor.frame) } else { OperationKind::StopCycle })
             }
             "look" => {
                 let (value, at) = fields.required("look")?;
