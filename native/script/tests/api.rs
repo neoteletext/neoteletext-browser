@@ -844,6 +844,55 @@ fn the_devices_missing_controls_send_their_messages() {
     assert!(!setup.is_empty(), "the preset tones in the setup");
 }
 
+const SELECTORS_PAGE: &str = r#"
+const vocoder = nt.sound.channels[0].start("bandvocoder");
+vocoder.set("bands", 20);
+vocoder.set("bands", "24");
+vocoder.set("waveform", "pulse");
+throws("a place is no count", RangeError, "FIELD_RANGE: bands is one of 8, 12, 16, 20, 24, 32, not 5", () => vocoder.set("bands", 5));
+throws("a number that is no count", RangeError, "FIELD_RANGE: bands is one of 8, 12, 16, 20, 24, 32, not 10", () => vocoder.set("bands", 10));
+const jupiter = nt.sound.channels[1].start("synth8");
+jupiter.upper.set("arpeggio_range", 2);
+throws("a range's place is no range", RangeError, "FIELD_RANGE: arpeggio_range is one of 1, 2, 3, 4, not 0", () => jupiter.upper.set("arpeggio_range", 0));
+jupiter.upper.set("vco2_waveform", 3);
+equal("a selector named by words takes a place", jupiter.upper.describe("vco2_waveform").positions[3], "noise");
+done();
+"#;
+
+/// Section 3.5.4 (TODO-8006, decided under DEC-7854): a selector whose
+/// positions are named by numbers takes only those numbers, so that
+/// `set("bands", 5)` is refused rather than read as the sixth count, 32
+/// bands, as it was; a selector named by words still takes a place. Each
+/// position leaves at its band's canonical value: the vocoder's 20 and 24
+/// bands and its pulse at the first values of their ranges (BV-3), the
+/// Jupiter-8's two octaves at the second of four bands (S8-21 item 4,
+/// S8-32) and its VCO-2's noise at its own value. Fails on the code before
+/// it, where the number 5 set 32 bands and the engine's selectors were
+/// positions of 0 to 127.
+#[test]
+fn a_selector_named_by_numbers_takes_no_other_number() {
+    use neoteletext_audio_instruments::synth8::interface::canonical;
+    let mut container = container();
+    container.open_with(opening(ContextId::Page), script(SELECTORS_PAGE).as_bytes()).unwrap();
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 4);
+    let sound = view(&batch).sound;
+    let of = |local: u16| -> Vec<(u8, u8, u8)> {
+        sound
+            .iter()
+            .filter_map(|operation| match *operation {
+                SoundOperation::Midi { local: to, status, data1, data2, .. } if to == local && status == 0xB0 => Some((status, data1, data2)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(of(1), vec![(0xB0, 104, 64), (0xB0, 104, 85), (0xB0, 112, 64)]);
+    let jupiter = of(2);
+    assert!(jupiter.contains(&(0xB0, 115, canonical(1, 4))), "{jupiter:?}");
+    assert!(jupiter.iter().any(|&(_, _, data2)| data2 == 107), "VCO-2's noise: {jupiter:?}");
+    assert_eq!(jupiter.len(), 2, "{jupiter:?}");
+}
+
 /// Section 9.1: `DOMException` is a global of every context, the second
 /// opened in a container too, and `atob` throws one. QuickJS adds it
 /// with `atob` only while its class is not yet registered in the
