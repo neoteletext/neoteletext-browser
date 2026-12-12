@@ -356,12 +356,13 @@ impl Default for Sprites {
 
 /// The sprite's frames from a `frames` member: 1 to [`MAX_OBJECT_FRAMES`]
 /// objects, each a Local Object id or a `TeletextObjectReference`. A
-/// Local Object is one `defined` knows, and gives its type; the channel
-/// context has none (section 3.1: the Local Objects are the page
-/// context's). A public or global object's type is not the script's to
+/// Local Object is one of the sprite's own context's that `defined`
+/// knows, and gives its type: the channel context's sprites show the
+/// Local Objects it defined (section 3.1, "the objects they show"). A
+/// public or global object's type is not the script's to
 /// say (the schema gives it none), so it is invoked as a Passive object,
 /// which every level draws over the page (clause 13.2).
-fn read_frames(value: &Value, path: &Path, context: ContextId, defined: &dyn Fn(&str) -> Option<ObjectKind>) -> Result<Vec<(Reference, FrameRef)>, Reply> {
+fn read_frames(value: &Value, path: &Path, defined: &dyn Fn(&str) -> Option<ObjectKind>) -> Result<Vec<(Reference, FrameRef)>, Reply> {
     let list = json::list(value, path)?;
     if list.is_empty() || list.len() > MAX_OBJECT_FRAMES {
         return Err(path.range("MAX_OBJECT_FRAMES", &format!("a sprite has 1 to {MAX_OBJECT_FRAMES} frames, not {}", list.len())));
@@ -372,11 +373,6 @@ fn read_frames(value: &Value, path: &Path, context: ContextId, defined: &dyn Fn(
         let reference = super::enhancement::frame_reference(one, &at)?;
         let frame = match &reference {
             Reference::Local(id) => {
-                if context != ContextId::Page {
-                    return Err(
-                        at.type_error("the channel context's sprites take public and global objects: the Local Objects are the page context's (section 3.1)")
-                    );
-                }
                 let kind = defined(id).ok_or_else(|| at.type_error(&format!("no Local Object has the id {}", json::quote(id))))?;
                 FrameRef { source: ObjectSource::Local, kind, number: ObjectNumber(0) }
             }
@@ -467,7 +463,7 @@ fn apply(
     let mut get = |name: &str| if whole_sprite && REQUIRED_MEMBERS.contains(&name) { fields.required(name).map(Some) } else { Ok(fields.optional(name)) };
     let mut written = 0;
     if let Some((value, at)) = get("frames")? {
-        let frames = read_frames(value, &at, sprite.owner, defined)?;
+        let frames = read_frames(value, &at, defined)?;
         (sprite.frames, sprite.refs) = frames.into_iter().unzip();
         (sprite.frame, sprite.cycle, sprite.news) = (0, None, FrameNews::None);
         written |= WRITTEN_FRAME;
@@ -562,9 +558,7 @@ impl Sprites {
     pub fn room(&self, context: ContextId, controls: usize) -> Result<(), Reply> {
         let own = self.count(context).saturating_add(controls);
         match context {
-            ContextId::Channel if own >= CHANNEL_SHARE_SPRITES => {
-                Err(range("CHANNEL_SHARE_SPRITES", &format!("the channel context has at most {CHANNEL_SHARE_SPRITES} of a page's {MAX_SPRITES} sprites")))
-            }
+            ContextId::Channel if own >= CHANNEL_SHARE_SPRITES => Err(super::channel_things_full()),
             ContextId::Page if own >= PAGE_SHARE_SPRITES => Err(super::things_full()),
             _ => Ok(()),
         }
@@ -936,7 +930,7 @@ impl Sprites {
     pub fn fill(&mut self, batch: &mut Batch, control_states: usize, tick: u64, layout: &Layout) {
         for sprite in &mut self.list {
             for (frame, held) in sprite.frames.iter().zip(sprite.refs.iter_mut()) {
-                let resolved = resolve(frame, layout, *held);
+                let resolved = resolve(frame, sprite.owner, layout, *held);
                 if resolved != *held {
                     *held = resolved;
                     self.declare = true;
@@ -1007,13 +1001,13 @@ pub const fn overlap(a: [i32; 4], b: [i32; 4]) -> bool {
     ax < bx.saturating_add(bw) && bx < ax.saturating_add(aw) && ay < by.saturating_add(bh) && by < ay.saturating_add(ah)
 }
 
-/// Where `frame` lies as `layout` lays the page out: a Local Object where
-/// its definition is, or, once it is no longer defined, where the
+/// Where `frame`, a frame of a sprite of `owner`'s, lies as `layout` lays
+/// the page out: `owner`'s Local Object where its definition is, or, once it is no longer defined, where the
 /// receiver finds no definition and draws nothing (DEC-7834 item 56), its
 /// type that of `held`, what the decoder was last told.
-fn resolve(frame: &Reference, layout: &Layout, held: FrameRef) -> FrameRef {
+fn resolve(frame: &Reference, owner: ContextId, layout: &Layout, held: FrameRef) -> FrameRef {
     match frame {
-        Reference::Local(id) => match layout.local(id) {
+        Reference::Local(id) => match layout.local(owner, id) {
             Some((kind, number)) => FrameRef { source: ObjectSource::Local, kind, number },
             None => FrameRef { number: layout.nowhere.unwrap_or(held.number), ..held },
         },

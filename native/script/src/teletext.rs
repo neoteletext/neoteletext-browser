@@ -435,6 +435,9 @@ const LOOKS: [&str; 2] = ["hover", "pressed"];
 /// A script's control by id (section 5.7).
 #[derive(Clone, Debug)]
 struct ControlName {
+    /// The context that declared it, which alone may change it and hears
+    /// its events (section 3.1).
+    owner: ContextId,
     id: Box<str>,
     /// Its classes, space-separated.
     class: String,
@@ -465,6 +468,21 @@ const OPERATION_MEMBERS: [(&str, &[&str]); 9] = [
     ("stopCycle", &[]),
     ("reset", &[]),
 ];
+
+/// The channel context's refusal of what is the page context's alone
+/// (section 3.1).
+const CHANNEL_REFUSED: &str = "only the page context draws on the page plane, the local enhancement data's program and the Colour Map: the channel context draws in the overlay alone, its sprites, its controls and the Local Objects its sprites show (section 3.1)";
+
+/// How many of `controls` are `context`'s: those whose first cell is in
+/// `channel_cells` are the channel context's, the rest the page context's.
+fn owned_controls(controls: &[Control], channel_cells: &[(u8, u8)], context: ContextId) -> usize {
+    controls.iter().filter(|control| channel_cells.contains(&(control.row, control.column)) == (context == ContextId::Channel)).count()
+}
+
+/// The channel context's share of the page's places is full.
+fn channel_things_full() -> Reply {
+    range("CHANNEL_SHARE_SPRITES", &format!("the channel context has at most {CHANNEL_SHARE_SPRITES} of a page's {MAX_SPRITES} sprites and controls"))
+}
 
 /// The `RangeError` of a page context whose sprites and controls hold
 /// its whole share of `MAX_SPRITES` (section 5.7: the record's places are
@@ -825,7 +843,7 @@ impl Teletext {
 
     /// The local enhancement data and Local Objects: operations 150 to
     /// 156 (sections 5.2 to 5.4).
-    fn enhancement(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
+    fn enhancement(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<Reply, Reply> {
         match op {
             Op::TT_ENHANCEMENT_PROGRAM => {
                 let [] = exactly(op, ints)?;
@@ -899,10 +917,10 @@ impl Teletext {
                 let spent = object.elements.len().saturating_add(1);
                 // Defined again with the same triplets, it sends nothing
                 // (section 5.4): the page is unchanged.
-                if self.model.enhancement.object(&id) != Some(&object) {
+                if self.model.enhancement.object(context, &id) != Some(&object) {
                     self.change(|model| {
-                        model.enhancement.define(&id, object);
-                        model.enhancement.check_object(call, &id)
+                        model.enhancement.define(context, &id, object);
+                        model.enhancement.check_object(call, context, &id)
                     })?;
                 }
                 Ok(Reply::Int(i32::try_from(spent).unwrap_or(i32::MAX)))
@@ -916,7 +934,7 @@ impl Teletext {
                 // that holds it changes, which is then refused (DEC-7834
                 // item 56).
                 self.change(|model| {
-                    model.enhancement.remove(id);
+                    model.enhancement.remove(context, id);
                     Ok(())
                 })?;
                 Ok(Reply::Undefined)
@@ -930,17 +948,34 @@ impl Teletext {
         control_cell(handle).and_then(|(row, column)| self.model.control_at(row, column)).ok_or_else(|| type_error("no such thing"))
     }
 
-    /// The place among the controls of the script's control `id`.
-    fn control_named(&self, id: &str) -> Option<usize> {
-        let name = self.names.iter().find(|name| *name.id == *id)?;
+    /// The place among the controls of `context`'s control `id`.
+    fn control_named(&self, context: ContextId, id: &str) -> Option<usize> {
+        let name = self.names.iter().find(|name| name.owner == context && *name.id == *id)?;
         self.model.control_at(name.cell.0, name.cell.1)
+    }
+
+    /// The context whose control has its first cell at `cell`: the
+    /// channel context's when it declared one there, otherwise the page
+    /// context's, whose components' controls have no name.
+    fn control_owner(&self, cell: (u8, u8)) -> ContextId {
+        self.names.iter().find(|name| name.cell == cell).map_or(ContextId::Page, |name| name.owner)
+    }
+
+    /// How many of the page's controls are `context`'s.
+    fn controls_of(&self, context: ContextId) -> usize {
+        owned_controls(&self.model.controls, &self.channel_cells(), context)
+    }
+
+    /// The first cells of the channel context's controls.
+    fn channel_cells(&self) -> Vec<(u8, u8)> {
+        self.names.iter().filter(|name| name.owner == ContextId::Channel).map(|name| name.cell).collect()
     }
 
     /// `control(id, row, column, columns, options)` (section 5.7;
     /// operation `TT_CONTROL`): a new control, one that replaces the
     /// control of the same id, or with `joined` one more row of the
     /// control of the id that ends on the row above. Its handle.
-    fn control(&mut self, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32) -> Result<Reply, Reply> {
+    fn control(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32) -> Result<Reply, Reply> {
         let [row, column, columns, joined] = exactly(op, ints)?;
         let call = "nt.teletext.control";
         let document = json::parse(call, json_of(op, payload)?)?;
@@ -951,7 +986,7 @@ impl Teletext {
         let label = fields.optional("label").map(|(value, at)| label_of(value, &at)).transpose()?;
         let class = fields.optional("class").map(|(value, at)| class_of(value, &at)).transpose()?;
         fields.finish(&["id", "label", "class"])?;
-        if self.sprites.has(ContextId::Page, &id) {
+        if self.sprites.has(context, &id) {
             return Err(at.type_error("a sprite has the id: a sprite and a control are named apart (section 3.9)"));
         }
         let (line, start) = (row_of(row)?, column_of(column)?);
@@ -959,8 +994,9 @@ impl Teletext {
         if !(0..=1).contains(&joined) {
             return Err(type_error("joined is true or false"));
         }
-        let held = self.control_named(&id);
-        let room = self.control_room();
+        let held = self.control_named(context, &id);
+        let room = self.control_room(context);
+        let channel_cells = self.channel_cells();
         let above = if joined == 1 {
             let above = self
                 .model
@@ -989,24 +1025,24 @@ impl Teletext {
             if model.control_over(line, start, start.saturating_add(width)) {
                 return Err(type_error("a control already holds one of those cells"));
             }
-            if model.controls.len() >= room {
-                return Err(things_full());
+            if owned_controls(&model.controls, &channel_cells, context) >= room {
+                return Err(if context == ContextId::Page { things_full() } else { channel_things_full() });
             }
             model.controls.push(Control { row: line, column: start, width, height: 1, look: 0, hidden: false, scope });
             Ok((line, start))
         })?;
         let handle = control_handle(first.0, first.1).ok_or_else(|| type_error("no such thing"))?;
         if above.is_none() {
-            if let Some(name) = self.names.iter().find(|name| *name.id == *id)
+            if let Some(name) = self.names.iter().find(|name| name.owner == context && *name.id == *id)
                 && name.cell != first
                 && let Some(old) = control_handle(name.cell.0, name.cell.1)
             {
                 self.labels.retain(|staged| staged.handle != old);
                 self.removed.push(old);
             }
-            self.names.retain(|name| *name.id != *id);
-            self.names.push(ControlName { id: Box::from(id.as_str()), class: class.unwrap_or_default(), cell: first });
-        } else if let (Some(class), Some(name)) = (class, self.names.iter_mut().find(|name| *name.id == *id)) {
+            self.names.retain(|name| !(name.owner == context && *name.id == *id));
+            self.names.push(ControlName { owner: context, id: Box::from(id.as_str()), class: class.unwrap_or_default(), cell: first });
+        } else if let (Some(class), Some(name)) = (class, self.names.iter_mut().find(|name| name.owner == context && *name.id == *id)) {
             name.class = class;
         }
         if let Some(label) = label {
@@ -1015,11 +1051,29 @@ impl Teletext {
         Ok(Reply::Int(handle))
     }
 
-    /// How many controls the page may hold with its sprites: the page
-    /// context's share of `MAX_SPRITES`, which its sprites and controls
-    /// share (section 5.7).
-    pub(super) fn control_room(&self) -> usize {
-        PAGE_SHARE_SPRITES.saturating_sub(self.sprites.count(ContextId::Page))
+    /// Drops the channel context's controls and Local Objects, which go
+    /// with the page it was shown (section 3.1), and gives the handles of
+    /// the controls. Removing what is held only shrinks the packets X/26,
+    /// so it is never refused.
+    fn drop_channel_drawing(&mut self) -> Vec<i32> {
+        let going = self.channel_cells();
+        self.names.retain(|name| name.owner != ContextId::Channel);
+        let dropped = self.model.enhancement.remove_owner(ContextId::Channel);
+        if going.is_empty() && !dropped {
+            return Vec::new();
+        }
+        self.model.controls.retain(|control| !going.contains(&(control.row, control.column)));
+        self.used = self.model.layout(self.languages.page_value()).triplets.len();
+        going.iter().filter_map(|(row, column)| control_handle(*row, *column)).collect()
+    }
+
+    /// How many controls `context` may hold with its sprites: its share
+    /// of `MAX_SPRITES`, which its sprites and controls share (section
+    /// 5.7), the page context's `PAGE_SHARE_SPRITES` and the channel
+    /// context's `CHANNEL_SHARE_SPRITES`.
+    pub(super) fn control_room(&self, context: ContextId) -> usize {
+        let share = if context == ContextId::Page { PAGE_SHARE_SPRITES } else { CHANNEL_SHARE_SPRITES };
+        share.saturating_sub(self.sprites.count(context))
     }
 
     /// Stages a label for the thing `handle` names, in place of one
@@ -1029,9 +1083,9 @@ impl Teletext {
         self.labels.push(Label { handle, label });
     }
 
-    /// The type of the Local Object `id`, when the page defines one.
-    fn local_kind(model: &Model, id: &str) -> Option<neoteletext_core::packet::ObjectKind> {
-        model.enhancement.object(id).map(|object| object.kind)
+    /// The type of `context`'s Local Object `id`, when it defines one.
+    fn local_kind(model: &Model, context: ContextId, id: &str) -> Option<neoteletext_core::packet::ObjectKind> {
+        model.enhancement.object(context, id).map(|object| object.kind)
     }
 
     /// `sprite(id, sprite)` (section 5.7; operation `TT_SPRITE`): its
@@ -1046,14 +1100,14 @@ impl Teletext {
         let id = enhancement::id(value, &at)?.to_owned();
         let (sprite, sprite_at) = fields.required("sprite")?;
         fields.finish(&["id", "sprite"])?;
-        if context == ContextId::Page && self.names.iter().any(|name| *name.id == *id) {
+        if self.names.iter().any(|name| name.owner == context && *name.id == *id) {
             return Err(at.type_error("a control has the id: a sprite and a control are named apart (section 3.9)"));
         }
-        let model = &self.model;
         if !self.sprites.has(context, &id) {
-            self.sprites.room(context, if context == ContextId::Page { model.controls.len() } else { 0 })?;
+            self.sprites.room(context, self.controls_of(context))?;
         }
-        let made = self.sprites.define(context, scope, &id, sprite, &sprite_at, &|local| Self::local_kind(model, local))?;
+        let model = &self.model;
+        let made = self.sprites.define(context, scope, &id, sprite, &sprite_at, &|local| Self::local_kind(model, context, local))?;
         if let Ok(number) = u16::try_from(made.handle)
             && made.replaced
         {
@@ -1081,7 +1135,7 @@ impl Teletext {
         let (changes, changes_at) = fields.required("changes")?;
         fields.finish(&["target", "changes"])?;
         let model = &self.model;
-        let done = self.sprites.set(context, target, changes, &changes_at, &|local| Self::local_kind(model, local))?;
+        let done = self.sprites.set(context, target, changes, &changes_at, &|local| Self::local_kind(model, context, local))?;
         let count = done.len();
         for (number, written, label) in done {
             self.written.push((number, written));
@@ -1099,16 +1153,14 @@ impl Teletext {
         let text = text_of(op, payload)?;
         let target = Matching::of(text, &Path::root("nt.teletext.remove"))?;
         let mut handles = self.sprites.remove(context, target);
-        if context == ContextId::Page {
-            let going: Vec<(u8, u8)> = self.names.iter().filter(|name| name.matches(&target)).map(|name| name.cell).collect();
-            if !going.is_empty() {
-                self.change(|model| {
-                    model.controls.retain(|control| !going.contains(&(control.row, control.column)));
-                    Ok(())
-                })?;
-                self.names.retain(|name| !going.contains(&name.cell));
-                handles.extend(going.iter().filter_map(|(row, column)| control_handle(*row, *column)));
-            }
+        let going: Vec<(u8, u8)> = self.names.iter().filter(|name| name.owner == context && name.matches(&target)).map(|name| name.cell).collect();
+        if !going.is_empty() {
+            self.change(|model| {
+                model.controls.retain(|control| !going.contains(&(control.row, control.column)));
+                Ok(())
+            })?;
+            self.names.retain(|name| !going.contains(&name.cell));
+            handles.extend(going.iter().filter_map(|(row, column)| control_handle(*row, *column)));
         }
         self.labels.retain(|staged| !handles.contains(&staged.handle));
         let count = handles.len();
@@ -1130,7 +1182,7 @@ impl Teletext {
             self.written.push(written);
             return Ok(Reply::Undefined);
         }
-        let place = (context == ContextId::Page).then(|| self.control_named(&id)).flatten().ok_or_else(|| type_error("no sprite or control has the id"))?;
+        let place = self.control_named(context, &id).ok_or_else(|| type_error("no sprite or control has the id"))?;
         let before = self.model.controls.get(place).map(|control| (control.look, control.hidden)).unwrap_or_default();
         let after = match operation {
             ThingOperation::Show => (before.0, false),
@@ -1162,9 +1214,7 @@ impl Teletext {
         if let Some(cells) = self.sprites.cells(context, id) {
             return Ok(cells);
         }
-        (context == ContextId::Page)
-            .then(|| self.control_named(id))
-            .flatten()
+        self.control_named(context, id)
             .and_then(|place| self.model.controls.get(place))
             .map(Control::cells)
             .ok_or_else(|| path.type_error(&format!("no sprite or control has the id {}", json::quote(id))))
@@ -1210,12 +1260,10 @@ impl Teletext {
                     let mut sprites = self.sprites.meeting(context, target, cells, self.tick);
                     sprites.sort_unstable_by_key(|(rank, _)| *rank);
                     ids.extend(sprites.into_iter().map(|(_, found)| found));
-                    if context == ContextId::Page {
-                        for name in self.names.iter().filter(|name| name.matches(&target)) {
-                            let place = self.model.control_at(name.cell.0, name.cell.1);
-                            if place.and_then(|place| self.model.controls.get(place)).and_then(Control::cells).is_some_and(|other| overlap(cells, other)) {
-                                ids.push(&name.id);
-                            }
+                    for name in self.names.iter().filter(|name| name.owner == context && name.matches(&target)) {
+                        let place = self.model.control_at(name.cell.0, name.cell.1);
+                        if place.and_then(|place| self.model.controls.get(place)).and_then(Control::cells).is_some_and(|other| overlap(cells, other)) {
+                            ids.push(&name.id);
                         }
                     }
                 }
@@ -1228,8 +1276,9 @@ impl Teletext {
     }
 
     /// One operation of a context that may draw: any of the page
-    /// context's, and of the channel context's those of sprites alone
-    /// (section 3.1).
+    /// context's, and of the channel context's those of the overlay:
+    /// sprites, controls and the Local Objects its sprites show (section
+    /// 3.1).
     fn operate(&mut self, context: ContextId, op: Op, ints: &[i32], payload: Payload<'_>, scope: i32, tick: u64) -> Result<Reply, Reply> {
         self.tick = tick;
         match op {
@@ -1238,10 +1287,13 @@ impl Teletext {
             Op::TT_REMOVE => return self.remove(context, op, ints, payload),
             Op::TT_ANIMATE => return self.animate(context, op, ints, payload),
             Op::TT_QUERY => return self.query(context, op, ints, payload),
-            // Renderer state belongs to the page: the plane, the overlay,
-            // the Colour Map and the controls are the page context's.
+            Op::TT_CONTROL => return self.control(context, op, ints, payload, scope),
+            Op::TT_OBJECT_DEFINE | Op::TT_OBJECT_REMOVE => return self.enhancement(context, op, ints, payload),
+            // Renderer state belongs to the page: the plane, the local
+            // enhancement data's program and the Colour Map are the page
+            // context's.
             _ if context != ContextId::Page => {
-                return Err(type_error("only the page context draws on the page plane, the local enhancement data, the Colour Map and the controls"));
+                return Err(type_error(CHANNEL_REFUSED));
             }
             _ => {}
         }
@@ -1255,13 +1307,9 @@ impl Teletext {
             }
             Op::TT_PUT => self.put(op, ints, payload),
             Op::TT_CODES | Op::TT_BLIT | Op::TT_AT | Op::TT_CLEAR | Op::TT_SCROLL | Op::TT_SETTINGS => self.plane(op, ints, payload),
-            Op::TT_ENHANCEMENT_PROGRAM
-            | Op::TT_ENHANCEMENT_PUT
-            | Op::TT_ENHANCEMENT_FILL
-            | Op::TT_ENHANCEMENT_CLEAR
-            | Op::TT_ENHANCEMENT_COST
-            | Op::TT_OBJECT_DEFINE
-            | Op::TT_OBJECT_REMOVE => self.enhancement(op, ints, payload),
+            Op::TT_ENHANCEMENT_PROGRAM | Op::TT_ENHANCEMENT_PUT | Op::TT_ENHANCEMENT_FILL | Op::TT_ENHANCEMENT_CLEAR | Op::TT_ENHANCEMENT_COST => {
+                self.enhancement(context, op, ints, payload)
+            }
             Op::TT_COLOUR_DEFINE => {
                 let [colour, level35] = exactly(op, ints)?;
                 let level35 = match level35 {
@@ -1283,7 +1331,6 @@ impl Teletext {
                 no_payload(op, payload)?;
                 self.colours.set(entry, colour, tick).map(|()| Reply::Undefined)
             }
-            Op::TT_CONTROL => self.control(op, ints, payload, scope),
             _ => Err(Reply::Type(format!("operation {op:?} is not the teletext page's"))),
         }
     }
@@ -1465,7 +1512,8 @@ impl Slot {
     pub fn page_hidden(&mut self) -> Vec<i32> {
         let Some(held) = self.0.as_mut().filter(|held| held.channel_shown) else { return Vec::new() };
         held.channel_shown = false;
-        let handles = held.sprites.remove_context(ContextId::Channel);
+        let mut handles = held.sprites.remove_context(ContextId::Channel);
+        handles.extend(held.drop_channel_drawing());
         held.labels.retain(|staged| !handles.contains(&staged.handle));
         if !held.page_open {
             self.0 = None;
@@ -1507,15 +1555,18 @@ impl Slot {
         }
         let Some(held) = self.0.as_mut() else { return Vec::new() };
         let mut handles = held.sprites.remove_scope(context, scope);
-        if context == ContextId::Page {
-            let controls: Vec<i32> =
-                held.model.controls.iter().filter(|control| control.scope == scope).filter_map(|control| control_handle(control.row, control.column)).collect();
-            if !controls.is_empty() {
-                held.model.controls.retain(|control| control.scope != scope);
-                held.names.retain(|name| control_handle(name.cell.0, name.cell.1).is_none_or(|handle| !controls.contains(&handle)));
-                held.used = held.model.stream(held.languages.page_value()).len();
-            }
-            handles.extend(controls);
+        let going: Vec<(u8, u8)> = held
+            .model
+            .controls
+            .iter()
+            .filter(|control| control.scope == scope && held.control_owner((control.row, control.column)) == context)
+            .map(|control| (control.row, control.column))
+            .collect();
+        if !going.is_empty() {
+            held.model.controls.retain(|control| !going.contains(&(control.row, control.column)));
+            held.names.retain(|name| !going.contains(&name.cell));
+            held.used = held.model.stream(held.languages.page_value()).len();
+            handles.extend(going.iter().filter_map(|(row, column)| control_handle(*row, *column)));
         }
         held.labels.retain(|staged| !handles.contains(&staged.handle));
         handles
@@ -1525,7 +1576,14 @@ impl Slot {
     /// `LISTEN` accepts beside the shared core's two.
     #[must_use]
     pub fn has_thing(&self, context: ContextId, handle: i32) -> bool {
-        self.drawn_by(context).is_some_and(|held| held.sprites.owns(context, handle) || (context == ContextId::Page && held.control_of(handle).is_ok()))
+        self.drawn_by(context).is_some_and(|held| {
+            held.sprites.owns(context, handle)
+                || held
+                    .control_of(handle)
+                    .ok()
+                    .and_then(|place| held.model.controls.get(place))
+                    .is_some_and(|control| held.control_owner((control.row, control.column)) == context)
+        })
     }
 
     /// What the last call wrote of each sprite, by its number, as
@@ -1631,11 +1689,14 @@ impl Slot {
             ContextId::Channel => held.channel_shown,
         };
         if !may {
-            // Of the page, the channel context draws sprites alone, shown
-            // the page or not.
-            let sprites = matches!(op, Op::TT_SPRITE | Op::TT_SET | Op::TT_REMOVE | Op::TT_ANIMATE | Op::TT_QUERY);
-            return Err(type_error(if context == ContextId::Channel && !sprites {
-                "only the page context draws on the page plane, the local enhancement data, the Colour Map and the controls"
+            // Of the page, the channel context draws the overlay alone,
+            // shown the page or not.
+            let overlay = matches!(
+                op,
+                Op::TT_SPRITE | Op::TT_SET | Op::TT_REMOVE | Op::TT_ANIMATE | Op::TT_QUERY | Op::TT_CONTROL | Op::TT_OBJECT_DEFINE | Op::TT_OBJECT_REMOVE
+            );
+            return Err(type_error(if context == ContextId::Channel && !overlay {
+                CHANNEL_REFUSED
             } else {
                 "the page shown is not a teletext page this context has been opened on or shown"
             }));

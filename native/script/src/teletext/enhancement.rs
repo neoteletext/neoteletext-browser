@@ -23,6 +23,13 @@
 //! Invocation, Local Object), so that an object keeps its id wherever the
 //! data before it moves it.
 //!
+//! Each Local Object belongs to the context that defined it: the page
+//! context's, or the channel context's for the sprites it draws in the
+//! overlay (script-api.md section 3.1, "the objects they show"). Each
+//! context names its own by its own ids, and an invocation resolves to an
+//! object of its holder's context: the local enhancement data's to the
+//! page context's, a Local Object's to its own context's.
+//!
 //! No DRCS triplet of any kind has a form (REQ-2196, DEC-7800), nor Font
 //! Style or the PDC triplets (script-api.md section 5.12).
 
@@ -36,6 +43,7 @@ use neoteletext_core::consts::{
 };
 use neoteletext_core::objects::row_of;
 use neoteletext_core::packet::{ColourData, DisplayAttributes, ObjectKind, ObjectNumber, ObjectSource, ObjectUsage, Triplet, TripletFunction};
+use protocol::script::ContextId;
 
 use super::limits::{LAST_ROW, MAX_ID_BYTES, MAX_ORIGIN_COLUMN_OFFSET};
 use crate::host::Reply;
@@ -217,13 +225,15 @@ pub struct Object {
 }
 
 /// The page's local enhancement data as a script wrote it and its Local
-/// Objects, by id, in the order they were first defined.
+/// Objects, each by the context that defined it and its id there, in the
+/// order they were first defined.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Enhancement {
     /// The program: `enhancement.program`'s triplets and the encoders'.
+    /// It is the page context's.
     pub program: Vec<Element>,
     /// The Local Objects.
-    pub objects: Vec<(String, Object)>,
+    pub objects: Vec<(ContextId, String, Object)>,
 }
 
 /// The page's packets X/26 laid out: what is sent, and what the cost
@@ -233,21 +243,24 @@ pub struct Layout {
     /// Every triplet, in order: designation code `n` carries triplets
     /// `13 n` to `13 n + 12` (clause 9.4.1).
     pub triplets: Vec<Triplet>,
-    /// Each Local Object's id and its triplets, its definition's included.
+    /// Each of the page context's Local Objects' id and its triplets, its
+    /// definition's included: the cost report's, which the page context
+    /// alone asks for (the channel context's objects are counted in the
+    /// triplets used).
     pub objects: Vec<(String, usize)>,
-    /// Each Local Object's id, type and number (Table 28): where an
-    /// invocation of it, a sprite's frame among them, points.
-    pub placed: Vec<(String, ObjectKind, ObjectNumber)>,
+    /// Each Local Object's context, id, type and number (Table 28): where
+    /// an invocation of it, a sprite's frame among them, points.
+    pub placed: Vec<(ContextId, String, ObjectKind, ObjectNumber)>,
     /// The number an invocation of an object no longer defined points at:
     /// the Termination Marker, where the receiver finds no definition.
     pub nowhere: Option<ObjectNumber>,
 }
 
 impl Layout {
-    /// The type and number of the Local Object `id`, as laid out.
+    /// The type and number of `owner`'s Local Object `id`, as laid out.
     #[must_use]
-    pub fn local(&self, id: &str) -> Option<(ObjectKind, ObjectNumber)> {
-        self.placed.iter().find(|(held, _, _)| held == id).map(|(_, kind, number)| (*kind, *number))
+    pub fn local(&self, owner: ContextId, id: &str) -> Option<(ObjectKind, ObjectNumber)> {
+        self.placed.iter().find(|(context, held, _, _)| *context == owner && held == id).map(|(_, _, kind, number)| (*kind, *number))
     }
 }
 
@@ -663,25 +676,32 @@ fn local_number(index: usize) -> ObjectNumber {
 }
 
 impl Enhancement {
-    /// The Local Object `id`, by its place.
+    /// `owner`'s Local Object `id`.
     #[must_use]
-    pub fn object(&self, id: &str) -> Option<&Object> {
-        self.objects.iter().find(|(held, _)| held == id).map(|(_, object)| object)
+    pub fn object(&self, owner: ContextId, id: &str) -> Option<&Object> {
+        self.objects.iter().find(|(context, held, _)| *context == owner && held == id).map(|(_, _, object)| object)
     }
 
-    /// Defines or replaces the Local Object `id`; a replaced object keeps
-    /// its place, so its id keeps its definition's order.
-    pub fn define(&mut self, id: &str, object: Object) {
-        match self.objects.iter_mut().find(|(held, _)| held == id) {
-            Some((_, held)) => *held = object,
-            None => self.objects.push((id.to_owned(), object)),
+    /// Defines or replaces `owner`'s Local Object `id`; a replaced object
+    /// keeps its place, so its id keeps its definition's order.
+    pub fn define(&mut self, owner: ContextId, id: &str, object: Object) {
+        match self.objects.iter_mut().find(|(context, held, _)| *context == owner && held == id) {
+            Some((_, _, held)) => *held = object,
+            None => self.objects.push((owner, id.to_owned(), object)),
         }
     }
 
-    /// Removes the Local Object `id`; whether it was defined.
-    pub fn remove(&mut self, id: &str) -> bool {
+    /// Removes `owner`'s Local Object `id`; whether it was defined.
+    pub fn remove(&mut self, owner: ContextId, id: &str) -> bool {
         let before = self.objects.len();
-        self.objects.retain(|(held, _)| held != id);
+        self.objects.retain(|(context, held, _)| !(*context == owner && held == id));
+        self.objects.len() != before
+    }
+
+    /// Removes every Local Object of `owner`; whether there was one.
+    pub fn remove_owner(&mut self, owner: ContextId) -> bool {
+        let before = self.objects.len();
+        self.objects.retain(|(context, _, _)| *context != owner);
         self.objects.len() != before
     }
 
@@ -692,34 +712,35 @@ impl Enhancement {
     /// # Errors
     /// As [`Self::check`].
     pub fn check_references(&self, call: &'static str) -> Result<(), Reply> {
-        self.check(call, "the local enhancement data", &self.program)?;
-        for (id, object) in &self.objects {
-            self.check(call, id, &object.elements)?;
+        self.check(call, ContextId::Page, "the local enhancement data", &self.program)?;
+        for (owner, id, object) in &self.objects {
+            self.check(call, *owner, id, &object.elements)?;
         }
         Ok(())
     }
 
-    /// Checks the invocations of the Local Object `id` alone, as defining
-    /// it must.
+    /// Checks the invocations of `owner`'s Local Object `id` alone, as
+    /// defining it must.
     ///
     /// # Errors
     /// As [`Self::check`].
-    pub fn check_object(&self, call: &'static str, id: &str) -> Result<(), Reply> {
-        self.object(id).map_or(Ok(()), |object| self.check(call, id, &object.elements))
+    pub fn check_object(&self, call: &'static str, owner: ContextId, id: &str) -> Result<(), Reply> {
+        self.object(owner, id).map_or(Ok(()), |object| self.check(call, owner, id, &object.elements))
     }
 
-    /// Checks that each local invocation of `elements`, held by `holder`,
-    /// names a Local Object of its type. A local id defined nowhere is
+    /// Checks that each local invocation of `elements`, held by `holder`
+    /// of the context `owner`, names a Local Object of `owner`'s of its
+    /// type. A local id defined nowhere is
     /// the `RangeError LOCAL_OBJECT` section 5.2 names; one of another
     /// type a `TypeError`, since the receiver would find no definition of
     /// the type invoked.
     ///
     /// # Errors
     /// The first invocation that names no such object.
-    fn check(&self, call: &'static str, holder: &str, elements: &[Element]) -> Result<(), Reply> {
+    fn check(&self, call: &'static str, owner: ContextId, holder: &str, elements: &[Element]) -> Result<(), Reply> {
         for element in elements {
             let Element::Invocation { kind, reference: Reference::Local(id) } = element else { continue };
-            match self.object(id) {
+            match self.object(owner, id) {
                 None => {
                     return Err(Reply::Range(format!(
                         "LOCAL_OBJECT: {call}: {holder} invokes the Local Object {}, which defineObject has not defined (or removeObject removed); define it, or change what invokes it (script-api.md section 5.4; clause 13.6)",
@@ -753,47 +774,55 @@ impl Enhancement {
         if data.is_empty() && self.objects.is_empty() {
             return Layout::default();
         }
-        let mut elements = data;
-        let marker = elements.len();
-        let ending = if self.objects.is_empty() { TERMINATION_LOCAL_DATA_END } else { TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW };
-        elements.push(fixed(TripletFunction::Termination { kind: ending }));
+        // Where each object's definition lies, before any invocation is
+        // written: an invocation may name an object defined after it.
+        let marker = data.len();
         let mut placed = Vec::with_capacity(self.objects.len());
-        let mut sizes = Vec::with_capacity(self.objects.len());
-        for (id, object) in &self.objects {
-            let index = elements.len();
-            let number = local_number(index);
-            elements.push(fixed(TripletFunction::ObjectDefinition { usage: ObjectUsage(object.usage), kind: object.kind, number }));
-            elements.extend(object.elements.iter().cloned());
-            placed.push((id.as_str(), object.kind, number));
-            sizes.push((id.clone(), object.elements.len().saturating_add(1)));
+        let mut sizes = Vec::new();
+        let mut index = marker.saturating_add(1);
+        for (owner, id, object) in &self.objects {
+            placed.push((*owner, id.as_str(), object.kind, local_number(index)));
+            let size = object.elements.len().saturating_add(1);
+            if *owner == ContextId::Page {
+                sizes.push((id.clone(), size));
+            }
+            index = index.saturating_add(size);
+        }
+        let nowhere = local_number(marker);
+        // A local invocation names an object of its holder's context.
+        let resolve = |owner: ContextId, element: &Element| match element {
+            Element::Fixed(triplet) => *triplet,
+            Element::Invocation { kind, reference } => {
+                let (source, number) = match reference {
+                    Reference::Local(id) => (
+                        ObjectSource::Local,
+                        placed
+                            .iter()
+                            .find(|(context, held, held_kind, _)| *context == owner && *held == id && held_kind == kind)
+                            .map_or(nowhere, |(_, _, _, number)| *number),
+                    ),
+                    Reference::Public(number) => (ObjectSource::Public, ObjectNumber(*number)),
+                    Reference::Global(number) => (ObjectSource::Global, ObjectNumber(*number)),
+                };
+                TripletFunction::ObjectInvocation { source, kind: *kind, number }.to_triplet()
+            }
+        };
+        let mut triplets: Vec<Triplet> = data.iter().map(|element| resolve(ContextId::Page, element)).collect();
+        let ending = if self.objects.is_empty() { TERMINATION_LOCAL_DATA_END } else { TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW };
+        triplets.push(TripletFunction::Termination { kind: ending }.to_triplet());
+        for ((owner, _, object), (_, _, _, number)) in self.objects.iter().zip(&placed) {
+            triplets.push(TripletFunction::ObjectDefinition { usage: ObjectUsage(object.usage), kind: object.kind, number: *number }.to_triplet());
+            triplets.extend(object.elements.iter().map(|element| resolve(*owner, element)));
         }
         // The last packet's unused triplets repeat its last (the
         // engine's packer, Table 28's "filled with repetitions of the data
         // in the termination group"), so the objects end with a
         // Termination Marker where there is room, lest an object's last
         // triplet be repeated.
-        if !self.objects.is_empty() && elements.len() < LOCAL {
-            elements.push(fixed(TripletFunction::Termination { kind: TERMINATION_LOCAL_OBJECT_LAST }));
+        if !self.objects.is_empty() && triplets.len() < LOCAL {
+            triplets.push(TripletFunction::Termination { kind: TERMINATION_LOCAL_OBJECT_LAST }.to_triplet());
         }
-        let nowhere = local_number(marker);
-        let triplets = elements
-            .into_iter()
-            .map(|element| match element {
-                Element::Fixed(triplet) => triplet,
-                Element::Invocation { kind, reference } => {
-                    let (source, number) = match reference {
-                        Reference::Local(id) => (
-                            ObjectSource::Local,
-                            placed.iter().find(|(held, held_kind, _)| *held == id && *held_kind == kind).map_or(nowhere, |(_, _, number)| *number),
-                        ),
-                        Reference::Public(number) => (ObjectSource::Public, ObjectNumber(number)),
-                        Reference::Global(number) => (ObjectSource::Global, ObjectNumber(number)),
-                    };
-                    TripletFunction::ObjectInvocation { source, kind, number }.to_triplet()
-                }
-            })
-            .collect();
-        let placed = placed.into_iter().map(|(id, kind, number)| (id.to_owned(), kind, number)).collect();
+        let placed = placed.into_iter().map(|(owner, id, kind, number)| (owner, id.to_owned(), kind, number)).collect();
         Layout { triplets, objects: sizes, placed, nowhere: Some(nowhere) }
     }
 }
