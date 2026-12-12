@@ -12,22 +12,45 @@
 //! states are bounded by the renderer's own byte bound on what it holds
 //! (REQ-7743 item 2, one bound per resource). Each state is the engine's
 //! [`AnimationState`], changed by its own `apply` and `advance`.
+//!
+//! **Keyed, so that an operation costs the same however many states are
+//! held** (DEC-8009 item 1). A step's animation section is bounded by its
+//! bytes alone, not by a count of operations, and the script host that
+//! sends it is treated as hostile: were each operation to search the
+//! states in turn, a step of many operations against a picture of many
+//! drawings would cost their product. The states are kept in a list, in
+//! the order they were first given one, with an index from each target
+//! to its place; applying, reading and forgetting one is a lookup in the
+//! index, and a forgotten state's place is filled by the last, so nothing
+//! is shifted. The index is the standard library's `HashMap`, whose keys
+//! are hashed with a key chosen at random for each map, so a script host
+//! cannot choose targets that collide.
+
+use std::collections::HashMap;
 
 use neoteletext_rules::animate::{AnimationState, Operation, OperationKind};
 use neoteletext_rules::table::Target;
 
-/// The animation states of one sub-page's drawings or objects, in the
-/// order they were first given one.
+/// A target as the index's key: its kind's byte above its number, every
+/// target a key of its own (RULE-12: a kind and a 16-bit number).
+fn key(target: Target) -> u32 {
+    (u32::from(target.kind.code()) << u16::BITS) | u32::from(target.number)
+}
+
+/// The animation states of one sub-page's drawings or objects.
 #[derive(Clone, Debug, Default)]
 pub struct Store {
+    /// The targets that hold state, with their states.
     entries: Vec<(Target, AnimationState)>,
+    /// Each target's place in `entries`.
+    places: HashMap<u32, usize>,
 }
 
 impl Store {
     /// A store with no state.
     #[must_use]
-    pub const fn new() -> Self {
-        Self { entries: Vec::new() }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The targets that hold state, with their states.
@@ -39,28 +62,28 @@ impl Store {
     /// The state of `target`, if it holds one.
     #[must_use]
     pub fn get(&self, target: Target) -> Option<&AnimationState> {
-        self.entries.iter().find(|(held, _)| *held == target).map(|(_, state)| state)
+        let place = *self.places.get(&key(target))?;
+        self.entries.get(place).map(|(_, state)| state)
     }
 
     /// Changes the state of `target` in place, if it holds one.
     pub fn get_mut(&mut self, target: Target) -> Option<&mut AnimationState> {
-        self.entries.iter_mut().find(|(held, _)| *held == target).map(|(_, state)| state)
+        let place = *self.places.get(&key(target))?;
+        self.entries.get_mut(place).map(|(_, state)| state)
     }
 
     /// Applies one operation at tick `tick`; `own` is the target's own
     /// position. The caller has checked that the renderer holds the
     /// target.
     pub fn apply(&mut self, operation: &Operation, own: (i16, i16), tick: u32) {
-        let place = self.entries.iter().position(|(held, _)| *held == operation.target);
         if operation.kind == OperationKind::Reset {
-            if let Some(place) = place {
-                self.entries.remove(place);
-            }
+            self.forget(operation.target);
             return;
         }
-        let place = place.unwrap_or_else(|| {
-            self.entries.push((operation.target, AnimationState::default()));
-            self.entries.len().saturating_sub(1)
+        let entries = &mut self.entries;
+        let place = *self.places.entry(key(operation.target)).or_insert_with(|| {
+            entries.push((operation.target, AnimationState::default()));
+            entries.len().saturating_sub(1)
         });
         if let Some((_, state)) = self.entries.get_mut(place) {
             state.apply(operation.kind, own, tick);
@@ -77,13 +100,26 @@ impl Store {
         }
     }
 
-    /// Forgets the state of `target` (ANIM-6: last writer wins).
+    /// Forgets the state of `target` (ANIM-6: last writer wins). The last
+    /// state takes its place.
     pub fn forget(&mut self, target: Target) {
-        self.entries.retain(|(held, _)| *held != target);
+        let Some(place) = self.places.remove(&key(target)) else { return };
+        if place >= self.entries.len() {
+            return;
+        }
+        self.entries.swap_remove(place);
+        if let Some((moved, _)) = self.entries.get(place) {
+            self.places.insert(key(*moved), place);
+        }
     }
 
     /// Forgets every state.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.places.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;
