@@ -1532,42 +1532,35 @@ impl Host {
         // share, in whole per cent; with no measure told, as in the page
         // runner, its limit is null (section 3.7, 3.5.11).
         let render_share = self.render_share.map_or((0, None), |share| (u64::from(share.used_percent), Some(u64::from(share.fair_percent))));
-        let entries: [(&str, u64, Option<u64>); 17] = [
-            ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), Some(count(MAX_SCRIPT_BYTES))),
-            ("heapBytes", count(self.heap_bytes), Some(u64::from(QUICKJS_HEAP_BYTES.unsigned_abs()))),
-            ("timers", held.map_or(0, |held| count(held.timers.len())), None),
-            ("listeners", held.map_or(0, |held| count(held.listens.len())), None),
+        let entries: [(budget::Entry, u64, Option<u64>); 17] = [
+            (budget::SCRIPT_BYTES, held.map_or(0, |held| count(held.script_bytes)), Some(count(MAX_SCRIPT_BYTES))),
+            (budget::HEAP_BYTES, count(self.heap_bytes), Some(u64::from(QUICKJS_HEAP_BYTES.unsigned_abs()))),
+            (budget::TIMERS, held.map_or(0, |held| count(held.timers.len())), None),
+            (budget::LISTENERS, held.map_or(0, |held| count(held.listens.len())), None),
             // Fetches under way and waiting; sockets and event streams.
-            ("requests", count(self.web.budget().0), Some(count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED))),
-            ("sockets", count(self.web.budget().1), Some(count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS))),
-            ("soundCommands", count(self.sound_step), Some(count(SOUND_COMMAND_BUDGET))),
-            ("meteredValues", count(metered), Some(count(MAX_WATCHED))),
-            ("scheduledBytes", count(scheduled), Some(count(MOST_SCHEDULED_BYTES))),
-            ("renderShare", render_share.0, render_share.1),
-            ("callbackPercent", u64::from(self.figures.callback_percent), Some(PERCENT)),
-            ("callbackPercentMax", u64::from(self.figures.callback_percent_max), Some(PERCENT)),
-            ("stepPercentMax", u64::from(self.figures.step_percent_max), Some(PERCENT)),
-            ("secondPercent", u64::from(self.figures.second_percent), Some(PERCENT)),
-            ("batchBytes", count(self.batch_bytes()), Some(count(self.batch_limit))),
-            ("hostBytes", count(self.state_bytes()), Some(count(self.state_limit))),
-            ("failures", held.map_or(0, |held| u64::from(held.failures)), Some(u64::from(MAX_CONSECUTIVE_FAILURES))),
+            (budget::REQUESTS, count(self.web.budget().0), Some(count(web::limits::MAX_REQUESTS_IN_FLIGHT + web::limits::MAX_REQUESTS_QUEUED))),
+            (budget::SOCKETS, count(self.web.budget().1), Some(count(web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS))),
+            (budget::SOUND_COMMANDS, count(self.sound_step), Some(count(SOUND_COMMAND_BUDGET))),
+            (budget::METERED_VALUES, count(metered), Some(count(MAX_WATCHED))),
+            (budget::SCHEDULED_BYTES, count(scheduled), Some(count(MOST_SCHEDULED_BYTES))),
+            (budget::RENDER_SHARE, render_share.0, render_share.1),
+            (budget::CALLBACK_PERCENT, u64::from(self.figures.callback_percent), Some(PERCENT)),
+            (budget::CALLBACK_PERCENT_MAX, u64::from(self.figures.callback_percent_max), Some(PERCENT)),
+            (budget::STEP_PERCENT_MAX, u64::from(self.figures.step_percent_max), Some(PERCENT)),
+            (budget::SECOND_PERCENT, u64::from(self.figures.second_percent), Some(PERCENT)),
+            (budget::BATCH_BYTES, count(self.batch_bytes()), Some(count(self.batch_limit))),
+            (budget::HOST_BYTES, count(self.state_bytes()), Some(count(self.state_limit))),
+            (budget::FAILURES, held.map_or(0, |held| u64::from(held.failures)), Some(u64::from(MAX_CONSECUTIVE_FAILURES))),
         ];
-        let mut out = String::from("{");
-        for (index, (name, used, limit)) in entries.iter().enumerate() {
-            if index > 0 {
-                out.push(',');
-            }
-            let _ = match limit {
-                Some(limit) => write!(out, "\"{name}\":{{\"used\":{used},\"limit\":{limit}}}"),
-                None => write!(out, "\"{name}\":{{\"used\":{used},\"limit\":null}}"),
-            };
+        let mut report = budget::Report::default();
+        for (entry, used, limit) in entries {
+            report.add(entry, used, limit);
         }
-        self.naplps.budget(context, &mut out);
-        self.teletext.budget(&mut out);
-        self.ui.budget(&mut out);
-        self.regis_budget(context, &mut out);
-        out.push('}');
-        out
+        self.naplps.budget(context, &mut report);
+        self.teletext.budget(&mut report);
+        self.ui.budget(&mut report);
+        self.regis_budget(context, &mut report);
+        report.json()
     }
 
     /// Lowers the bounds on held bytes and on a step's output, so that
@@ -1589,6 +1582,7 @@ fn is_page_target(target: &str) -> bool {
 }
 
 mod animation;
+pub mod budget;
 mod regis;
 mod teletext_animated;
 pub use regis::contents_text as regis_contents_text;

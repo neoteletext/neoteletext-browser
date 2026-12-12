@@ -15,5 +15,5 @@ nt.addEventListener("tick", (e) => {
   for (let n = 0; n < 4; n++) attempt(() => ui.band({ at: { row: 1, column: 20 + n * 4, columns: 2, rows: 23 }, text: "", paper: n + 1 }));
   for (let n = 0; n < 80; n++) attempt(() => ui.menu({ at: { row: 1 + (n % 23), column: 18, columns: 18, rows: 1 }, items: items(n < 20 ? 200 : 1), selected: n, disabled: true }));
   const budget = nt.budget();
-  console.log("components " + budget.components.used + " nodes " + budget.uiNodes.used + " controls " + budget.controls.used + " triplets " + budget.triplets.used + " " + JSON.stringify(refusals));
+  console.log("components " + budget.components.components.used + " nodes " + budget.components.uiNodes.used + " controls " + budget.renderer.controls.used + " triplets " + budget.renderer.localEnhancementTriplets.used + " " + JSON.stringify(refusals));
 });

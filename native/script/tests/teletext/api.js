@@ -114,6 +114,6 @@ const scope = nt.scope(() => { tt.control("scoped", 9, 0, 4); });
 equal("a scope's control", tt.enhancement.cost().used, 9);
 scope.end();
 equal("gone with the scope", tt.enhancement.cost().used, 7);
-equal("budget", Object.keys(nt.budget()).slice(-7).join(), "triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
-equal("controls", nt.budget().controls.used, 1);
+equal("budget", [Object.keys(nt.budget().renderer), Object.keys(nt.budget().components)].join(), "localEnhancementTriplets,colourMapEntries,controls,sprites,bitmapCellsLossy,components,uiNodes");
+equal("controls", nt.budget().renderer.controls.used, 1);
 done();

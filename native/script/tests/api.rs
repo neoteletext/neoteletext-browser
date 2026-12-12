@@ -548,7 +548,12 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,meteredValues,scheduledBytes,renderShare,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,sound,renderer,components");
+        equal("the sound's", Object.keys(budget.sound).join(), "soundCommands,meteredValues,scheduledBytes,renderShare");
+        equal("teletext's, by the standard's names", Object.keys(budget.renderer).join(), "localEnhancementTriplets,colourMapEntries,controls,sprites,bitmapCellsLossy");
+        equal("the components'", Object.keys(budget.components).join(), "components,uiNodes");
+        equal("an entry's unit and source", JSON.stringify(budget.renderer.localEnhancementTriplets), '{"used":0,"limit":208,"unit":"triplets","source":{"kind":"standard","reference":"EN 300 706 clause 12.3"}}');
+        equal("a host bound's", JSON.stringify([budget.failures.unit, budget.failures.source]), '["failures",{"kind":"host","reference":"MAX_CONSECUTIVE_FAILURES"}]');
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -557,7 +562,7 @@ fn the_standard_globals_work_within_their_bounds() {
         "#,
     ));
     let batch = container.step(&tick(1, 0)).unwrap();
-    assert_checks(&lines(&batch), 22);
+    assert_checks(&lines(&batch), 27);
     let log = view(&batch).log;
     let logged: Vec<(u8, &str)> = log.iter().map(|line| (line.level, line.text.as_str())).collect();
     assert_eq!(&logged[..5], &[(0, "d 1"), (2, "i {\"a\":1}"), (3, "w [1,2]"), (4, "e null undefined"), (1, "l in a log")]);
@@ -572,14 +577,16 @@ fn the_standard_globals_work_within_their_bounds() {
 /// no share and whose budget had no such entry.
 #[test]
 fn the_render_share_a_step_carries_is_the_budgets() {
-    let mut container = page(&script(r#"nt.addEventListener("tick", () => console.log(JSON.stringify(nt.budget().renderShare)));"#));
+    let mut container = page(&script(
+        r#"nt.addEventListener("tick", () => { const share = nt.budget().sound.renderShare; console.log(JSON.stringify([share.used, share.limit, share.unit, share.source.kind])); });"#,
+    ));
     let share = protocol::sound::RenderShare { used_percent: 23, fair_percent: 35 };
     let before = container.step(&tick(1, 0)).unwrap();
     let told = container.step(&Step { render_share: Some(share), ..tick(2, 1) }).unwrap();
     let kept = container.step(&tick(3, 2)).unwrap();
-    assert_eq!(lines(&before), ["{\"used\":0,\"limit\":null}"]);
-    assert_eq!(lines(&told), ["{\"used\":23,\"limit\":35}"]);
-    assert_eq!(lines(&kept), ["{\"used\":23,\"limit\":35}"], "kept until another is told");
+    assert_eq!(lines(&before), ["[0,null,\"per cent\",\"host\"]"]);
+    assert_eq!(lines(&told), ["[23,35,\"per cent\",\"host\"]"]);
+    assert_eq!(lines(&kept), ["[23,35,\"per cent\",\"host\"]"], "kept until another is told");
 }
 
 /// Departure D15 and the security review's finding S-13 (TODO-7279): two

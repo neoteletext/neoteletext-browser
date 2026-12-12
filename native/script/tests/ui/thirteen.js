@@ -27,4 +27,4 @@ for (const type of ["move", "activate", "change", "page", "submit", "cancel"])
 volume.addEventListener("change", (e) => { if (e.value > 6) e.preventDefault(); });
 refresh.addEventListener("activate", () => loading.set({ value: 100, text: "Charts loaded" }));
 nt.addEventListener("keydown", (e) => { if (e.key === "Escape" && e.target !== name) { console.log("escape at " + (e.target === nt ? "nt" : e.target.id)); } });
-console.log("made " + nt.budget().components.used + " components, " + nt.budget().controls.used + " controls, " + nt.budget().triplets.used + " triplets; focus on " + story.id);
+console.log("made " + nt.budget().components.components.used + " components, " + nt.budget().renderer.controls.used + " controls, " + nt.budget().renderer.localEnhancementTriplets.used + " triplets; focus on " + story.id);

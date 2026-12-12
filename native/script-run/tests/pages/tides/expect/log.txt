@@ -5,4 +5,4 @@
 000005 page log height 3 at 5
 000006 page log feed first id  from https://channel.test at 6
 000013 page log feed second id 7 from https://channel.test at 13
-000030 page log closed; feed 2 requests {"used":0,"limit":40}
+000030 page log closed; feed 2 requests {"used":0,"limit":40,"unit":"requests","source":{"kind":"host","reference":"MAX_REQUESTS_IN_FLIGHT and MAX_REQUESTS_QUEUED"}}

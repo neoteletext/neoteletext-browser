@@ -29,8 +29,10 @@ pub const TIMED_ENTRIES: [&str; 5] = ["callbackPercent", "callbackPercentMax", "
 /// and not kept, so that a kept run changes when its page's behaviour
 /// does and not whenever the library gains an operation.
 pub const FOOTPRINT_ENTRIES: [&str; 2] = ["heapBytes", "hostBytes"];
-/// The most values a budget report holds: its entries, each an object of
-/// two numbers, for the shared core, a renderer and the components.
+/// The most values a budget report holds: about forty entries for the
+/// shared core, the sound, a renderer and the components, each an object
+/// of seven values (`used`, `limit`, `unit`, and `source` with its `kind`
+/// and `reference`), with room to spare.
 const MAX_BUDGET_VALUES: usize = 512;
 
 /// One entry of the budget, with the most it was at any step of the run.
@@ -57,22 +59,35 @@ pub struct Budget {
 
 impl Budget {
     /// Takes in the budget report of one moment: the JSON text
-    /// `nt.budget()` is given. Text that is not such a report changes
-    /// nothing.
+    /// `nt.budget()` is given. The groups `sound`, `renderer` and
+    /// `components` (section 3.7) are read as their entries, whose names
+    /// are distinct across the report. Text that is not such a report
+    /// changes nothing.
     pub fn observe(&mut self, text: &str) {
         let Ok(document) = json::parse(text.as_bytes(), MAX_BUDGET_VALUES) else { return };
         let Some(members) = document.members() else { return };
-        for (name, entry) in members {
-            let Some(used) = entry.member("used").and_then(Value::number) else { continue };
-            let limit = entry.member("limit").and_then(Value::number);
-            match self.entries.iter_mut().find(|held| held.name == *name) {
-                Some(held) => {
-                    held.used = used;
-                    held.limit = limit;
-                    held.most = held.most.max(used);
+        for (name, member) in members {
+            if member.member("used").is_some() {
+                self.observe_entry(name, member);
+            } else if let Some(group) = member.members() {
+                for (name, entry) in group {
+                    self.observe_entry(name, entry);
                 }
-                None => self.entries.push(BudgetEntry { name: name.clone(), used, limit, most: used }),
             }
+        }
+    }
+
+    /// Takes in one entry of a report.
+    fn observe_entry(&mut self, name: &str, entry: &Value) {
+        let Some(used) = entry.member("used").and_then(Value::number) else { return };
+        let limit = entry.member("limit").and_then(Value::number);
+        match self.entries.iter_mut().find(|held| held.name == name) {
+            Some(held) => {
+                held.used = used;
+                held.limit = limit;
+                held.most = held.most.max(used);
+            }
+            None => self.entries.push(BudgetEntry { name: name.to_owned(), used, limit, most: used }),
         }
     }
 

@@ -14,10 +14,10 @@ nt.addEventListener("tick", () => {
   ticks++;
   if (ticks === 1) {
     const shown = bm.present();
-    console.log("first " + shown.cells + " " + shown.lossy + " " + nt.budget().triplets.used);
+    console.log("first " + shown.cells + " " + shown.lossy + " " + nt.budget().renderer.localEnhancementTriplets.used);
   } else if (!LEVEL_1 && ticks === 3) {
     // The enhancement data lies over the bitmap: two cells of row 4 inside the red block.
     nt.teletext.enhancement.put(4, 5, "OK", { foreground: 7, background: 2 });
-    console.log("overlay " + nt.budget().triplets.used);
+    console.log("overlay " + nt.budget().renderer.localEnhancementTriplets.used);
   }
 });

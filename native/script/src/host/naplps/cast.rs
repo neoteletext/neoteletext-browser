@@ -15,8 +15,6 @@
 //! state. Everything kept is bounded by a named constant and counted
 //! against the container's host state (section 10.1 rule 7, TODO-7272).
 
-use std::fmt::Write as _;
-
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target as AnimateTarget;
 use protocol::script::batch::{MAX_WHEEL_THINGS, NaplpsObject, NaplpsObjectKind, NaplpsObjects};
@@ -526,21 +524,22 @@ impl Cast {
 
     /// The NAPLPS entries of the budget report that are the cast's
     /// (section 3.7), for `context`'s share.
-    pub(super) fn budget(&self, context: ContextId, out: &mut String) {
+    pub(super) fn budget(&self, context: ContextId, report: &mut crate::host::budget::Report) {
+        use crate::host::budget;
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         let symbols = pool(context).filter(|slot| self.symbols.get(*slot).is_some_and(Option::is_some)).count();
         let drcs = self.drcs.iter().flatten().count();
         let textures = self.textures.iter().flatten().count();
         let actors = self.actors.iter().filter(|actor| actor.context == context).count();
-        let entries: [(&str, u64, u64); 5] = [
-            ("macros", count(symbols), count(pool(context).len())),
-            ("macroBytes", count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
-            ("characters", count(drcs), count(DEFINABLE_CODES)),
-            ("textures", count(textures), count(TEXTURE_MASKS)),
-            ("objects", count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
+        let entries: [(budget::Entry, u64, u64); 5] = [
+            (budget::DEFINABLE_CODES, count(symbols), count(pool(context).len())),
+            (budget::MACRO_BYTES, count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
+            (budget::DRCS_CODES, count(drcs), count(DEFINABLE_CODES)),
+            (budget::TEXTURES, count(textures), count(TEXTURE_MASKS)),
+            (budget::OBJECTS, count(actors), count(if context == ContextId::Page { PAGE_ACTORS } else { CHANNEL_SHARE_ACTORS })),
         ];
-        for (name, used, limit) in entries {
-            let _ = write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
+        for (entry, used, limit) in entries {
+            report.add(entry, used, Some(limit));
         }
     }
 }

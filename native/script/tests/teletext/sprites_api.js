@@ -62,7 +62,7 @@ throws("label bytes", RangeError, "MAX_LABEL_BYTES: ", () => tt.set("boat", { la
 throws("rows", RangeError, "TELETEXT_ROWS: ", () => tt.set("boat", { rows: 24 }));
 throws("an id no sprite has", TypeError, "nt.teletext.set", () => tt.set("nothing", { row: 1 }));
 equal("a class none has changes nothing", tt.set(".nothing", { row: 1 }), 0);
-equal("a refused sprite leaves nothing", nt.budget().sprites.used, 1);
+equal("a refused sprite leaves nothing", nt.budget().renderer.sprites.used, 1);
 tt.sprite("far", { frames: [{ source: "global", objectNumber: 511 }, { source: "public", objectNumber: 0 }], row: 1, column: 1, rows: 1, columns: 1 });
 equal("a public or global frame", tt.remove("far"), 1);
 throws("an object number past 511", RangeError, "OBJECT_NUMBER_BITS: ", () => tt.sprite("far", { frames: [{ source: "public", objectNumber: 512 }], row: 1, column: 1, rows: 1, columns: 1 }));
@@ -86,7 +86,7 @@ equal("hits by class", JSON.stringify(tt.hits("boat", ".fleet")), '["flagship"]'
 equal("hits leave out the sprite itself", JSON.stringify(tt.hits("flagship", ".fleet")), "[]");
 
 // The budget report (3.7).
-equal("sprites", JSON.stringify(nt.budget().sprites), '{"used":2,"limit":32}');
+equal("sprites", JSON.stringify(nt.budget().renderer.sprites), '{"used":2,"limit":32,"unit":"sprites","source":{"kind":"record","reference":"ANIM-7"}}');
 
 // Events: a sprite is heard, then nt.
 let heard = "";
@@ -106,7 +106,7 @@ throws("removed has no bounds", TypeError, "nt.teletext.bounds", () => tt.bounds
 for (let n = 2; n < 28; n++) tt.sprite("many-" + n, { class: "many", frames: ["two"], row: 1, column: n, rows: 1, columns: 1 });
 throws("the page's share", RangeError, "MAX_SPRITES: ", () => tt.sprite("one-more", { frames: ["two"], row: 1, column: 1, rows: 1, columns: 1 }));
 equal("removed by class", tt.remove(".many"), 26);
-equal("released", nt.budget().sprites.used, 2);
+equal("released", nt.budget().renderer.sprites.used, 2);
 
 // Controls by id, apart from sprites.
 tt.control("door", 10, 0, 4, { label: "Door", class: "fleet" });

@@ -22,5 +22,5 @@ nt.addEventListener("tick", (e) => {
   // The same bytes held again and again: a component's options replaced by longer ones.
   for (const button of buttons.slice(0, 6)) attempt(() => button.set({ text: "y".repeat(14000) }));
   const budget = nt.budget();
-  console.log("components " + budget.components.used + " nodes " + budget.uiNodes.used + " drawings " + budget.drawings.used + " contents " + budget.contentBytes.used + " failed " + failed + " " + JSON.stringify(refusals));
+  console.log("components " + budget.components.components.used + " nodes " + budget.components.uiNodes.used + " drawings " + budget.renderer.drawings.used + " contents " + budget.renderer.contentsBytes.used + " failed " + failed + " " + JSON.stringify(refusals));
 });

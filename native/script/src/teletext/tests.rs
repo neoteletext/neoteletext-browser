@@ -368,7 +368,7 @@ fn the_encoders_write_local_enhancement_data_and_touch_no_neighbour() {
             END,
         ]
     );
-    assert_eq!(budget(&mut host, "triplets"), 10);
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), 10);
     // The plane was not written; with a fallback it is, and a character
     // the plane already shows costs no triplet.
     assert_eq!(call(&mut host, Op::TT_AT, &[5, 10]), Reply::Int(i32::from(SPACE)));
@@ -403,7 +403,7 @@ fn the_encoders_write_local_enhancement_data_and_touch_no_neighbour() {
     // No data, no enhancement data at all.
     assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
     assert_eq!(batch(&mut host).teletext_enhancement, Some(Vec::new()));
-    assert_eq!(budget(&mut host, "triplets"), 0);
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), 0);
 
     let reply = text(&mut host, Op::TT_ENHANCEMENT_FILL, &[1, 0, 1, 1], r#"{"foreground":32}"#);
     refused(&mut host, &reply, "COLOUR_MAP_ENTRIES");
@@ -507,7 +507,7 @@ fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     let program = |count: usize| format!("[{{\"function\":\"setActivePosition\",\"row\":1}}{}]", format!(",{colour}").repeat(count - 1));
     // With the Termination Marker, exactly the page's triplets.
     assert_eq!(text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &program(LOCAL_TRIPLETS - 1)), Reply::Int(i32::try_from(LOCAL_TRIPLETS - 1).unwrap()));
-    assert_eq!(budget(&mut host, "triplets"), LOCAL_TRIPLETS);
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), LOCAL_TRIPLETS);
     assert_eq!(triplets(&batch(&mut host)).len(), LOCAL_TRIPLETS);
     let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{colour}]"));
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
@@ -530,7 +530,7 @@ fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     // Clearing pays back: then the control fits.
     assert_eq!(call(&mut host, Op::TT_ENHANCEMENT_CLEAR, &[]), Reply::Undefined);
     assert_eq!(control(&mut host, [9, 0, 5, 0], r#"{"id":"c"}"#), Reply::Int(control_handle(9, 0).unwrap()));
-    assert_eq!(budget(&mut host, "triplets"), 3);
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), 3);
 }
 
 /// Sections 5.4 and 5.7 and the engine's decision E.127: a control,
@@ -645,7 +645,7 @@ fn a_scopes_controls_go_with_the_scope() {
     assert_eq!(triplets(&batch(&mut host)), vec![at_row(6), (0, MODE_CONTROL, 4), END]);
     assert!(!host.listens_to(ContextId::Page, inside, EventKind::POINTER));
     assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "inside"), Reply::Int(0));
-    assert_eq!(budget(&mut host, "triplets"), 3);
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), 3);
 }
 
 /// Section 5.6 and EN 300 706 clause 12.4 and Table 30: `define` gives

@@ -256,9 +256,12 @@ fn a_refused_component_leaves_nothing_and_clocks_follow_the_time() {
     painter.refuse = true;
     assert!(matches!(ui.create(&mut painter, PAGE, 0, Kind::Text, area(), b"{}"), Err(Reply::Range(text)) if text.starts_with("RENDERER_FULL")));
     painter.refuse = false;
-    let mut budget = String::new();
+    let mut budget = crate::host::budget::Report::default();
     ui.budget(&mut budget);
-    assert_eq!(budget, ",\"components\":{\"used\":0,\"limit\":64},\"uiNodes\":{\"used\":0,\"limit\":16384}");
+    assert_eq!(
+        budget.json(),
+        "{\"sound\":{},\"renderer\":{},\"components\":{\"components\":{\"used\":0,\"limit\":64,\"unit\":\"entries\",\"source\":{\"kind\":\"host\",\"reference\":\"MAX_COMPONENTS\"}},\"uiNodes\":{\"used\":0,\"limit\":16384,\"unit\":\"entries\",\"source\":{\"kind\":\"host\",\"reference\":\"MAX_UI_NODES\"}}}}"
+    );
     let clock = make(&mut ui, &mut painter, Kind::Clock, r#"{"zone":"utc"}"#);
     let text = make(&mut ui, &mut painter, Kind::Text, r#"{"text":"t"}"#);
     painter.drawn.clear();

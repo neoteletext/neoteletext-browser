@@ -91,8 +91,8 @@ page.settings({ defaultScreenColour: 4 });
 const second = bm.present();
 equal("a second present changes nothing", second.cells, 0);
 equal("and loses what the first lost", second.lossy, first.lossy);
-equal("the budget's lossy cells", nt.budget().bitmapCellsLossy.used, first.lossy);
-equal("of the bitmap's cells", nt.budget().bitmapCellsLossy.limit, 920);
+equal("the budget's lossy cells", nt.budget().renderer.bitmapCellsLossy.used, first.lossy);
+equal("of the bitmap's cells", nt.budget().renderer.bitmapCellsLossy.limit, 920);
 
 // rows and release.
 bm.rows(10, 12);

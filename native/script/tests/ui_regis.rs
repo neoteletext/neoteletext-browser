@@ -301,7 +301,7 @@ nt.addEventListener("tick", (e) => {{
     if ({faulty}) nt.regis.set("b", {{ source: "a" }});
   }}
   if (e.tick === 2 && {faulty}) nt.regis.set("b", {{ source: null }});
-  if (e.tick === 4) console.log("failures " + failures + " components " + nt.budget().components.used + " drawings " + nt.budget().drawings.used);
+  if (e.tick === 4) console.log("failures " + failures + " components " + nt.budget().components.components.used + " drawings " + nt.budget().renderer.drawings.used);
 }});
 "#
         );

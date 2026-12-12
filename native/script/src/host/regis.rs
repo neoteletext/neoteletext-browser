@@ -1183,8 +1183,8 @@ impl Host {
     }
 
     /// The ReGIS entries of the budget report (section 3.7), added to `out`.
-    pub(super) fn regis_budget(&self, context: ContextId, out: &mut String) {
-        use std::fmt::Write as _;
+    pub(super) fn regis_budget(&self, context: ContextId, report: &mut super::budget::Report) {
+        use super::budget;
         if self.regis_available(context).is_err() {
             return;
         }
@@ -1194,34 +1194,31 @@ impl Host {
         // A figure with no bound of its own is reported with a null limit:
         // any drawing may hold animation state and cycle (the renderer
         // withdrew `MAX_ANIMATED_DRAWINGS` and `MAX_CYCLING_OBJECTS`).
-        let entries: [(&str, usize, Option<usize>); 9] = [
+        let entries: [(budget::Entry, usize, Option<usize>); 9] = [
             // Both contexts draw on the renderer's one bound (TODO-7754
             // step 6): the limit is what the other context leaves.
-            ("drawings", regis.count(context), Some(MOST_DRAWINGS.saturating_sub(regis.drawings.len().saturating_sub(regis.count(context))))),
+            (budget::DRAWINGS, regis.count(context), Some(MOST_DRAWINGS.saturating_sub(regis.drawings.len().saturating_sub(regis.count(context))))),
             (
-                "contentBytes",
+                budget::CONTENTS_BYTES,
                 regis.contents.get(slot(context)).copied().unwrap_or(0),
                 Some(MAX_DRAWING_CONTENT_BYTES.saturating_sub(regis.all_contents().saturating_sub(regis.contents.get(slot(context)).copied().unwrap_or(0)))),
             ),
-            ("stagedBytes", regis.out.len(), Some(self.batch_limit)),
-            ("animated", regis.drawings.iter().filter(|drawing| drawing.animated).count(), None),
-            ("cycling", regis.drawings.iter().filter(|drawing| drawing.cycling).count(), None),
-            ("watched", watched, Some(MAX_WATCHED_PAINTINGS)),
+            (budget::STAGED_BYTES, regis.out.len(), Some(self.batch_limit)),
+            (budget::ANIMATED, regis.drawings.iter().filter(|drawing| drawing.animated).count(), None),
+            (budget::CYCLING, regis.drawings.iter().filter(|drawing| drawing.cycling).count(), None),
+            (budget::WATCHED, watched, Some(MAX_WATCHED_PAINTINGS)),
             (
-                "macrographBytes",
+                budget::MACROGRAPH_BYTES,
                 regis.macrographs_of(context).1,
                 Some(MAX_MACROGRAPH_BYTES.saturating_sub(regis.all_macrograph_bytes().saturating_sub(regis.macrographs_of(context).1))),
             ),
-            ("outputMap", regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(DEFINABLE_LOCATIONS)),
+            (budget::OUTPUT_MAP_LOCATIONS, regis.colours.iter().filter(|colour| colour.name.is_some()).count(), Some(DEFINABLE_LOCATIONS)),
             // The terminal does not say what a commit's rebuild costs
             // (the renderer's to-do); the limit is the renderer's.
-            ("rebuildWork", 0, Some(usize::try_from(regis::limits::MAX_REBUILD_WORK).unwrap_or(usize::MAX))),
+            (budget::REBUILD_WORK, 0, Some(usize::try_from(regis::limits::MAX_REBUILD_WORK).unwrap_or(usize::MAX))),
         ];
-        for (name, used, limit) in entries {
-            let _ = match limit {
-                Some(limit) => write!(out, ",\"{name}\":{{\"used\":{},\"limit\":{}}}", count(used), count(limit)),
-                None => write!(out, ",\"{name}\":{{\"used\":{},\"limit\":null}}", count(used)),
-            };
+        for (entry, used, limit) in entries {
+            report.add(entry, count(used), limit.map(count));
         }
     }
 

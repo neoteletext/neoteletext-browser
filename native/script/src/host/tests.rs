@@ -946,28 +946,46 @@ fn the_budget_report_names_every_entry_with_its_limit() {
     let sockets = web::limits::MAX_SOCKETS + web::limits::MAX_EVENT_STREAMS;
     let heap = QUICKJS_HEAP_BYTES.unsigned_abs();
     for entry in [
-        format!("\"scriptBytes\":{{\"used\":200,\"limit\":{MAX_SCRIPT_BYTES}}}"),
-        format!("\"heapBytes\":{{\"used\":0,\"limit\":{heap}}}"),
-        "\"timers\":{\"used\":1,\"limit\":null}".to_owned(),
-        "\"listeners\":{\"used\":0,\"limit\":null}".to_owned(),
-        format!("\"requests\":{{\"used\":0,\"limit\":{requests}}}"),
-        format!("\"sockets\":{{\"used\":0,\"limit\":{sockets}}}"),
-        format!("\"soundCommands\":{{\"used\":0,\"limit\":{SOUND_COMMAND_BUDGET}}}"),
-        format!("\"meteredValues\":{{\"used\":0,\"limit\":{MAX_WATCHED}}}"),
-        format!("\"scheduledBytes\":{{\"used\":0,\"limit\":{MOST_SCHEDULED_BYTES}}}"),
+        format!("\"scriptBytes\":{{\"used\":200,\"limit\":{MAX_SCRIPT_BYTES},"),
+        format!("\"heapBytes\":{{\"used\":0,\"limit\":{heap},"),
+        "\"timers\":{\"used\":1,\"limit\":null,".to_owned(),
+        "\"listeners\":{\"used\":0,\"limit\":null,".to_owned(),
+        format!("\"requests\":{{\"used\":0,\"limit\":{requests},"),
+        format!("\"sockets\":{{\"used\":0,\"limit\":{sockets},"),
+        format!("\"soundCommands\":{{\"used\":0,\"limit\":{SOUND_COMMAND_BUDGET},"),
+        format!("\"meteredValues\":{{\"used\":0,\"limit\":{MAX_WATCHED},"),
+        format!("\"scheduledBytes\":{{\"used\":0,\"limit\":{MOST_SCHEDULED_BYTES},"),
         // No share told yet: the page runner's, whose limit is null (section
         // 3.7, 3.5.11).
-        "\"renderShare\":{\"used\":0,\"limit\":null}".to_owned(),
-        format!("\"callbackPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
-        format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
-        format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT}}}"),
-        format!("\"secondPercent\":{{\"used\":0,\"limit\":{PERCENT}}}"),
-        format!("\"batchBytes\":{{\"used\":0,\"limit\":{MAX_BATCH_BYTES}}}"),
-        format!("\"failures\":{{\"used\":0,\"limit\":{MAX_CONSECUTIVE_FAILURES}}}"),
+        "\"renderShare\":{\"used\":0,\"limit\":null,".to_owned(),
+        format!("\"callbackPercent\":{{\"used\":0,\"limit\":{PERCENT},"),
+        format!("\"callbackPercentMax\":{{\"used\":0,\"limit\":{PERCENT},"),
+        format!("\"stepPercentMax\":{{\"used\":0,\"limit\":{PERCENT},"),
+        format!("\"secondPercent\":{{\"used\":0,\"limit\":{PERCENT},"),
+        format!("\"batchBytes\":{{\"used\":0,\"limit\":{MAX_BATCH_BYTES},"),
+        format!("\"failures\":{{\"used\":0,\"limit\":{MAX_CONSECUTIVE_FAILURES},"),
     ] {
         assert!(json.contains(&entry), "{entry} is not in {json}");
     }
-    assert!(json.contains(&format!("\"hostBytes\":{{\"used\":{},\"limit\":{MAX_HOST_STATE_BYTES}}}", host.state_bytes())));
+    assert!(json.contains(&format!("\"hostBytes\":{{\"used\":{},\"limit\":{MAX_HOST_STATE_BYTES},", host.state_bytes())));
+}
+
+/// Section 3.7 (DEC-7732 version 5 item 2): every entry carries its unit
+/// and where its limit comes from, and the sound's, the renderer's and the
+/// components' entries are in groups of those names. The code before it
+/// gave a flat object of `{used, limit}` alone.
+#[test]
+fn the_budget_report_gives_each_entry_its_unit_and_source_in_its_group() {
+    let mut host = host();
+    let Reply::Text(json) = call(&mut host, Op::BUDGET, &[]) else { panic!("no budget") };
+    let script = format!(
+        "{{\"scriptBytes\":{{\"used\":200,\"limit\":{MAX_SCRIPT_BYTES},\"unit\":\"bytes\",\"source\":{{\"kind\":\"host\",\"reference\":\"MAX_SCRIPT_BYTES\"}}}},"
+    );
+    assert!(json.starts_with(&script), "{json}");
+    let sound = format!("\"sound\":{{\"soundCommands\":{{\"used\":0,\"limit\":{SOUND_COMMAND_BUDGET},\"unit\":\"operations\",\"source\":{{\"kind\":\"host\",");
+    assert!(json.contains(&sound), "{json}");
+    assert!(json.contains("\"renderer\":{") && json.contains("\"components\":{\"components\":{\"used\":0,"), "{json}");
+    assert!(!json.contains("\"soundCommands\":{\"used\":0,\"limit\":512}"), "a flat entry with neither unit nor source: {json}");
 }
 
 /// Section 3.7's `renderShare` (DEC-7888): the share a step carried is
@@ -977,7 +995,7 @@ fn the_render_share_told_is_the_budgets_entry() {
     let mut host = host();
     host.render_share(protocol::sound::RenderShare { used_percent: 81, fair_percent: 70 });
     let Reply::Text(json) = call(&mut host, Op::BUDGET, &[]) else { panic!("no budget") };
-    assert!(json.contains("\"renderShare\":{\"used\":81,\"limit\":70}"), "{json}");
+    assert!(json.contains("\"renderShare\":{\"used\":81,\"limit\":70,"), "{json}");
 }
 
 #[test]
