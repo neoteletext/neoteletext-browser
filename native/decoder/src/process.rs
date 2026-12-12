@@ -332,9 +332,10 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
         }
         let now = engine.now_us();
         tick(&mut engine, now, &mut output)?;
-        // The scripts' batches that waited for the output rate's room
-        // (REQ-7744) are applied and drawn once it has room, as one frame
-        // each as they would have been when they came.
+        // The scripts' batches that waited for room under the output rate
+        // or the NAPLPS drawing meter (REQ-7744) are applied and drawn
+        // once there is room, as one frame each as they would have been
+        // when they came.
         if let Some(outcome) = scripts.release_held(&mut engine, &mut output)? {
             let mut drawing = Drawing {
                 showing: &showing,

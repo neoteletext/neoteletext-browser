@@ -12,8 +12,9 @@
 //!   specification's section 10.5 are held here again ([`rates`]); a
 //!   script host that passes one, answers out of turn, or does not answer
 //!   by its deadline is failed for good, and the trusted core is told to
-//!   end it. The output rate alone slows rather than fails (REQ-7744): a
-//!   batch it has no room for waits, and no step is asked, until it has.
+//!   end it. The output rate and the NAPLPS drawing meter slow rather
+//!   than fail (REQ-7744, DEC-8021): a batch either has no room for
+//!   waits, and no step is asked, until it has.
 //! - **A batch reaches only the open page**, as it was when the step was
 //!   asked ([`crate::Engine::apply_script`]). A batch for a page the
 //!   viewer has left draws nothing.
@@ -69,6 +70,9 @@ const MAX_UNANSWERED: usize = protocol::script::relay::MAX_STEPS_UNANSWERED - 2 
 /// What the page's log says when a batch waits for the output rate's room.
 const OUTPUT_SLOWED: &str =
     "MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND: the scripts gave more output in a second than they may and are slowed: their next steps wait until it has room";
+/// What the page's log says when a batch waits for the NAPLPS drawing
+/// meter to earn back what the renderer's drawing spent.
+const NAPLPS_SLOWED: &str = "NAPLPS_DRAWING_WORK_PER_SECOND: the scripts' NAPLPS took more of the renderer's drawing in a second than they may and are slowed: their next steps wait until it has room";
 
 /// A script held whole, as it arrived.
 #[derive(Debug, PartialEq, Eq)]
@@ -257,7 +261,8 @@ pub struct Scripts {
     /// opening's first, or something to report.
     owed: bool,
     rates: rates::Rates,
-    /// Batches the output rate had no room for, in the order they came,
+    /// Batches the output rate or the NAPLPS drawing meter had no room
+    /// for, in the order they came,
     /// each with what it answers, its verdicts already told: they are
     /// applied as the rate has room, and no step is asked while any waits
     /// (REQ-7744 item 1). At most the steps and closes that may wait for
@@ -1145,7 +1150,7 @@ impl Scripts {
             .held
             .front()
             .filter(|_| !self.paused)
-            .and_then(|(_, batch)| self.rates.output_fits_at(rates::output_bytes(batch)))
+            .and_then(|(_, batch)| Some(self.rates.output_fits_at(rates::output_bytes(batch))?.max(self.rates.naplps_fits_at(batch)?)))
             .map(|tick| self.due_us_of(tick));
         [deadline, step, watching, feeding, held].into_iter().flatten().min()
     }
@@ -1226,7 +1231,7 @@ impl Scripts {
     /// page has to report. With no room for one more the tick is counted
     /// as missed (section 3.2).
     fn step(&mut self, engine: &Engine, ticking: bool, flags: StepFlags, out: &mut dyn Write) -> Result<(), ProtocolError> {
-        // While a batch waits for the output rate's room the scripts are
+        // While a batch waits for room under a rate the scripts are
         // slowed: no step is asked, and the ticks are counted as missed.
         if !self.link.has_room() || self.link.unanswered() >= MAX_UNANSWERED || !self.held.is_empty() {
             if ticking {
@@ -1344,13 +1349,15 @@ impl Scripts {
                 };
                 self.silence.answered(Instant::now());
                 let bytes = rates::output_bytes(&batch);
-                let fits = self.held.is_empty() && self.rates.output_fits(waiting.tick, bytes);
+                self.read_drawing(engine);
+                let output_fits = self.rates.output_fits(waiting.tick, bytes);
+                let naplps_fits = self.rates.naplps_fits(waiting.tick, &batch);
                 // A batch larger than a second's output alone can never
                 // have room: taking it fails the script host, as it did.
-                if fits || self.rates.output_fits_at(bytes).is_none() {
+                if (self.held.is_empty() && output_fits && naplps_fits) || self.rates.output_fits_at(bytes).is_none() {
                     outcome = self.take_batch(&waiting, &batch, engine, out)?;
                 } else {
-                    self.hold(waiting, *batch, out)?;
+                    self.hold(waiting, *batch, if output_fits { NAPLPS_SLOWED } else { OUTPUT_SLOWED }, out)?;
                 }
                 self.wake(engine, out)?;
             }
@@ -1358,11 +1365,18 @@ impl Scripts {
         Ok(outcome)
     }
 
-    /// Holds a batch the output rate has no room for (REQ-7744 item 1):
-    /// its verdicts are told now, so that the events' defaults are not
-    /// delayed with its drawing, and the page's log says once that the
-    /// scripts are slowed.
-    fn hold(&mut self, mut waiting: Waiting, batch: Batch, out: &mut dyn Write) -> Result<(), ProtocolError> {
+    /// The renderer's drawing of the open page's NAPLPS since it was last
+    /// read, paid for from the drawing meter (DEC-8009 item 2).
+    fn read_drawing(&mut self, engine: &Engine) {
+        let drawn = self.target(engine).and_then(|at| engine.script_naplps_drawn(at));
+        self.rates.drawn(drawn, false);
+    }
+
+    /// Holds a batch the output rate or the NAPLPS drawing meter has no
+    /// room for (REQ-7744 item 1): its verdicts are told now, so that the
+    /// events' defaults are not delayed with its drawing, and the page's
+    /// log says once, with `slowed`, that the scripts are slowed.
+    fn hold(&mut self, mut waiting: Waiting, batch: Batch, slowed: &str, out: &mut dyn Write) -> Result<(), ProtocolError> {
         let verdicts = batch.verdicts.as_deref().unwrap_or_default();
         if verdicts.len() > waiting.events.len() {
             Self::defaults(&waiting.events, out)?;
@@ -1375,16 +1389,17 @@ impl Scripts {
             }
         }
         if self.held.is_empty() {
-            report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(OUTPUT_SLOWED) })?;
+            report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(slowed) })?;
         }
         self.held.push_back((waiting, batch));
         Ok(())
     }
 
-    /// Applies the held batches the output rate now has room for, in
-    /// their order, each counted at the tick it is applied at; what they
-    /// changed, when any was applied, for the loop to draw. Nothing while
-    /// the page is paused: its ticks do not move.
+    /// Applies the held batches the output rate and the NAPLPS drawing
+    /// meter now have room for, in their order, each counted at the tick
+    /// it is applied at; what they changed, when any was applied, for the
+    /// loop to draw. Nothing while the page is paused: its ticks do not
+    /// move.
     ///
     /// # Errors
     /// When the decoder's output cannot be written.
@@ -1393,9 +1408,10 @@ impl Scripts {
             return Ok(None);
         }
         let now = self.tick(engine);
+        self.read_drawing(engine);
         let mut outcome = Outcome::default();
         while let Some((_, batch)) = self.held.front() {
-            if !self.rates.output_fits(now, rates::output_bytes(batch)) {
+            if !self.rates.output_fits(now, rates::output_bytes(batch)) || !self.rates.naplps_fits(now, batch) {
                 break;
             }
             let Some((mut waiting, batch)) = self.held.pop_front() else { break };
@@ -1419,8 +1435,7 @@ impl Scripts {
         // The renderer's drawing of the open page's NAPLPS since the last
         // batch, a WAIT's or a pace's held bytes drawn since, is paid for
         // before the next append is let through (DEC-8009 item 2).
-        let drawn = self.target(engine).and_then(|at| engine.script_naplps_drawn(at));
-        self.rates.drawn(drawn, false);
+        self.read_drawing(engine);
         if let Err(passed) = self.rates.count(waiting.tick, batch) {
             Self::defaults(&waiting.events, out)?;
             self.fail(FailReason::Link, &format!("{}: the script host passed a rate this decoder holds", passed.0), out)?;

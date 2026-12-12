@@ -3,11 +3,12 @@
 //! 5): the script host holds each itself and tells the author at the
 //! call, but "a host that has been subverted cannot be relied on to
 //! count", so a batch that passes one here is never applied, and its
-//! script host is failed. The one exception is the output rate,
-//! `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`: a batch it has no room for is
-//! held, and no step asked, until it has (REQ-7744), so that the scripts
-//! are slowed and the rate still holds; only a batch larger than a
-//! second's output fails.
+//! script host is failed. The two exceptions are the output rate,
+//! `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`, and the NAPLPS drawing meter
+//! below: a batch either has no room for is held, and no step asked,
+//! until it has (REQ-7744, DEC-8021), so that the scripts are slowed and
+//! the bound still holds; only a batch larger than a second's output
+//! fails.
 //!
 //! Each rate is counted over any [`SECOND_TICKS`] consecutive ticks of
 //! the page's clock, the tick being the one the batch's step was asked
@@ -20,7 +21,8 @@
 //! the work the renderer did drawing the open page's stream, which the
 //! decoder reads from the renderer after each batch and before the next
 //! ([`Rates::drawn`]). A batch that appends NAPLPS while the meter has
-//! nothing in hand passes the rate.
+//! nothing in hand waits until it has ([`Rates::naplps_fits`]); counted
+//! without that wait it passes the rate.
 
 use std::collections::VecDeque;
 
@@ -103,11 +105,13 @@ struct Drawing {
     meter: Meter,
     /// The stream last read and the work its terminal had done then.
     seen: Option<(Drawn, u64)>,
+    /// The latest tick the meter earned by.
+    earned: u64,
 }
 
 impl Default for Drawing {
     fn default() -> Self {
-        Self { meter: Meter::new(NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND), seen: None }
+        Self { meter: Meter::new(NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND), seen: None, earned: 0 }
     }
 }
 
@@ -150,6 +154,11 @@ pub fn output_bytes(batch: &Batch) -> usize {
     [rows, enhancement, settings, animate, regis, naplps, cast].into_iter().chain(sprites).fold(0, usize::saturating_add)
 }
 
+/// Whether `batch` appends NAPLPS, which the drawing meter holds.
+fn appends_naplps(batch: &Batch) -> bool {
+    batch.naplps.as_ref().is_some_and(|append| !append.bytes.is_empty())
+}
+
 impl Rates {
     /// Whether `bytes` more of renderer output fit
     /// `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND` at `tick`. A batch that does
@@ -178,6 +187,37 @@ impl Rates {
         (total.saturating_add(bytes) <= MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND).then_some(fits_at)
     }
 
+    /// The drawing meter earns what the ticks up to `tick` give it, by
+    /// the decoder's clock at that tick.
+    fn earn_drawing(&mut self, tick: u64) {
+        self.drawing.meter.earn_time(tick.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(SECOND_TICKS).unwrap_or(0));
+        self.drawing.earned = self.drawing.earned.max(tick);
+    }
+
+    /// Whether `batch`'s NAPLPS may be appended at `tick`: it appends
+    /// none, or the drawing meter has work in hand. A batch that may not
+    /// is held until it may, and no step is asked meanwhile: the scripts
+    /// are slowed, not stopped (REQ-7744, DEC-8009 item 2).
+    pub fn naplps_fits(&mut self, tick: u64, batch: &Batch) -> bool {
+        self.earn_drawing(tick);
+        !appends_naplps(batch) || self.drawing.meter.may_spend()
+    }
+
+    /// The first tick at which `batch`'s NAPLPS may be appended, once the
+    /// meter has earned back what the renderer's drawing spent (0 when it
+    /// may already); none when the meter earns nothing by time.
+    #[must_use]
+    pub fn naplps_fits_at(&self, batch: &Batch) -> Option<u64> {
+        if !appends_naplps(batch) || self.drawing.meter.may_spend() {
+            return Some(0);
+        }
+        let wait = self.drawing.meter.microseconds_until_ready();
+        // At least a tick on: the meter earns by whole milliseconds, so
+        // the tick its wait ends in may still be short of its last unit,
+        // and a wake that found no room must not ask again at once.
+        (wait != u64::MAX).then(|| self.drawing.earned.saturating_add(wait.saturating_mul(SECOND_TICKS).div_ceil(MICROSECONDS_PER_SECOND).max(1)))
+    }
+
     /// Counts `batch`, the answer to a step asked at `tick`, against every
     /// rate.
     ///
@@ -195,10 +235,8 @@ impl Rates {
                 }
                 self.generation = Some(tick);
             }
-            // The tick as the decoder's clock, which the meter earns by.
-            let meter = &mut self.drawing.meter;
-            meter.earn_time(tick.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(SECOND_TICKS).unwrap_or(0));
-            if !append.bytes.is_empty() && !meter.may_spend() {
+            self.earn_drawing(tick);
+            if !append.bytes.is_empty() && !self.drawing.meter.may_spend() {
                 return Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND"));
             }
         }

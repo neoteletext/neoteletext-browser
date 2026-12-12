@@ -7,7 +7,7 @@
 
 use super::*;
 use protocol::decoder::script::SourcePiece;
-use protocol::script::batch::{ContextState, TeletextRow, TeletextSettings, Verdict};
+use protocol::script::batch::{ContextState, NaplpsAppend, TeletextRow, TeletextSettings, Verdict};
 use protocol::script::relay::{DecoderOutput, HostInput, START_HUNG_AFTER, STEP_DEADLINE, STEP_HUNG_AFTER, read_decoder_output, read_host_input};
 use protocol::script::{LINK_VERSION, ToScriptHost};
 
@@ -420,6 +420,55 @@ fn a_script_host_past_the_output_rate_is_slowed_and_its_batch_applied_when_there
     assert_eq!(fixture.scripts.stopped(), None);
     let steps = fixture.steps();
     assert!(!steps.is_empty(), "no step was asked after the held batch was applied");
+}
+
+/// REQ-7744 and DEC-8009 item 2: a script host whose NAPLPS passes the
+/// drawing meter (`NAPLPS_DRAWING_WORK_PER_SECOND`) is slowed, not failed,
+/// as the output rate is. With the meter a second's work below nothing,
+/// the next batch that appends NAPLPS is held, its verdicts told at once;
+/// no step is asked while it waits; the page's log says the scripts are
+/// slowed; and once the meter has earned its work back, a second of ticks
+/// on, it is applied and steps are asked again. Before, the script host
+/// was failed for good at that batch.
+#[test]
+fn a_script_host_past_the_naplps_drawing_meter_is_slowed_and_its_batch_applied_when_there_is_room() {
+    let mut fixture = Fixture::new();
+    fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+    // Page 300 has no page file: a JavaScript page, drawn in NAPLPS.
+    fixture.order(source(ContextId::Page, 0x300, "300.js", b"/*! nt {\"api\":1,\"renderer\":\"naplps\",\"keys\":[\"1\"]} */"));
+    fixture.show(Some(0x300));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    written(&mut fixture.out);
+    let append = |sequence: u32, new_generation: bool| Batch { naplps: Some(NaplpsAppend { new_generation, bytes: vec![0x20; 4] }), ..Batch::new(sequence) };
+    assert!(fixture.answer(append(0, true)).applied, "the first generation is drawn");
+    // The renderer's drawing for the scripts, two seconds' work: as the
+    // decoder reads it from a stream it has not seen, all of it theirs.
+    fixture.scripts.rates.drawn(Some(((0x300, 0, u16::MAX), 2 * limits::NAPLPS_DRAWING_WORK_PER_SECOND)), true);
+    fixture.scripts.input(at(0x300), 1, &key('1', KeyAction::Press), &mut fixture.engine, &mut fixture.out).unwrap();
+    written(&mut fixture.out);
+    let outcome = fixture.answer(append(1, false));
+    let (reports, _) = written(&mut fixture.out);
+    assert!(!outcome.applied, "the batch the meter has no room for waits");
+    assert_eq!(fixture.scripts.stopped(), None, "{reports:?}");
+    assert!(reports.contains(&ScriptReport::Verdict { sequence: 1, cancelled: false, handled: false }), "{reports:?}");
+    assert!(reports.iter().any(|report| matches!(report, ScriptReport::Log { text, .. } if text.starts_with("NAPLPS_DRAWING_WORK_PER_SECOND"))), "{reports:?}");
+    fixture.scripts.input(at(0x300), 2, &key('1', KeyAction::Press), &mut fixture.engine, &mut fixture.out).unwrap();
+    let released_at = |fixture: &mut Fixture, tick: u32| {
+        fixture.engine.set_now_us(due_after(tick - 1));
+        let released = fixture.scripts.release_held(&mut fixture.engine, &mut fixture.out).unwrap();
+        fixture.scripts.wake(&mut fixture.engine, &mut fixture.out).unwrap();
+        released.is_some_and(|outcome| outcome.applied)
+    };
+    assert!(!released_at(&mut fixture, 30));
+    assert!(fixture.steps().is_empty(), "a step was asked while a batch waited");
+    // A second's work below nothing is earned back over a second of
+    // ticks, and the meter must then hold more than nothing.
+    let second = u32::try_from(limits::SECOND_TICKS).unwrap();
+    assert!(!released_at(&mut fixture, second));
+    assert!(fixture.steps().is_empty(), "a step was asked while a batch waited");
+    assert!(released_at(&mut fixture, second + 1), "the held batch was not applied once the meter had room");
+    assert_eq!(fixture.scripts.stopped(), None);
+    assert!(!fixture.steps().is_empty(), "no step was asked after the held batch was applied");
 }
 
 /// Section 11.2: a batch nothing asked for, one with more verdicts than
