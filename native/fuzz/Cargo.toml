@@ -36,7 +36,7 @@ naplps = { git = "https://github.com/neoteletext/neoteletext-renderer-naplps", r
 regis = { git = "https://github.com/neoteletext/neoteletext-renderer-regis", rev = "c651172637bdad29086cd948b5aaeec8683d6d7a" }
 # The engine's ANIMATE record, whose targets the animation target holds
 # to the sprites declared (script_animation).
-neoteletext-rules = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70" }
+neoteletext-rules = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a" }
 # The script-host program's serving, on the same build of the library.
 script-host = { path = "../script-host", package = "neoteletext-script-host" }
 # The standalone runner's readers: its input script, its network file,
@@ -45,21 +45,21 @@ script-run = { path = "../script-run", package = "neoteletext-script-run" }
 # The sound helper's instrument process's work (DEC-7605), which reads a
 # page's bank images, setup blocks and MIDI messages.
 instruments = { path = "../instruments", package = "neoteletext-instruments" }
-neoteletext-qrkeyboard = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70" }
-neoteletext-input = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70" }
+neoteletext-qrkeyboard = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a" }
+neoteletext-input = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a" }
 # The engine's page limits, which the targets of a channel's pages hold
 # to (the engine's REQ-329).
-neoteletext-core = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70", default-features = false }
+neoteletext-core = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a", default-features = false }
 # The engine's ReGIS and NAPLPS stream records, as the decoder's pages
 # read them, for the targets of a channel's pictures (finding P15-1 of
 # the security review of 3 December 2026, TODO-7603 section 3). A crate
 # the decoder already links; the same source as the engine's other crates.
-neoteletext-web = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70", default-features = false }
+neoteletext-web = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a", default-features = false }
 # The families' interfaces, by which the sound targets hold every message
 # a script sends to the family's own check (script_sound_operations). A
 # crate the script library and the decoder already link; the same source
 # as the engine's other crates.
-neoteletext-audio-instruments = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "9b81fdcb1d56de7421f29f42a875a96f11caaf70", default-features = false, features = ["interface"] }
+neoteletext-audio-instruments = { git = "https://github.com/neoteletext/neoteletext-renderer-teletext", rev = "4af8265207d48aa42414a6a36b9b3e1ae403669a", default-features = false, features = ["interface"] }
 
 [workspace]
 members = ["."]
