@@ -124,8 +124,8 @@ impl App {
                 return;
             }
         }
-        // Drawn with the next paced frame: pages load and flash many times
-        // a second, and one frame shows all that arrived since the last.
+        // Drawn with the next display frame (DEC-7696): one frame shows
+        // all that arrived since the last.
         self.view.pace.changed(now);
     }
 
@@ -133,9 +133,9 @@ impl App {
     /// the strip that clears the page area of the channel left, for the
     /// words of a change of channel or for a redirect's notice, is drawn as
     /// it arrives. A paced frame would leave that channel's page drawn for
-    /// up to `CHANGE_FRAME_MILLISECONDS` after the last frame that changed
-    /// the window, which the key or click that left the channel, or a page
-    /// that animates, has just drawn (TODO-7206, TODO-7222). The strip that
+    /// up to a display frame after the last frame that changed the window,
+    /// which the key or click that left the channel, or a page that
+    /// animates, has just drawn (TODO-7206, TODO-7222). The strip that
     /// ends a redirect's notice is drawn as it arrives too, or the same
     /// pace would lengthen the notice's one second (REQ-1686, TODO-7232).
     fn strip_changed(&mut self, strip: interface_core::browser::StripState) {

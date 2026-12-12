@@ -28,16 +28,6 @@ use winit::window::CursorIcon;
 
 use super::App;
 
-/// The shortest time between frames that only show what the trusted core
-/// sent, counted from the last frame that changed the window: ten a
-/// second. A frame of the page under the pointer is drawn as it arrives.
-const CHANGE_FRAME_MILLISECONDS: u64 = 100;
-/// One frame of a 60 hertz display: what else the trusted core sends while
-/// a channel is typed into is drawn at the next (`interaction.md` section
-/// 10); the channel's page itself is drawn as its frames arrive.
-#[cfg(feature = "interaction")]
-const TYPING_FRAME_MILLISECONDS: u64 = 16;
-
 impl App {
     pub(super) fn request_redraw(&mut self) {
         if let Some(graphics) = &mut self.view.graphics {
@@ -296,18 +286,19 @@ impl App {
             }
             self.request_redraw();
         }
-        // While keys go to a channel, what else changes is drawn at the
-        // display's rate (`interaction.md` section 10).
+        // DEC-7696: what the trusted core changes, the open page's own
+        // animation among it, and what moves in the window are drawn at
+        // the display's rate, every display frame and no more often; on
+        // Wayland the compositor's frame callback paces the redraws asked
+        // for besides.
+        let frame = interface_core::canvas::display_frame_milliseconds(self.present_phase.period_us());
+        self.view.browser.set_display_frame(frame);
+        let change = frame;
+        // A change that is not the page's waits one display frame for the
+        // channel's answer, and is drawn with it, while keys go to a
+        // channel (REQ-6400, `interaction.md` section 10).
         #[cfg(feature = "interaction")]
-        let change = if self.view.browser.typing_target().is_some() { TYPING_FRAME_MILLISECONDS } else { CHANGE_FRAME_MILLISECONDS };
-        #[cfg(not(feature = "interaction"))]
-        let change = CHANGE_FRAME_MILLISECONDS;
-        // Frames at the pace the browser asks for, rather than as fast as
-        // the processor allows.
-        // A change that is not the page's waits one such frame for the
-        // channel's answer, and is drawn with it (REQ-6400).
-        #[cfg(feature = "interaction")]
-        let hold = if self.view.browser.typing_target().is_some() { TYPING_FRAME_MILLISECONDS } else { 0 };
+        let hold = if self.view.browser.typing_target().is_some() { frame } else { 0 };
         #[cfg(not(feature = "interaction"))]
         let hold = 0;
         let next = self.view.pace.next(now, self.view.browser.frame_interval(now), change, hold);

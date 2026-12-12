@@ -106,6 +106,12 @@ impl PresentPhase {
         Some(into.min(period.saturating_sub(into)))
     }
 
+    /// The refresh period in use, in microseconds: the monitor's, else the
+    /// one measured from the presents; none before either is known.
+    pub(super) fn period_us(&self) -> Option<u32> {
+        self.period_us
+    }
+
     /// A frame was handed to the window system at `at`.
     pub(super) fn presented(&mut self, at: Instant) {
         if let Some(interval) = self.anchor.and_then(|anchor| at.checked_duration_since(anchor)) {

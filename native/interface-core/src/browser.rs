@@ -243,6 +243,10 @@ pub struct Browser {
     /// When the last frame was drawn: a move still under way then wants
     /// one more frame, at its end, however late the host asks.
     drawn_at: u64,
+    /// The time between frames at the display's rate, in milliseconds
+    /// (DEC-7696): what moves is drawn every display frame. The host tells
+    /// it ([`Browser::set_display_frame`]).
+    display_frame: u64,
     /// Full screen, the page only (decision 85).
     full_screen: full_screen::FullScreenUi,
     /// The bookmarks manager (requirement 20.17).
@@ -351,6 +355,7 @@ impl Browser {
             tab_strip: tab_strip::TabsUi::default(),
             filmstrip: filmstrip::Filmstrip::default(),
             drawn_at: 0,
+            display_frame: crate::canvas::display_frame_milliseconds(None),
             full_screen: full_screen::FullScreenUi::default(),
             bookmarks: bookmarks::BookmarksUi::default(),
             star: star::StarUi::default(),
