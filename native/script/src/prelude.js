@@ -1041,10 +1041,14 @@ function dispatch(kind, a, b, c, d, payload) {
         const other = things.get(more[index]);
         if (other) under.push(other);
       }
+      // Section 4.4: each renderer's own coordinates, the same at every
+      // target on the event's path; on a NAPLPS page the unit screen's
+      // point, y up, not the host's dot (TODO-7969).
+      const place = renderer() === "naplps" ? naplpsUnitPlace(b, c, thing) : { x: b, y: c, localX: more[2] | 0, localY: more[3] | 0 };
       event = new PointerEvent(type, {
         cancelable: action === POINTER_ACTION.DOWN || action === POINTER_ACTION.UP,
-        pointerId: more[0] | 0, buttons: more[1] | 0, localX: more[2] | 0, localY: more[3] | 0,
-        button: (a >> 4) & 15, pointerType: POINTER_KINDS[(a >> 8) & 3], isPrimary: !!(a & 1024), x: b, y: c, things: Object.freeze(under),
+        pointerId: more[0] | 0, buttons: more[1] | 0, localX: place.localX, localY: place.localY,
+        button: (a >> 4) & 15, pointerType: POINTER_KINDS[(a >> 8) & 3], isPrimary: !!(a & 1024), x: place.x, y: place.y, things: Object.freeze(under),
       });
       // Section 4.2: on a teletext page the pointer's place is a cell,
       // which the event also names as its row and column.

@@ -13,7 +13,7 @@
 // channel context has its share while the page shown is a NAPLPS page:
 // the objects record, the macros its objects use and host-run animation
 // of them (section 3.1). A page of another renderer has none of it.
-const [naplpsApi, naplpsChannelShare] = (function () {
+const [naplpsApi, naplpsChannelShare, naplpsUnitPlace] = (function () {
 
   // Raw bytes: a Uint8Array or an array of integers, sent as an array.
   function plain(value) {
@@ -117,12 +117,30 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     return count;
   }
 
-  // Pointer events (section 7.10): the event's x and y are the unit
-  // screen's point of the dot under the pointer, (X / 960, (539 - Y) / 960);
-  // localX and localY are from the rectangle's lower-left corner.
+  // Pointer events (sections 4.4 and 7.10): x and y are the unit screen's
+  // point of the dot (X, Y) under the pointer, (X / 960, (539 - Y) / 960),
+  // the dot's lower-left corner; localX and localY are from the lower-left
+  // corner of `thing`, the object or region of this context hit, or from
+  // the unit screen's origin when none was. The dispatch gives every
+  // pointer event on a NAPLPS page this place, so the same event has the
+  // same point at every target on its path, nt included (TODO-7969).
+  function unitPlace(dotX, dotY, thing) {
+    const x = dotX / NP_BOUND.DOTS_ACROSS;
+    const y = (NP_BOUND.DOTS_DOWN - 1 - dotY) / NP_BOUND.DOTS_ACROSS;
+    if (thing) {
+      for (const [id, held] of byId) {
+        if (held.target !== thing) continue;
+        const at = bounds(id);
+        return at ? { x, y, localX: x - at.x, localY: y - at.y } : { x, y, localX: 0, localY: 0 };
+      }
+    }
+    return { x, y, localX: x, localY: y };
+  }
+  // The event as nt.naplps.on gives it, by the object's id: its point is
+  // the unit screen's already (unitPlace).
   function unitEvent(event, id) {
-    const x = event.x / NP_BOUND.DOTS_ACROSS;
-    const y = (NP_BOUND.DOTS_DOWN - 1 - event.y) / NP_BOUND.DOTS_ACROSS;
+    const x = event.x;
+    const y = event.y;
     const at = bounds(id);
     return Object.freeze({
       type: event.type, id, path: Object.freeze([id]), x, y, localX: at ? x - at.x : 0, localY: at ? y - at.y : 0,
@@ -228,7 +246,7 @@ const [naplpsApi, naplpsChannelShare] = (function () {
     defineCharacter(id, instructions) { host(OP.NP_DEFINE_CHARACTER, json({ id, instructions })); },
     defineTexture(pattern, mask, instructions) { host(OP.NP_DEFINE_TEXTURE, json({ pattern, mask, instructions })); },
     animateColor(entry, keyframes, timing) { return core.animation(host(OP.NP_ANIMATE_COLOR, json({ entry, keyframes, timing }))); },
-  }), channelShare];
+  }), channelShare, unitPlace];
 })();
 
 // What `nt.naplps` is now: in the page context of a NAPLPS page, all of

@@ -89,9 +89,14 @@ struct Held {
 
 /// What the host keeps for the open page's NAPLPS.
 #[derive(Clone, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "four independent facts: which context draws, whether the generation started and whether the step opens one")]
 pub struct Naplps {
     /// The page context is open and its page is drawn in NAPLPS.
     pub(super) active: bool,
+    /// The channel context was shown a NAPLPS page (`pageshow`) and has
+    /// not been told it is hidden: its share (section 3.1) is drawn on it
+    /// whether or not the page has a context of its own yet.
+    channel_shown: bool,
     /// The language text is written in where an instruction names none.
     language: String,
     /// The generation's opening bytes were written.
@@ -130,6 +135,7 @@ impl Default for Naplps {
     fn default() -> Self {
         Self {
             active: false,
+            channel_shown: false,
             language: String::new(),
             started: false,
             state: State::power_up(),
@@ -152,20 +158,70 @@ impl Default for Naplps {
 
 impl Naplps {
     /// A context opens: the page context of a NAPLPS page begins with the
-    /// power-up state and the default colour map.
+    /// power-up state and the default colour map. The channel context's
+    /// share, its objects, regions and the macros they use, stays: a
+    /// page's script that arrives late opens the page context after the
+    /// channel context drew on the page at its `pageshow` (section 3.1;
+    /// DEC-7965 item 4), and the page's generations write the channel's
+    /// macros again (`Cast::resend`).
     pub(super) fn open(&mut self, open: &ContextOpen) {
         if open.context == ContextId::Page {
-            *self = Self { active: open.renderer == Renderer::Naplps, language: open.language.clone(), tick: self.tick, ..Self::default() };
+            *self = Self {
+                active: open.renderer == Renderer::Naplps,
+                channel_shown: self.channel_shown,
+                language: open.language.clone(),
+                tick: self.tick,
+                cast: self.cast.keep_only(ContextId::Channel),
+                ..Self::default()
+            };
         }
     }
 
-    /// A context closes: the page's NAPLPS goes with the page context.
+    /// A context closes: the page's NAPLPS goes with the page context,
+    /// and the channel context's share stays while its page is shown (a
+    /// page's script replaced on the page shown closes and opens the
+    /// page context with no `pagehide`). The channel context's goes with
+    /// it.
     pub(super) fn close(&mut self, context: ContextId) {
         if context == ContextId::Page {
-            *self = Self { tick: self.tick, ..Self::default() };
+            *self = Self {
+                channel_shown: self.channel_shown,
+                language: core::mem::take(&mut self.language),
+                tick: self.tick,
+                cast: self.cast.keep_only(ContextId::Channel),
+                ..Self::default()
+            };
         } else {
+            self.channel_shown = false;
             self.cast.drop_context(context);
         }
+    }
+
+    /// The channel context is shown a page (`pageshow`): its share is
+    /// drawn there when the page is drawn in NAPLPS (section 3.1), with
+    /// the channel context's language when the page has no context yet.
+    pub(super) fn page_shown(&mut self, renderer: Renderer, open: &ContextOpen) {
+        self.channel_shown = renderer == Renderer::Naplps;
+        if !self.active {
+            self.language.clone_from(&open.language);
+        }
+    }
+
+    /// The channel context is told its page is hidden (`pagehide`):
+    /// everything of its share goes with the page (section 3.1), and the
+    /// handles that named it are given back for its listeners to go.
+    pub(super) fn page_hidden(&mut self) -> Vec<i32> {
+        self.channel_shown = false;
+        let removed = self.cast.handles_of(ContextId::Channel);
+        self.cast.drop_context(ContextId::Channel);
+        removed
+    }
+
+    /// Whether the page shown is drawn in NAPLPS for a context: the page
+    /// context's page, or the channel context's share on the page it was
+    /// shown.
+    pub(super) const fn drawn(&self) -> bool {
+        self.active || self.channel_shown
     }
 
     /// A callback begins: its allowance of bytes starts again.
@@ -175,7 +231,7 @@ impl Naplps {
 
     /// Whether `handle` names a thing of the page's NAPLPS.
     pub(super) fn is_thing(&self, context: ContextId, handle: i32) -> bool {
-        self.active && ((context == ContextId::Page && handle == BACKDROP_HANDLE) || self.cast.is_thing(context, handle))
+        self.drawn() && ((context == ContextId::Page && handle == BACKDROP_HANDLE) || self.cast.is_thing(context, handle))
     }
 
     /// The bytes held, beside those staged.
@@ -201,7 +257,7 @@ impl Naplps {
         if !self.staged.is_empty() {
             batch.naplps = Some(NaplpsAppend { new_generation: core::mem::take(&mut self.new_generation), bytes: core::mem::take(&mut self.staged) });
         }
-        if self.active {
+        if self.drawn() {
             self.cast.take_batch(batch, title);
         }
     }
@@ -481,8 +537,8 @@ pub(crate) fn measure_text(text: &str, text_path: &Path, attributes: Option<(&Va
 impl Host {
     /// The NAPLPS operations (section 10.2, 300 to 319).
     pub(super) fn naplps_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
-        if !self.naplps.active {
-            return Err(type_error("the page is not drawn in NAPLPS by a script of its own"));
+        if !self.naplps.drawn() {
+            return Err(type_error("the page shown is not drawn in NAPLPS"));
         }
         if matches!(op, Op::NP_OBJECT | Op::NP_ANIMATE | Op::NP_ANIMATION_START | Op::NP_REMOVE | Op::NP_SET | Op::NP_BOUNDS | Op::NP_OVERLAPS | Op::NP_HITS) {
             return self.naplps_object_operation(context, op, ints, payload);

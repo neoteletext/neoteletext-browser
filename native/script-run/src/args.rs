@@ -54,6 +54,8 @@ What happens on the page:
                          the first half a second in. Key names are the browser's: letters, digits,
                          Enter, Tab, Escape, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, and
                          the coloured keys ColorF0Red, ColorF1Green, ColorF2Yellow, ColorF3Blue.
+                         As in the browser, the page hears a key only when its manifest names it,
+                         and what a key types as text when its manifest claims text.
   --input FILE           a timed script of keys, pointer moves and more, one event a line
                          (\"30 key Enter\" presses Enter after half a second; see script-api.md section 16).
   --query TEXT           the page's address query, such as language=ru.

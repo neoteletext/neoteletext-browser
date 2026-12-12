@@ -119,6 +119,28 @@ impl Teletext {
         self.pages.get(&(page, sub))
     }
 
+    /// A sub-page's sprites and animation state as they stand, to be put
+    /// back later with [`Self::put_back`]; none when nothing is kept of it.
+    #[must_use]
+    pub fn kept(&self, page: u16, sub: u16) -> Option<(Sprites, Animation)> {
+        self.pages.get(&(page, sub)).map(|held| (held.sprites, held.animation))
+    }
+
+    /// Puts a sub-page's sprites and animation state back as
+    /// [`Self::kept`] gave them, so that it is drawn again with them: what
+    /// was placed since is gone. A sub-page given back nothing has no
+    /// sprites and no animation state, as one never touched has.
+    pub fn put_back(&mut self, page: u16, sub: u16, kept: Option<(Sprites, Animation)>) {
+        if kept.is_none() && !self.pages.contains_key(&(page, sub)) {
+            return;
+        }
+        let (sprites, animation) = kept.unwrap_or((Sprites::NONE, Animation::NONE));
+        let held = self.entry((page, sub));
+        held.sprites = sprites;
+        held.animation = animation;
+        held.changed = true;
+    }
+
     /// Gives a sub-page all its sprites, replacing any it had (ANIM-7);
     /// the state of the sprites replaced is forgotten, and its controls'
     /// state stays (ANIM-6). More sprites than a sub-page may have, or two

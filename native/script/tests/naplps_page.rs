@@ -93,8 +93,8 @@ fn a_script_paints_through_nt_naplps() {
 
 /// Section 7.10 through the prelude: objects and regions by id, their
 /// bounds, overlaps and hits; pointer events heard by id with the unit
-/// screen's point, then by nt; a listener refused on what picking never
-/// reports.
+/// screen's point, then by nt with the same point (section 4.4); a
+/// listener refused on what picking never reports.
 #[test]
 fn a_script_places_objects_and_hears_the_pointer_on_them() {
     let mut container = container();
@@ -115,7 +115,7 @@ fn a_script_places_objects_and_hears_the_pointer_on_them() {
         equal("hits", JSON.stringify(n.hits("boat", ".afloat")), '["buoy"]');
         throws("a listener on what is not detectable", TypeError, "a pointer listener", () => n.on("pointerdown", "buoy", () => {}));
         n.on("pointerdown", "boat", (e) => console.log("pressed " + e.id + " " + e.path.join(">") + " " + e.x + " " + e.y + " " + e.localX + " " + e.localY));
-        nt.addEventListener("pointerdown", (e) => console.log("nt heard " + e.type));
+        nt.addEventListener("pointerdown", (e) => console.log("nt heard " + e.type + " " + e.x + " " + e.y + " " + e.localX + " " + e.localY));
         n.animation.move("boat", 0.5, 0.25);
         equal("moved", n.bounds("boat").x, 0.5);
         equal("set by class", n.set(".afloat", { shown: false }), 2);
@@ -141,8 +141,13 @@ fn a_script_places_objects_and_hears_the_pointer_on_them() {
     let press = ints_event(EventKind::Pointer, [PointerAction::DOWN.number() | 1024, 482, 279, handle], &[1, 1, 2, 59]);
     let pressed = container.step(&with_events(1, 1, vec![press])).expect("the step is answered");
     let (x, y) = (482.0_f64 / 960.0, 260.0_f64 / 960.0);
-    // Section 4.4's propagation row: the object, then nt.
-    assert_eq!(lines(&pressed), [format!("pressed boat boat {x} {y} {} {}", x - 0.5, y - 0.25), "nt heard pointerdown".to_owned()]);
+    // Section 4.4's propagation row: the object, then nt, each with the
+    // unit screen's point and the point from the boat's lower-left corner
+    // (TODO-7969: nt heard the host's dot, 482 279 2 59, before).
+    assert_eq!(
+        lines(&pressed),
+        [format!("pressed boat boat {x} {y} {} {}", x - 0.5, y - 0.25), format!("nt heard pointerdown {x} {y} {} {}", x - 0.5, y - 0.25)]
+    );
 }
 
 /// Section 7 and section 3.1: `nt.naplps` is not on a page drawn by

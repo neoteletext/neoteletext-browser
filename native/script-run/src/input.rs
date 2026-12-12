@@ -44,6 +44,7 @@
 
 use core::fmt::Write as _;
 
+use decoder::scripts::manifest::Manifest;
 use neoteletext_script::limits::{MAX_KEY_NAME_BYTES, MAX_POINTER_OBJECTS, MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES};
 use neoteletext_script::ops::{KeyBit, NavigateCause, PointerAction};
 use protocol::script::{Bounds, Event, EventKind, FaultReport, MAX_BOUND_NAME_BYTES, MAX_EVENT_PAYLOAD_BYTES, SoundReport};
@@ -116,20 +117,46 @@ impl InputScript {
     /// [`KEY_HOLD_TICKS`], as a person's finger holds it, so that an
     /// instrument a key plays sounds; [`KEY_SPACING_TICKS`] apart, the
     /// first that long after the page opens, once its scripts have had
-    /// their first steps: as the input script
-    /// `TICK keydown NAME` and `TICK keyup NAME` would give them.
+    /// their first steps.
+    ///
+    /// Each is given as the browser gives a viewer's key to the page's
+    /// scripts, whose `manifests` say what they claim (section 4.6):
+    /// - its `keydown` and `keyup` only when a manifest names the key, as
+    ///   the decoder gives a key (`decoder::scripts::Scripts::input`);
+    /// - what the key types, as a `text` event after its `keydown`, when a
+    ///   manifest claims text, whether or not one names the key, as the
+    ///   trusted core's gate gives it (`neoteletext::script_gate`,
+    ///   `Gate::input`) and the decoder passes it on (`ScriptOrder::Text`).
+    ///   A key types its own name when that is one character that is not
+    ///   a control character; a named key such as `ArrowLeft` or `Enter`
+    ///   types nothing.
+    ///
+    /// So a focused field is typed into as in the browser, and its caret
+    /// moved by the arrows a manifest claims (TODO-7967).
     ///
     /// # Errors
     /// A name the input script's reader refuses, said by it.
-    pub fn of_keys(keys: &[String]) -> Result<Self, String> {
+    pub fn of_keys(keys: &[String], manifests: &[&Manifest]) -> Result<Self, String> {
+        let claims_text = manifests.iter().any(|manifest| manifest.text);
         let mut text = String::new();
-        for (index, name) in keys.iter().enumerate() {
+        for (index, given) in keys.iter().enumerate() {
             let tick = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1).saturating_mul(KEY_SPACING_TICKS);
             // The space bar's key value is one space (W3C UI Events), which
             // a comma-separated list cannot hold: it is given as `Space`.
-            let written = if name == SPACE_NAME { String::from("\\s") } else { name.replace('\\', "\\\\") };
-            let _ = writeln!(text, "{tick} keydown {written}");
-            let _ = writeln!(text, "{} keyup {written}", tick.saturating_add(KEY_HOLD_TICKS));
+            let name = if given == SPACE_NAME { " " } else { given.as_str() };
+            let written = escaped(name);
+            let claimed = manifests.iter().any(|manifest| manifest.keys.iter().any(|key| key == name));
+            let mut characters = name.chars();
+            let types = matches!((characters.next(), characters.next()), (Some(character), None) if !character.is_control());
+            if claimed {
+                let _ = writeln!(text, "{tick} keydown {written}");
+            }
+            if claims_text && types {
+                let _ = writeln!(text, "{tick} text {written}");
+            }
+            if claimed {
+                let _ = writeln!(text, "{} keyup {written}", tick.saturating_add(KEY_HOLD_TICKS));
+            }
         }
         parse(text.as_bytes())
     }
@@ -175,6 +202,23 @@ fn key(words: &[&str], last: Option<&str>) -> Result<(String, i32), String> {
         };
     }
     Ok((name, bits))
+}
+
+/// `text` written with the escapes [`unescaped`] reads, so that a line
+/// holds it whole: a space as `\s`, since a line's words are split at
+/// spaces and its end trimmed.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            ' ' => out.push_str("\\s"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The text of a `text` line, its escapes read.

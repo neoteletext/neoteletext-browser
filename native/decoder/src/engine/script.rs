@@ -24,6 +24,7 @@ use neoteletext_core::consts::{
 };
 use neoteletext_core::ecc::with_odd_parity;
 use neoteletext_core::packet::{Packet, PacketMeta, PageEnhancement, PageFormat, Triplet, TripletFunction, encode};
+use neoteletext_core::sprites::{Animation, Sprites};
 use neoteletext_core::types::{ColourWords, ControlBits, DefaultColourFields, Designations, PageAddress, PresentationFields, Rgb12, SidePanelFields, SubCode};
 use protocol::script::batch::{FIRST_DEFINABLE_ENTRY, FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_SCRIPT_ROWS, NaplpsObject, NaplpsObjectKind, TeletextSettings};
 use protocol::script::{Batch, Renderer};
@@ -50,13 +51,18 @@ const BASIC_PAGE: PageFormat = PageFormat { function: 0, coding: 0 };
 /// The most sub-pages whose page file's look is kept for a new page
 /// context to start on: one for each page a channel can name a script for
 /// (the engine's `MAX_SCRIPT_PAGES`), the oldest let go of first. Each is
-/// about two kilobytes, so the whole is bounded near 1.6 MB.
+/// about two kilobytes, so the whole is bounded near 1.6 MB, and a sub-page
+/// whose file gave it sprites or animation state holds a copy of them too,
+/// boxed, the size the animation module gives a sub-page's (about three
+/// kilobytes): at most about 4 MB in all.
 pub const MAX_PAGE_FILE_LOOKS: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
 
 /// What a teletext sub-page showed as its page file gave it, in the parts
 /// a script's frame writes (section 11.2): rows 1 to 23, its packets
-/// X/28/0 and X/28/4 and its local enhancement data, X/26. A JavaScript
-/// page's is the blank page it opened with (section 12.3).
+/// X/28/0 and X/28/4 and its local enhancement data, X/26, with the
+/// sprites and animation state a script's batch replaces (sections 5.7 and
+/// 11.2: `SPRITES` and `ANIMATE`). A JavaScript page's is the blank page it
+/// opened with (section 12.3).
 #[derive(Clone, Debug)]
 pub struct PageFileLook {
     /// Rows [`FIRST_SCRIPT_ROW`] to [`LAST_SCRIPT_ROW`], raw with parity,
@@ -70,6 +76,12 @@ pub struct PageFileLook {
     page_data_level35: Option<PageEnhancement>,
     /// Its packets X/26 in order of designation code, each a whole one.
     enhancement: Vec<Triplet>,
+    /// Its sprites and the animation state of its sprites and controls,
+    /// as its page file's records left them, when anything was kept of
+    /// them: a script's sprites and operations are held beside the stored
+    /// page, not in it, so the page file's packets alone would leave them
+    /// on screen (DEC-7923's known gap).
+    animation: Option<Box<(Sprites, Animation)>>,
 }
 
 /// An X/28/0 with no field: what the page's own header bits and the
@@ -413,6 +425,11 @@ impl Engine {
         let packets: Vec<(Packet, PacketMeta)> = packets.into_iter().map(|packet| (packet, PacketMeta::default())).collect();
         self.push_all(&packets);
         self.complete();
+        // The sprites and the state of the sprites and controls are held
+        // beside the stored page: a closed context's sprites would
+        // otherwise go on showing, and its pointer events find them, over
+        // the page file (section 12.3).
+        self.animation.teletext.put_back(at.page, at.sub, look.animation.map(|kept| *kept));
         self.arrivals()
     }
 
@@ -436,7 +453,8 @@ impl Engine {
             .filter(|(code, _)| present(code))
             .flat_map(|(_, packet)| packet.iter().flatten().copied())
             .collect();
-        let look = PageFileLook { rows, page_data: stored.page_data, page_data_level35: stored.page_data_level35, enhancement };
+        let animation = self.animation.teletext.kept(at.page, at.sub).map(Box::new);
+        let look = PageFileLook { rows, page_data: stored.page_data, page_data_level35: stored.page_data_level35, enhancement, animation };
         while self.page_file_looks.len() >= MAX_PAGE_FILE_LOOKS {
             self.page_file_looks.pop_first();
         }
@@ -483,6 +501,11 @@ impl Engine {
         // before anything of it is applied.
         if !batch.sprites.iter().flatten().all(|sprite| sprite_of(sprite).is_some()) {
             return Err(NotApplied("a batch's sprite has no frame, or more than a sprite has"));
+        }
+        // A batch of sprites or operations alone changes the page too: its
+        // page file's look is kept before it, as before rows.
+        if at.renderer == Renderer::Teletext && (batch.sprites.is_some() || batch.animate.is_some()) {
+            self.keep_page_file_look(at, address);
         }
         if batch.teletext_rows.is_some() || batch.teletext_enhancement.is_some() || batch.teletext_settings.is_some() {
             let packets: Vec<(Packet, PacketMeta)> =

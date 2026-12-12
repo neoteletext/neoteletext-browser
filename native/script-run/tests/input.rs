@@ -7,8 +7,13 @@
 mod common;
 
 use common::{CLAIMS, Given, log, message, run, status};
+use protocol::script::{Event, EventKind};
 use script_run::Status;
-use script_run::input::{Item, parse};
+use script_run::channel_files::Held;
+use script_run::files;
+use script_run::input::{InputScript, Item, parse};
+use script_run::limits::{KEY_HOLD_TICKS, KEY_SPACING_TICKS};
+use script_run::worker::run_given;
 
 const WATCHER: &str = r#"
 const show = (event) => {
@@ -138,4 +143,64 @@ fn a_key_line_can_name_the_space_bar() {
         .collect();
     assert_eq!(names, [b" ".as_slice(), b" ".as_slice()]);
     assert!(parse(b"5 key\n").expect_err("no name").contains("names its key"));
+}
+
+/// The manifest of the field's page: it names `ArrowLeft` and claims text,
+/// and names no letter, as a page with a text field does.
+const FIELD_PAGE: &str = r#"/*! nt {"api": 1, "renderer": "teletext", "keys": ["ArrowLeft"], "text": true, "tick": 1} */
+// One field, which the focus rests on as the first component that takes keys (section 8).
+nt.ui.field({ id: "name", at: { row: 5, column: 0, columns: 20 }, longest: 12 });
+nt.addEventListener("change", (e) => console.log("change " + e.component.id + " " + JSON.stringify(e.value)));
+nt.addEventListener("keydown", (e) => console.log("keydown " + e.key));
+nt.addEventListener("text", (e) => console.log("text " + JSON.stringify(e.data)));
+"#;
+
+/// `render --keys` gives each key as the browser gives a viewer's key to
+/// the page's scripts (TODO-7967): its keydown and keyup only when a
+/// manifest names it, as the decoder does, and what it types as a `text`
+/// event after its keydown when a manifest claims text, as the trusted
+/// core's gate does. Before, every key was given as a keydown and a keyup
+/// and none typed anything.
+#[test]
+fn keys_are_given_as_the_browser_gives_them_by_the_manifests_claims() {
+    let manifest = decoder::scripts::manifest::read(FIELD_PAGE.as_bytes()).unwrap();
+    let keys: Vec<String> = ["a", "b", "ArrowLeft", "c", "F2", "Space"].into_iter().map(str::to_owned).collect();
+    let read = InputScript::of_keys(&keys, &[&manifest]).unwrap();
+    let at = |index: u64| (index + 1) * KEY_SPACING_TICKS;
+    let event = |kind: EventKind, payload: &str| Item::Event(Event { kind, numbers: [0; 4], payload: payload.as_bytes().to_vec() });
+    let wanted = vec![
+        (at(0), event(EventKind::Text, "a")),
+        (at(1), event(EventKind::Text, "b")),
+        (at(2), event(EventKind::KeyDown, "ArrowLeft")),
+        (at(2) + KEY_HOLD_TICKS, event(EventKind::KeyUp, "ArrowLeft")),
+        (at(3), event(EventKind::Text, "c")),
+        // F2 is named by no manifest and types nothing: nothing is given.
+        (at(5), event(EventKind::Text, " ")),
+    ];
+    assert_eq!(read.items, wanted);
+    // With no claim of text, a key that types gives nothing either.
+    let silent = decoder::scripts::manifest::read(br#"/*! nt {"api": 1, "renderer": "teletext", "keys": ["a"]} */"#).unwrap();
+    let read = InputScript::of_keys(&["a".to_owned(), "b".to_owned()], &[&silent]).unwrap();
+    assert_eq!(read.items, vec![(at(0), event(EventKind::KeyDown, "a")), (at(0) + KEY_HOLD_TICKS, event(EventKind::KeyUp, "a"))]);
+}
+
+/// A focused field in a page `render --keys` presses keys on (Hackaday
+/// page 102's search field, TODO-7967): the letters type into it, and
+/// `ArrowLeft`, which the page names, moves its caret, so the next letter
+/// goes before the last. Before, the letters reached the page only as
+/// keydowns, which a field does not type from, so the field stayed empty
+/// and `ArrowLeft` had nothing to move over.
+#[test]
+fn render_keys_type_into_a_focused_field_and_arrow_left_moves_its_caret() {
+    let arguments = ["render", "page.js", "--keys", "a, b, ArrowLeft, c", "--audio", "kept.wav", "--length", "3s"].join("\0");
+    let blobs = vec![(files::ARGUMENTS.to_owned(), arguments.into_bytes()), (files::PAGE_SCRIPT.to_owned(), FIELD_PAGE.as_bytes().to_vec())];
+    let made = run_given(&blobs, &mut Held::default());
+    assert_eq!(status(&made), Status::Matched, "{}", message(&made));
+    let said: Vec<String> = log(&made).iter().filter_map(|line| line.split_once(" page log ").map(|(_, said)| said.to_owned())).collect();
+    assert_eq!(
+        said,
+        ["text \"a\"", "change name \"a\"", "text \"b\"", "change name \"ab\"", "keydown ArrowLeft", "text \"c\"", "change name \"acb\"",],
+        "{:#?}",
+        log(&made)
+    );
 }

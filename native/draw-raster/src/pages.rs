@@ -147,6 +147,38 @@ fn coloured(indices: &[u8], palette: &[[u8; 3]; REGIS_COLOURS]) -> Vec<u32> {
     indices.iter().map(|&index| table.get(usize::from(index & INDEX_MASK)).copied().unwrap_or_default()).collect()
 }
 
+/// Colours again, in place, the pixels of a picture `width` pixels across
+/// whose index's colour differs between the tables `was` and `now`, and
+/// gives the box of them: empty when no colour changed. A pixel whose
+/// colour stayed is not written, and no other copy of the picture is made
+/// (the December 2026 frame measurements, issue 10).
+fn recolour(data: &mut [u32], indices: &[u8], width: usize, was: &[u32; REGIS_COLOURS], now: &[u32; REGIS_COLOURS]) -> DeviceBox {
+    let mut moved = [false; REGIS_COLOURS];
+    for (flag, (before, after)) in moved.iter_mut().zip(was.iter().zip(now)) {
+        *flag = before != after;
+    }
+    let mut found = DeviceBox::default();
+    if !moved.contains(&true) {
+        return found;
+    }
+    let narrow = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
+    for (row, (place, line)) in data.chunks_exact_mut(width.max(1)).zip(indices.chunks_exact(width.max(1))).enumerate() {
+        let mut span: Option<(usize, usize)> = None;
+        for (column, (pixel, &index)) in place.iter_mut().zip(line).enumerate() {
+            let entry = usize::from(index & INDEX_MASK);
+            if moved.get(entry).copied().unwrap_or(false) {
+                *pixel = now.get(entry).copied().unwrap_or_default();
+                span = Some(span.map_or((column, column), |(left, _)| (left, column)));
+            }
+        }
+        if let Some((left, right)) = span {
+            let y = narrow(row);
+            found = found.union(DeviceBox { x0: narrow(left), y0: y, x1: narrow(right.saturating_add(1)), y1: y.saturating_add(1) });
+        }
+    }
+    found
+}
+
 impl RegisImage {
     /// Which image it is.
     pub(crate) fn number(&self) -> u64 {
@@ -269,28 +301,29 @@ impl Painter {
                 return Err(PageError::RegisSize);
             }
             let mut changed = DeviceBox { x0: part.x, y0: part.y, x1: part.x.saturating_add(part.width), y1: part.y.saturating_add(part.height) };
-            if held.palette == *palette {
-                if packed.is_empty() {
-                    return Ok(());
+            let new_colours = held.palette != *palette;
+            if packed.is_empty() && !new_colours {
+                return Ok(());
+            }
+            let table = colour_table(palette);
+            let data = Arc::make_mut(&mut held.pixels).data_mut();
+            for row in 0..down {
+                let start = top.saturating_add(row).saturating_mul(usize::from(size.0)).saturating_add(left);
+                let (Some(place), Some(line)) = (data.get_mut(start..start.saturating_add(across)), held.indices.get(start..start.saturating_add(across)))
+                else {
+                    return Err(PageError::RegisSize);
+                };
+                for (pixel, &index) in place.iter_mut().zip(line) {
+                    *pixel = table.get(usize::from(index & INDEX_MASK)).copied().unwrap_or_default();
                 }
-                let table = colour_table(palette);
-                let data = Arc::make_mut(&mut held.pixels).data_mut();
-                for row in 0..down {
-                    let start = top.saturating_add(row).saturating_mul(usize::from(size.0)).saturating_add(left);
-                    let (Some(place), Some(line)) = (data.get_mut(start..start.saturating_add(across)), held.indices.get(start..start.saturating_add(across)))
-                    else {
-                        return Err(PageError::RegisSize);
-                    };
-                    for (pixel, &index) in place.iter_mut().zip(line) {
-                        *pixel = table.get(usize::from(index & INDEX_MASK)).copied().unwrap_or_default();
-                    }
-                }
-            } else {
-                // New colours: every pixel is coloured again from its index,
-                // and what changed colour is drawn again.
-                let rgba = coloured(&held.indices, palette);
-                changed = changed.union(crate::damage::changed_pixels(&held.pixels, &rgba));
-                held.pixels = picture(rgba, language)?;
+            }
+            if new_colours {
+                // New colours: only the pixels whose index changed colour
+                // are coloured again, in place, and drawn again. A NAPLPS
+                // BLINK changes one or two of the sixteen; colouring and
+                // comparing every pixel cost 0.6 ms a blink on chunko
+                // (the December 2026 frame measurements, issue 10).
+                changed = changed.union(recolour(data, &held.indices, usize::from(size.0), &colour_table(&held.palette), &table));
                 held.palette = *palette;
                 if held.background != background {
                     // Colour 0 is drawn around the picture too.
@@ -455,5 +488,62 @@ impl Painter {
         let Some(pixels) = self.pages.get(&key).map(|page| Arc::clone(&page.pixels)) else { return };
         let (width, height) = (f64::from(PAGE_WIDTH), f64::from(PAGE_HEIGHT));
         self.draw_image(&pixels, Sampling::Nearest, area, (0.0, 0.0, width, height));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "a test indexes and places what it made")]
+mod recolour_tests {
+    use super::*;
+    use crate::Family;
+
+    const KEY: PageKey = PageKey { channel: 1, page: 0x100 };
+
+    /// The December 2026 frame measurements, issue 10 (TODO-7722 step
+    /// 10): a part of new colours alone, as a NAPLPS BLINK sends,
+    /// recolours the picture held in place, with no new copy of it; its
+    /// pixels are those of the whole picture in the new colours, and what
+    /// is drawn again is exactly the pixels whose colour changed. Before,
+    /// every pixel was coloured into a new picture and compared whole.
+    #[test]
+    fn a_part_of_new_colours_alone_recolours_only_its_pixels_in_place() {
+        let language = PictureLanguage::Naplps;
+        let width = usize::from(language.width());
+        let mut indices = vec![1_u8; language.pixels()];
+        // Colour 7, the one that blinks, at three pixels of rows 10 and 11.
+        for (x, y) in [(100, 10), (101, 10), (130, 11)] {
+            indices[y * width + x] = 7;
+        }
+        let packed: Vec<u8> = indices.as_chunks::<2>().0.iter().map(|[left, right]| (left << 4) | right).collect();
+        let mut palette = [[0_u8; 3]; REGIS_COLOURS];
+        palette[1] = [0, 0, 255];
+        palette[7] = [255, 255, 255];
+        let mut painter = Painter::new(Family::Roboto);
+        painter.set_regis(KEY, &palette, RegisPart::whole(1, language), &packed).unwrap();
+        painter.regis_changed.clear();
+        let before = Arc::as_ptr(&painter.regis[&KEY].pixels);
+        palette[7] = [255, 0, 0];
+        let part = RegisPart { language, number: 2, base: 1, x: 0, y: 0, width: 0, height: 0 };
+        painter.set_regis(KEY, &palette, part, &[]).unwrap();
+        let held = &painter.regis[&KEY];
+        assert_eq!(Arc::as_ptr(&held.pixels), before, "recoloured in place, with no new copy of the picture");
+        assert!(held.pixels.data() == coloured(&indices, &palette).as_slice(), "the whole picture in its new colours");
+        assert_eq!(painter.regis_changed[&KEY].boxes(), [DeviceBox { x0: 100, y0: 10, x1: 131, y1: 12 }], "only the pixels whose colour changed");
+    }
+
+    /// A part of the same colours and no pixels changes nothing and draws
+    /// nothing again.
+    #[test]
+    fn a_part_of_the_same_colours_and_no_pixels_changes_nothing() {
+        let language = PictureLanguage::Naplps;
+        let packed = vec![0x11_u8; language.pixels() / 2];
+        let palette = [[9_u8; 3]; REGIS_COLOURS];
+        let mut painter = Painter::new(Family::Roboto);
+        painter.set_regis(KEY, &palette, RegisPart::whole(1, language), &packed).unwrap();
+        painter.regis_changed.clear();
+        let part = RegisPart { language, number: 2, base: 1, x: 0, y: 0, width: 0, height: 0 };
+        painter.set_regis(KEY, &palette, part, &[]).unwrap();
+        assert!(!painter.regis_changed.contains_key(&KEY));
+        assert_eq!(painter.regis[&KEY].sequence, 2, "the part is laid all the same");
     }
 }

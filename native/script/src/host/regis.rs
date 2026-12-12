@@ -10,7 +10,10 @@
 //! The host allocates every drawing number and macrograph letter, and a
 //! script never sees one (DEC-7732 version 5 item 6). An attribute change
 //! stages `D(S n(…))`, a definition `D(B n) … D(E)`, a removal `D(K n)`.
-//! At the end of a step that staged anything the host appends one `D(C)`
+//! At the end of a step that staged a drawing operation the host appends
+//! one `D(C)` (and at the end of one that wrote only base commands or
+//! macrograph definitions, one `;`, so that a string or number they end
+//! with is drawn in that step: DEC-7952, TODO-7945)
 //! and feeds the step's bytes to its own copy of the renderer's
 //! [`Terminal`] (the code the receiver runs): if the commit would fail at
 //! the receiver it fails here, the step's drawing operations are not sent,
@@ -71,6 +74,18 @@ mod tests;
 const COMMIT: &[u8] = b"D(C)";
 /// ReGIS's resynchronisation character (VT section 1.3.1), and a commit.
 const RESYNCHRONISE_AND_COMMIT: &[u8] = b";D(C)";
+/// What ends a step's output that carries no commit: ReGIS's
+/// resynchronisation character (VT section 1.3.1). The renderer holds a
+/// quoted string after its closing quote, and a number, until the next
+/// byte, and the receiver never ends a script's appends itself
+/// (`naplps-raster.md` RAS-12, DEC-7952), so a step that wrote only base
+/// commands or macrograph definitions ends with this byte, as a step with
+/// drawing operations ends with its `D(C)`. At command level it does
+/// nothing else.
+const END_WITHOUT_COMMIT: &[u8] = b";";
+// `Regis::batch_bytes` counts a commit for every step with output, so
+// the end without one must be no longer.
+const _: () = assert!(END_WITHOUT_COMMIT.len() <= COMMIT.len());
 /// The most bytes that wrap one attribute change: `D(S65535(` and `))`.
 const SET_WRAPPER_BYTES: usize = 11;
 /// The most bytes that wrap a definition: `D(B65535)` and `D(E)`.
@@ -610,8 +625,8 @@ impl Regis {
     }
 
     /// The bytes of the step's output so far, with what its end will
-    /// add: the commit, once anything is staged, and each colour that
-    /// waits to be written.
+    /// add: the commit (or the shorter end of a step with none), once
+    /// anything is staged, and each colour that waits to be written.
     pub(super) fn batch_bytes(&self) -> usize {
         let commit = if self.out.is_empty() { 0 } else { COMMIT.len() };
         let colours = self
@@ -2298,7 +2313,8 @@ impl Host {
     }
 
     /// Ends the step's ReGIS: writes each output-map location set, appends
-    /// the commit, and feeds the whole to the host's terminal. A commit
+    /// the commit (or, after base commands alone, [`END_WITHOUT_COMMIT`]),
+    /// and feeds the whole to the host's terminal. A commit
     /// that would fail is not sent: the tables are put back, the base's
     /// commands and macrograph definitions alone are sent, and each
     /// context that held drawings is told at the next step. Done once a
@@ -2335,6 +2351,8 @@ impl Host {
         }
         if batch {
             bytes.extend_from_slice(COMMIT);
+        } else if !base.is_empty() {
+            bytes.extend_from_slice(END_WITHOUT_COMMIT);
         }
         let mut failure = None;
         if !bytes.is_empty() {
@@ -2373,8 +2391,13 @@ impl Host {
             Some((error, drawing)) => {
                 // The base's commands and the macrograph definitions were
                 // taken by the terminal at once, as the receiver takes
-                // them: they alone are sent.
-                regis.ready = (!base.is_empty()).then_some(base);
+                // them: they alone are sent, ended as a step's output with
+                // no commit is.
+                regis.ready = (!base.is_empty()).then(|| {
+                    let mut base = base;
+                    base.extend_from_slice(END_WITHOUT_COMMIT);
+                    base
+                });
                 let (name, bound) = commit_error_name(error);
                 let id = regis.get(drawing).map_or_else(String::new, |held| held.id.to_string());
                 let message = format!(

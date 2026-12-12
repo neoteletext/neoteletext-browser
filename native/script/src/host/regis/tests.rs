@@ -373,7 +373,7 @@ fn a_refused_commit_still_sends_the_base() {
     call(&mut host, Op::RG_SCREEN, &[], r#"[{ "screen": [{ "erase": true }] }]"#);
     call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "source": "b" } }"#);
     call(&mut host, Op::RG_SET, &[], r#"{ "target": "b", "attributes": { "source": "a" } }"#);
-    assert_eq!(sent(&mut host), "S(E)");
+    assert_eq!(sent(&mut host), "S(E);");
     let message = host.regis_take_failure(ContextId::Page).unwrap();
     assert!(message.starts_with("REGIS_COMMIT_CYCLE: "), "{message}");
 }
@@ -416,5 +416,22 @@ fn clear_macrographs() {
     call(&mut host, Op::RG_MACROGRAPH, &[], r#"{ "id": "n", "contents": { "regisText": "V[+2]" } }"#);
     assert_eq!(host.call(PAGE, Op::RG_CLEAR_MACROGRAPH.number(), &[], Payload::Text(b"m")), Reply::Undefined);
     assert_eq!(host.call(PAGE, Op::RG_CLEAR_MACROGRAPH.number(), &[], Payload::None), Reply::Undefined);
-    assert_eq!(sent(&mut host), "@:AV[+1]@;@:BV[+2]@;@:A@;@.");
+    assert_eq!(sent(&mut host), "@:AV[+1]@;@:BV[+2]@;@:A@;@.;");
+}
+
+/// Every step's ReGIS ends complete (TODO-7945, DEC-7952): one with a
+/// drawing operation ends with its `D(C)`, and one with base commands
+/// alone with `;`, so that a closing string or number is drawn in its own
+/// step. A step with nothing sends nothing.
+#[test]
+fn a_step_of_base_commands_alone_ends_with_a_semicolon() {
+    let mut host = host();
+    call(&mut host, Op::RG_SCREEN, &[], r#"{ "regisText": "P[100,100]T(S4)'MMMM'" }"#);
+    assert_eq!(sent(&mut host), "P[100,100]T(S4)'MMMM';");
+    host.begin_step(1);
+    call(&mut host, Op::RG_SCREEN, &[], r#"{ "regisText": "P[100,100]T(S4)'MMMM'" }"#);
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a" }"#);
+    assert_eq!(sent(&mut host), "P[100,100]T(S4)'MMMM'D(S1(X0))D(C)", "the commit ends the step");
+    host.begin_step(2);
+    assert_eq!(sent(&mut host), "");
 }

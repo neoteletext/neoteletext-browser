@@ -487,6 +487,12 @@ impl Core {
     /// `index.t42` brings every page, so that the old Hackaday channel's
     /// soundboard 113 ran no script. The open page is told the decoder by
     /// the typing state, which a build without input has not.
+    ///
+    /// Asked by the page's decoder, which alone reads the page's file, and
+    /// only once that file is read and names no script of its own:
+    /// section 12.6 says the channel file's script is then not fetched
+    /// (TODO-7412). The decoder's word is untrusted: only the open page is
+    /// asked for, and each of its sub-pages once while it stays open.
     #[cfg(feature = "interaction")]
     pub(super) fn ask_page_script(&mut self, channel: u32, page: protocol::rules::PageSub) {
         // A live channel is asked for no file (REQ-703).
@@ -494,7 +500,7 @@ impl Core {
             return;
         }
         let open = self.controls.open.is_some_and(|key| key.channel == channel && key.page == page.page);
-        if open && (self.controls.fetched.contains(&page.sub) || !self.controls.scripts_asked.insert(page.sub)) {
+        if !open || self.controls.fetched.contains(&page.sub) || !self.controls.scripts_asked.insert(page.sub) {
             return;
         }
         self.tell_fetcher(channel, &ToFetcher::FetchChannelFileScript { page });
@@ -910,16 +916,28 @@ mod tests {
     /// another file, as `index.t42` brings every page, have the script
     /// their channel file names for exactly them asked of the fetcher,
     /// which no fetch brought; a page or sub-page asked of the fetcher,
-    /// whose script came with it, is not asked for again.
+    /// whose script came with it, is not asked for again. Section 12.6
+    /// (TODO-7412): it is asked for only when the page's decoder, having
+    /// read the page's file, says the file names no script of its own;
+    /// the page being drawn asks for nothing by itself, and a decoder's
+    /// ask for a page that is not open is not followed.
     #[cfg(feature = "interaction")]
     #[test]
     fn a_page_shown_from_a_file_already_held_has_its_own_script_asked_for() {
+        use protocol::decoder::FromDecoder;
+        use protocol::decoder::script::ScriptReport;
         let mut test = super::super::test_support::Test::new("sub-page script");
         test.core.session.open("https://news.invalid/teletext/").unwrap();
         let channel = test.core.active_channel().unwrap();
         let draw = |test: &mut super::super::test_support::Test, page: u16, sub: u16| {
             let sends = test.core.typing.drawn(PageKey { channel, page }, sub);
             test.core.deliver_typing(sends).unwrap();
+        };
+        // What the page's decoder says once it has read the page's file
+        // and found that it names no script of its own.
+        let names_none = |test: &mut super::super::test_support::Test, page: u16, sub: u16| {
+            let wanted = ScriptReport::ChannelFileScriptWanted { page: protocol::rules::PageSub::new(page, sub) };
+            test.core.decoded(channel, FromDecoder::Script(wanted)).unwrap();
         };
         test.core.fetched(channel, protocol::fetcher::FromFetcher::BundleSettled).unwrap();
         let script = |page: u16, sub: u16| ToFetcher::FetchChannelFileScript { page: protocol::rules::PageSub::new(page, sub) };
@@ -929,34 +947,46 @@ mod tests {
         // Page 121 opens, and its file shows its first sub-page.
         test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x121 }))).unwrap();
         draw(&mut test, 0x121, 1);
+        assert_eq!(asked_scripts(&mut test), [], "drawn, before its decoder says what its file names (section 12.6)");
+        names_none(&mut test, 0x121, 1);
         assert_eq!(asked_scripts(&mut test), [script(0x121, 1)], "the first sub-page's own script");
         draw(&mut test, 0x121, 1);
+        names_none(&mut test, 0x121, 1);
         assert_eq!(asked_scripts(&mut test), [], "asked once while the page is open");
         // Its third, asked of the fetcher, brought its script with it.
         test.core.controls.fetched.insert(3);
         draw(&mut test, 0x121, 3);
+        names_none(&mut test, 0x121, 3);
         assert_eq!(asked_scripts(&mut test), [], "a sub-page fetched brought its script");
+        // A page that is not open is not asked for on a decoder's word.
+        names_none(&mut test, 0x140, 0);
+        assert_eq!(asked_scripts(&mut test), [], "only the open page");
         // A page of no set that is fetched has the script fetched with its
         // file.
         test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x100 }))).unwrap();
         assert!(told(&mut test).contains(&ToFetcher::FetchPage { page: 0x100 }), "the page is fetched");
         draw(&mut test, 0x100, 0);
+        names_none(&mut test, 0x100, 0);
         assert_eq!(asked_scripts(&mut test), [], "a page fetched brought its script");
         // So does one fetched while it was shown, before it opened.
         test.core.intent(protocol::ToCore::Visible(vec![PageKey { channel, page: 0x122 }])).unwrap();
         assert!(told(&mut test).contains(&ToFetcher::FetchPage { page: 0x122 }), "the page shown is fetched");
         test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x122 }))).unwrap();
         draw(&mut test, 0x122, 0);
+        names_none(&mut test, 0x122, 0);
         assert_eq!(asked_scripts(&mut test), [], "a page fetched before it opened brought its script");
         // One that arrived in another file, as index.t42 brings every page,
-        // is not fetched, and its script is asked for, once.
+        // is not fetched, and its script is asked for, once, when its
+        // decoder says its file names none.
         let tab = test.core.session.all_tabs_mut().find(|tab| tab.channel.id == channel).unwrap();
         tab.channel.loaded[interface_core::channel::page_index(0x113).unwrap()] = true;
         test.core.intent(protocol::ToCore::Opened(Some(PageKey { channel, page: 0x113 }))).unwrap();
         assert!(!told(&mut test).contains(&ToFetcher::FetchPage { page: 0x113 }), "a page held is not fetched");
         draw(&mut test, 0x113, 0);
-        draw(&mut test, 0x113, 0);
-        assert_eq!(asked_scripts(&mut test), [script(0x113, 0)], "a page held has its script asked for, once");
+        assert_eq!(asked_scripts(&mut test), [], "the page held whose file names its own script is never asked for (section 12.6)");
+        names_none(&mut test, 0x113, 0);
+        names_none(&mut test, 0x113, 0);
+        assert_eq!(asked_scripts(&mut test), [script(0x113, 0)], "a page held whose file names none has its script asked for, once");
     }
 
     /// Decision 119, decision 112 item 3, REQ-1887 and REQ-1888: a page that
@@ -981,8 +1011,9 @@ mod tests {
         let first = SubPageStep { count: 1, shown: subcodes[0], place: Some(0), previous: None, next: None };
         test.core.decoded(channel, FromDecoder::SubPages { page: 0x210, step: first }).unwrap();
         let part = |part| ToFetcher::FetchSubPages { page: 0x210, part };
-        // The first sub-page, shown from the page's file, has its own
-        // script asked for (TODO-7850); the files are what this counts.
+        // The channel file's scripts are asked for only on the decoder's
+        // word (TODO-7412), which this test does not give; the files are
+        // what this counts.
         let told = |test: &mut super::super::test_support::Test| -> Vec<ToFetcher> {
             told(test).into_iter().filter(|told| !matches!(told, ToFetcher::FetchChannelFileScript { .. })).collect()
         };

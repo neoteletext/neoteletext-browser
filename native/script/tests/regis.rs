@@ -194,7 +194,7 @@ nt.addEventListener("tick", (e) => {
     let mut receiver = Receiver::new();
     let batches = common::run(&mut container, 0, 2);
     let refused = batches[1].as_ref().unwrap();
-    assert_eq!(refused.regis.as_deref(), Some(b"S(E)".as_slice()), "the base is sent, the drawings' changes are not");
+    assert_eq!(refused.regis.as_deref(), Some(b"S(E);".as_slice()), "the base is sent, ended, and the drawings' changes are not");
     let said = lines(refused);
     assert!(said.len() == 1 && said[0].starts_with("REGIS_COMMIT_CYCLE: the step's ReGIS commit would fail (cycle, code 4) at drawing "), "{said:?}");
     receiver.take(batches[0].as_ref().unwrap());
@@ -207,6 +207,36 @@ nt.addEventListener("tick", (e) => {
     assert!(receiver.terminal.committed_drawing(3).is_some(), "the drawing whose removal was discarded");
     let last = container.step(&tick(3, 3)).unwrap();
     assert_checks(&[all_lines(&batches), lines(&told), lines(&last)].concat(), 6);
+}
+
+/// A step that writes base commands alone and ends with a quoted string
+/// draws that string in its own step. The renderer holds a string after
+/// its closing quote until the next byte, the receiver never ends a
+/// script's appends (DEC-7952), and no `D(C)` follows a step that staged
+/// no drawing operation, so the host ends such a step with `;`
+/// (TODO-7945). On the old host the text waited for the next step that
+/// wrote ReGIS.
+#[test]
+fn a_step_of_base_commands_alone_draws_its_closing_text_in_that_step() {
+    // Colour 3, which nothing else on a fresh screen is drawn in.
+    const TEXT_COLOUR: u8 = 3;
+    let body = r#"
+nt.regis.screen([{ write: { foregroundIntensity: 3 } }, { position: [[100, 100]] }, { text: "MMMM", options: { size: 4 } }]);
+done();
+"#;
+    let mut container = regis_page(&script(body));
+    let batch = container.step(&tick(0, 0)).unwrap();
+    assert_checks(&lines(&batch), 0);
+    let bytes = batch.regis.as_deref().unwrap_or_default();
+    assert_eq!(bytes, b"W(I3)P[100,100]T(S4)'MMMM';".as_slice(), "{}", String::from_utf8_lossy(bytes));
+    let mut receiver = Receiver::new();
+    receiver.take(&batch);
+    let picture = receiver.picture();
+    let drawn = (0..regis::SCREEN_HEIGHT)
+        .flat_map(|y| (0..regis::SCREEN_WIDTH).map(move |x| (x, y)))
+        .filter(|&(x, y)| picture.canvas().pixel(x, y) == Some(TEXT_COLOUR))
+        .count();
+    assert!(drawn > 0, "the text is drawn in the step that wrote it");
 }
 
 /// Section 3.1: the channel context is given the ReGIS API of the page
