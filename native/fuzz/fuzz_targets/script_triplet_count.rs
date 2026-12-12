@@ -93,21 +93,6 @@ fn page_host(language: &str) -> Host {
 /// The page context's number in a host call.
 const PAGE: i32 = 2;
 
-/// The host's plane, rows 1 to 23, by `page.at`.
-fn plane(host: &mut Host) -> Vec<[u8; 40]> {
-    (1..=23)
-        .map(|row| {
-            let mut codes = [0; 40];
-            for (column, code) in (0..).zip(codes.iter_mut()) {
-                if let Reply::Int(value) = host.call(PAGE, Op::TT_AT.number(), &[row, column], Payload::None) {
-                    *code = u8::try_from(value).unwrap_or(u8::MAX);
-                }
-            }
-            codes
-        })
-        .collect()
-}
-
 /// Words as the `Int32Array` payload carries them.
 fn int32_bytes(words: &[i32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()

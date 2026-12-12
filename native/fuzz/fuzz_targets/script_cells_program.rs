@@ -273,7 +273,9 @@ fn step(input: &mut Bytes<'_>) -> Step {
         }
         1 => {
             let [row, column, rows, columns] = rect(input);
-            let (to_row, to_column) = (row + i32::from(input.byte() % 5) - 2, column + i32::from(input.byte() % 5) - 2);
+            // The rectangle may be anywhere in i32, so the nudge saturates
+            // rather than overflowing the harness itself.
+            let (to_row, to_column) = (row.saturating_add(i32::from(input.byte() % 5) - 2), column.saturating_add(i32::from(input.byte() % 5) - 2));
             Step::Copy([row, column, rows, columns, to_row, to_column])
         }
         2 => {
@@ -309,9 +311,11 @@ fuzz_target!(|data: &[u8]| {
         if input.0.is_empty() {
             break;
         }
-        let steps: Vec<Step> = (0..input.byte() % MAX_STEPS + 1).map(|_| step(&mut input)).collect();
+        let steps: Vec<Step> = (0..=input.byte() % MAX_STEPS).map(|_| step(&mut input)).collect();
         let mut words = Vec::new();
-        steps.iter().for_each(|step| step.words(&mut words));
+        for step in &steps {
+            step.words(&mut words);
+        }
         let before = plane(&mut programmed);
         let _ = programmed.take_batch(1, &[]);
         let reply = programmed.call(PAGE, Op::TT_PROGRAM.number(), &[], Payload::Ints(&int32_bytes(&words)));

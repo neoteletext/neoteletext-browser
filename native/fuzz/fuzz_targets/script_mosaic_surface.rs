@@ -176,9 +176,12 @@ fn reference_mosaic(pattern: u8) -> u8 {
     0x20 | (pattern & 0x1F) | if pattern & 0x20 != 0 { 0x40 } else { 0 }
 }
 
+/// What one drawing sub-operation does to the reference.
+type Effect = Box<dyn Fn(&mut Model)>;
+
 /// A drawing sub-operation's words and, when every coordinate is inside
 /// `model`, what it does to the reference.
-fn drawing(input: &mut Bytes<'_>, model: &Model, words: &mut Vec<i32>) -> Option<Box<dyn Fn(&mut Model)>> {
+fn drawing(input: &mut Bytes<'_>, model: &Model, words: &mut Vec<i32>) -> Option<Effect> {
     let (width, height) = (model.width, model.height);
     let coordinate = |input: &mut Bytes<'_>, extent: i32| if input.byte().is_multiple_of(16) { input.int() } else { i32::from(input.byte()) % (extent + 1) };
     let inside = |value: i32, extent: i32| (0..extent).contains(&value);
@@ -190,13 +193,13 @@ fn drawing(input: &mut Bytes<'_>, model: &Model, words: &mut Vec<i32>) -> Option
         1 => {
             let (x, y, on) = (coordinate(input, width), coordinate(input, height), input.byte() & 1 == 1);
             words.extend([SET, x, y, i32::from(on)]);
-            (inside(x, width) && inside(y, height)).then(|| Box::new(move |model: &mut Model| model.set(x, y, on)) as Box<dyn Fn(&mut Model)>)
+            (inside(x, width) && inside(y, height)).then(|| Box::new(move |model: &mut Model| model.set(x, y, on)) as Effect)
         }
         2 => {
             let (x0, y0, x1, y1) = (coordinate(input, width), coordinate(input, height), coordinate(input, width), coordinate(input, height));
             words.extend([LINE, x0, y0, x1, y1]);
             (inside(x0, width) && inside(y0, height) && inside(x1, width) && inside(y1, height))
-                .then(|| Box::new(move |model: &mut Model| reference_line(x0, y0, x1, y1, |x, y| model.set(x, y, true))) as Box<dyn Fn(&mut Model)>)
+                .then(|| Box::new(move |model: &mut Model| reference_line(x0, y0, x1, y1, |x, y| model.set(x, y, true))) as Effect)
         }
         3 => {
             let (x, y, w, h, fill) = (coordinate(input, width), coordinate(input, height), coordinate(input, width), coordinate(input, height), input.byte() & 1 == 1);
@@ -211,7 +214,7 @@ fn drawing(input: &mut Bytes<'_>, model: &Model, words: &mut Vec<i32>) -> Option
                             }
                         }
                     }
-                }) as Box<dyn Fn(&mut Model)>
+                }) as Effect
             })
         }
         _ => {
@@ -234,7 +237,7 @@ fn drawing(input: &mut Bytes<'_>, model: &Model, words: &mut Vec<i32>) -> Option
                             model.set(x + across, y + down, byte & (0x80 >> (across % 8)) != 0);
                         }
                     }
-                }) as Box<dyn Fn(&mut Model)>
+                }) as Effect
             })
         }
     }
@@ -290,7 +293,7 @@ fuzz_target!(|data: &[u8]| {
                 let mut words = Vec::new();
                 let mut effects = Vec::new();
                 let mut valid = true;
-                for _ in 0..input.byte() % 6 + 1 {
+                for _ in 0..=input.byte() % 6 {
                     match drawing(&mut input, &surfaces[at], &mut words) {
                         Some(effect) => effects.push(effect),
                         None => valid = false,
@@ -299,7 +302,9 @@ fuzz_target!(|data: &[u8]| {
                 let reply = host.call(PAGE, Op::TT_SURFACE_DRAW.number(), &[surfaces[at].handle], Payload::Ints(&int32_bytes(&words)));
                 assert_eq!(matches!(reply, Reply::Undefined), valid, "{reply:?}");
                 if valid {
-                    effects.iter().for_each(|effect| effect(&mut surfaces[at]));
+                    for effect in &effects {
+                        effect(&mut surfaces[at]);
+                    }
                 }
                 assert_eq!(before, plane(&mut host), "drawing changed the page before present");
             }
