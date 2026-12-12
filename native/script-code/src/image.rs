@@ -27,7 +27,7 @@ const IMAGE_BYTES: usize = compiled_image!().len();
 /// again here, and held equal below.
 #[cfg_attr(target_os = "linux", repr(C, align(65536)))]
 #[cfg_attr(target_os = "macos", repr(C, align(16384)))]
-#[cfg_attr(windows, repr(C, align(8192)))]
+#[cfg_attr(windows, repr(C, align(4096)))]
 struct Aligned([u8; IMAGE_BYTES]);
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
