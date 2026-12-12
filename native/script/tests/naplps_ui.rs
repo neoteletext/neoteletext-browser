@@ -69,14 +69,11 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     let mut receiver = Receiver::new();
     let first = container.step(&tick(0, 0)).unwrap();
     view(&first);
-    // Thirteen components. Of the receiver's memory for objects: a region each for
-    // the paragraph's prompt, four menu rows less the disabled one, three
-    // table rows, the link, the button, the toggle, the slider and the
-    // field; the menu's and the table's highlights; the slider's thumb;
-    // and the focus ring. Of its 80 symbols: the colour the page
-    // defined takes none; two outlines (the menu's and the table's
-    // rows differ in width), the thumb, and the ring's two frames.
-    assert_eq!(lines(&first), ["made 13 components, 16 objects, 5 macros; focus on story"]);
+    // Thirteen components. 16 objects, reported as the bytes the renderer holds (DEC-8009): a region each for the paragraph's prompt,
+    // four menu rows less the disabled one, three table rows, the link, the button, the toggle, the slider and the field; the menu's and
+    // the table's highlights; the slider's thumb; and the focus ring. Of the 96 symbols: the colour the page defined takes none; two
+    // outlines (the menu's and the table's rows differ in width), the thumb, and the ring's two frames.
+    assert_eq!(lines(&first), [format!("made 13 components, {} object state bytes, 5 macros; focus on story", renderer_object_bytes(&first))]);
     receiver.take_batch(&first);
     let record = first.naplps_objects.as_ref().expect("the components' objects");
     assert_eq!(record.objects.len(), 16);

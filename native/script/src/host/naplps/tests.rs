@@ -350,7 +350,8 @@ fn measure_gives_the_unit_screen() {
 const CHANNEL: i32 = 1;
 
 /// Section 3.1 (TODO-7961): the channel context defines the macros its
-/// objects use, in its own share of the macro set, and draws an object
+/// objects use, from the one macro set it shares with the page (DEC-8009
+/// item 4), and draws an object
 /// by one; it may not execute a macro into the picture stream (DEFP
 /// MACRO), and a macro of the page's is not its to name, nor its the
 /// page's. This failed on 50771b6d, which refused every definition from
@@ -366,11 +367,11 @@ fn the_channel_context_defines_its_macros_and_draws_its_objects_by_them() {
     let beacon = r#"{ "id": "lamp", "instructions": [{ "op": "setRectangle", "pairs": [[[0, 0], [0.0625, 0.0625]]], "filled": true }] }"#;
     assert_eq!(channel(&mut host, Op::NP_DEFINE_MACRO, &[], beacon), Reply::Undefined);
     let bytes = host.take_batch(1, &[]).naplps.unwrap().bytes;
-    // DEF MACRO, a code of the channel's own share (the last
-    // CHANNEL_SHARE_SYMBOLS of the 96), not the page's first.
+    // DEF MACRO, the next free code of the one pool both contexts share
+    // (DEC-8009 item 4), not the page's first.
     let at_definition = bytes.windows(2).position(|window| window == [0x1B, 0x40]).expect("a DEF MACRO");
     let code = bytes[at_definition + 2];
-    assert!(usize::from(code - 0x20) >= limits::DEFINABLE_CODES - limits::CHANNEL_SHARE_SYMBOLS, "the channel's macro code {code:#04X}");
+    assert_eq!(code, 0x21, "the channel's macro code {code:#04X}");
     assert!(page_bytes.windows(3).any(|window| window == [0x1B, 0x40, 0x20]), "the page's took the first code");
     reads_clean(&bytes);
     // An object drawn by it, and host-run animation of it.

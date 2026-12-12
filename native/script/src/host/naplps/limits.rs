@@ -169,14 +169,11 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 // The animation operations of one step are as many as its output holds
 // (`MAX_BATCH_BYTES`, at the most bytes the link writes for one): the
 // count of 64 a step was withdrawn (DEC-8009 item 1).
-/// The channel context's share of the symbols (section 10.6), so that
-/// neither level can starve the other: the macro codes are the format's
-/// 96, not a count of the receiver's work. The share of the objects was
-/// withdrawn; both contexts' objects are held to one budget of bytes,
-/// [`MAX_OBJECT_STATE_BYTES`] (DEC-8009 item 4).
-pub const CHANNEL_SHARE_SYMBOLS: usize = 16;
-
-const _: () = assert!(CHANNEL_SHARE_SYMBOLS < DEFINABLE_CODES);
+// The channel context's shares are withdrawn, of the objects and of the
+// 96 macro codes (CHANNEL_SHARE_SYMBOLS, 16): the page and its channel
+// script belong to one channel and share one budget, the objects'
+// MAX_OBJECT_STATE_BYTES and the format's DEFINABLE_CODES, each symbol
+// held by the context that defined it (DEC-8009 item 4).
 // The frames of one object are the record's; the renderer shows every
 // frame the record carries.
 const _: () = assert!(MAX_OBJECT_FRAMES == protocol::script::batch::MAX_OBJECT_FRAMES);
