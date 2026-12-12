@@ -350,6 +350,20 @@ pub const MAX_HOST_STATE_BYTES: usize = 8 * 1024 * 1024;
 /// The operating system's limit on a script-host process's memory, set by
 /// the program that runs the library (work package F3).
 pub const SCRIPT_PROCESS_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+/// The stack of the thread a program that runs the library runs the
+/// scripts on. The module's compiled code runs on it, bounded by
+/// [`MAX_WASM_STACK_BYTES`], with the host's own frames beside (DEC-7699
+/// item 7). 8 MiB is the main thread's usual size on Linux and macOS,
+/// given here by name so that the scripts' thread has it on every
+/// platform, Windows' 1 MiB main thread included, and so that it is
+/// counted once in the process's memory limit.
+pub const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
+// The engine's bound on the compiled code's stack is reached before the
+// thread's own end, so deep recursion is a trap and never a fault.
+const _: () = assert!(MAX_WASM_STACK_BYTES < SCRIPT_STACK_BYTES);
+// The stack is part of what the process may hold beside a container's
+// memory at its largest.
+const _: () = assert!(SCRIPT_STACK_BYTES + WASM_MEMORY_BYTES + MAX_HOST_STATE_BYTES < SCRIPT_PROCESS_MEMORY_BYTES);
 
 /// The most redefinitions of one colour entry in a second: three flashes
 /// (section 10.5; the security review's finding S-10, TODO-7276: more

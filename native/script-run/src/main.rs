@@ -32,6 +32,7 @@ use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use neoteletext_script::limits::SCRIPT_STACK_BYTES;
 use script_run::args::{self, AudioKind, Command, NetworkMode, Options};
 use script_run::blobs::{self, Blob, find};
 use script_run::channel_files::{self, ChannelFiles, Piece, Piped, Rendered};
@@ -65,6 +66,12 @@ fn worker() -> ExitCode {
             return ExitCode::from(Status::Usage.code());
         }
     }
+    on_script_stack(serve_worker)
+}
+
+/// What the confined worker does, on the scripts' stack: reads the files
+/// it is given, runs them and gives back what they made.
+fn serve_worker() -> ExitCode {
     let given = match blobs::read(&mut std::io::stdin().lock()) {
         Ok(given) => given,
         Err(error) => {
@@ -85,6 +92,22 @@ fn worker() -> ExitCode {
     }
 }
 
+/// Runs `work` on a thread of the scripts' stack, `SCRIPT_STACK_BYTES`, as
+/// the script host runs its scripts: the main thread's stack is the
+/// system's, 8 MiB on Linux and macOS but 1 MiB on Windows, where the
+/// engine's load overflowed it and every run, confined or not, ended with
+/// `STATUS_STACK_OVERFLOW` (13 December 2026). A panic on the thread is
+/// the program's, as it was on the main thread.
+fn on_script_stack(work: impl FnOnce() -> ExitCode + Send) -> ExitCode {
+    std::thread::scope(|scope| match std::thread::Builder::new().name("scripts".into()).stack_size(SCRIPT_STACK_BYTES).spawn_scoped(scope, work) {
+        Ok(thread) => thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(error) => {
+            eprintln!("neoteletext-script-run: cannot start the scripts' thread: {error}");
+            ExitCode::from(Status::Usage.code())
+        }
+    })
+}
+
 /// Starts the worker, gives it `given`, answers what it asks of `outside`
 /// and takes what it made.
 fn in_worker(given: &[Blob], outside: &mut Local) -> Result<Vec<Blob>, Failure> {
@@ -95,7 +118,10 @@ fn in_worker(given: &[Blob], outside: &mut Local) -> Result<Vec<Blob>, Failure> 
         program: &program,
         arguments: &arguments,
         role: confine::Role::Script,
-        environment: &[],
+        // What the browser gives its script host: nothing on Linux and macOS;
+        // on Windows the profile folders, without which no AppContainer can be
+        // made and the worker is not started (decision 58).
+        environment: &confine::environment(confine::Role::Script),
         writable: None,
         image: None,
     })
@@ -454,8 +480,13 @@ fn main() -> ExitCode {
             return ExitCode::from(failure.status.code());
         }
     };
+    on_script_stack(|| run_and_watch(&options, &arguments))
+}
+
+/// Runs once, or, watching, again at each change of a file the run read.
+fn run_and_watch(options: &Options, arguments: &[String]) -> ExitCode {
     loop {
-        let (result, paths) = once(&options, &arguments);
+        let (result, paths) = once(options, arguments);
         let status = report(&result);
         if !options.watch {
             return ExitCode::from(status.code());
