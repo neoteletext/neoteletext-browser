@@ -1,7 +1,7 @@
 //! The example channel of script pages (rdm TODO-7310, work package X1 of
 //! `neoteletext-common/docs/script-api.md`) in the standalone runner
 //! (section 16): every page of the channel of the repository
-//! neoteletext-server-channel-scriptdemo run against the results kept
+//! neoteletext-channel-scriptdemo run against the results kept
 //! there, so that a change to how any part of the API draws, sounds or
 //! logs shows as a page of the channel that no longer matches.
 //!
@@ -20,7 +20,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_neoteletext-script-run");
 /// checkout, and where it is looked for without it, under the home
 /// folder.
 const CHECKOUT_VARIABLE: &str = "NEOTELETEXT_SCRIPTDEMO";
-const CHECKOUT_DEFAULT: &str = "devel/neoteletext-server-channel-scriptdemo-worktrees/reqresp";
+const CHECKOUT_DEFAULT: &str = "devel/neoteletext-channel-scriptdemo";
 /// The fewest runs the table holds: one for each page the channel had
 /// when this test was written, so that a table cut short does not pass.
 const FEWEST_RUNS: usize = 15;
@@ -65,7 +65,7 @@ fn arguments(checkout: &Path, page: &str, ticks: &str, pictures: &str) -> Vec<St
 /// example channel: each run of the channel's table ends with status 0,
 /// ran and matched, and its log holds no error of a script.
 #[test]
-#[ignore = "needs the checkout of neoteletext-server-channel-scriptdemo's branch reqresp, at ~/devel/neoteletext-server-channel-scriptdemo-worktrees/reqresp or where NEOTELETEXT_SCRIPTDEMO names it"]
+#[ignore = "needs a checkout of neoteletext-channel-scriptdemo, at ~/devel/neoteletext-channel-scriptdemo or where NEOTELETEXT_SCRIPTDEMO names it"]
 fn every_page_of_the_example_channel_matches_its_kept_run() {
     let checkout = checkout();
     let runs = runs(&std::fs::read_to_string(checkout.join("runs/runs.txt")).unwrap());

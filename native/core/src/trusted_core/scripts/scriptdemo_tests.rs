@@ -1,6 +1,6 @@
 //! The example channel of script pages, end to end (rdm TODO-7310, work
 //! package X1 of `neoteletext-common/docs/script-api.md`): the channel of
-//! the repository neoteletext-server-channel-scriptdemo, a folder of
+//! the repository neoteletext-channel-scriptdemo, a folder of
 //! static files, served over HTTP on this computer by the test, and
 //! opened page by page through the trusted core as built, the real
 //! fetcher, the real decoder and the real script host, each confined as
@@ -56,7 +56,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// checkout, and where it is looked for without it, under the home
 /// folder.
 const CHECKOUT_VARIABLE: &str = "NEOTELETEXT_SCRIPTDEMO";
-const CHECKOUT_DEFAULT: &str = "devel/neoteletext-server-channel-scriptdemo-worktrees/reqresp";
+const CHECKOUT_DEFAULT: &str = "devel/neoteletext-channel-scriptdemo";
 /// The folder of the checkout that is served.
 const SERVED_FOLDER: &str = "channel";
 
@@ -320,7 +320,7 @@ fn faults(browser: &mut Browser, page: &Page) -> Vec<String> {
 /// stopped. The pages of the event stream and the WebSocket are answered
 /// 404, as a static host answers them, and run on.
 #[test]
-#[ignore = "needs the checkout of neoteletext-server-channel-scriptdemo's branch reqresp, at ~/devel/neoteletext-server-channel-scriptdemo-worktrees/reqresp or where NEOTELETEXT_SCRIPTDEMO names it"]
+#[ignore = "needs a checkout of neoteletext-channel-scriptdemo, at ~/devel/neoteletext-channel-scriptdemo or where NEOTELETEXT_SCRIPTDEMO names it"]
 fn each_page_of_the_example_channel_opens_and_its_scripts_run() {
     confine::raise_descriptor_limit().unwrap();
     let folder = channel_folder();
@@ -346,7 +346,7 @@ fn each_page_of_the_example_channel_opens_and_its_scripts_run() {
 /// page (section 3.1), and each page's scripts run as in the test above;
 /// a page's script is fetched only when its page is opened.
 #[test]
-#[ignore = "needs the checkout of neoteletext-server-channel-scriptdemo's branch reqresp, at ~/devel/neoteletext-server-channel-scriptdemo-worktrees/reqresp or where NEOTELETEXT_SCRIPTDEMO names it"]
+#[ignore = "needs a checkout of neoteletext-channel-scriptdemo, at ~/devel/neoteletext-channel-scriptdemo or where NEOTELETEXT_SCRIPTDEMO names it"]
 fn every_page_of_the_example_channel_opens_in_turn_in_one_browser() {
     confine::raise_descriptor_limit().unwrap();
     let mut browser = Browser::start(channel_folder());
