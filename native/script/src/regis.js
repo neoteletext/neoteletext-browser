@@ -209,13 +209,7 @@
   // 6.4, `remove`), so their children are forgotten with them: a child
   // kept here would hold a number the host may give to a new drawing.
   function forget(target) {
-    const gone = new Set(matching(target).map(([id]) => id));
-    if (gone.size === 0) return;
-    for (let before = 0; before !== gone.size;) {
-      before = gone.size;
-      for (const [id, held] of byId) if (held.parent !== null && gone.has(held.parent)) gone.add(id);
-    }
-    for (const id of gone) {
+    for (const id of withChildren(target)) {
       core.things.delete(byId.get(id).number);
       byId.delete(id);
     }
@@ -227,21 +221,14 @@
 
   // ---------------------------------------------------------------- removing (section 6.4, `remove`; section 3.3)
 
-  // The host removes a drawing with its current children (section 6.4,
-  // `remove`), so the prelude keeps the parent each drawing names, by id,
-  // as the host took it.
-  function parentNamed(held, attributes) {
-    if (held !== undefined && attributes !== null && typeof attributes === "object" && Object.prototype.hasOwnProperty.call(attributes, "parent")) {
-      held.parent = typeof attributes.parent === "string" ? attributes.parent : null;
-    }
-  }
   // The ids of the drawings `target` names and of every drawing below
-  // them.
+  // them, by the parent each names as the host took it (`remember` and
+  // `changed`).
   function withChildren(target) {
     const gone = new Set(matching(target).map(([id]) => id));
     for (let before = 0; gone.size > 0 && before !== gone.size;) {
       before = gone.size;
-      for (const [id, held] of byId) if (typeof held.parent === "string" && gone.has(held.parent)) gone.add(id);
+      for (const [id, held] of byId) if (held.parent !== null && gone.has(held.parent)) gone.add(id);
     }
     return gone;
   }
@@ -253,7 +240,6 @@
     for (const id of gone) removeListeners(byId.get(id).target);
     const count = removeOnHost();
     forget(target);
-    for (const id of gone) if (byId.has(id)) forget(id);
     return count;
   }
   // What the channel context drew goes with the page (section 3.1): the
@@ -342,7 +328,6 @@
     drawing(id, drawing) {
       remember(id, host(OP.RG_DRAWING, json(drawing === undefined ? { id } : { id, drawing })), drawing);
       const held = byId.get(id);
-      parentNamed(held, drawing);
       // A scope's end removes what was made in it (section 3.3), before
       // the host's own end of it removes them there.
       core.scopeEnds(() => { if (byId.get(id) === held) letGo(id, () => 0); });
@@ -351,7 +336,6 @@
     set(target, attributes) {
       const count = host(OP.RG_SET, json({ target, attributes }));
       changed(target, attributes);
-      for (const [, held] of matching(target)) parentNamed(held, attributes);
       return count;
     },
     remove(target) {
