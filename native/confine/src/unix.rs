@@ -21,6 +21,7 @@ mod connector;
 mod descriptors;
 mod hang_up;
 mod limits;
+mod machine_memory;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "macos")]
@@ -41,6 +42,7 @@ pub(crate) use descriptors::open_descriptors;
 pub(crate) use descriptors::{hold_only, receive, send, take_inherited};
 pub(crate) use hang_up::wait_for_hang_up;
 pub use limits::{DESCRIPTORS_NEEDED, raise_descriptor_limit};
+pub(crate) use machine_memory::physical_memory;
 #[cfg(target_os = "linux")]
 pub(crate) use memory::limit_memory;
 #[cfg(target_os = "macos")]

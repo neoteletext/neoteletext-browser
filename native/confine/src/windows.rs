@@ -68,11 +68,13 @@ mod handles;
 pub use foreign_window::pointer_in_window;
 pub(crate) mod instance;
 mod job;
+mod machine_memory;
 mod process;
 mod time;
 
 pub(crate) use channel::Channel;
 pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
+pub(crate) use machine_memory::physical_memory;
 pub use process::Inner;
 pub(crate) use time::{local_offset, processor_time};
 
