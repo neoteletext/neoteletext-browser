@@ -752,11 +752,11 @@ fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
             SoundReport::Refused { channel: 1, local: 2, what: Refusal::Start },
             SoundReport::Refused { channel: 1, local: 1, what: Refusal::Voices },
         ],
-        faults: vec![FaultReport { code: 4, bound: "MAX_OBJECTS".into() }],
+        faults: vec![FaultReport { code: 4, bound: "MAX_OBJECT_STATE_BYTES".into() }],
         ..tick(2, 1)
     };
     let told = container.step(&reports).unwrap();
-    assert_eq!(lines(&told), vec!["cue 3 9", "ended 3", "refused start true false", "degraded voices true true", "fault 4 MAX_OBJECTS"]);
+    assert_eq!(lines(&told), vec!["cue 3 9", "ended 3", "refused start true false", "degraded voices true true", "fault 4 MAX_OBJECT_STATE_BYTES"]);
     // Hidden: told, and nothing is stopped; the held off leaves at once, at the horizon.
     let hidden = container.step(&Step { flags: StepFlags { pausing: true, ..tick(3, 2).flags }, ..tick(3, 2) }).unwrap();
     assert_eq!(lines(&hidden), vec!["hidden true"]);

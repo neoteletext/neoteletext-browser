@@ -9,10 +9,10 @@ mod common;
 mod naplps_drawn;
 
 use common::{Opens as _, assert_checks, container, ints_event, lines, opening, script, tick, view, with_events};
-use naplps_drawn::Receiver;
+use naplps_drawn::{Receiver, renderer_object_bytes};
 use neoteletext_script::Container;
 use neoteletext_script::host::naplps::BACKDROP_HANDLE;
-use neoteletext_script::host::naplps::limits::{NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND};
+use neoteletext_script::host::naplps::limits::{MAX_OBJECT_STATE_BYTES, NAPLPS_MAX_BYTES_PER_CALLBACK};
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use neoteletext_script::ops::PointerAction;
 use protocol::script::{Batch, ContextId, EventKind, Renderer, Step};
@@ -199,7 +199,7 @@ fn a_script_that_defines_and_places_without_end_stays_inside_the_bounds() {
     open.renderer = Renderer::Naplps;
     open.tick_divisor = 1;
     container.open_with(open, include_bytes!("naplps_page/hostile-cast.js")).expect("the page opens");
-    let (mut floods, mut objects, mut bytes) = (0, 0, 0);
+    let (mut floods, mut objects, mut held) = (0, 0, 0);
     for at in 0..8_u32 {
         let batch = container.step(&tick(at, u64::from(at))).expect("the step is answered");
         let lines = lines(&batch);
@@ -207,14 +207,18 @@ fn a_script_that_defines_and_places_without_end_stays_inside_the_bounds() {
         floods += lines.len();
         view(&batch);
         objects = objects.max(batch.naplps_objects.as_ref().map_or(0, |record| record.objects.len()));
-        bytes += batch.naplps.as_ref().map_or(0, |append| append.bytes.len());
-        assert!(batch.animate.as_ref().is_none_or(|operations| operations.len() <= 64));
+        held = held.max(renderer_object_bytes(&batch));
         assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "tick {at}: the host holds {}", container.host_bytes());
         assert_eq!(container.stop_reason(), None, "tick {at}");
     }
+    // The receiver's memory for objects was filled and not passed: the
+    // page has the whole of it, with no share kept for the channel, and
+    // no count of objects or operations holds it to less (DEC-8009 items
+    // 1 and 4; DEC-7745). The objects' bytes a step sends are held to its output by
+    // `view`, which writes every batch as the link does.
     assert!(floods >= 8, "{floods} floods");
-    assert_eq!(objects, 56, "the page's share of the objects record was reached and not passed");
-    assert!(bytes <= NAPLPS_MAX_BYTES_PER_SECOND, "{bytes}");
+    assert!(held <= MAX_OBJECT_STATE_BYTES, "{held} bytes of {objects} objects");
+    assert!(objects > 56, "{objects} objects: more than the page's old share");
 }
 
 /// Section 10.1 rule 7 and the security review's finding S-06
@@ -229,7 +233,7 @@ fn a_script_that_paints_without_end_stays_inside_the_bounds() {
     open.renderer = Renderer::Naplps;
     open.tick_divisor = 1;
     container.open_with(open, include_bytes!("naplps_page/hostile-paint.js")).expect("the page opens");
-    let (mut second, mut most, mut floods) = (0, 0, 0);
+    let (mut most, mut floods) = (0, 0);
     for at in 0..8_u32 {
         let batch = container.step(&tick(at, u64::from(at))).expect("the step is answered");
         let lines = lines(&batch);
@@ -237,16 +241,14 @@ fn a_script_that_paints_without_end_stays_inside_the_bounds() {
         floods += lines.len();
         let bytes = batch.naplps.as_ref().map_or(0, |append| append.bytes.len());
         assert!(bytes <= MAX_BATCH_BYTES, "tick {at}: {bytes} bytes in one batch");
-        second += bytes;
         most = most.max(bytes);
         assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "tick {at}: the host holds {}", container.host_bytes());
         assert_eq!(container.stop_reason(), None, "tick {at}");
     }
-    // The floods ran, at the top level and on the ticks; the bytes of
-    // eight ticks are within one second's, and the script did reach the
-    // bound on one callback's.
+    // The floods ran, at the top level and on the ticks, and the script
+    // did reach the bound on one callback's bytes. A second's drawing is
+    // the decoder's to hold, by the renderer's work (DEC-8009 item 2).
     assert!(floods >= 8, "{floods} floods");
-    assert!(second <= NAPLPS_MAX_BYTES_PER_SECOND, "{second}");
     assert!(most > NAPLPS_MAX_BYTES_PER_CALLBACK / 2, "{most}");
 }
 

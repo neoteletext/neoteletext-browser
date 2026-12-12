@@ -10,7 +10,7 @@ mod common;
 mod naplps_drawn;
 
 use common::{Opens as _, container, ints_event, key, lines, opening, text_event, tick, view, with_events};
-use naplps_drawn::{HEIGHT, Receiver, WIDTH, expect, pixel};
+use naplps_drawn::{HEIGHT, Receiver, WIDTH, expect, pixel, renderer_object_bytes};
 use neoteletext_rules::animate::OperationKind;
 use neoteletext_script::Container;
 use neoteletext_script::limits::MAX_HOST_STATE_BYTES;
@@ -69,7 +69,7 @@ fn a_page_of_all_thirteen_kinds_is_what_a_receiver_shows_and_reports_its_events(
     let mut receiver = Receiver::new();
     let first = container.step(&tick(0, 0)).unwrap();
     view(&first);
-    // Thirteen components. Of the page's 56 objects: a region each for
+    // Thirteen components. Of the receiver's memory for objects: a region each for
     // the paragraph's prompt, four menu rows less the disabled one, three
     // table rows, the link, the button, the toggle, the slider and the
     // field; the menu's and the table's highlights; the slider's thumb;
@@ -264,14 +264,14 @@ fn a_page_that_makes_components_without_end_is_told_by_naplps_bounds() {
         let batch = container.step(&tick(at, u64::from(at))).unwrap();
         view(&batch);
         said.extend(lines(&batch));
-        assert!(batch.naplps_objects.as_ref().is_none_or(|record| record.objects.len() <= 56));
+        assert!(renderer_object_bytes(&batch) <= naplps::limits::MAX_OBJECT_STATE_BYTES, "tick {at}");
         assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "tick {at}: the host holds {}", container.host_bytes());
         assert_eq!(container.stop_reason(), None, "tick {at}");
     }
     assert!(said.iter().all(|line| line.starts_with("flood ")), "{said:?}");
     // Each bound a component can meet on NAPLPS was met, by its name.
     let all = said.join("\n");
-    for bound in ["MAX_OBJECTS", "MAX_COMPONENTS", "NAPLPS_COLOURS", "COLUMNS"] {
+    for bound in ["MAX_OBJECT_STATE_BYTES", "MAX_COMPONENTS", "NAPLPS_COLOURS", "COLUMNS"] {
         assert!(all.contains(bound), "no refusal by {bound}: {all}");
     }
 }

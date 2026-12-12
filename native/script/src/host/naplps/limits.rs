@@ -54,8 +54,13 @@ pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 pub const NAPLPS_REPAINT_TICKS: u64 = 30;
 /// The most NAPLPS bytes one callback appends (section 10.6).
 pub const NAPLPS_MAX_BYTES_PER_CALLBACK: usize = 65_536;
-/// The most NAPLPS bytes appended in any second (section 10.6).
-pub const NAPLPS_MAX_BYTES_PER_SECOND: usize = 262_144;
+// A second's NAPLPS is bounded by the renderer's work, which the decoder
+// measures and holds a channel's scripts to (`NAPLPS_DRAWING_WORK_PER_SECOND`,
+// DEC-8009 item 2); the host has no figure of it, since only drawing
+// tells what bytes cost. It replaced 262,144 bytes a second here and in
+// the decoder (`NAPLPS_MAX_BYTES_PER_SECOND`). A callback's bytes, a
+// step's output and the host's state stay bounded by the figures above
+// and `MAX_BATCH_BYTES`.
 /// The most pels of one `image` (section 10.6).
 pub const NAPLPS_MAX_IMAGE_PELS: usize = 16_384;
 /// The tallest `image`, in lines (DEC-7716 item 7). An image's rows are
@@ -123,8 +128,8 @@ pub const LAST_TEXT_ROW: i32 = whole(TEXT_ROWS) - 1;
 
 const _: () = assert!(CELL_DOTS * GRID_COLUMNS == CANVAS_WIDTH && CELL_LINES * (LAST_TEXT_ROW + 1) == CANVAS_HEIGHT && LAST_TEXT_ROW == 26);
 const _: () = assert!(NAPLPS_MAX_IMAGE_HEIGHT == 128);
-// One paint fits a step's output, and a second's paints a second's.
-const _: () = assert!(NAPLPS_MAX_BYTES_PER_CALLBACK <= crate::limits::MAX_BATCH_BYTES && NAPLPS_MAX_BYTES_PER_CALLBACK <= NAPLPS_MAX_BYTES_PER_SECOND);
+// One paint fits a step's output.
+const _: () = assert!(NAPLPS_MAX_BYTES_PER_CALLBACK <= crate::limits::MAX_BATCH_BYTES);
 // A painter program is one payload of a host call.
 const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= crate::limits::MAX_HOST_BYTES);
 // An image's rows of four bits a pel, each padded to a whole byte, fit one PDI.
@@ -148,12 +153,12 @@ pub const MAX_ALL_MACRO_BYTES: usize = naplps::limits::MAX_ALL_MACRO_BYTES;
 pub const NAPLPS_MAX_PATTERN_BYTES: usize = MAX_ALL_MACRO_BYTES;
 /// The programmable fill patterns, A to D (the renderer's bound, by name).
 pub const TEXTURE_MASKS: usize = naplps::limits::TEXTURE_MASKS;
-/// The most actors and regions of a page: the engine's `NAPLPS_OBJECTS`
-/// record carries at most this many (by name; REQ-7743 item 4, the
-/// record's format). The renderer withdrew its own count and bounds its
-/// objects by bytes, `MAX_OBJECT_STATE_BYTES`, which these fit (asserted
-/// in the tests).
-pub const MAX_OBJECTS: usize = neoteletext_web::records::naplps_objects::MAX_OBJECTS;
+/// The memory the receiver's NAPLPS renderer holds for a page's actors and
+/// regions, as it counts it (the renderer's bound, by name): the page's
+/// and the channel script's objects together, one budget for both. It
+/// replaced a count of 64 objects, 8 of them the channel's (DEC-7745;
+/// DEC-8009 item 4), which the record's format had and no longer has.
+pub const MAX_OBJECT_STATE_BYTES: usize = naplps::limits::MAX_OBJECT_STATE_BYTES;
 /// The most frames of an actor: the engine's record's, by name.
 pub const MAX_OBJECT_FRAMES: usize = neoteletext_web::records::naplps_objects::MAX_OBJECT_FRAMES;
 /// The last frame an object shows: the rule table's operation carries
@@ -161,18 +166,20 @@ pub const MAX_OBJECT_FRAMES: usize = neoteletext_web::records::naplps_objects::M
 pub const MAX_FRAME: i32 = neoteletext_rules::limits::MAX_FRAME as i32;
 /// The longest period of a frame cycle, in ticks (the rule table's bound, by name).
 pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as i32;
-/// The most animation operations one step's batch holds (the rule table's bound, by name).
-pub const MAX_ANIMATE_OPERATIONS: usize = neoteletext_rules::limits::MAX_ANIMATE_OPERATIONS;
-/// The channel context's share of the cast and of the symbols (section
-/// 10.6), so that neither level can starve the other.
-pub const CHANNEL_SHARE_ACTORS: usize = 8;
-/// See [`CHANNEL_SHARE_ACTORS`].
+// The animation operations of one step are as many as its output holds
+// (`MAX_BATCH_BYTES`, at the most bytes the link writes for one): the
+// count of 64 a step was withdrawn (DEC-8009 item 1).
+/// The channel context's share of the symbols (section 10.6), so that
+/// neither level can starve the other: the macro codes are the format's
+/// 96, not a count of the receiver's work. The share of the objects was
+/// withdrawn; both contexts' objects are held to one budget of bytes,
+/// [`MAX_OBJECT_STATE_BYTES`] (DEC-8009 item 4).
 pub const CHANNEL_SHARE_SYMBOLS: usize = 16;
 
-const _: () = assert!(CHANNEL_SHARE_ACTORS < MAX_OBJECTS && CHANNEL_SHARE_SYMBOLS < DEFINABLE_CODES);
-// The objects of one record are the batch's, and the frames an object's;
-// the renderer shows every frame the record carries.
-const _: () = assert!(MAX_OBJECTS == protocol::script::batch::MAX_NAPLPS_OBJECTS && MAX_OBJECT_FRAMES == protocol::script::batch::MAX_OBJECT_FRAMES);
+const _: () = assert!(CHANNEL_SHARE_SYMBOLS < DEFINABLE_CODES);
+// The frames of one object are the record's; the renderer shows every
+// frame the record carries.
+const _: () = assert!(MAX_OBJECT_FRAMES == protocol::script::batch::MAX_OBJECT_FRAMES);
 const _: () = assert!(MAX_FRAME as usize + 1 == MAX_OBJECT_FRAMES && MAX_OBJECT_FRAMES <= naplps::limits::MAX_OBJECT_FRAMES);
 // One WAIT's operand fits one PDI.
 const _: () = assert!(WAIT_INTERVAL_TENTHS == 0x3F);

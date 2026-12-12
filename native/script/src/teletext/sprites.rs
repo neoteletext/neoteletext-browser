@@ -32,13 +32,11 @@
 //!   gives the receiver its frames until the tick it can start the
 //!   receiver's cycle again in phase, so that no sprite's removal
 //!   disturbs another's animation;
-//! - a page's sprites and controls share [`MAX_ANIMATED_OBJECTS`]
-//!   animation states, and the engine never gives one back but by a
-//!   `SPRITES` record. The host counts them, and declares the sprites
-//!   again, which frees every sprite's, before an operation would be the
-//!   one the receiver has no state for;
-//! - at most [`MAX_CYCLING_OBJECTS`] sprites cycle at once, and one
-//!   `ANIMATE` record holds at most [`MAX_ANIMATE_OPERATIONS`].
+//! - the receiver holds an animation state for every sprite and every
+//!   control, and runs a cycle for any of them, so no count of states,
+//!   of cycles or of a step's operations holds a sprite back: a step's
+//!   operations are as many as its output holds (DEC-8009 items 1 and 3;
+//!   TODO-7749 step 14 withdrew the count of cycling objects).
 //!
 //! Everything here is bounded by the page's real tables, so a script
 //! cannot make the host hold more for sprites than the record carries
@@ -56,10 +54,9 @@ use protocol::script::batch::{FrameRef, MAX_WHEEL_THINGS, Sprite as Declared};
 use protocol::script::{Batch, ContextId};
 
 use self::limits::{
-    CELL_BYTES, CELL_CHARACTER, CELL_CONTIGUOUS, CELL_NONE, CELL_SEPARATED, CHANNEL_SHARE_SPRITES, DEFAULT_INK, DEFAULT_PAPER, DEFAULT_SPRITE_LAYER,
-    FIRST_SPRITE_LAYER, FIRST_SPRITE_ROW, LAST_SIXELS, LAST_SPRITE_LAYER, LAST_SPRITE_ROW, MAX_ANIMATE_OPERATIONS, MAX_ANIMATED_OBJECTS, MAX_BLOCK_COLUMNS,
-    MAX_BLOCK_ROWS, MAX_CYCLE_PERIOD, MAX_CYCLING_OBJECTS, MAX_FRAMES, MAX_OBJECT_FRAMES, MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, PAGE_SHARE_SPRITES,
-    SPRITE_COLUMN_REACH, SPRITE_NAME_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
+    CELL_BYTES, CELL_CHARACTER, CELL_CONTIGUOUS, CELL_NONE, CELL_SEPARATED, DEFAULT_INK, DEFAULT_PAPER, DEFAULT_SPRITE_LAYER, FIRST_SPRITE_LAYER,
+    FIRST_SPRITE_ROW, LAST_SIXELS, LAST_SPRITE_LAYER, LAST_SPRITE_ROW, MAX_BLOCK_COLUMNS, MAX_BLOCK_ROWS, MAX_CYCLE_PERIOD, MAX_FRAMES, MAX_OBJECT_FRAMES,
+    MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, SPRITE_COLUMN_REACH, SPRITE_DECLARED_BYTES, SPRITE_NAME_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
 };
 use super::enhancement::{Layout, Reference};
 use super::limits::MAX_ID_BYTES;
@@ -143,19 +140,9 @@ struct Sprite {
     /// The cycle it runs, started at the tick after the call's.
     cycle: Option<Cycle>,
     news: FrameNews,
-    /// Whether the receiver holds an animation state for it: it has been
-    /// sent an operation since the sprites were last declared.
-    stated: bool,
 }
 
 impl Sprite {
-    /// Whether the receiver must hold an animation state for it even
-    /// after the sprites are declared again: the record carries a
-    /// sprite's place and look, but no frame and no cycle.
-    const fn lasting(&self) -> bool {
-        self.frame != 0 || self.cycle.is_some()
-    }
-
     /// The operations that tell the decoder how it differs from what it
     /// was told.
     fn news(&self) -> Vec<OperationKind> {
@@ -542,12 +529,29 @@ impl Sprites {
         size_of::<Self>().saturating_add(MAX_SPRITES.saturating_mul(size_of::<Sprite>().saturating_add(frames).saturating_add(SPRITE_NAME_BYTES)))
     }
 
+    /// The most a call that makes or changes sprites may add to the step's
+    /// output: the declaration of every sprite as it stands, and for each
+    /// sprite the call may make or change, one at every frame
+    /// ([`SPRITE_DECLARED_BYTES`]): one for `sprite`, every sprite for
+    /// `set`, which may change each.
+    #[must_use]
+    pub fn output_bound(&self, changes_all: bool) -> usize {
+        let changed = if changes_all { self.list.len() } else { 1 };
+        self.declaration_bytes().saturating_add(changed.saturating_mul(SPRITE_DECLARED_BYTES))
+    }
+
+    /// The bytes of every sprite's declaration as it stands.
+    fn declaration_bytes(&self) -> usize {
+        self.list
+            .iter()
+            .fold(0_usize, |sum, sprite| sum.saturating_add(size_of::<Declared>()).saturating_add(sprite.refs.len().saturating_mul(size_of::<FrameRef>())))
+    }
+
     /// The bytes of the step's output that grow with what a script does:
     /// the declarations, in a step that carries them.
     #[must_use]
     pub fn batch_bytes(&self) -> usize {
-        let one = |sprite: &Sprite| size_of::<Declared>().saturating_add(sprite.refs.len().saturating_mul(size_of::<FrameRef>()));
-        if self.declare { self.list.iter().fold(0_usize, |sum, sprite| sum.saturating_add(one(sprite))) } else { 0 }
+        if self.declare { self.declaration_bytes() } else { 0 }
     }
 
     /// The place among the sprites of `context`'s sprite `id`.
@@ -555,20 +559,19 @@ impl Sprites {
         self.list.iter().position(|sprite| sprite.owner == context && *sprite.id == *id)
     }
 
-    /// Whether `context` may make one more sprite: each level has its
-    /// share of the page's sprites, so that neither can leave the other
-    /// none (section 3.1), and the page's `controls` take places of the
-    /// page context's (section 5.7).
+    /// Whether the page may have one more sprite: at most [`MAX_SPRITES`],
+    /// the page script's and the channel script's together, one budget
+    /// for both; the controls have their own (DEC-8009 items 3 and 4,
+    /// which withdrew the channel's share of 4 and the places sprites and
+    /// controls shared).
     ///
     /// # Errors
-    /// The `RangeError` of the share passed.
-    pub fn room(&self, context: ContextId, controls: usize) -> Result<(), Reply> {
-        let own = self.count(context).saturating_add(controls);
-        match context {
-            ContextId::Channel if own >= CHANNEL_SHARE_SPRITES => Err(super::channel_things_full()),
-            ContextId::Page if own >= PAGE_SHARE_SPRITES => Err(super::things_full()),
-            _ => Ok(()),
+    /// The `RangeError` of `MAX_SPRITES` passed.
+    pub fn room(&self) -> Result<(), Reply> {
+        if self.list.len() >= MAX_SPRITES {
+            return Err(range("MAX_SPRITES", &format!("a page has at most {MAX_SPRITES} sprites, the page script's and the channel script's together")));
         }
+        Ok(())
     }
 
     /// How many sprites `context` has.
@@ -589,14 +592,6 @@ impl Sprites {
     #[must_use]
     pub fn owns(&self, context: ContextId, handle: i32) -> bool {
         u16::try_from(handle).is_ok_and(|number| self.list.iter().any(|sprite| sprite.number == number && sprite.owner == context))
-    }
-
-    /// The sprites that would hold an animation state at the receiver
-    /// though the sprites were declared again: with the controls that
-    /// hold one, at most [`MAX_ANIMATED_OBJECTS`].
-    #[must_use]
-    pub fn lasting_states(&self) -> usize {
-        self.list.iter().filter(|sprite| sprite.lasting()).count()
     }
 
     /// A number no sprite has, from where the last was given.
@@ -659,7 +654,6 @@ impl Sprites {
             frame: 0,
             cycle: None,
             news: FrameNews::None,
-            stated: false,
         };
         let (_, label) = apply(&mut sprite, value, path, true, defined)?;
         self.wheel_room(core::slice::from_ref(&sprite))?;
@@ -712,18 +706,14 @@ impl Sprites {
     }
 
     /// One ANIMATE operation on `context`'s sprite `id` (section 5.7;
-    /// operation `TT_ANIMATE`). `control_states` is the animation states
-    /// the page's controls hold at the receiver, and `tick` the
-    /// presentation tick of the call. What it wrote, as
-    /// [`WRITTEN_ALL`]'s bits.
+    /// operation `TT_ANIMATE`). `tick` is the presentation tick of the
+    /// call. What it wrote, as [`WRITTEN_ALL`]'s bits.
     ///
     /// # Errors
     /// The `RangeError` or `TypeError` the script is thrown; nothing has
     /// then changed.
-    pub fn operate(&mut self, context: ContextId, id: &str, operation: ThingOperation, control_states: usize, tick: u64) -> Result<(u16, u8), Reply> {
+    pub fn operate(&mut self, context: ContextId, id: &str, operation: ThingOperation, tick: u64) -> Result<(u16, u8), Reply> {
         let place = self.place_of(context, id).ok_or_else(|| type_error("no such thing"))?;
-        let cycling = self.list.iter().filter(|sprite| sprite.cycle.is_some()).count();
-        let lasting = self.lasting_states();
         let sprite = self.list.get_mut(place).ok_or_else(|| type_error("no such thing"))?;
         let frames = i64::try_from(sprite.refs.len()).unwrap_or(i64::from(MAX_FRAMES));
         let frame_of = |frame: i64| {
@@ -731,17 +721,6 @@ impl Sprites {
                 .ok()
                 .filter(|frame| i64::from(*frame) < frames)
                 .ok_or_else(|| range("MAX_OBJECT_FRAMES", &format!("a frame of this sprite is 0 to {}, not {frame}", frames.saturating_sub(1))))
-        };
-        // A state the receiver must keep whatever is declared again is
-        // one of the page's few (ANIM-6).
-        let lasting_room = |sprite: &Sprite| {
-            if !sprite.lasting() && lasting.saturating_add(control_states) >= MAX_ANIMATED_OBJECTS {
-                return Err(range(
-                    "MAX_ANIMATED_OBJECTS",
-                    &format!("a page's sprites and controls hold at most {MAX_ANIMATED_OBJECTS} animation states, and a frame or a cycle is one"),
-                ));
-            }
-            Ok(())
         };
         let written = match operation {
             ThingOperation::Show | ThingOperation::Hide => {
@@ -762,9 +741,6 @@ impl Sprites {
             }
             ThingOperation::Frame(frame) => {
                 let frame = frame_of(frame)?;
-                if frame != 0 {
-                    lasting_room(sprite)?;
-                }
                 (sprite.frame, sprite.cycle, sprite.news) = (frame, None, FrameNews::Frame);
                 WRITTEN_FRAME
             }
@@ -777,10 +753,6 @@ impl Sprites {
                     .ok()
                     .filter(|period| (1..=MAX_CYCLE_PERIOD).contains(period))
                     .ok_or_else(|| range("MAX_CYCLE_PERIOD", &format!("a cycle's period is 1 to {MAX_CYCLE_PERIOD} ticks a frame, not {period}")))?;
-                if sprite.cycle.is_none() && cycling >= MAX_CYCLING_OBJECTS {
-                    return Err(range("MAX_CYCLING_OBJECTS", &format!("at most {MAX_CYCLING_OBJECTS} sprites of a page cycle at once")));
-                }
-                lasting_room(sprite)?;
                 // The receiver starts a cycle at the tick after its
                 // operation is applied (ANIM-14).
                 let cycle = Cycle::new(from, to, period, once).sent_in(tick);
@@ -886,16 +858,6 @@ impl Sprites {
         self.place_of(owner, id).and_then(|place| self.list.get(place)).is_some_and(|sprite| sprite.number == number)
     }
 
-    /// Whether a frame other than the first, sent by a host-run animation
-    /// of sprite `number`, would find its animation state at the
-    /// receiver: always so for a sprite that holds one, and otherwise
-    /// while the page's few have room.
-    #[must_use]
-    pub fn frame_room(&self, number: u16, control_states: usize) -> bool {
-        self.list.iter().find(|sprite| sprite.number == number).is_some_and(Sprite::lasting)
-            || self.lasting_states().saturating_add(control_states) < MAX_ANIMATED_OBJECTS
-    }
-
     /// A host-run animation's values for sprite `number`: its row, its
     /// column, whether it is shown and its frame, each when the animation
     /// gives it. The step's [`Self::fill`] tells the decoder what
@@ -935,11 +897,10 @@ impl Sprites {
     }
 
     /// The step's changes, as the batch's sections; what the decoder has
-    /// been told is then what the sprites are. `control_states` is the
-    /// animation states the page's controls hold at the receiver, and
-    /// `layout` the page's packets X/26 as this step sends them, where
-    /// each Local Object frame now lies.
-    pub fn fill(&mut self, batch: &mut Batch, control_states: usize, tick: u64, layout: &Layout) {
+    /// been told is then what the sprites are. `layout` is the page's
+    /// packets X/26 as this step sends them, where each Local Object frame
+    /// now lies.
+    pub fn fill(&mut self, batch: &mut Batch, tick: u64, layout: &Layout) {
         for sprite in &mut self.list {
             for (frame, held) in sprite.frames.iter().zip(sprite.refs.iter_mut()) {
                 let resolved = resolve(frame, sprite.owner, layout, *held);
@@ -950,18 +911,12 @@ impl Sprites {
             }
         }
         let news: Vec<Vec<OperationKind>> = self.list.iter().map(Sprite::news).collect();
-        // A cycle the host runs sends at most one operation a step.
-        let driving = self.list.iter().filter(|sprite| sprite.cycle.is_some_and(|cycle| cycle.driven())).count();
-        let operations = news.iter().fold(driving, |sum, kinds| sum.saturating_add(kinds.len()));
-        let states = self.list.iter().zip(&news).filter(|(sprite, kinds)| sprite.stated || !kinds.is_empty()).count();
-        let staged = batch.animate.as_ref().map_or(0, Vec::len);
-        // The sprites are declared again when one was made, changed or
-        // removed, when the receiver would have no animation state left
-        // for an operation, and when a record could not hold the
-        // operations.
-        let declare = core::mem::take(&mut self.declare)
-            || states.saturating_add(control_states) > MAX_ANIMATED_OBJECTS
-            || staged.saturating_add(operations) > MAX_ANIMATE_OPERATIONS;
+        // The sprites are declared again only when one was made, changed
+        // or removed: the receiver holds an animation state for every
+        // sprite and control, and a step carries every operation, so
+        // neither a count of states nor one of operations calls for it
+        // (DEC-8009 items 1 and 3).
+        let declare = core::mem::take(&mut self.declare);
         let mut out = Vec::new();
         if declare {
             batch.sprites = Some(self.list.iter().map(Sprite::declared).collect());
@@ -977,12 +932,10 @@ impl Sprites {
                     None => {}
                 }
                 sprite.drive(tick, &mut out);
-                sprite.stated = sprite.lasting();
                 sprite.news = FrameNews::None;
             }
         } else {
             for (sprite, kinds) in self.list.iter_mut().zip(news) {
-                sprite.stated |= !kinds.is_empty();
                 sprite.told = sprite.now;
                 sprite.news = FrameNews::None;
                 out.extend(kinds.into_iter().map(|kind| Operation { target: Target::object(sprite.number), kind }));

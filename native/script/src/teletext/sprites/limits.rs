@@ -8,10 +8,14 @@ use neoteletext_core::consts::COLUMNS;
 use protocol::script::batch::{MAX_SPRITE_COLUMN, MAX_SPRITE_HEIGHT, MAX_SPRITE_ROW, MAX_SPRITE_WIDTH};
 use protocol::script::teletext::CONTROL_HANDLE_BASE;
 
-pub use neoteletext_core::limits::{
-    FIRST_SPRITE_ROW, LAST_FRAME, LAST_LAYER, LAST_SPRITE_ROW, MAX_ANIMATED_OBJECTS, MAX_CYCLING_OBJECTS, MAX_OBJECT_FRAMES, MAX_SPRITES,
-};
-pub use neoteletext_rules::limits::{KEEP_LAYER, MAX_ANIMATE_OPERATIONS, MAX_CYCLE_PERIOD};
+/// The sprites of a page, the page script's and the channel script's
+/// together, are the engine core's `MAX_SPRITES`, by name: 127 after
+/// DEC-8009 item 3, the most invocations of one object type a page can
+/// draw (EN 300 706 Annex A.8), which the core enforces as
+/// `OBJECT_INVOCATIONS_PER_TYPE`.
+pub use neoteletext_core::limits::MAX_SPRITES;
+pub use neoteletext_core::limits::{FIRST_SPRITE_ROW, LAST_FRAME, LAST_LAYER, LAST_SPRITE_ROW, MAX_OBJECT_FRAMES};
+pub use neoteletext_rules::limits::{KEEP_LAYER, MAX_CYCLE_PERIOD};
 
 use super::super::limits::{MAX_CONTROLS, MAX_ID_BYTES, PLANE_ROWS};
 
@@ -24,15 +28,6 @@ const fn wide(value: usize) -> i32 {
     wide
 }
 
-/// The sprites the channel context may have of a page's
-/// [`MAX_SPRITES`], which are kept for it so that the page context
-/// cannot leave it none, and which it cannot pass, so that it cannot
-/// starve the page (the specification's section 3.1 and
-/// `CHANNEL_SHARE_SPRITES` of section 10.6).
-pub const CHANNEL_SHARE_SPRITES: usize = 4;
-/// The sprites the page context may have: the page's, less the channel
-/// context's share.
-pub const PAGE_SHARE_SPRITES: usize = MAX_SPRITES - CHANNEL_SHARE_SPRITES;
 /// The widest block or sprite, in cells: a row.
 pub const MAX_BLOCK_COLUMNS: i32 = wide(COLUMNS);
 /// The tallest block or sprite, in cells: the rows a script draws on, 1
@@ -81,18 +76,17 @@ pub const LAST_SIXELS: u8 = 0x3F;
 pub const DEFAULT_INK: u8 = neoteletext_core::consts::COLOUR_WHITE;
 /// The paper of a block's cell that names none: black, likewise.
 pub const DEFAULT_PAPER: u8 = neoteletext_core::consts::COLOUR_BLACK;
-/// The most a sprite's making or changing adds to one step's output:
-/// every sprite's declaration, each with every frame.
-pub const SPRITE_OUTPUT_BYTES: usize =
-    MAX_SPRITES * (size_of::<protocol::script::batch::Sprite>() + MAX_OBJECT_FRAMES * size_of::<protocol::script::batch::FrameRef>());
+/// The most one sprite's declaration takes in a step's output: the
+/// sprite with every frame. A sprite's making or changing adds the
+/// declaration of every sprite as it stands, and this for each sprite it
+/// makes or changes ([`super::Sprites::output_bound`]): with 127 sprites
+/// of 255 frames, a fixed bound of every sprite at every frame would ask
+/// for half a step's output before any sprite was made (DEC-8009 item 3,
+/// DEC-8017).
+pub const SPRITE_DECLARED_BYTES: usize = size_of::<protocol::script::batch::Sprite>() + MAX_OBJECT_FRAMES * size_of::<protocol::script::batch::FrameRef>();
 /// The most bytes a sprite's names hold: its id and its classes, each at
 /// most [`MAX_ID_BYTES`], and an id for each Local Object frame.
 pub const SPRITE_NAME_BYTES: usize = (2 + MAX_OBJECT_FRAMES) * MAX_ID_BYTES;
-/// The operations of one step's ANIMATE record the controls' looks,
-/// shows and hides may take: the record's, less one for each sprite,
-/// whose frame or cycle a declaration of the sprites sends again. The
-/// rest wait for the next step.
-pub const CONTROL_SHARE_OPERATIONS: usize = MAX_ANIMATE_OPERATIONS - MAX_SPRITES;
 /// A character cell's designation byte when no Modified G0 and G2
 /// Character Set Designation is to be written for it: a space, which
 /// every set shows alike.
@@ -100,16 +94,16 @@ pub const NO_SETS: u8 = super::super::text::NO_PAGE_SET;
 
 // A sprite's number is never a control's handle; a sprite of the tallest
 // block and the widest fits the record; the labels a step may carry hold
-// one for every thing; and the operations of one step hold a frame or a
-// cycle for every sprite beside the controls' share of them.
+// one for every thing; the sprites are no more than the invocations of
+// one type a page can draw (Annex A.8). A step's operations have no count
+// of their own: its output holds them (DEC-8009 item 1).
 const _: () = assert!((MAX_SPRITE_NUMBER as i32) < CONTROL_HANDLE_BASE);
 const _: () = assert!(MAX_BLOCK_ROWS <= MAX_SPRITE_HEIGHT as i32 && MAX_BLOCK_COLUMNS <= MAX_SPRITE_WIDTH as i32);
-const _: () = assert!(CHANNEL_SHARE_SPRITES < MAX_SPRITES);
 const _: () = assert!(MAX_SPRITES + MAX_CONTROLS <= protocol::script::batch::MAX_LABELS);
-// The page's sprites and controls share its places of the record (section
-// 5.7), so its controls never pass the engine's own bound on them.
-const _: () = assert!(PAGE_SHARE_SPRITES <= MAX_CONTROLS);
-const _: () = assert!(MAX_SPRITES + CONTROL_SHARE_OPERATIONS <= MAX_ANIMATE_OPERATIONS && LAST_FRAME as usize == MAX_OBJECT_FRAMES - 1);
+const _: () = assert!(MAX_SPRITES <= neoteletext_core::consts::OBJECT_INVOCATIONS_PER_TYPE as usize);
+// Every frame of a sprite has a frame number: 1 to 255 frames, numbered
+// 0 to 255 (DEC-8017).
+const _: () = assert!(MAX_OBJECT_FRAMES <= LAST_FRAME as usize + 1);
 // The engine's core and its rule table agree on the animation state's
 // bounds, which the host's count of them rests on; the sprites' rows are
 // the rows a script draws on.

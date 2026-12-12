@@ -29,9 +29,10 @@
 //!   two frames the receiver cycles so that the focus is seen to pulse
 //!   with the script not running.
 //!
-//! **What a component costs against the page's bounds.** Of the page's 56
-//! objects (`MAX_OBJECTS` less the channel context's share): one for
-//! each part the pointer takes; one more for a menu or a selectable
+//! **What a component costs against the page's bounds.** Of the
+//! receiver's memory for objects (`MAX_OBJECT_STATE_BYTES`, which the
+//! page's and the channel script's objects share; DEC-8009 item 4): one
+//! object for each part the pointer takes; one more for a menu or a selectable
 //! table (its highlight), for a slider (its thumb) and for a focused
 //! field (its caret); and one for the page's focus ring. Of its 80
 //! symbols (`DEFINABLE_CODES` less the channel context's share): one or
@@ -718,9 +719,8 @@ impl Naplps {
         }
         encoder.end();
         let outcome = encoder.finish();
-        let (_, second) = self.rooms();
-        if outcome.out.len() > second.min(MAX_BATCH_BYTES.saturating_sub(self.staged_bytes())) {
-            return Err(range("NAPLPS_MAX_BYTES_PER_SECOND", "no more NAPLPS may be appended in this second for the components' colours"));
+        if outcome.out.len() > MAX_BATCH_BYTES.saturating_sub(self.staged_bytes()) {
+            return Err(range("MAX_BATCH_BYTES", "one step's output has no room for the components' colours"));
         }
         self.note_changes(&outcome);
         self.stage_owed(&outcome.out);
@@ -730,18 +730,16 @@ impl Naplps {
     }
 
     /// Runs `program` on the live painter and appends what it writes:
-    /// bytes the host owes, held to the second's allowance and the
-    /// step's output.
+    /// bytes the host owes, held to the step's output.
     fn ui_run(&mut self, program: &[i32], language: &str) -> Result<(), Reply> {
         if program.is_empty() {
             return Ok(());
         }
         let mut live = self.components_painter();
-        let (_, second) = self.rooms();
-        let room = second.min(MAX_BATCH_BYTES.saturating_sub(self.staged_bytes()));
+        let room = MAX_BATCH_BYTES.saturating_sub(self.staged_bytes());
         let mut out = Vec::new();
         let language = if language.is_empty() { self.language.clone() } else { language.to_owned() };
-        live.run(program, &language, &Defined(&self.cast, ContextId::Page), &mut out, room, "NAPLPS_MAX_BYTES_PER_SECOND")?;
+        live.run(program, &language, &Defined(&self.cast, ContextId::Page), &mut out, room, "MAX_BATCH_BYTES")?;
         self.append_owed(live, &out);
         Ok(())
     }
@@ -782,6 +780,16 @@ impl Naplps {
         }
     }
 
+    /// Moves a component's object by an `ANIMATE` operation, held to the
+    /// step's output, which bounds how many a step sends (DEC-8009 item 1).
+    fn ui_move(&mut self, number: u16, x: i32, y: i32) -> Result<(), Reply> {
+        if self.staged_bytes().saturating_add(size_of::<neoteletext_rules::animate::Operation>()) > MAX_BATCH_BYTES {
+            return Err(range("MAX_BATCH_BYTES", "one step's output has no room to move a component's object"));
+        }
+        self.cast.ui_move(number, x, y);
+        Ok(())
+    }
+
     /// Makes the object `wanted` with frames of `shapes`, or changes the
     /// one numbered `existing` to it; its number.
     fn ui_make(&mut self, existing: Option<u16>, mut wanted: UiObject, shapes: &[Shape]) -> Result<u16, Reply> {
@@ -798,7 +806,7 @@ impl Naplps {
         match (self.components.ring, rect) {
             (Some((number, _, at)), Some(rect)) if (at.width, at.height) == (rect.width, rect.height) => {
                 if (at.x, at.y) != (rect.x, rect.y) {
-                    self.cast.ui_move(number, rect.x, rect.y)?;
+                    self.ui_move(number, rect.x, rect.y)?;
                 }
                 self.components.ring = Some((number, component, rect));
             }
@@ -869,7 +877,7 @@ impl Naplps {
                         && old.shapes == *shapes
                         && (old.object.width, old.object.height, old.object.cycle) == (object.width, object.height, object.cycle) =>
                 {
-                    self.cast.ui_move(old.number, object.x, object.y)?;
+                    self.ui_move(old.number, object.x, object.y)?;
                     old.number
                 }
                 Some(old) => {

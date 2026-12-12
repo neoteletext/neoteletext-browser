@@ -234,12 +234,9 @@ fn refusals_and_no_bound_on_animated_drawings() {
     for number in 0..PAST_THE_WITHDRAWN_BOUND {
         let id = format!("d{number}");
         call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}" }}"#));
+        // One step carries them all: no count of operations a step holds
+        // them back (DEC-8009 item 1).
         assert_eq!(call(&mut host, Op::RG_ANIMATE, &[], &format!(r#"{{ "operation": "show", "id": "{id}" }}"#)), Reply::Undefined);
-        // A step carries at most MAX_ANIMATE_OPERATIONS: commit as they fill one.
-        if (number + 1) % crate::limits::regis::MAX_ANIMATE_OPERATIONS == 0 {
-            let _ = host.take_batch(0, &[]);
-            host.begin_step(u64::try_from(number).unwrap());
-        }
     }
     let reply = call(&mut host, Op::RG_ANIMATION_START, &[], r#"{ "id": "a", "keyframes": [{ "x": 1 }], "timing": { "duration": 100 } }"#);
     assert!(matches!(&reply, Reply::Int(_)), "{reply:?}");

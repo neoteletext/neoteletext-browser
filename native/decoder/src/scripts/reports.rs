@@ -6,6 +6,8 @@
 //! its own renderers and its own sound state; a batch only says which
 //! things a script asked about.
 
+use std::collections::BTreeMap;
+
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::AUDIO_CHANNELS;
 use neoteletext_rules::table::TargetKind;
@@ -38,8 +40,11 @@ pub(super) struct Reports {
     /// The things that take the wheel, by handle.
     wheel: Vec<i32>,
     /// The cycles that run once and have not ended: the thing's handle
-    /// and the cycle's last frame.
-    once: Vec<(i32, u8)>,
+    /// and the cycle's last frame. Keyed, since a step may carry as many
+    /// operations as its bytes hold and the things that cycle are as many
+    /// as `MAX_CYCLE_ENDS` (DEC-8009 item 1), so that an operation costs
+    /// the decoder the same however many cycles it watches.
+    once: BTreeMap<i32, u8>,
     /// The sound of a script on each voice.
     voices: [Voice; AUDIO_CHANNELS],
     cycle_ended: Vec<i32>,
@@ -126,12 +131,14 @@ impl Reports {
         let handle = Engine::script_handle(at, operation.target.number);
         match operation.kind {
             OperationKind::Cycle { last, once, .. } => {
-                self.once.retain(|(cycling, _)| *cycling != handle);
+                self.once.remove(&handle);
                 if once && self.once.len() < MAX_CYCLE_ENDS {
-                    self.once.push((handle, last));
+                    self.once.insert(handle, last);
                 }
             }
-            OperationKind::Frame(_) | OperationKind::StopCycle | OperationKind::Reset => self.once.retain(|(cycling, _)| *cycling != handle),
+            OperationKind::Frame(_) | OperationKind::StopCycle | OperationKind::Reset => {
+                self.once.remove(&handle);
+            }
             OperationKind::Show | OperationKind::Hide | OperationKind::Look(_) | OperationKind::Move { .. } | OperationKind::Order { .. } => {}
         }
     }
@@ -205,7 +212,7 @@ impl Reports {
             // may cycle (the renderers withdrew their cycling counts,
             // REQ-7743) and no end is lost.
             let cycle_ended = &mut self.cycle_ended;
-            self.once.retain(|&(handle, last)| match engine.script_thing(at, handle) {
+            self.once.retain(|&handle, &mut last| match engine.script_thing(at, handle) {
                 Some(state) if state.frame >= last => {
                     if cycle_ended.len() < MAX_CYCLE_ENDS {
                         cycle_ended.push(handle);

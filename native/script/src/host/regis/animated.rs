@@ -4,8 +4,9 @@
 //! `animateColor` sends `S(M n(…))` for an output-map location each tick
 //! its value changes, with no script running. What is sent goes through
 //! the same staging as `nt.regis.animation` and `outputMap.set`, so the
-//! same bounds hold it: `MAX_ANIMATE_OPERATIONS`, the step's output and
-//! the host's held bytes, and the step's commit. Any drawing may hold the
+//! same bounds hold it: the step's output and the host's held bytes, and
+//! the step's commit (the count of operations a step was withdrawn,
+//! DEC-8009 item 1). Any drawing may hold the
 //! receiver's animation state: the renderer withdrew its count of them,
 //! `MAX_ANIMATED_DRAWINGS` (TODO-7754).
 

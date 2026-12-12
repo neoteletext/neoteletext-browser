@@ -9,6 +9,14 @@
 //! the page's clock, the tick being the one the batch's step was asked
 //! at. Ticks only rise, and a paused page's do not move, so a pause
 //! neither spends nor restores a budget.
+//!
+//! The NAPLPS a script appends is held to the renderer's own work, not to
+//! its bytes (DEC-8009 item 2): a meter of drawing work, earned by the
+//! ticks of the page's clock at [`NAPLPS_DRAWING_WORK_PER_SECOND`] and spent by
+//! the work the renderer did drawing the open page's stream, which the
+//! decoder reads from the renderer after each batch and before the next
+//! ([`Rates::drawn`]). A batch that appends NAPLPS while the meter has
+//! nothing in hand passes the rate.
 
 use std::collections::VecDeque;
 
@@ -17,8 +25,10 @@ use protocol::script::Batch;
 use protocol::script::batch::TeletextSettings;
 
 use super::limits::{
-    MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS, SECOND_TICKS,
+    MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND,
+    NAPLPS_REPAINT_TICKS, SECOND_TICKS,
 };
+use crate::work_meter::Meter;
 
 /// The bytes a teletext row takes in a batch: its number and its codes.
 const ROW_BYTES: usize = 1 + neoteletext_core::consts::COLUMNS;
@@ -74,6 +84,29 @@ impl Window {
     }
 }
 
+/// Microseconds in a second: the drawing meter earns by the decoder's
+/// clock, which the page's ticks are turned into.
+const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
+
+/// Which stream of which sub-page the renderer drew, by page, sub-code
+/// and generation: one terminal's, whose work only rises.
+pub type Drawn = (u16, u16, u16);
+
+/// The meter of the renderer's drawing work a channel's scripts cause,
+/// and the work of the open page's stream as it was last read.
+#[derive(Debug)]
+struct Drawing {
+    meter: Meter,
+    /// The stream last read and the work its terminal had done then.
+    seen: Option<(Drawn, u64)>,
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self { meter: Meter::new(NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND), seen: None }
+    }
+}
+
 /// Which rate a batch passed: the bound's name, as the specification's
 /// section 10.6 gives it, for the developer log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +116,7 @@ pub struct Passed(pub &'static str);
 #[derive(Debug, Default)]
 pub struct Rates {
     output: Window,
-    naplps: Window,
+    drawing: Drawing,
     navigations: Window,
     /// The tick of the last new generation of the page's NAPLPS picture.
     generation: Option<u64>,
@@ -131,8 +164,11 @@ impl Rates {
                 }
                 self.generation = Some(tick);
             }
-            if self.naplps.add(tick, append.bytes.len()) > NAPLPS_MAX_BYTES_PER_SECOND {
-                return Err(Passed("NAPLPS_MAX_BYTES_PER_SECOND"));
+            // The tick as the decoder's clock, which the meter earns by.
+            let meter = &mut self.drawing.meter;
+            meter.earn_time(tick.saturating_mul(MICROSECONDS_PER_SECOND).checked_div(SECOND_TICKS).unwrap_or(0));
+            if !append.bytes.is_empty() && !meter.may_spend() {
+                return Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND"));
             }
         }
         // Sound commands have one bound, the trusted core's
@@ -160,6 +196,23 @@ impl Rates {
             }
         }
         Ok(())
+    }
+
+    /// The renderer's work on the open page's NAPLPS stream as it stands
+    /// now (`naplps::Terminal::work_spent` of the stream `drawn`), paid
+    /// for from the drawing meter: what it did since it was last read,
+    /// the drawing a WAIT or a line's pace held back included. A stream
+    /// not read before was begun since: with `ours`, by the batch just
+    /// applied, so all of its work is the scripts'; otherwise by the
+    /// channel or by another page, so none of what it did before is.
+    pub fn drawn(&mut self, now: Option<(Drawn, u64)>, ours: bool) {
+        let spent = match (self.drawing.seen, now) {
+            (Some((was, before)), Some((stream, work))) if was == stream => work.saturating_sub(before),
+            (_, Some((_, work))) if ours => work,
+            _ => 0,
+        };
+        self.drawing.meter.spend(spent);
+        self.drawing.seen = now;
     }
 
     /// A page context ended: the next page's colours and picture start
@@ -208,10 +261,12 @@ mod tests {
         assert!(rates.count(SECOND_TICKS, &regis(piece)).is_err());
     }
 
-    /// Section 10.5: one NAPLPS generation each `NAPLPS_REPAINT_TICKS`,
-    /// and `NAPLPS_MAX_BYTES_PER_SECOND` appended.
+    /// Section 10.5: one NAPLPS generation each `NAPLPS_REPAINT_TICKS`;
+    /// and DEC-8009 item 2: NAPLPS is appended while the renderer's work
+    /// for the scripts is within `NAPLPS_DRAWING_WORK_PER_SECOND`, whatever the
+    /// bytes, and a second later after it passed.
     #[test]
-    fn naplps_generations_and_bytes_are_held() {
+    fn naplps_generations_and_drawing_work_are_held() {
         let generation =
             |bytes: usize, new_generation: bool| Batch { naplps: Some(NaplpsAppend { new_generation, bytes: vec![0x20; bytes] }), ..Batch::new(0) };
         let mut rates = Rates::default();
@@ -224,11 +279,33 @@ mod tests {
         rates.page_ended();
         assert_eq!(rates.count(NAPLPS_REPAINT_TICKS + 1, &generation(10, true)), Ok(()), "a new page's first generation");
 
+        // Bytes that cost the renderer little: far more than the 262,144
+        // a second the byte rate allowed.
         let mut rates = Rates::default();
-        let piece = NAPLPS_MAX_BYTES_PER_SECOND / 2;
-        assert_eq!(rates.count(0, &generation(piece, false)), Ok(()));
-        assert_eq!(rates.count(1, &generation(piece, false)), Ok(()));
-        assert_eq!(rates.count(2, &generation(1, false)), Err(Passed("NAPLPS_MAX_BYTES_PER_SECOND")));
+        let stream = (0x300, 0, 1);
+        rates.drawn(Some((stream, 0)), false);
+        for tick in 0..SECOND_TICKS {
+            assert_eq!(rates.count(tick, &generation(8192, false)), Ok(()), "tick {tick}");
+            rates.drawn(Some((stream, tick * 10)), true);
+        }
+        // Drawing two seconds' work in a step: the meter is a second's
+        // below nothing, and the next append waits until it is earned
+        // back, a second of ticks later.
+        let mut rates = Rates::default();
+        assert_eq!(rates.count(0, &generation(10, true)), Ok(()));
+        rates.drawn(Some((stream, 2 * NAPLPS_DRAWING_WORK_PER_SECOND)), true);
+        assert_eq!(rates.count(1, &generation(10, false)), Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND")));
+        let mut rates = Rates::default();
+        assert_eq!(rates.count(0, &generation(10, true)), Ok(()));
+        rates.drawn(Some((stream, 2 * NAPLPS_DRAWING_WORK_PER_SECOND)), true);
+        assert_eq!(rates.count(SECOND_TICKS + 1, &generation(10, false)), Ok(()), "a second later");
+        // Work the channel's own stream did before the scripts drew on it
+        // is not theirs; what its player drew of their bytes since is.
+        let mut rates = Rates::default();
+        rates.drawn(Some(((0x301, 0, 4), NAPLPS_DRAWING_WORK_PER_SECOND * 3)), false);
+        assert_eq!(rates.count(1, &generation(10, false)), Ok(()), "the channel's drawing is not the scripts'");
+        rates.drawn(Some(((0x301, 0, 4), NAPLPS_DRAWING_WORK_PER_SECOND * 5)), false);
+        assert_eq!(rates.count(2, &generation(10, false)), Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND")), "drawn by the player since");
     }
 
     /// Section 10.5 and the security review's finding S-10: one colour

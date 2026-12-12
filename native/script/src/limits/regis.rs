@@ -77,8 +77,8 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 /// The highest forced look: 0 none, 1 hover, 2 pressed, 3 alternative
 /// (the rule table's).
 pub const MAX_LOOK: i32 = neoteletext_rules::limits::MAX_LOOK as i32;
-/// The most animation operations one step's batch carries (the link's).
-pub const MAX_ANIMATE_OPERATIONS: usize = neoteletext_rules::limits::MAX_ANIMATE_OPERATIONS;
+// A step's animation operations are as many as its output holds
+// (`MAX_BATCH_BYTES`); the count of 64 was withdrawn (DEC-8009 item 1).
 /// The most drawings whose painting is watched (the link's bound, which
 /// is the renderer's).
 pub const MAX_WATCHED_PAINTINGS: usize = protocol::script::MAX_WATCHED_PAINTINGS;

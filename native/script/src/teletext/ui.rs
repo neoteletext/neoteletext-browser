@@ -21,18 +21,17 @@
 //! A component is drawn whole into a copy of the page, and the copy is
 //! kept only when the page's local enhancement data still fits
 //! ([`Teletext::change`]): a component the page has no triplets or
-//! controls for is refused by `LOCAL_TRIPLETS` or `MAX_SPRITES`, and
+//! controls for is refused by `LOCAL_TRIPLETS` or `MAX_CONTROLS`, and
 //! nothing is changed. Erasing a component blanks the cells it wrote,
 //! clears the overlay where it set it and removes its controls: the
 //! cells of its area it never wrote, where another component may lie,
 //! are left alone.
 
 use neoteletext_core::consts::{ALPHA_BLACK, COLOUR_BLACK, COLOUR_WHITE, DOUBLE_HEIGHT, MOSAIC_BIT5, MOSAIC_BLACK, MOSAIC_FULL, SPACE};
-use protocol::script::ContextId;
 use protocol::script::batch::Label;
 use protocol::script::teletext::{control_cell, control_handle};
 
-use super::limits::{LAST_COLOUR8, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY};
+use super::limits::{LAST_COLOUR8, LAST_DOUBLE_HEIGHT_ROW, LAST_ENTRY, MAX_CONTROLS};
 use super::model::{Control, OverlayCell, PlaneCell, Rect};
 use super::{Teletext, range, type_error};
 use crate::host::Reply;
@@ -436,8 +435,6 @@ impl Painter for Teletext {
                 index: *part,
             }));
         }
-        let room = self.control_room(ContextId::Page);
-        let channel_cells = self.channel_cells();
         self.change(|model| {
             model.controls.retain(|control| !removed.contains(&(control.row, control.column)));
             for rect in &erased {
@@ -461,9 +458,9 @@ impl Painter for Teletext {
                     return Err(type_error("a control already holds one of the cells the component's control needs"));
                 }
                 // Each row of a component the pointer takes is a control,
-                // one of the page's places it shares with its sprites.
-                if super::owned_controls(&model.controls, &channel_cells, ContextId::Page) >= room {
-                    return Err(super::things_full());
+                // one of the page's `MAX_CONTROLS`.
+                if model.controls.len() >= MAX_CONTROLS {
+                    return Err(super::controls_full());
                 }
                 model.controls.push(Control { row: *row, column: *column, width: *width, height: 1, look: 0, hidden: false, scope: 0 });
             }

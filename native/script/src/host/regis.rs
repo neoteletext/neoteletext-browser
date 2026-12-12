@@ -46,9 +46,9 @@ use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payloa
 use crate::json::{self, Fields, Path, Value};
 use crate::limits::regis::{
     API_SCREEN_HEIGHT, API_SCREEN_WIDTH, DEFAULT_LAYER, DEFINABLE_LOCATIONS, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS,
-    MACROGRAPHS, MAX_ANIMATE_OPERATIONS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH,
-    MAX_FILL_VERTICES, MAX_FRAME, MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS,
-    MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
+    MACROGRAPHS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_FILL_VERTICES, MAX_FRAME,
+    MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS, MAX_WHEEL_THINGS, MIN_COORDINATE,
+    MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
 };
 use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::link::Context as _;
@@ -2231,9 +2231,10 @@ impl Host {
         if drawing.moved.is_some() {
             kinds.push(OperationKind::Move { relative: false, x: drawing.x, y: drawing.y });
         }
-        if self.regis.animate.len().saturating_add(kinds.len()) > MAX_ANIMATE_OPERATIONS {
-            return Err(range("MAX_ANIMATE_OPERATIONS", "the step asked for as many animation operations as it may"));
-        }
+        // All of the reset's operations or none: the step's output and the
+        // host's state hold them, as they hold one (DEC-8009 item 1).
+        let bytes = kinds.len().saturating_mul(size_of::<Operation>());
+        self.room(bytes, bytes)?;
         for kind in kinds {
             self.regis_animate_kind(number, kind)?;
         }
@@ -2276,9 +2277,6 @@ impl Host {
         let regis = &self.regis;
         if regis.get(number).is_none() {
             return Err(type_error("not a drawing"));
-        }
-        if regis.animate.len() >= MAX_ANIMATE_OPERATIONS {
-            return Err(range("MAX_ANIMATE_OPERATIONS", "the step asked for as many animation operations as it may"));
         }
         let operation = Operation { target: Target { kind: TargetKind::Object, number }, kind };
         if operation.check().is_err() {

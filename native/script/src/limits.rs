@@ -295,6 +295,14 @@ pub const MAX_STEP_PAINTED: usize = protocol::script::MAX_WATCHED_PAINTINGS;
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's `MAX_CYCLE_ENDS` is the one definition.
 pub const MAX_STEP_CYCLE_ENDS: usize = protocol::script::MAX_CYCLE_ENDS;
+// Every thing that can run a cycle on one page can have its end told in
+// one step (DEC-8009; the count of cycling objects it was equal to is
+// withdrawn): a teletext page's sprites and controls, a ReGIS page's
+// drawings, and a NAPLPS page's objects, of which there are fewer than
+// the renderer's memory for them divided by one object's own size.
+const _: () = assert!(crate::teletext::sprites::limits::MAX_SPRITES + crate::teletext::limits::MAX_CONTROLS <= MAX_STEP_CYCLE_ENDS);
+const _: () = assert!(regis::MOST_DRAWINGS <= MAX_STEP_CYCLE_ENDS);
+const _: () = assert!(naplps::limits::MAX_OBJECT_STATE_BYTES / size_of::<naplps::Object>() <= MAX_STEP_CYCLE_ENDS);
 /// See [`MAX_STEP_PAINTED`].
 /// The protocol crate's constant of the same name is the one definition (`protocol::script`).
 pub const MAX_SOUND_REPORTS: usize = protocol::script::MAX_SOUND_REPORTS;

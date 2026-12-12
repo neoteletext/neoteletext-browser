@@ -552,6 +552,14 @@ impl Engine {
         Ok(self.arrivals())
     }
 
+    /// The NAPLPS stream the open sub-page `at` draws and the renderer's
+    /// work on it so far (DEC-8009 item 2), or none for a page not drawn
+    /// in NAPLPS.
+    #[must_use]
+    pub fn script_naplps_drawn(&self, at: ScriptPage) -> Option<((u16, u16, u16), u64)> {
+        (at.renderer == Renderer::Naplps).then(|| self.naplps.drawn_work(at.page, at.sub)).flatten()
+    }
+
     /// The numbered drawings of the open ReGIS sub-page whose painting a
     /// script watches (the batch's section WATCH, at most the renderer's
     /// `MAX_WATCHED_PAINTINGS`).

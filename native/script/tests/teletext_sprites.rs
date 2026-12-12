@@ -22,7 +22,8 @@ use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
 use neoteletext_script::limits::MAX_HOST_STATE_BYTES;
 use neoteletext_script::ops::PointerAction;
-use neoteletext_script::teletext::sprites::limits::{MAX_ANIMATED_OBJECTS, MAX_CYCLING_OBJECTS, PAGE_SHARE_SPRITES};
+use neoteletext_script::teletext::limits::MAX_CONTROLS;
+use neoteletext_script::teletext::sprites::limits::MAX_SPRITES;
 use protocol::script::batch::{FrameRef, Label};
 use protocol::script::{Batch, ContextFlags, ContextId, EventKind, Renderer};
 use sprite_receiver::SpriteReceiver;
@@ -162,8 +163,10 @@ fn the_sprite_api_as_a_script_sees_it() {
 
 /// Section 3.1: a page with no script of its own still has the channel
 /// context's sprites. The channel context draws them when it is shown
-/// the page, in the overlay's layer alone and within its share; they are
-/// dropped when the page is hidden; the page's plane is not its to draw.
+/// the page, in the overlay's layer alone, and has the whole of the
+/// page's `MAX_SPRITES` when the page draws none (DEC-8009 item 4: no
+/// share is kept); they are dropped when the page is hidden; the page's
+/// plane is not its to draw.
 #[test]
 fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     let mut container = container();
@@ -178,9 +181,10 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
           throws("the overlay's layer alone", TypeError, "the channel context draws in the overlay's layer, 3, alone", () => tt.sprite("other", one({ layer: 2 })));
           throws("and stays there", TypeError, "the channel context draws in the overlay's layer", () => tt.animation.order("badge", 1, 0));
           throws("the plane is the page's", TypeError, "only the page context draws", () => tt.page.put(1, 0, "x"));
-          for (let n = 0; n < 3; n++) tt.sprite("more-" + n, one({ class: "more", row: 2, column: n }));
-          throws("its share", RangeError, "CHANNEL_SHARE_SPRITES: ", () => tt.sprite("one-more", one()));
-          equal("removed by class", tt.remove(".more"), 3);
+          let made = 0;
+          try { for (;;) { tt.sprite("more-" + made, one({ class: "more", row: 2, column: made % 40 })); made++; } } catch (error) { equal("refused by name", error.message.split(":")[0], "MAX_SPRITES"); }
+          equal("the page's whole budget, with the badge", made + 1, tt.limits.maxSprites);
+          equal("removed by class", tt.remove(".more"), made);
           tt.animation.move("badge", 2, 38);
           equal("its bounds", JSON.stringify(tt.bounds("badge")), '{"x":38,"y":2,"width":1,"height":1}');
           done();
@@ -197,7 +201,7 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     let opened = container.step(&tick(0, 0)).unwrap();
     assert_checks(&lines(&opened), 1);
     let shown = container.step(&with_events(1, 1, vec![page_shown()])).unwrap();
-    assert_checks(&lines(&shown), 7);
+    assert_checks(&lines(&shown), 8);
     let declared = shown.sprites.clone().unwrap();
     assert_eq!(declared.iter().map(|one| (one.number, one.row, one.column, one.layer)).collect::<Vec<_>>(), vec![(1, 2, 38, 3)]);
     let star = FrameRef { source: ObjectSource::Public, kind: ObjectKind::Passive, number: ObjectNumber(1) };
@@ -205,16 +209,17 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     assert_eq!(shown.labels, Some(vec![Label { handle: 1, label: "Channel".into() }]));
 
     let hidden = container.step(&with_events(2, 2, vec![plain_event(EventKind::PageHide, [0x100, 0, 0, 0])])).unwrap();
-    assert_checks(&lines(&hidden), 9);
+    assert_checks(&lines(&hidden), 10);
     // Shown the page again, it draws again, on a state of its own.
     let again = container.step(&with_events(3, 3, vec![page_shown()])).unwrap();
-    assert_checks(&lines(&again), 15);
+    assert_checks(&lines(&again), 17);
     assert_eq!(again.sprites.as_ref().map(Vec::len), Some(1));
 }
 
-/// Section 3.1: the two levels on one page. Each has its share of the
-/// page's sprites, neither can name the other's sprite, and the page's
-/// frames are its Local Objects while the channel's are public.
+/// Section 3.1: the two levels on one page. They share one budget of the
+/// page's sprites, with no share kept for either (DEC-8009 item 4),
+/// neither can name the other's sprite, and the page's frames are its
+/// Local Objects while the channel's are public.
 #[test]
 fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
     let mut container = container();
@@ -235,12 +240,12 @@ fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
         const one = (more) => Object.assign({ frames: ["p"], row: 2, column: 2, rows: 1, columns: 1 }, more);
         tt.sprite("one", one());
         tt.sprite("two", one({ column: 4, layer: 3 }));
-        equal("numbers rise", JSON.stringify(nt.budget().sprites), '{"used":2,"limit":32}');
+        equal("numbers rise", nt.budget().sprites.used, 2);
         nt.addEventListener("tick", () => {
           let made = 0;
           try { for (;;) { tt.sprite("more-" + made, one({ row: 5, column: 5 })); made++; } } catch (error) { equal("refused by name", error.message.split(":")[0], "MAX_SPRITES"); }
-          equal("the page's share with the channel's one beside it", made + 2, 28);
-          equal("all of them", nt.budget().sprites.used, 29);
+          equal("the whole budget, the channel's one beside it", made + 3, tt.limits.maxSprites);
+          equal("all of them", nt.budget().sprites.used, tt.limits.maxSprites);
           throws("the channel's sprite is not the page's to change", TypeError, "", () => tt.animation.move("c", 1, 1));
           done();
         });
@@ -254,7 +259,7 @@ fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
     let first = container.step(&with_events(0, 0, vec![page_shown()])).unwrap();
     assert_checks(&lines(&first), 8);
     let declared = first.sprites.clone().unwrap();
-    assert_eq!(declared.len(), PAGE_SHARE_SPRITES + 1);
+    assert_eq!(declared.len(), MAX_SPRITES);
     let public = declared.iter().filter(|one| one.frames[0].source == ObjectSource::Public).count();
     assert_eq!(public, 1, "the channel context's frame is public, the page context's Local");
     let mut receiver = SpriteReceiver::new("en");
@@ -271,8 +276,9 @@ fn control_triplets(triplets: &[protocol::script::batch::Triplet]) -> usize {
 
 /// Section 3.1 and DEC-7766 (TODO-7961): on a teletext page the channel
 /// context declares controls, and defines Local Objects of its own that
-/// its sprites show, within its share of `MAX_SPRITES`
-/// (`CHANNEL_SHARE_SPRITES`, sprites and controls together), on a page
+/// its sprites show, within the page's `MAX_CONTROLS` and `MAX_SPRITES`,
+/// which it shares with the page with no share of its own (DEC-8009
+/// item 4, which withdrew `CHANNEL_SHARE_SPRITES`), on a page
 /// with no script of its own; the page's X/26 carries them, a receiver
 /// draws the sprite's Local Object, and they go with the page. This failed
 /// on 50771b6d, which refused both from the channel context.
@@ -289,9 +295,9 @@ fn the_channel_context_declares_controls_and_shows_its_own_local_objects() {
           equal("its bounds", JSON.stringify(tt.bounds("home")), '{"x":0,"y":2,"width":4,"height":1}');
           tt.sprite("spare", { frames: ["time"], row: 3, column: 0, rows: 1, columns: 5 });
           tt.control("more", 4, 0, 4);
-          throws("the share holds sprites and controls", RangeError, "CHANNEL_SHARE_SPRITES: ", () => tt.control("past", 5, 0, 4));
+          equal("no share holds it back", tt.control("past", 5, 0, 4), undefined);
           tt.control("more", 6, 0, 4);
-          equal("a control replaced in a full share", JSON.stringify(tt.bounds("more")), '{"x":0,"y":6,"width":4,"height":1}');
+          equal("a control replaced", JSON.stringify(tt.bounds("more")), '{"x":0,"y":6,"width":4,"height":1}');
           equal("removed", tt.remove("spare"), 1);
           done();
         });
@@ -305,7 +311,7 @@ fn the_channel_context_declares_controls_and_shows_its_own_local_objects() {
     let shown = container.step(&with_events(0, 0, vec![page_shown()])).unwrap();
     assert_checks(&lines(&shown), 5);
     let triplets = shown.teletext_enhancement.clone().expect("the channel's controls and object are the page's X/26");
-    assert_eq!(control_triplets(&triplets), 2, "two controls of the channel's: {triplets:?}");
+    assert_eq!(control_triplets(&triplets), 3, "three controls of the channel's: {triplets:?}");
     let declared = shown.sprites.clone().unwrap();
     assert_eq!(declared.iter().map(|one| (one.number, one.row, one.column, one.layer)).collect::<Vec<_>>(), vec![(1, 1, 35, 3)]);
     assert_eq!(declared[0].frames.iter().map(|frame| (frame.source, frame.kind)).collect::<Vec<_>>(), vec![(ObjectSource::Local, ObjectKind::Passive)]);
@@ -398,30 +404,20 @@ fn a_hostile_page_cannot_pass_the_sprites_or_grow_the_host() {
     for at in 0..12_u32 {
         let batch = container.step(&tick(at, u64::from(at))).unwrap();
         let _ = view(&batch);
-        assert!(batch.sprites.as_ref().is_none_or(|sprites| sprites.len() <= PAGE_SHARE_SPRITES));
+        assert!(batch.sprites.as_ref().is_none_or(|sprites| sprites.len() <= MAX_SPRITES));
         receiver.take(&batch, at);
         let _ = receiver.grid(at);
         let (states, cycling) = receiver.states();
-        assert!(states <= MAX_ANIMATED_OBJECTS && cycling <= MAX_CYCLING_OBJECTS, "tick {at}: {states} states, {cycling} cycling");
+        assert!(states <= MAX_SPRITES + MAX_CONTROLS && cycling <= MAX_SPRITES, "tick {at}: {states} states, {cycling} cycling");
         said.extend(lines(&batch));
     }
     assert_eq!(receiver.refused, Vec::<String>::new());
     assert_eq!(said.len(), 12, "{said:#?}");
     // MAX_WHEEL_THINGS, the rule table's MAX_POINTER_OBJECTS, is past the
     // sprites a page may hold, so the wheel refuses none of them.
-    const { assert!(PAGE_SHARE_SPRITES < protocol::script::batch::MAX_WHEEL_THINGS) };
+    const { assert!(MAX_SPRITES < protocol::script::batch::MAX_WHEEL_THINGS) };
     let last = said.last().unwrap();
-    for bound in [
-        "MAX_SPRITES",
-        "MAX_OBJECT_FRAMES",
-        "OBJECT_NUMBER_BITS",
-        "TELETEXT_ROWS",
-        "MAX_SPRITE_ROW",
-        "MAX_CYCLING_OBJECTS",
-        "LAST_LAYER",
-        "SPRITE_ORDER",
-        "TypeError",
-    ] {
+    for bound in ["MAX_SPRITES", "MAX_OBJECT_FRAMES", "OBJECT_NUMBER_BITS", "TELETEXT_ROWS", "MAX_SPRITE_ROW", "LAST_LAYER", "SPRITE_ORDER", "TypeError"] {
         assert!(last.contains(&format!("\"{bound}\":")), "nothing was refused by {bound}: {last}");
     }
     println!("{last}");
@@ -433,12 +429,15 @@ fn a_hostile_page_cannot_pass_the_sprites_or_grow_the_host() {
     assert!(container.stopped().is_none());
 }
 
-/// ANIM-6 as section 5.7 surfaces it: a page's sprites and controls share
-/// the receiver's 32 animation states, and 16 may cycle. Since the
-/// sprites and controls of both levels together are at most 32, every
-/// one has a state; a page that asks for more cycles is refused by name,
-/// and the engine, given the batches, never meets an operation it has no
+/// ANIM-6 as section 5.7 surfaces it after DEC-8009 item 3: the receiver
+/// holds an animation state for every sprite and every control, and any
+/// of them may cycle, so a page that gives every control a look and every
+/// sprite a frame and a cycle on every tick is refused nothing, more of
+/// its sprites cycle at once than the 16 the engine allowed before, and
+/// the engine, given the batches, never meets an operation it has no
 /// state or no cycle for, though sprites are made and removed throughout.
+/// It needs the engine's DEC-8009 change (its states sized as
+/// `MAX_SPRITES + MAX_CONTROLS`, its count of cycling objects withdrawn).
 #[test]
 fn a_hostile_page_cannot_ask_the_receiver_for_more_animation_state_than_it_has() {
     let mut container = container();
@@ -457,8 +456,11 @@ fn a_hostile_page_cannot_ask_the_receiver_for_more_animation_state_than_it_has()
     assert_eq!(receiver.refused, Vec::<String>::new());
     let said = all_lines(&batches.into_iter().map(Ok).collect::<Vec<_>>());
     let last = said.last().unwrap();
-    assert!(last.contains("\"MAX_CYCLING_OBJECTS\":"), "{last}");
-    assert!(most.0 <= MAX_ANIMATED_OBJECTS && most.1 == MAX_CYCLING_OBJECTS, "the receiver held {most:?} states and cycles at most");
+    assert_eq!(last, "{}", "nothing is refused");
+    // 17 sprites ask to cycle at once, one more than the engine's
+    // withdrawn `MAX_CYCLING_OBJECTS`.
+    let cycling_asked = 17;
+    assert!(most.0 <= MAX_SPRITES + MAX_CONTROLS && most.1 >= cycling_asked, "the receiver held {most:?} states and cycles at most");
     println!("{last}; the receiver held {most:?} states and cycles at most");
 }
 

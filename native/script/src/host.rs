@@ -1223,7 +1223,7 @@ impl Host {
                 // sprite's making or changing puts in the step's output,
                 // are what teletext stages whose size a script chooses.
                 let output = match op {
-                    Op::TT_SPRITE | Op::TT_SET | Op::TT_CONTROL => crate::teletext::sprites::limits::SPRITE_OUTPUT_BYTES.saturating_add(MAX_LABEL_BYTES),
+                    Op::TT_SPRITE | Op::TT_SET | Op::TT_CONTROL => self.teletext.sprite_output_bound(op).saturating_add(MAX_LABEL_BYTES),
                     _ => 0,
                 };
                 self.room(MAX_LABEL_BYTES, output)?;

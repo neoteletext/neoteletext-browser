@@ -18,18 +18,16 @@ pub mod stream;
 mod ui;
 pub mod writer;
 
-use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use protocol::script::batch::NaplpsAppend;
 use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
-use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_BYTES_PER_SECOND, NAPLPS_REPAINT_TICKS};
+use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_REPAINT_TICKS};
 use self::stream::{Changed, ENTRIES, Encoder, Lengths, Mode, Place, State, Tracked};
 use self::writer::Painter;
 use super::{Host, Ints, Payload, Reply, has_control, no_payload, range, text_of, type_error};
 use crate::json::{self, Fields, Path, Value};
-use crate::limits::TICKS_PER_SECOND;
 use crate::ops::Op;
 
 /// Why a call was refused: the two errors a script is thrown (section 3.8).
@@ -116,8 +114,6 @@ pub struct Naplps {
     new_generation: bool,
     /// The bytes the callback running has appended.
     callback_bytes: usize,
-    /// The bytes appended in the last second: tick and count.
-    second: VecDeque<(u64, usize)>,
     /// The tick of the last generation's start.
     generation_tick: Option<u64>,
     /// The tenths of a second of WAIT written in this generation.
@@ -145,7 +141,6 @@ impl Default for Naplps {
             staged: Vec::new(),
             new_generation: false,
             callback_bytes: 0,
-            second: VecDeque::new(),
             generation_tick: None,
             wait_tenths: 0,
             tick: 0,
@@ -241,7 +236,6 @@ impl Naplps {
             .saturating_add(self.language.len())
             .saturating_add(names)
             .saturating_add(self.held.as_ref().map_or(0, |held| held.bytes.len()))
-            .saturating_add(self.second.len().saturating_mul(size_of::<(u64, usize)>()))
             .saturating_add(self.cast.state_bytes())
             .saturating_add(self.components.state_bytes())
     }
@@ -262,27 +256,14 @@ impl Naplps {
         }
     }
 
-    /// The bytes that may still be appended in this callback, and in this second.
-    fn rooms(&mut self) -> (usize, usize) {
-        (NAPLPS_MAX_BYTES_PER_CALLBACK.saturating_sub(self.callback_bytes), NAPLPS_MAX_BYTES_PER_SECOND.saturating_sub(self.second_bytes()))
+    /// The bytes that may still be appended in this callback.
+    const fn callback_room(&self) -> usize {
+        NAPLPS_MAX_BYTES_PER_CALLBACK.saturating_sub(self.callback_bytes)
     }
 
-    /// The bytes appended in the second ending now.
-    fn second_bytes(&mut self) -> usize {
-        let tick = self.tick;
-        while self.second.front().is_some_and(|(at, _)| at.saturating_add(TICKS_PER_SECOND) <= tick) {
-            self.second.pop_front();
-        }
-        self.second.iter().fold(0_usize, |sum, (_, count)| sum.saturating_add(*count))
-    }
-
-    /// Counts `bytes` appended now against the callback and the second.
-    fn count(&mut self, bytes: usize) {
+    /// Counts `bytes` appended now against the callback.
+    const fn count(&mut self, bytes: usize) {
         self.callback_bytes = self.callback_bytes.saturating_add(bytes);
-        match self.second.back_mut() {
-            Some((at, count)) if *at == self.tick => *count = count.saturating_add(bytes),
-            _ => self.second.push_back((self.tick, bytes)),
-        }
     }
 
     /// Appends `bytes` where the stream's next bytes go: after a held
@@ -300,8 +281,8 @@ impl Naplps {
         self.put(bytes);
     }
 
-    /// Counts against the second only, and appends, bytes the host owes
-    /// (a generation's opening; the components' drawing).
+    /// Appends, counting against no callback, bytes the host owes (a
+    /// generation's opening; the components' drawing).
     fn stage_owed(&mut self, bytes: &[u8]) {
         let callback = self.callback_bytes;
         self.stage(bytes);
@@ -369,12 +350,11 @@ impl Naplps {
         }
         self.cast.budget(context, out);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        let second =
-            self.second.iter().filter(|(at, _)| at.saturating_add(TICKS_PER_SECOND) > self.tick).fold(0_usize, |sum, (_, bytes)| sum.saturating_add(*bytes));
         // A figure with no bound of its own is reported with a null
         // limit: WAITs play whole (the renderer withdrew its WAIT budget).
-        let entries: [(&str, u64, Option<u64>); 3] = [
-            ("appendedBytesThisSecond", count(second), Some(count(NAPLPS_MAX_BYTES_PER_SECOND))),
+        // The bytes a second have no bound here: the decoder holds the
+        // drawing they cost (DEC-8009 item 2).
+        let entries: [(&str, u64, Option<u64>); 2] = [
             ("waitTicks", u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), None),
             ("colorMapNames", count(self.names.iter().flatten().count()), Some(u64::from(ENTRIES))),
         ];
@@ -455,7 +435,7 @@ pub fn prelude_bounds() -> [(&'static str, i64); 13] {
         ("KIND_MACRO_OBJECT", i64::from(cast::KIND_MACRO_OBJECT)),
         ("KIND_REGION", i64::from(cast::KIND_REGION_OBJECT)),
         ("MAX_OBJECT_FRAMES", count(limits::MAX_OBJECT_FRAMES)),
-        ("MAX_OBJECTS", count(limits::MAX_OBJECTS)),
+        ("MAX_OBJECT_STATE_BYTES", count(limits::MAX_OBJECT_STATE_BYTES)),
         ("DEFINABLE_CODES", count(limits::DEFINABLE_CODES)),
         ("MAX_LABEL_BYTES", count(crate::limits::MAX_LABEL_BYTES)),
         ("BACKDROP_HANDLE", i64::from(BACKDROP_HANDLE)),
@@ -602,13 +582,9 @@ impl Host {
     }
 
     /// Room in the step's output and the host's state for `bytes` more of
-    /// NAPLPS, and in the callback's and the second's allowances.
+    /// NAPLPS, and in the callback's allowance.
     fn naplps_room(&mut self, bytes: usize) -> Result<(), Reply> {
-        let (callback, second) = self.naplps.rooms();
-        if bytes > second {
-            return Err(Reply::Range("NAPLPS_MAX_BYTES_PER_SECOND: no more NAPLPS may be appended in this second".to_owned()));
-        }
-        if bytes > callback {
+        if bytes > self.naplps.callback_room() {
             return Err(Reply::Range("NAPLPS_MAX_BYTES_PER_CALLBACK: no more NAPLPS may be appended in this callback".to_owned()));
         }
         self.room(bytes, bytes)
@@ -679,7 +655,7 @@ impl Host {
         // The components, painted on the stream, are painted again over
         // the new generation (work package U3).
         let own = encoder.out.len();
-        if own > self.naplps.rooms().0.min(self.naplps.rooms().1.saturating_sub(opening.len())) {
+        if own > self.naplps.callback_room() {
             return Err(Reply::Range("NAPLPS_MAX_BYTES_PER_CALLBACK: the repaint's instructions are more than may be appended now".to_owned()));
         }
         let replaced = if self.naplps.held.is_some() { 0 } else { self.naplps.staged.len() };
@@ -726,8 +702,7 @@ impl Host {
             let language = if named.is_empty() { self.naplps.language.clone() } else { named };
             let mut painter = self.naplps.components_painter();
             let mut out = Vec::new();
-            if painter.run(&program, &language, &cast::Defined(&self.naplps.cast, ContextId::Page), &mut out, usize::MAX, "NAPLPS_MAX_BYTES_PER_SECOND").is_ok()
-            {
+            if painter.run(&program, &language, &cast::Defined(&self.naplps.cast, ContextId::Page), &mut out, usize::MAX, "MAX_BATCH_BYTES").is_ok() {
                 self.naplps.append_owed(painter, &out);
             }
         }

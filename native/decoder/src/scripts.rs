@@ -1336,6 +1336,11 @@ impl Scripts {
     /// it asks of the browser.
     fn take_batch(&mut self, waiting: &Waiting, batch: &Batch, engine: &mut Engine, out: &mut dyn Write) -> Result<Outcome, ProtocolError> {
         let mut outcome = Outcome::default();
+        // The renderer's drawing of the open page's NAPLPS since the last
+        // batch, a WAIT's or a pace's held bytes drawn since, is paid for
+        // before the next append is let through (DEC-8009 item 2).
+        let drawn = self.target(engine).and_then(|at| engine.script_naplps_drawn(at));
+        self.rates.drawn(drawn, false);
         if let Err(passed) = self.rates.count(waiting.tick, batch) {
             Self::defaults(&waiting.events, out)?;
             self.fail(FailReason::Link, &format!("{}: the script host passed a rate this decoder holds", passed.0), out)?;
@@ -1365,6 +1370,9 @@ impl Scripts {
                 Ok(arrived) => {
                     outcome.arrived.extend(arrived);
                     outcome.applied = true;
+                    // What drawing the batch's NAPLPS cost; a generation
+                    // it began is all the scripts'.
+                    self.rates.drawn(engine.script_naplps_drawn(at), batch.naplps.as_ref().is_some_and(|append| append.new_generation));
                 }
                 Err(refused) => {
                     self.fail(FailReason::Link, refused.0, out)?;

@@ -22,9 +22,45 @@ const _: () = assert!(MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND >= protocol::script::ba
 /// The fewest ticks between two generations of a page's NAPLPS picture
 /// (`NAPLPS_REPAINT_TICKS`, section 10.5): half a second.
 pub const NAPLPS_REPAINT_TICKS: u64 = 30;
-/// The most NAPLPS bytes appended in any second of ticks
-/// (`NAPLPS_MAX_BYTES_PER_SECOND`).
-pub const NAPLPS_MAX_BYTES_PER_SECOND: usize = 262_144;
+/// The NAPLPS renderer's work a channel's scripts may have it do in a
+/// second of ticks, drawing what they append to the open page's stream
+/// (`NAPLPS_DRAWING_WORK_PER_SECOND`; DEC-8009 item 2, REQ-7743 item 2: the
+/// processor time the decoder draws for, measured as the renderer's own
+/// work units, `naplps::Terminal::work_spent`). It replaced a rate of
+/// 262,144 bytes a second (`NAPLPS_MAX_BYTES_PER_SECOND`), a guess from an
+/// early prototype: a few bytes can fill the screen many times, and a
+/// page of thin lines was held back at a quarter of its time.
+///
+/// Derivation, on the renderer's measurements, which the decoder's
+/// rebuild and repaint meters rest on too (`crate::naplps`): one whole
+/// `WORK_CAP` of drawing takes 2.33 seconds on oldvga, the low-end
+/// reference machine (Intel Core i3-4130, release build, 6 December 2026,
+/// the renderer's `tests/work.rs`; 514 to 542 milliseconds on chunko, 3
+/// December 2026), so a unit of drawing is about 35 nanoseconds there.
+/// A channel's scripts are given a quarter of one of its cores for the
+/// drawing they cause, as the rebuild meter gives a channel's pictures
+/// about a quarter of a core of the machine it was measured on: a
+/// quarter second of drawing a second, `WORK_CAP × 25 ÷ 233`, about
+/// 7,120,000 units, some 13 whole-screen fills of the 960 by 540 raster.
+///
+/// TO BE MEASURED on oldvga in the final measurement pass (DEC-8009,
+/// "the figures ... fixed after measurement"): the drawing time of a
+/// second of this work on oldvga, which the derivation takes to be a
+/// quarter second, and the demonstration site's page 171 (thin lines) and
+/// a page of whole-screen fills against it.
+pub const NAPLPS_DRAWING_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP * NAPLPS_CORE_SHARE_PERCENT / NAPLPS_WORK_CAP_CENTISECONDS;
+/// The share of one of oldvga's cores, in hundredths, that a channel's
+/// scripts may have the NAPLPS renderer draw for them (a quarter).
+const NAPLPS_CORE_SHARE_PERCENT: u64 = 25;
+/// The time one whole `WORK_CAP` of drawing takes on oldvga, in
+/// hundredths of a second: 2.33 seconds (the NAPLPS renderer's
+/// `WORK_CAP`, measured on 6 December 2026).
+const NAPLPS_WORK_CAP_CENTISECONDS: u64 = 233;
+/// The most drawing work the meter holds in hand: one second's, so that
+/// what is not spent in a quiet second is not saved up for a burst
+/// longer than a second's share, as the repaint meter holds a second's.
+pub const NAPLPS_DRAWING_WORK_HELD: u64 = NAPLPS_DRAWING_WORK_PER_SECOND;
+const _: () = assert!(NAPLPS_DRAWING_WORK_PER_SECOND > 0 && NAPLPS_DRAWING_WORK_PER_SECOND < naplps::limits::WORK_CAP);
 /// The most redefinitions of one colour entry in any second of ticks
 /// (`MAX_COLOUR_SETS_PER_SECOND`): three flashes, the most that is safe
 /// for a viewer (the security review's finding S-10).
