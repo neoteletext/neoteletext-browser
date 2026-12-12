@@ -89,29 +89,30 @@ fn a_rounded_rectangle_keeps_inside_its_rectangle_and_its_corners_open() {
     assert_eq!(alphas(&lines, 22, 12)[5 * 22 + 10], 255);
 }
 
-/// A surface 4 by 1 pixels drawn whole, black.
-fn black() -> Surface {
+/// A surface 4 by 1 pixels drawn whole, black, and its words.
+fn black() -> (Surface, Vec<u32>) {
     let mut surface = Surface::new(4, 1);
-    surface.begin(DeviceBox::whole(4, 1));
-    surface
+    let mut words = vec![0; surface.words()];
+    surface.begin(&mut words, DeviceBox::whole(4, 1));
+    (surface, words)
 }
 
 #[test]
 fn source_over_lays_colour_by_its_coverage() {
-    let mut surface = black();
-    surface.span(0, 0, 4, Source::Solid(WHITE), Some(&[255, 128, 0, 64]));
-    surface.end();
-    assert_eq!(surface.words, vec![0x00FF_FFFF, 0x0080_8080, 0, 0x0040_4040]);
+    let (mut surface, mut words) = black();
+    surface.span(&mut words, 0, 0, 4, Source::Solid(WHITE), Some(&[255, 128, 0, 64]));
+    surface.end(&mut words);
+    assert_eq!(words, vec![0x00FF_FFFF, 0x0080_8080, 0, 0x0040_4040]);
     // Half-strength black over white: dimming.
-    let mut surface = surface_of(0x00FF_FFFF);
-    surface.span(0, 0, 1, Source::Solid([0, 0, 0, 128]), None);
-    assert_eq!(surface.words[0], 0x007F_7F7F);
+    let (mut surface, mut words) = surface_of(0x00FF_FFFF);
+    surface.span(&mut words, 0, 0, 1, Source::Solid([0, 0, 0, 128]), None);
+    assert_eq!(words[0], 0x007F_7F7F);
 }
 
-fn surface_of(word: u32) -> Surface {
-    let mut surface = black();
-    surface.words.fill(word);
-    surface
+fn surface_of(word: u32) -> (Surface, Vec<u32>) {
+    let (surface, mut words) = black();
+    words.fill(word);
+    (surface, words)
 }
 
 /// A clip is a layer at its edges: what is drawn inside it is laid over
@@ -119,33 +120,33 @@ fn surface_of(word: u32) -> Surface {
 /// shape, as the interface was drawn before this rasteriser (DEC-7168).
 #[test]
 fn a_clip_lays_what_it_holds_over_its_edge_once() {
-    let mut surface = black();
+    let (mut surface, mut words) = black();
     // A clip covering half of the first and last pixels.
     surface.push_clip(0.5, 0.0, 3.5, 1.0);
-    surface.span(0, 0, 4, Source::Solid(RED), None);
-    surface.span(0, 0, 4, Source::Solid(WHITE), None);
-    surface.pop_clip();
-    surface.end();
+    surface.span(&mut words, 0, 0, 4, Source::Solid(RED), None);
+    surface.span(&mut words, 0, 0, 4, Source::Solid(WHITE), None);
+    surface.pop_clip(&mut words);
+    surface.end(&mut words);
     // White, the last drawn, at half strength over black at the edges;
     // a shape laid on the edge pixel directly each time would leave red.
-    assert_eq!(surface.words, vec![0x0080_8080, 0x00FF_FFFF, 0x00FF_FFFF, 0x0080_8080]);
+    assert_eq!(words, vec![0x0080_8080, 0x00FF_FFFF, 0x00FF_FFFF, 0x0080_8080]);
     // A clip covering no pixel lets nothing through.
-    let mut surface = black();
+    let (mut surface, mut words) = black();
     surface.push_clip(10.0, 0.0, 20.0, 1.0);
-    surface.span(0, 0, 4, Source::Solid(WHITE), None);
-    surface.end();
-    assert_eq!(surface.words, vec![0; 4]);
+    surface.span(&mut words, 0, 0, 4, Source::Solid(WHITE), None);
+    surface.end(&mut words);
+    assert_eq!(words, vec![0; 4]);
 }
 
 #[test]
 fn nested_clips_cut_to_both_and_unclosed_ones_close_at_the_end() {
-    let mut surface = black();
+    let (mut surface, mut words) = black();
     surface.push_clip(0.0, 0.0, 3.0, 1.0);
     surface.push_clip(1.0, 0.0, 4.0, 1.0);
     let mut scratch = Scratch::default();
-    fill_rect(&mut surface, &mut scratch, (0.0, 0.0, 4.0, 1.0), &Paint::Solid(WHITE));
-    surface.end();
-    assert_eq!(surface.words, vec![0, 0x00FF_FFFF, 0x00FF_FFFF, 0]);
+    fill_rect(&mut surface, &mut words, &mut scratch, (0.0, 0.0, 4.0, 1.0), &Paint::Solid(WHITE));
+    surface.end(&mut words);
+    assert_eq!(words, vec![0, 0x00FF_FFFF, 0x00FF_FFFF, 0]);
 }
 
 #[test]
@@ -153,11 +154,11 @@ fn a_rectangle_and_the_same_path_cover_alike() {
     let rect = (0.25, 0.0, 3.6, 1.0);
     let (mut by_rect, mut by_path) = (black(), black());
     let mut scratch = Scratch::default();
-    fill_rect(&mut by_rect, &mut scratch, rect, &Paint::Solid(WHITE));
+    fill_rect(&mut by_rect.0, &mut by_rect.1, &mut scratch, rect, &Paint::Solid(WHITE));
     scratch.lines.clear();
     square(&mut scratch.lines, rect);
-    fill_lines(&mut by_path, &mut scratch, &Paint::Solid(WHITE));
-    assert_eq!(by_rect.words, by_path.words);
+    fill_lines(&mut by_path.0, &mut by_path.1, &mut scratch, &Paint::Solid(WHITE));
+    assert_eq!(by_rect.1, by_path.1);
 }
 
 #[test]
@@ -176,6 +177,29 @@ fn nearest_sampling_takes_the_pixel_under_each_centre_and_smooth_mixes_two() {
     // 255ths: 255 × 191 / 255, rounded up, is 191.
     assert_eq!(red(&row), vec![0, 64, 191, 255]);
     assert!(Pixels::new(2, 2, vec![0]).is_none(), "the pixels must be the size's");
+}
+
+/// TODO-6563 idea 18: a nearest-sampled row filled run by run, as a whole
+/// row is, is the row filled column by column, at a whole-number scale and
+/// at any other.
+#[test]
+fn a_nearest_row_by_runs_is_the_row_by_columns() {
+    let pixels = Pixels::new(5, 1, vec![0x0000_0011, 0x0000_2200, 0x0033_0000, 0x0044_4444, 0x0055_0055]).unwrap();
+    let down = Axis { scale: 1.0, offset: 0.0 };
+    for scale in [1.0 / 3.0, 0.37, 1.0, 1.6] {
+        let across = Axis { scale, offset: 0.0 };
+        let mut image = ImagePaint::new(&pixels, Sampling::Nearest, across, down, 2, 17);
+        let mut whole = Vec::new();
+        image.row(0, 2, 15, &mut whole);
+        let mut column = Vec::new();
+        let by_columns: Vec<u32> = (2..17)
+            .map(|x| {
+                image.row(0, x, 1, &mut column);
+                column[0]
+            })
+            .collect();
+        assert_eq!(whole, by_columns, "at {scale}");
+    }
 }
 
 /// Every point of a flattened curve lies on the curve, and every chord

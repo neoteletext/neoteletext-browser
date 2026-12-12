@@ -74,10 +74,14 @@ impl Core {
             }
             FromDecoder::Frame { page, palette, screen, indices } => {
                 let key = PageKey { channel, page };
-                self.decoded.insert(key, super::DecodedFrame { palette: palette.clone(), screen, dots: indices.clone() });
-                self.frame(key, palette, screen, indices)?;
+                self.decoded_serial = self.decoded_serial.wrapping_add(1);
+                let serial = self.decoded_serial;
+                // The frame read is kept as it is, not copied: it is what
+                // rectangles are laid over and what windows are sent.
+                self.decoded.insert(key, super::DecodedFrame { palette, screen, dots: indices, serial, after: 0 });
+                self.frame(key, None)?;
             }
-            FromDecoder::FrameArea { page, palette, screen, area, indices } => self.frame_area(PageKey { channel, page }, palette, screen, area, &indices)?,
+            FromDecoder::FrameArea { page, palette, screen, area, indices } => self.frame_area(PageKey { channel, page }, &palette, screen, area, &indices)?,
             // A page drawn in ReGIS (DEC-6335): its pick record stays here,
             // for PICK, and its picture goes to the interface, which shows
             // it in the page's place.
@@ -205,9 +209,12 @@ impl Core {
         Ok(())
     }
 
-    /// A page's image: sent when it is new and its page's interval is up.
-    fn frame(&mut self, key: PageKey, palette: Vec<[u8; 3]>, screen: u8, indices: Vec<u8>) -> Result<(), String> {
-        match self.frames.accept(key, palette, screen, indices, std::time::Instant::now()) {
+    /// A page's image, the frame the decoder last sent of `key` as the
+    /// trusted core holds it, made by laying `area` over the one before or
+    /// come whole: sent when it is new and its page's interval is up.
+    fn frame(&mut self, key: PageKey, area: Option<protocol::frame::PageArea>) -> Result<(), String> {
+        let Some(current) = self.decoded.get(&key) else { return Ok(()) };
+        match self.frames.accept(key, current.current(), area, std::time::Instant::now()) {
             Some((version, image)) => self.send_frame(key, version, image)?,
             // The same image again, or one held until its page's
             // interval is up: only its links may have changed.
@@ -220,17 +227,27 @@ impl Core {
         self.send_controls()
     }
 
-    /// ANIM-5: the rectangle of a page that changed, laid over the frame
-    /// the decoder last sent of it; one with no such frame, or in other
-    /// colours, is the decoder's fault and is dropped.
-    fn frame_area(&mut self, key: PageKey, palette: Vec<[u8; 3]>, screen: u8, area: protocol::decoder::PageArea, indices: &[u8]) -> Result<(), String> {
-        let Some(held) = self.decoded.get_mut(&key).filter(|held| held.palette == palette && held.screen == screen) else {
-            self.note(Level::Warning, Some(key.channel), &format!("page {:03X}: a changed rectangle of no frame held, dropped", key.page));
+    /// ANIM-5: the rectangle of a page that changed, laid in place over the
+    /// frame the decoder last sent of it; one with no such frame, or in
+    /// other colours, or that does not lie within the page, is the
+    /// decoder's fault and is dropped.
+    fn frame_area(&mut self, key: PageKey, palette: &[[u8; 3]], screen: u8, area: protocol::frame::PageArea, indices: &[u8]) -> Result<(), String> {
+        let serial = self.decoded_serial.wrapping_add(1);
+        let laid = self.decoded.get_mut(&key).filter(|held| held.palette == palette && held.screen == screen).is_some_and(|held| {
+            let before = held.serial;
+            let laid = lay_area(&mut held.dots, area, indices);
+            if laid {
+                held.after = before;
+                held.serial = serial;
+            }
+            laid
+        });
+        if !laid {
+            self.note(Level::Warning, Some(key.channel), &format!("page {:03X}: a changed rectangle of no frame held, or outside it, dropped", key.page));
             return Ok(());
-        };
-        lay_area(&mut held.dots, area, indices);
-        let whole = held.dots.clone();
-        self.frame(key, palette, screen, whole)
+        }
+        self.decoded_serial = serial;
+        self.frame(key, Some(area))
     }
 
     /// Sends a page's frame to the interface (`architecture.md` section 10).
@@ -246,18 +263,22 @@ impl Core {
     }
 }
 
-/// Lays `indices`, the dots of `area` row by row, over a page's `dots`.
-/// The protocol's reader checked that the area lies in the page and that
-/// the indices are its own.
-fn lay_area(dots: &mut [u8], area: protocol::decoder::PageArea, indices: &[u8]) {
-    let width = usize::from(interface_core::canvas::PAGE_WIDTH);
-    let across = usize::from(area.width);
-    for (row, line) in indices.chunks_exact(across.max(1)).enumerate() {
-        let start = usize::from(area.y).saturating_add(row).saturating_mul(width).saturating_add(usize::from(area.x));
-        if let Some(place) = dots.get_mut(start..start.saturating_add(across)) {
-            place.copy_from_slice(line);
-        }
+/// Lays `indices`, the dots of `area` row by row, over a page's `dots`, in
+/// place; false, and nothing laid, unless the area lies within the page
+/// and the indices fill it exactly. The protocol's reader checked both, and
+/// that the indices are the palette's own; they are checked again here
+/// because a rectangle laid outside its area would overdraw what it does
+/// not own.
+fn lay_area(dots: &mut [u8], area: protocol::frame::PageArea, indices: &[u8]) -> bool {
+    if !area.fits() || indices.len() != area.dots() || dots.len() != protocol::frame::PageArea::WHOLE.dots() {
+        return false;
     }
+    let across = usize::from(area.width);
+    for (row, line) in indices.chunks_exact(across).enumerate() {
+        let Some(place) = area.row(row).and_then(|range| dots.get_mut(range)) else { return false };
+        place.copy_from_slice(line);
+    }
+    true
 }
 
 /// RULE-66's hops (page-rules.md): when the trusted core's thread took a
@@ -312,5 +333,28 @@ mod area_tests {
         let other = vec![[0, 0, 0], [255, 0, 0]];
         core.decoded(1, FromDecoder::FrameArea { page: 0x100, palette: other, screen: 0, area, indices: vec![0; 240] }).unwrap();
         assert_eq!(core.decoded[&key].dots.iter().filter(|&&dot| dot == 1).count(), 240, "other colours are not laid over it");
+    }
+
+    /// TODO-6563 item 3: the trusted core checks again that a rectangle
+    /// lies within the page and that its dots fill it, and lays nothing of
+    /// one that does not, so no rectangle overdraws what it does not own.
+    #[test]
+    fn a_rectangle_outside_the_page_lays_nothing() {
+        let mut dots = vec![0; protocol::frame::PAGE_DOTS];
+        let width = interface_core::canvas::PAGE_WIDTH;
+        let off_right = protocol::frame::PageArea { x: width - 6, y: 0, width: 12, height: 20 };
+        assert!(!lay_area(&mut dots, off_right, &[1; 240]), "past the right edge");
+        let inside = protocol::frame::PageArea { x: 36, y: 40, width: 12, height: 20 };
+        assert!(!lay_area(&mut dots, inside, &[1; 239]), "too few dots");
+        assert!(!lay_area(&mut dots, inside, &[1; 241]), "too many dots");
+        assert!(dots.iter().all(|&dot| dot == 0), "nothing laid");
+        assert!(lay_area(&mut dots, inside, &[1; 240]));
+        let serial = {
+            let mut core = test_core();
+            let palette = vec![[0, 0, 0], [255, 255, 255]];
+            core.decoded(1, FromDecoder::Frame { page: 0x100, palette, screen: 0, indices: vec![0; protocol::frame::PAGE_DOTS] }).unwrap();
+            core.decoded[&PageKey { channel: 1, page: 0x100 }].serial
+        };
+        assert!(serial > 0, "a frame takes a serial of its own");
     }
 }

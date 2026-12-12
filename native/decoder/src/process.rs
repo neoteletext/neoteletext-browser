@@ -387,6 +387,7 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
             ToDecoder::End => engine.finish(),
             ToDecoder::Showing(pages) => {
                 sent.retain(|page, _| pages.contains(page));
+                engine.keep_trackers(&pages);
                 flashing.retain(&pages);
                 showing = pages;
                 engine.screen_changed();
@@ -976,14 +977,27 @@ fn draw(
         let Some(rendered) = engine.render_over(page, now_us, last, core::mem::take(spare)) else { continue };
         flashing.drawn(page, &rendered);
         let before = sent.get(&page);
-        if before == Some(&rendered) {
+        // What changed of the image: the engine's damage says which dots
+        // may differ from the frame it was drawn over, the last sent, and
+        // only those are compared; the rest of the page is neither compared
+        // nor sent (TODO-6563 item 3). A page sent first, or in other
+        // colours, goes whole.
+        let image = match before {
+            None => Image::Whole,
+            Some(before) if before.palette != rendered.palette || before.screen != rendered.screen => Image::Whole,
+            Some(before) => rendered.damage.and_then(|damage| changed_area(before, &rendered, damage)).map_or(Image::Same, Image::Area),
+        };
+        let new_image = !matches!(image, Image::Same);
+        #[cfg(feature = "links")]
+        let same_links = before.map(|before| &before.links) == Some(&rendered.links);
+        #[cfg(not(feature = "links"))]
+        let same_links = true;
+        if !new_image && same_links && before.is_some_and(|before| before.subpages == rendered.subpages && before.flash == rendered.flash) {
             *spare = rendered.indices;
             continue;
         }
-        let new_image =
-            before.is_none_or(|before| before.palette != rendered.palette || before.screen != rendered.screen || before.indices != rendered.indices);
         #[cfg(feature = "links")]
-        if before.map(|before| &before.links) != Some(&rendered.links) {
+        if !same_links {
             let links = rendered.links.clone();
             let message = FromDecoder::Links {
                 page,
@@ -998,16 +1012,15 @@ fn draw(
         if before.map(|before| before.subpages) != Some(rendered.subpages) {
             write_to_core(output, &FromDecoder::SubPages { page, step: rendered.subpages })?;
         }
-        if new_image {
-            // ANIM-5: only the rectangle that changed, when the rest is the
-            // frame last sent of the page in the same colours.
-            match before.and_then(|before| changed_area(before, &rendered)) {
-                Some((area, indices)) => {
-                    let message = FromDecoder::FrameArea { page, palette: rendered.palette.clone(), screen: rendered.screen, area, indices };
-                    write_to_core(output, &message)?;
-                }
-                None => write_frame_to_core(output, page, &rendered.palette, rendered.screen, &rendered.indices)?,
+        match image {
+            Image::Same => {}
+            // ANIM-5: only the rectangle that changed, laid by the trusted
+            // core over the frame last sent of the page in the same colours.
+            Image::Area((area, indices)) => {
+                let message = FromDecoder::FrameArea { page, palette: rendered.palette.clone(), screen: rendered.screen, area, indices };
+                write_to_core(output, &message)?;
             }
+            Image::Whole => write_frame_to_core(output, page, &rendered.palette, rendered.screen, &rendered.indices)?,
         }
         if let Some(replaced) = sent.insert(page, rendered) {
             *spare = replaced.indices;
@@ -1016,37 +1029,49 @@ fn draw(
     Ok(())
 }
 
-/// The rectangle of `after` that differs from `before` and its dots, when
-/// both are whole pages in the same palette and screen colour and the
-/// rectangle is not the whole page (animation.md ANIM-5).
-fn changed_area(before: &Rendered, after: &Rendered) -> Option<(protocol::decoder::PageArea, Vec<u8>)> {
-    let width = usize::from(interface_core::canvas::PAGE_WIDTH);
-    if before.palette != after.palette || before.screen != after.screen || before.indices.len() != after.indices.len() || width == 0 {
+/// What of a page's image is sent.
+enum Image {
+    /// Nothing: its dots are those last sent.
+    Same,
+    /// The rectangle that changed and its dots.
+    Area((protocol::decoder::PageArea, Vec<u8>)),
+    /// The whole page: its first frame, or one in other colours.
+    Whole,
+}
+
+/// The rectangle of `after` that differs from `before`, looked for only
+/// within `damage`, the engine's rectangle of the dots that may differ, and
+/// its dots; none when no dot does (animation.md ANIM-5). Both are whole
+/// pages in the same palette and screen colour.
+fn changed_area(before: &Rendered, after: &Rendered, damage: protocol::decoder::PageArea) -> Option<(protocol::decoder::PageArea, Vec<u8>)> {
+    if before.indices.len() != after.indices.len() || !damage.fits() {
         return None;
     }
-    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0_usize, 0_usize);
-    for (row, (was, now)) in before.indices.chunks_exact(width).zip(after.indices.chunks_exact(width)).enumerate() {
+    let (left, top) = (usize::from(damage.x), usize::from(damage.y));
+    let (mut first_column, mut first_row, mut end_column, mut end_row) = (usize::MAX, usize::MAX, 0_usize, 0_usize);
+    for row in 0..usize::from(damage.height) {
+        let range = damage.row(row)?;
+        let (was, now) = (before.indices.get(range.clone())?, after.indices.get(range)?);
+        if was == now {
+            continue;
+        }
         let Some(first) = was.iter().zip(now).position(|(was, now)| was != now) else { continue };
         let last = was.iter().zip(now).rposition(|(was, now)| was != now).unwrap_or(first);
-        left = left.min(first);
-        right = right.max(last.saturating_add(1));
-        top = top.min(row);
-        bottom = row.saturating_add(1);
+        first_column = first_column.min(left.saturating_add(first));
+        end_column = end_column.max(left.saturating_add(last).saturating_add(1));
+        first_row = first_row.min(top.saturating_add(row));
+        end_row = top.saturating_add(row).saturating_add(1);
     }
-    let (across, down) = (right.checked_sub(left)?, bottom.checked_sub(top)?);
-    if across.saturating_mul(down) >= after.indices.len() {
-        return None;
-    }
+    let (across, down) = (end_column.checked_sub(first_column)?, end_row.checked_sub(first_row)?);
     let area = protocol::decoder::PageArea {
-        x: u16::try_from(left).ok()?,
-        y: u16::try_from(top).ok()?,
+        x: u16::try_from(first_column).ok()?,
+        y: u16::try_from(first_row).ok()?,
         width: u16::try_from(across).ok()?,
         height: u16::try_from(down).ok()?,
     };
     let mut dots = Vec::with_capacity(area.dots());
-    for row in top..bottom {
-        let start = row.saturating_mul(width).saturating_add(left);
-        dots.extend_from_slice(after.indices.get(start..start.saturating_add(across))?);
+    for row in 0..usize::from(area.height) {
+        dots.extend_from_slice(after.indices.get(area.row(row)?)?);
     }
     Some((area, dots))
 }
@@ -1080,6 +1105,7 @@ mod tests {
             palette: vec![[0, 0, 0], [255, 255, 255]],
             screen: 0,
             indices,
+            damage: Some(protocol::frame::PageArea::WHOLE),
             flash: None,
             #[cfg(feature = "links")]
             links: crate::Found::default(),
@@ -1103,10 +1129,13 @@ mod tests {
         assert!(matches!(as_read((Incoming::Core(Ok(Some(ToDecoder::End))), read_at)), Incoming::Core(Ok(Some(ToDecoder::End)))));
     }
 
-    /// ANIM-5: a one-cell change sends a frame of that cell's rectangle
-    /// alone; a change of colours, or of the whole page, sends it whole.
+    /// ANIM-5, TODO-6563 item 3: a one-cell change sends a frame of that
+    /// cell's rectangle alone, found by comparing only within the engine's
+    /// damage: a change outside the damage is not looked for, and a damage
+    /// whose dots are as they were sends nothing.
     #[test]
     fn a_one_cell_change_sends_that_cells_rectangle() {
+        use protocol::frame::PageArea;
         let width = usize::from(interface_core::canvas::PAGE_WIDTH);
         let before = rendered(vec![0; protocol::frame::PAGE_DOTS]);
         // The cell at column 3, row 2: 12 dots by 20 from (36, 40).
@@ -1118,13 +1147,15 @@ mod tests {
         }
         dots[45 * width + 40] = 0;
         let after = rendered(dots);
-        let (area, indices) = changed_area(&before, &after).unwrap();
-        assert_eq!(area, protocol::decoder::PageArea { x: 36, y: 40, width: 12, height: 20 });
+        let cell = PageArea { x: 36, y: 40, width: 12, height: 20 };
+        let (area, indices) = changed_area(&before, &after, PageArea::WHOLE).unwrap();
+        assert_eq!(area, cell);
         assert_eq!(indices.len(), 240);
         assert_eq!(indices.iter().filter(|&&index| index == 1).count(), 239, "the cell's dots as drawn");
-        let mut recoloured = after.clone();
-        recoloured.palette[1] = [255, 0, 0];
-        assert!(changed_area(&before, &recoloured).is_none(), "other colours: whole");
-        assert!(changed_area(&before, &rendered(vec![1; protocol::frame::PAGE_DOTS])).is_none(), "the whole page: whole");
+        let row = PageArea { x: 0, y: 40, width: 480, height: 20 };
+        assert_eq!(changed_area(&before, &after, row).map(|(area, _)| area), Some(cell), "within the engine's damage, the same rectangle");
+        let elsewhere = PageArea { x: 0, y: 100, width: 480, height: 20 };
+        assert_eq!(changed_area(&before, &after, elsewhere), None, "only the damage is compared");
+        assert_eq!(changed_area(&after, &after, row), None, "a damage drawn as it was sends nothing");
     }
 }

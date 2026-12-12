@@ -238,6 +238,58 @@ impl Painter {
         Ok(())
     }
 
+    /// ANIM-5, TODO-6563 item 3: a page's new frame that differs from the
+    /// one held only within `area`, a box of its dots: `indices` is the
+    /// whole new frame, and only the area's dots are coloured again, in
+    /// place in the image held, and only what of them changed is drawn
+    /// again. A page with no image held, or on another screen colour, is
+    /// set whole.
+    ///
+    /// # Errors
+    /// When there are not as many indices as dots, the area does not lie
+    /// in the page, or an index names no colour of the palette.
+    pub fn set_page_area(&mut self, key: PageKey, palette: &[[u8; 3]], screen: u8, indices: &[u8], area: DeviceBox) -> Result<(), PageError> {
+        if indices.len() != PAGE_DOTS || area.is_empty() || area.x1 > PAGE_WIDTH || area.y1 > PAGE_HEIGHT {
+            return Err(PageError::Size);
+        }
+        let [red, green, blue] = *palette.get(usize::from(screen)).ok_or(PageError::Index)?;
+        let screen_colour = Colour { red, green, blue };
+        let Some(held) = self.pages.get_mut(&key).filter(|held| held.screen == screen_colour) else {
+            return self.set_page(key, palette, screen, indices);
+        };
+        let table: Vec<u32> = palette.iter().map(|&[red, green, blue]| word([red, green, blue, OPAQUE])).collect();
+        let (width, left, right) = (usize::from(PAGE_WIDTH), usize::from(area.x0), usize::from(area.x1));
+        let data = Arc::make_mut(&mut held.pixels).data_mut();
+        let mut changed = DeviceBox::default();
+        for y in area.y0..area.y1 {
+            let start = usize::from(y).saturating_mul(width);
+            let range = start.saturating_add(left)..start.saturating_add(right);
+            let (Some(place), Some(line)) = (data.get_mut(range.clone()), indices.get(range)) else { return Err(PageError::Size) };
+            let (mut first, mut last) = (None, 0_usize);
+            for (column, (pixel, &index)) in place.iter_mut().zip(line).enumerate() {
+                let colour = *table.get(usize::from(index)).ok_or(PageError::Index)?;
+                if *pixel != colour {
+                    *pixel = colour;
+                    first.get_or_insert(column);
+                    last = column;
+                }
+            }
+            if let Some(first) = first {
+                let x0 = area.x0.saturating_add(u16::try_from(first).unwrap_or(u16::MAX));
+                let x1 = area.x0.saturating_add(u16::try_from(last).unwrap_or(u16::MAX)).saturating_add(1);
+                changed = changed.union(DeviceBox { x0, y0: y, x1, y1: y.saturating_add(1) });
+            }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        held.number = self.next_image;
+        self.next_image = self.next_image.wrapping_add(1);
+        let since = self.changed.get(&key).copied().unwrap_or_default();
+        self.changed.insert(key, since.union(changed));
+        Ok(())
+    }
+
     /// Takes the picture of a page drawn in ReGIS (DEC-6335) or NAPLPS,
     /// which is drawn in the page's place, or the part of it that changed
     /// (REQ-6399): sixteen colours, the pixels of `part` packed two to a
@@ -393,12 +445,13 @@ impl Painter {
         // surface is put back after.
         let frame = (core::mem::replace(&mut self.surface, Surface::new(STILL_WIDTH, STILL_HEIGHT)), self.scale);
         self.scale = 1.0;
-        self.surface.begin(DeviceBox::whole(STILL_WIDTH, STILL_HEIGHT));
+        let mut words = vec![0; self.surface.words()];
+        self.surface.begin(&mut words, DeviceBox::whole(STILL_WIDTH, STILL_HEIGHT));
         let whole = Rect::new(0.0, 0.0, f64::from(STILL_WIDTH), f64::from(STILL_HEIGHT));
-        self.draw_fill(whole, 0.0, screen);
-        self.draw_page(key, image_within(whole));
-        self.surface.end();
-        let words = core::mem::replace(&mut self.surface, frame.0).words;
+        self.draw_fill(&mut words, whole, 0.0, screen);
+        self.draw_page(&mut words, key, image_within(whole));
+        self.surface.end(&mut words);
+        self.surface = frame.0;
         self.scale = frame.1;
         let Some(pixels) = Pixels::new(STILL_WIDTH, STILL_HEIGHT, words) else { return false };
         if self.stills.len() >= MAX_STILLS
@@ -414,10 +467,10 @@ impl Painter {
     }
 
     /// Draws a still, scaled to fill `area`.
-    pub(crate) fn draw_still(&mut self, still: u32, area: Rect) {
+    pub(crate) fn draw_still(&mut self, target: &mut [u32], still: u32, area: Rect) {
         let Some(pixels) = self.stills.get(&still).map(|kept| Arc::clone(&kept.pixels)) else { return };
         let (width, height) = (f64::from(STILL_WIDTH), f64::from(STILL_HEIGHT));
-        self.draw_image(&pixels, Sampling::Smooth, area, (0.0, 0.0, width, height));
+        self.draw_image(target, &pixels, Sampling::Smooth, area, (0.0, 0.0, width, height));
     }
 
     /// Forgets the images of pages not in `keep`.
@@ -445,7 +498,7 @@ impl Painter {
     /// Row `index` of a page's teletext image, drawn in `row`, and nothing
     /// else of it: row 0 above a picture (renderer parity PAR-31) and row
     /// 24, the coloured-key prompts, beneath it (REQ-6379).
-    fn draw_row(&mut self, key: PageKey, index: u16, row: Rect) {
+    fn draw_row(&mut self, target: &mut [u32], key: PageKey, index: u16, row: Rect) {
         let Some(pixels) = self.pages.get(&key).map(|page| Arc::clone(&page.pixels)) else { return };
         let (width, height) = (f64::from(PAGE_WIDTH), f64::from(PAGE_HEIGHT));
         let lines = height / f64::from(interface_core::canvas::ROWS);
@@ -454,10 +507,10 @@ impl Painter {
         // only that row of it is filled.
         let (down, across) = (row.height() / lines, row.width() / width);
         let place = Rect::new(row.x0, row.y0 - top * down, row.x0 + width * across, row.y0 + (height - top) * down);
-        self.draw_image(&pixels, Sampling::Nearest, place, (0.0, top, width, top + lines));
+        self.draw_image(target, &pixels, Sampling::Nearest, place, (0.0, top, width, top + lines));
     }
 
-    pub(crate) fn draw_page(&mut self, key: PageKey, area: Rect) {
+    pub(crate) fn draw_page(&mut self, target: &mut [u32], key: PageKey, area: Rect) {
         if let Some(regis) = self.regis.get(&key) {
             // A ReGIS or NAPLPS picture across the image's width, its own
             // proportions kept, on its own background (layout H2, DEC-7716
@@ -475,19 +528,19 @@ impl Painter {
             } else {
                 Sampling::Smooth
             };
-            self.draw_fill(area, 0.0, background);
-            self.draw_image(&pixels, sampling, place, (0.0, 0.0, width, height));
+            self.draw_fill(target, area, 0.0, background);
+            self.draw_image(target, &pixels, sampling, place, (0.0, 0.0, width, height));
             // The teletext page's row 0, its status area, header and clock,
             // above the picture, as row 24 is beneath it (PAR-31).
-            self.draw_row(key, 0, layout.header);
+            self.draw_row(target, key, 0, layout.header);
             if let Some(row) = layout.keys {
-                self.draw_row(key, interface_core::canvas::ROWS.saturating_sub(1), row);
+                self.draw_row(target, key, interface_core::canvas::ROWS.saturating_sub(1), row);
             }
             return;
         }
         let Some(pixels) = self.pages.get(&key).map(|page| Arc::clone(&page.pixels)) else { return };
         let (width, height) = (f64::from(PAGE_WIDTH), f64::from(PAGE_HEIGHT));
-        self.draw_image(&pixels, Sampling::Nearest, area, (0.0, 0.0, width, height));
+        self.draw_image(target, &pixels, Sampling::Nearest, area, (0.0, 0.0, width, height));
     }
 }
 

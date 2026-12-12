@@ -85,3 +85,63 @@ fn a_broken_image_is_refused() {
     }
     assert_eq!(decode(&unchanged, Some((5, &held))), Err(FrameError::Index));
 }
+
+/// TODO-6563 item 3: a rectangle of a page sent in the area form is laid
+/// over the frame held, in place, and nothing outside it changes; the
+/// reader says which area it laid.
+#[test]
+fn an_area_is_laid_over_the_frame_held_and_nothing_else() {
+    let first = page();
+    let area = PageArea { x: 36, y: 40, width: 12, height: 20 };
+    let mut changed = first.clone();
+    for row in 0..usize::from(area.height) {
+        changed[area.row(row).unwrap()].fill(2);
+    }
+    let bytes = encode_area(&PALETTE, 1, &changed, area, 9).unwrap();
+    assert_eq!(bytes[1 + 3 * 3 + 1], FORM_AREA);
+    assert_eq!(base(&bytes), Some(9));
+    assert!(bytes.len() < 64, "one cell of one colour is a few runs: {}", bytes.len());
+    let mut held = first.clone();
+    let address = held.as_ptr();
+    let read = decode_into(&bytes, Some(Held { version: 9, colours: Some(PALETTE.len()) }), &mut held).unwrap();
+    assert_eq!(read.area, Some(area));
+    assert_eq!((read.palette.as_slice(), read.screen), (PALETTE.as_slice(), 1));
+    assert_eq!(held, changed, "the area laid, the rest as held");
+    assert_eq!(held.as_ptr(), address, "read in place, with no copy of the page");
+    assert_eq!(decode(&bytes, Some((9, &first))).unwrap().indices, changed, "the copying reader agrees");
+    assert_eq!(decode(&bytes, Some((8, &first))), Err(FrameError::Base), "against another frame");
+    assert_eq!(decode(&bytes, None), Err(FrameError::Base), "against no frame");
+}
+
+/// TODO-6563 item 3: an area form is read as strictly as a whole image:
+/// an area reaching off the page or holding no dot, runs that do not fill
+/// it exactly, and a dot outside the palette are each refused.
+#[test]
+fn a_broken_area_is_refused() {
+    let first = page();
+    let area = PageArea { x: 0, y: 0, width: 4, height: 2 };
+    let good = encode_area(&PALETTE, 0, &first, area, 3).unwrap();
+    let fields = 1 + 3 * 3 + 2 + VERSION_BYTES;
+    let with_area = |area: PageArea| {
+        let mut bytes = good.clone();
+        for (at, field) in [area.x, area.y, area.width, area.height].into_iter().enumerate() {
+            bytes[fields + 2 * at..fields + 2 * at + 2].copy_from_slice(&field.to_be_bytes());
+        }
+        decode(&bytes, Some((3, &first)))
+    };
+    assert_eq!(with_area(PageArea { x: PAGE_WIDTH - 3, ..area }), Err(FrameError::Shape), "off the page to the right");
+    assert_eq!(with_area(PageArea { y: PAGE_HEIGHT - 1, ..area }), Err(FrameError::Shape), "off the page below");
+    assert_eq!(with_area(PageArea { width: 0, ..area }), Err(FrameError::Shape), "no dot");
+    assert_eq!(with_area(PageArea { width: 5, ..area }), Err(FrameError::Shape), "runs short of the area");
+    assert_eq!(with_area(PageArea { width: 2, ..area }), Err(FrameError::Shape), "runs past the area");
+    let mut outside = good.clone();
+    let runs = fields + AREA_BYTES;
+    outside[runs] = 3;
+    assert_eq!(decode(&outside, Some((3, &first))), Err(FrameError::Index), "a dot outside the palette");
+    assert_eq!(encode_area(&PALETTE, 0, &first, PageArea { x: PAGE_WIDTH, ..area }, 3), None, "the writer refuses an area off the page");
+    // Every dot laid within the palette, but the frame held has a dot past
+    // this image's fewer colours: the frame that results is refused.
+    let held: Vec<u8> = vec![2; PAGE_DOTS];
+    let two = encode_area(&PALETTE[..2], 0, &vec![0; PAGE_DOTS], area, 3).unwrap();
+    assert_eq!(decode(&two, Some((3, &held))), Err(FrameError::Index));
+}

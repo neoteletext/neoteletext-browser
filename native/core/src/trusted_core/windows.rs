@@ -39,7 +39,9 @@ impl Core {
         let mut result = Ok(());
         for window in windows {
             self.switch_window(window);
-            for (key, version, image) in self.frames.due(now) {
+            let decoded = &self.decoded;
+            let due = self.frames.due(now, |key| decoded.get(&key).map(super::DecodedFrame::current));
+            for (key, version, image) in due {
                 result = result.and_then(|()| self.send_frame(key, version, image));
             }
         }

@@ -83,7 +83,7 @@ fn a_rest_on_the_tabs_opens_the_filmstrip_and_crossing_does_not() {
     assert!(!browser.filmstrip_open(), "not yet");
     assert!(browser.settle(2_000 + FILMSTRIP_DELAY_MILLISECONDS) && browser.filmstrip_open(), "rested: open");
     let halfway = 2_000 + FILMSTRIP_DELAY_MILLISECONDS + FILMSTRIP_OPEN_MILLISECONDS / 2;
-    assert_eq!(browser.frame_interval(halfway), Some(crate::browser::frames::SMOOTH_FRAME_MILLISECONDS), "it slides out");
+    assert_eq!(browser.frame_interval(halfway), Some(browser.display_frame()), "it slides out");
     browser.draw(&mut canvas, WIDTH, HEIGHT, halfway);
     let part = browser.filmstrip.panel;
     browser.draw(&mut canvas, WIDTH, HEIGHT, halfway + FILMSTRIP_OPEN_MILLISECONDS);
@@ -805,7 +805,7 @@ fn a_frame_drawn_mid_slide_out_is_followed_by_one_at_its_end() {
     assert!(browser.settle(opened));
     let slid_out = opened + FILMSTRIP_OPEN_MILLISECONDS;
     browser.draw(&mut canvas, WIDTH, HEIGHT, slid_out - 5);
-    assert_eq!(browser.frame_interval(slid_out + 1), Some(crate::browser::frames::SMOOTH_FRAME_MILLISECONDS), "one more frame, though the slide has ended");
+    assert_eq!(browser.frame_interval(slid_out + 1), Some(browser.display_frame()), "one more frame, though the slide has ended");
     browser.draw(&mut canvas, WIDTH, HEIGHT, slid_out + 1);
     assert_eq!(browser.frame_interval(slid_out + 2), Some(FILMSTRIP_ALONE_MILLISECONDS - FILMSTRIP_OPEN_MILLISECONDS - 2), "then only the row's wait");
 }

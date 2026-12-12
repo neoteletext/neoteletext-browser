@@ -230,12 +230,10 @@ pub(crate) fn check_cue(audio_channel: u8, number: u8) -> Result<(), ProtocolErr
     Ok(())
 }
 
-/// The least refresh period a `FramePhase` may give, in microseconds
-/// (RULE-98 item 1): a display of 500 hertz.
-pub const LEAST_REFRESH_MICROSECONDS: u32 = 2_000;
-/// The greatest refresh period a `FramePhase` may give, in microseconds
-/// (RULE-98 item 1): a display of 10 hertz.
-pub const MOST_REFRESH_MICROSECONDS: u32 = 100_000;
+/// The least and greatest refresh periods a `FramePhase` may give, in
+/// microseconds (RULE-98 item 1): defined with the display's other
+/// measures, from which the interface also paces its frames.
+pub use interface_core::canvas::{LEAST_REFRESH_MICROSECONDS, MOST_REFRESH_MICROSECONDS};
 /// How far the interface's last `FramePhase` may be from the times it
 /// predicts before it sends another (RULE-98 item 1).
 pub const PHASE_REPORT_MICROSECONDS: u64 = 500;

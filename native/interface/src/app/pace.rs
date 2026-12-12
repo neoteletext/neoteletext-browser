@@ -88,9 +88,13 @@ impl Pace {
 mod tests {
     use super::*;
 
-    /// One frame of a 60 hertz display, as the window paces what a channel
-    /// being typed into pushes.
-    const CHANGE: u64 = 16;
+    /// A 60 hertz display's refresh period, in microseconds.
+    const SIXTY_HERTZ_MICROSECONDS: u32 = 16_667;
+    /// One frame of a 60 hertz display, as the window paces what the
+    /// trusted core changes (DEC-7696): asserted equal to what
+    /// `display_frame_milliseconds` gives in
+    /// `frames_shown_of_a_page_animating_every_tick`.
+    const CHANGE: u64 = 16 - interface_core::canvas::DISPLAY_FRAME_SLACK_MILLISECONDS;
     /// How long after the acknowledgement the channel's answer comes on
     /// the local server (`RETURN-CHANNEL.md` section 2.1).
     const ANSWER_AFTER: u64 = 2;
@@ -185,5 +189,50 @@ mod tests {
         pace.changed(2_010);
         assert!(!pace.next(2_015, None, CHANGE, HOLD).draw);
         assert!(pace.next(2_016, None, CHANGE, HOLD).draw, "counted from the first change waiting");
+    }
+
+    /// DEC-7696, TODO-7756 step 5: a channel page whose own animation
+    /// changes it every presentation tick, 60 frames a second arriving from
+    /// the trusted core, drawn on a 60 hertz display (a draw is possible
+    /// only on a display frame), with the pointer elsewhere and no channel
+    /// typed into, for ten seconds: every display frame shows it, but the
+    /// first, before which nothing was drawn. At the 100 millisecond pace
+    /// this replaced it was shown 9 frames a second (measured on branch
+    /// perf-measure-renderers, 46243e38).
+    #[test]
+    fn frames_shown_of_a_page_animating_every_tick() {
+        const SECONDS: u64 = 10;
+        const DISPLAY_FRAMES_A_SECOND: u64 = 60;
+        let change = interface_core::canvas::display_frame_milliseconds(Some(SIXTY_HERTZ_MICROSECONDS));
+        assert_eq!(change, CHANGE);
+        let mut pace = Pace::default();
+        let mut drawn = 0;
+        for frame in 0..SECONDS * DISPLAY_FRAMES_A_SECOND {
+            let now = frame * u64::from(SIXTY_HERTZ_MICROSECONDS) / 1_000;
+            // The page's frame of this tick arrives just before the display frame.
+            pace.changed(now);
+            if pace.next(now, None, change, 0).draw {
+                pace.drawn(now, true);
+                drawn += 1;
+            }
+        }
+        assert_eq!(drawn, SECONDS * DISPLAY_FRAMES_A_SECOND - 1, "every display frame after the first");
+    }
+
+    /// DEC-7696: at 120 hertz a change that is not the awaited page's,
+    /// while a channel is typed into, waits one frame of that display, not
+    /// of a 60 hertz one, and changes are drawn every frame of it.
+    #[test]
+    fn a_faster_display_paces_by_its_own_frame() {
+        let frame = interface_core::canvas::display_frame_milliseconds(Some(8_333));
+        assert!(frame < CHANGE);
+        let mut pace = Pace::default();
+        let key = 1_000;
+        pace.changed(key);
+        assert_eq!(pace.next(key, None, frame, frame), Next { draw: false, wake: Some(key + frame) }, "held one frame of this display");
+        assert!(pace.next(key + frame, None, frame, frame).draw);
+        pace.drawn(key + frame, true);
+        pace.changed(key + frame + 1);
+        assert_eq!(pace.next(key + frame + 1, None, frame, 0).wake, Some(key + 2 * frame), "the next change a frame of this display later");
     }
 }

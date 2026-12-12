@@ -89,7 +89,7 @@ impl Painter {
     /// Draws `text` from `area`'s top-left corner, cut at its edges: each
     /// glyph's outline filled, its origin where Parley placed it and, when
     /// hinted, its baseline on a whole device pixel.
-    pub(crate) fn draw_text(&mut self, area: Rect, text: &str, style: Style, paint: Colour) {
+    pub(crate) fn draw_text(&mut self, target: &mut [u32], area: Rect, text: &str, style: Style, paint: Colour) {
         if self.layout(text, style).is_none() {
             return;
         }
@@ -122,11 +122,11 @@ impl Painter {
                     scratch.lines.clear();
                     scratch.lines.extend(face.glyph(glyph.id).iter().map(|edge| Line { x0: edge.x0 + x, y0: edge.y0 + y, x1: edge.x1 + x, y1: edge.y1 + y }));
                     let reach = coverage::bounds(&scratch.lines, surface.scissor());
-                    scratch.coverage.fill(&scratch.lines, reach, |row, column, length, mask| surface.span(row, column, length, colour, mask));
+                    scratch.coverage.fill(&scratch.lines, reach, |row, column, length, mask| surface.span(target, row, column, length, colour, mask));
                 }
             }
         }
-        surface.pop_clip();
+        surface.pop_clip(target);
     }
 }
 

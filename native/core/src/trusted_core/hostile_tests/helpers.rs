@@ -58,6 +58,13 @@ const RUN_BYTES: usize = 2 + 2;
 const READ_INTERFACE_EVERY: usize = 64;
 /// The page every made message names: one the tabs show.
 const PAGE: u16 = 0x100;
+
+/// The colours of the frames the decoder's samples send.
+const FRAME_PALETTE: [[u8; 3]; 2] = [[0, 0, 0], [255, 255, 255]];
+
+/// The rectangle of the decoder's sample of a changed rectangle: small, so
+/// that a byte changed in it often falls in its area's fields.
+const FRAME_AREA: protocol::frame::PageArea = protocol::frame::PageArea { x: 36, y: 40, width: 4, height: 3 };
 /// The web channels whose tabs the rounds' helpers serve.
 const CHANNELS: [&str; 3] = ["https://news.invalid/teletext/", "https://sport.invalid/teletext/", "https://weather.invalid/teletext/"];
 
@@ -151,6 +158,11 @@ fn samples(helper: Helper, channel: u32) -> Vec<Vec<u8>> {
             FromDecoder::PictureTitle { page: PAGE, title: "Hostile picture".into() },
             FromDecoder::Updated { page: PAGE },
             FromDecoder::StoreFull,
+            // A whole frame and a rectangle of it changed (TODO-6563 item
+            // 3): sent as they are, the rectangle is laid over the frame;
+            // with a byte changed, its area or dots may be anything.
+            FromDecoder::Frame { page: PAGE, palette: FRAME_PALETTE.to_vec(), screen: 0, indices: vec![0; protocol::frame::PAGE_DOTS] },
+            FromDecoder::FrameArea { page: PAGE, palette: FRAME_PALETTE.to_vec(), screen: 0, area: FRAME_AREA, indices: vec![1; FRAME_AREA.dots()] },
         ]
         .iter()
         .map(|message| encoded(|bytes| protocol::decoder::write_to_core(bytes, message)))
@@ -292,6 +304,8 @@ struct Reached {
     #[cfg(feature = "phone-keyboard")]
     phone: usize,
     pictures: usize,
+    /// Rounds after which a frame the core holds had a rectangle laid over it.
+    areas: usize,
     refused: usize,
     no_helper: usize,
 }
@@ -360,6 +374,7 @@ fn the_core_stands_against_hostile_helpers() {
         let described = format!("round {round}, a {helper:?}'s message");
         watch.check_timed(&core, &described);
         check_helpers(&core, &described);
+        reached.areas += usize::from(core.decoded.values().any(|frame| frame.after != 0));
         if round % READ_INTERFACE_EVERY == 0 {
             while let Ok(chunk) = written.try_recv() {
                 to_interface.take(&chunk);
@@ -376,11 +391,11 @@ fn the_core_stands_against_hostile_helpers() {
     let to_helpers = watch.finish_read();
     // The rounds reached the core's handling of every helper, not only the
     // readers, and pictures with pick records among them.
-    let Reached { decoder, fetcher, sound, pictures, refused, no_helper, .. } = reached;
+    let Reached { decoder, fetcher, sound, pictures, areas, refused, no_helper, .. } = reached;
     let (messages, target_lists) = (to_interface.messages, to_interface.target_lists);
     assert!(
-        decoder > 0 && fetcher > 0 && sound > 0 && pictures > 0 && refused > 0 && target_lists > 0,
-        "reached decoders {decoder}, fetchers {fetcher}, the sound helper {sound}, with {pictures} pictures; refused {refused}; \
+        decoder > 0 && fetcher > 0 && sound > 0 && pictures > 0 && areas > 0 && refused > 0 && target_lists > 0,
+        "reached decoders {decoder}, fetchers {fetcher}, the sound helper {sound}, with {pictures} pictures and {areas} rounds after a rectangle laid; refused {refused}; \
          read with no helper running {no_helper}; sent the interface {messages} messages, {target_lists} target lists"
     );
     #[cfg(feature = "phone-keyboard")]

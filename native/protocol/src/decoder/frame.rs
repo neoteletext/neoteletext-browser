@@ -7,7 +7,6 @@ use std::io::Write;
 use super::kinds::{KIND_FRAME, KIND_FRAME_AREA, KIND_REGIS};
 use crate::frame::{MAX_COLOURS, PAGE_DOTS, RGB_BYTES};
 use crate::{Fields, ProtocolError, write_frame};
-use interface_core::canvas::{PAGE_HEIGHT, PAGE_WIDTH};
 
 /// A frame's page number and its count of colours, before the palette,
 /// and its screen colour after it.
@@ -55,34 +54,9 @@ pub(super) fn read_frame(fields: &mut Fields<'_>) -> Result<(u16, Vec<[u8; 3]>, 
     Ok((page, palette, screen))
 }
 
-/// A rectangle of a teletext page, in its dots (animation.md ANIM-5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PageArea {
-    /// The left column.
-    pub x: u16,
-    /// The top row.
-    pub y: u16,
-    /// Columns.
-    pub width: u16,
-    /// Rows.
-    pub height: u16,
-}
-
-impl PageArea {
-    /// Its dots.
-    #[must_use]
-    pub fn dots(self) -> usize {
-        usize::from(self.width).saturating_mul(usize::from(self.height))
-    }
-
-    /// Whether it lies in the page and holds a dot.
-    #[must_use]
-    pub fn fits(self) -> bool {
-        self.dots() != 0
-            && u32::from(self.x).saturating_add(u32::from(self.width)) <= u32::from(PAGE_WIDTH)
-            && u32::from(self.y).saturating_add(u32::from(self.height)) <= u32::from(PAGE_HEIGHT)
-    }
-}
+/// A rectangle of a teletext page, in its dots (animation.md ANIM-5): one
+/// definition, with the trusted core's area form for the interface.
+pub use crate::frame::PageArea;
 
 /// Checks a frame's palette, screen colour and indices.
 fn check_frame(palette_len: usize, screen: u8, indices: &[u8]) -> Result<(), ProtocolError> {

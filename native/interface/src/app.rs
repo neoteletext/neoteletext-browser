@@ -135,9 +135,10 @@ struct View {
     /// which it is while the address is edited and while keys go to a
     /// channel (`interaction.md` section 7.3).
     ime: InputMethod,
-    /// The version and indices of the last frame of each page shown, which
-    /// the next frame of the page may be sent as changes against.
-    held: HashMap<PageKey, (u32, Vec<u8>)>,
+    /// The version, palette size and indices of the last frame of each
+    /// page shown, which the next frame of the page may be sent as changes
+    /// or a changed area against, and is read into in place.
+    held: HashMap<PageKey, (u32, usize, Vec<u8>)>,
     /// The place and size last reported to the trusted core, and the last
     /// before the window was maximised, which it returns to.
     reported: Option<WindowGeometry>,

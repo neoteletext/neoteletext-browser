@@ -8,6 +8,36 @@ use neoteletext_core::consts::{ASPECT_DENOMINATOR, ASPECT_NUMERATOR};
 use crate::geometry::{Point, Rect};
 use crate::theme::Colour;
 
+/// The least refresh period a display may have, in microseconds
+/// (neoteletext-common's `docs/page-rules.md` RULE-98 item 1): a display of
+/// 500 hertz. The protocol's `FramePhase` is held to it, and the interface
+/// draws at the display's rate from it.
+pub const LEAST_REFRESH_MICROSECONDS: u32 = 2_000;
+/// The greatest refresh period a display may have, in microseconds
+/// (RULE-98 item 1): a display of 10 hertz.
+pub const MOST_REFRESH_MICROSECONDS: u32 = 100_000;
+/// Microseconds in a millisecond, the unit frames are paced in.
+const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
+/// How much sooner than a whole display period the next frame may be drawn
+/// after the last: frames are paced in whole milliseconds from when the
+/// last was drawn, and one drawn a millisecond late, or a period that is
+/// not a whole number of milliseconds (16.7 at 60 hertz), must not push the
+/// next past its display frame.
+pub const DISPLAY_FRAME_SLACK_MILLISECONDS: u64 = 1;
+
+/// The time between frames drawn at the display's rate (DEC-7696), in
+/// whole milliseconds, for a display whose refresh period is `period_us`
+/// microseconds: what animates and what the trusted core changes is drawn
+/// every display frame, and no more often. With no period known, the
+/// shortest RULE-98 admits, so that frames come as fast as the display
+/// takes them and its period can be measured from them; never less than a
+/// millisecond.
+#[must_use]
+pub fn display_frame_milliseconds(period_us: Option<u32>) -> u64 {
+    let period = period_us.unwrap_or(LEAST_REFRESH_MICROSECONDS).clamp(LEAST_REFRESH_MICROSECONDS, MOST_REFRESH_MICROSECONDS);
+    u64::from(period).checked_div(MICROSECONDS_PER_MILLISECOND).unwrap_or(0).saturating_sub(DISPLAY_FRAME_SLACK_MILLISECONDS).max(1)
+}
+
 /// A teletext page, as a channel and a page number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PageKey {

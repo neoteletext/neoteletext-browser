@@ -30,10 +30,11 @@ use neoteletext_core::level1::{DisplayOptions, Glyph, Grid, build_grid};
 use neoteletext_core::limits::DECIMAL_DIGIT_MAX;
 #[cfg(feature = "links")]
 use neoteletext_core::nav::PageLinks;
-use neoteletext_core::render::{FlashPhase, IndexBuffer, IndexFormat, RenderOptions, render_screen};
-use neoteletext_core::types::{PageAddress, SubCode};
+use neoteletext_core::render::{FlashPhase, IndexBuffer, IndexFormat, RenderOptions, render_rect, render_screen};
+use neoteletext_core::types::{CellRect, PageAddress, SubCode};
 use neoteletext_image::palette::colour_map_palette;
 use protocol::decoder::View;
+use protocol::frame::PageArea;
 use protocol::subpages::{SubPageRange, SubPageRows, SubPageStep};
 
 /// The base of a place's digits in row 0.
@@ -89,6 +90,20 @@ impl Engine {
     /// What is on screen changed (REQ-1558 item 7).
     pub fn screen_changed(&mut self) {
         self.cache.get_mut().screen_changed();
+    }
+
+    /// Keeps the change trackers of the pages in `showing` alone: each
+    /// holds a grid, and a page shown again is drawn whole, over no frame,
+    /// whatever its tracker would have said.
+    pub fn keep_trackers(&mut self, showing: &[u16]) {
+        self.trackers.get_mut().retain(|page, _| showing.contains(page));
+    }
+
+    /// Makes the next frame of `page` report the whole page changed.
+    fn forget_tracker(&self, page: u16) {
+        if let Some(tracker) = self.trackers.borrow_mut().get_mut(&page) {
+            tracker.invalidate();
+        }
     }
 
     /// How `page` is drawn from now on: a page held keeps the version it
@@ -383,10 +398,13 @@ impl Engine {
     }
 
     /// [`Engine::render_into`], drawn over `last`, the page's last frame,
-    /// when there is one: only the rows that changed since it are drawn
-    /// again (the engine's E.107). The page's change tracker follows every
-    /// frame drawn, so `last` must be the last frame drawn of it, or one
-    /// the same.
+    /// when there is one: only the rectangle of cells that changed since it
+    /// is drawn again (the engine's ANIM-4 damage repaint, which draws dot
+    /// for dot what drawing the whole page draws), and the frame says
+    /// which dots that is ([`Rendered::damage`]), so that the rest of the
+    /// page is neither compared nor sent (TODO-6563 item 3). The page's
+    /// change tracker follows every frame drawn, so `last` must be the last
+    /// frame drawn of it, or one the same.
     #[must_use]
     pub fn render_over(&self, page: u16, now_us: u64, last: Option<&[u8]>, mut indices: Vec<u8>) -> Option<Rendered> {
         // Any page a channel may have, a hexadecimal one reached by a link
@@ -414,17 +432,31 @@ impl Engine {
         let phase =
             if self.reduced_motion { FlashPhase::STEADY } else { FlashPhase::at_tick(neoteletext_core::consts::presentation_tick_at_us(now_us), config) };
         let render = RenderOptions::resolved(config, reveal, phase).with_underline(false);
-        let changed = self.trackers.borrow_mut().entry(page).or_default().changed_rows(&grid, render);
+        // The sprites are composed into the grid's own cells, so the grid
+        // compared says where they moved: the tracker is given none apart.
+        let changed = self.trackers.borrow_mut().entry(page).or_default().damage(&grid, render, None);
         indices.clear();
-        let rows = if let Some(last) = last.filter(|last| last.len() == PAGE_DOTS) {
+        let damage = if let Some(last) = last.filter(|last| last.len() == PAGE_DOTS) {
             indices.extend_from_slice(last);
-            changed
+            if let Some(rect) = changed {
+                let mut buffer = IndexBuffer { format: IndexFormat::Bits8, data: &mut indices, stride: usize::from(PAGE_WIDTH) };
+                if render_rect(&grid, rect, &GLYPHS, render, &mut buffer).is_err() {
+                    // The tracker has moved on to a frame not drawn: the
+                    // next is drawn whole.
+                    self.forget_tracker(page);
+                    return None;
+                }
+            }
+            changed.map(|rect| dots_of(rect, render.row_height()))
         } else {
             indices.resize(PAGE_DOTS, 0);
-            ALL_ROWS
+            let mut buffer = IndexBuffer { format: IndexFormat::Bits8, data: &mut indices, stride: usize::from(PAGE_WIDTH) };
+            if render_screen(&grid, ALL_ROWS, &GLYPHS, render, &mut buffer).is_err() {
+                self.forget_tracker(page);
+                return None;
+            }
+            Some(PageArea::WHOLE)
         };
-        let mut buffer = IndexBuffer { format: IndexFormat::Bits8, data: &mut indices, stride: usize::from(PAGE_WIDTH) };
-        render_screen(&grid, rows, &GLYPHS, render, &mut buffer).ok()?;
         let palette: Vec<[u8; 3]> =
             colour_map_palette(&grid.colour_map, &grid.receiver_colours, PICTURE).iter().map(|colour| [colour.r, colour.g, colour.b]).collect();
         #[cfg(feature = "links")]
@@ -442,12 +474,21 @@ impl Engine {
             palette,
             screen: grid.screen_colour,
             indices,
+            damage,
             flash: (!rates.is_empty() && !self.reduced_motion).then_some((phase, rates)),
             #[cfg(feature = "links")]
             links,
             subpages: self.subpage_step(page, subcode),
         })
     }
+}
+
+/// The dots of a rectangle of cells `row_height` lines tall, cut to the
+/// page: the engine's own measure (`CellRect::dots_of`).
+fn dots_of(rect: CellRect, row_height: usize) -> PageArea {
+    let dots = rect.dots_of(row_height);
+    let area = PageArea { x: dots.x, y: dots.y, width: dots.width, height: dots.height };
+    if area.fits() { area } else { PageArea::WHOLE }
 }
 
 /// A page's controls, as the engine finds them in its local enhancement

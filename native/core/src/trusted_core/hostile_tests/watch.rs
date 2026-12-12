@@ -347,9 +347,15 @@ fn check_starts(core: &Core, requests: &[Request], described: &str) {
 }
 
 /// Every decoder and fetcher the core holds, once an event is handled, is
-/// for a channel a tab holds.
+/// for a channel a tab holds. Every frame the core holds of a decoder's,
+/// however its rectangles were laid over it (TODO-6563 item 3), is a whole
+/// page within its own colours.
 pub(super) fn check_helpers(core: &Core, described: &str) {
     for channel in core.decoders.keys().chain(core.fetchers.keys()) {
         assert!(core.session.all_tabs().any(|tab| tab.channel.id == *channel), "{described} left a helper of channel {channel}, which no tab holds");
+    }
+    for (key, frame) in &core.decoded {
+        assert_eq!(frame.dots.len(), protocol::frame::PAGE_DOTS, "{described} left page {key:?}'s frame the wrong size");
+        assert!(frame.dots.iter().all(|&dot| usize::from(dot) < frame.palette.len()), "{described} left page {key:?}'s frame a dot outside its colours");
     }
 }

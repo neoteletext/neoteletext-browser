@@ -207,10 +207,11 @@ impl Layer {
     }
 }
 
-/// The window's pixels, the box being drawn, and the clips now open.
+/// The window's size, the box being drawn, and the clips now open. The
+/// window's pixels, one 0RGB word each, row by row, are given to each call
+/// that draws: the painter's own copy, or the presenter's buffer when it
+/// holds the last frame, drawn into with no copy (TODO-6563 idea 18).
 pub(crate) struct Surface {
-    /// The whole window, one 0RGB word a pixel.
-    pub(crate) words: Vec<u32>,
     width: u16,
     height: u16,
     /// The box being drawn: nothing outside it changes.
@@ -219,29 +220,34 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    /// A surface `width` by `height` pixels, black.
+    /// A surface `width` by `height` pixels.
     pub(crate) fn new(width: u16, height: u16) -> Self {
-        Self { words: vec![0; usize::from(width).saturating_mul(usize::from(height))], width, height, area: DeviceBox::default(), layers: Vec::new() }
+        Self { width, height, area: DeviceBox::default(), layers: Vec::new() }
     }
 
-    /// Starts drawing `area` afresh: its pixels black, as a surface drawn
-    /// on nothing, and no clip open.
-    pub(crate) fn begin(&mut self, area: DeviceBox) {
+    /// The words of a window of this size.
+    pub(crate) fn words(&self) -> usize {
+        usize::from(self.width).saturating_mul(usize::from(self.height))
+    }
+
+    /// Starts drawing `area` of `words` afresh: its pixels black, as a
+    /// surface drawn on nothing, and no clip open.
+    pub(crate) fn begin(&mut self, words: &mut [u32], area: DeviceBox) {
         self.area = area.intersect(DeviceBox::whole(self.width, self.height));
         self.layers.clear();
         let width = usize::from(self.width);
         for row in self.area.y0..self.area.y1 {
             let start = usize::from(row).saturating_mul(width).saturating_add(usize::from(self.area.x0));
-            if let Some(words) = self.words.get_mut(start..start.saturating_add(usize::from(self.area.width()))) {
-                words.fill(0);
+            if let Some(row) = words.get_mut(start..start.saturating_add(usize::from(self.area.width()))) {
+                row.fill(0);
             }
         }
     }
 
     /// Closes every clip still open.
-    pub(crate) fn end(&mut self) {
+    pub(crate) fn end(&mut self, words: &mut [u32]) {
         while !self.layers.is_empty() {
-            self.pop_clip();
+            self.pop_clip(words);
         }
     }
 
@@ -273,29 +279,30 @@ impl Surface {
 
     /// Closes the innermost clip: what was drawn into its edges is laid over
     /// what lies beneath through its coverage there.
-    pub(crate) fn pop_clip(&mut self) {
+    pub(crate) fn pop_clip(&mut self, words: &mut [u32]) {
         let Some(layer) = self.layers.pop() else { return };
         let scissor = layer.scissor;
-        let put = |surface: &mut Self, x: u16, y: u16, pixel: Rgba| {
+        let put = |surface: &mut Self, words: &mut [u32], x: u16, y: u16, pixel: Rgba| {
             if pixel != [0; 4] {
-                surface.span(y, x, 1, Source::Solid(pixel), Some(&[layer.coverage(x, y)]));
+                surface.span(words, y, x, 1, Source::Solid(pixel), Some(&[layer.coverage(x, y)]));
             }
         };
         for (row, edge) in [(scissor.y0, &layer.top), (scissor.y1.saturating_sub(1), &layer.bottom)] {
             for (x, &pixel) in (scissor.x0..scissor.x1).zip(edge.held.iter().flatten()) {
-                put(self, x, row, pixel);
+                put(self, words, x, row, pixel);
             }
         }
         for (column, edge) in [(scissor.x0, &layer.left), (scissor.x1.saturating_sub(1), &layer.right)] {
             for (y, &pixel) in (layer.inner_top()..).zip(edge.held.iter().flatten()) {
-                put(self, column, y, pixel);
+                put(self, words, column, y, pixel);
             }
         }
     }
 
-    /// Lays `source` over the `length` pixels of row `y` from column `x`,
-    /// under `mask` (whole where there is none), inside the open clips.
-    pub(crate) fn span(&mut self, y: u16, x: u16, length: usize, source: Source<'_>, mask: Option<&[u8]>) {
+    /// Lays `source` over the `length` pixels of row `y` of `words` from
+    /// column `x`, under `mask` (whole where there is none), inside the
+    /// open clips.
+    pub(crate) fn span(&mut self, words: &mut [u32], y: u16, x: u16, length: usize, source: Source<'_>, mask: Option<&[u8]>) {
         let scissor = self.scissor();
         if y < scissor.y0 || y >= scissor.y1 {
             return;
@@ -339,7 +346,7 @@ impl Surface {
             }
         }
         let row = usize::from(y).saturating_mul(usize::from(self.width));
-        let Some(words) = self.words.get_mut(row.saturating_add(start)..row.saturating_add(end)) else { return };
+        let Some(words) = words.get_mut(row.saturating_add(start)..row.saturating_add(end)) else { return };
         match (source, mask) {
             (Source::Solid(colour), None) if colour[3] == FULL => words.fill(word(colour)),
             (Source::Solid(colour), None) => words.iter_mut().for_each(|under| *under = over_word(*under, colour, FULL)),

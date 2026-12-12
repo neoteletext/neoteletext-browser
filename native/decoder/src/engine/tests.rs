@@ -318,6 +318,41 @@ fn a_frame_drawn_over_the_last_is_the_frame_drawn_whole() {
     assert!(over.indices == engine.render_into(0x100, 0, Vec::new()).unwrap().indices, "a new version");
 }
 
+/// TODO-6563 item 3: a page whose one character changed is drawn over
+/// its last frame as that one cell, and the frame says so: the damage is
+/// the cell's dots, nothing outside it differs from the last frame, and
+/// the frame is the page drawn whole. Drawn again unchanged, it says no
+/// dot may differ.
+#[test]
+#[allow(clippy::arithmetic_side_effects, reason = "a test places a cell on the page")]
+fn a_one_character_change_is_drawn_and_reported_as_its_cell() {
+    use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH};
+    use protocol::frame::PageArea;
+    const PAGE: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,1,HEADLINES\nOL,12,STEADY\n";
+    // Column 5 of row 12: the "Y" becomes a "Z".
+    const CHANGED: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,1,HEADLINES\nOL,12,STEADZ\n";
+    let mut engine = engine_with(PAGE);
+    let first = engine.render_at(0x100, 0).unwrap();
+    assert_eq!(first.damage, Some(PageArea::WHOLE), "drawn over no frame: the whole page");
+    let again = engine.render_over(0x100, 0, Some(&first.indices), Vec::new()).unwrap();
+    assert_eq!(again.damage, None, "nothing changed");
+    assert!(again.indices.eq(&first.indices), "the frame drawn again is the same");
+    engine.feed(CHANGED);
+    engine.finish();
+    let over = engine.render_over(0x100, 0, Some(&first.indices), Vec::new()).unwrap();
+    let (width, height) = (CELL_WIDTH, CELL_HEIGHT);
+    let cell = PageArea { x: 5 * width, y: 12 * height, width, height };
+    assert_eq!(over.damage, Some(cell));
+    let page_width = usize::from(PAGE_WIDTH);
+    let outside = (0..over.indices.len()).filter(|&dot| {
+        let (x, y) = (dot % page_width, dot / page_width);
+        !(usize::from(cell.x)..usize::from(cell.x + cell.width)).contains(&x) || !(usize::from(cell.y)..usize::from(cell.y + cell.height)).contains(&y)
+    });
+    assert!(outside.into_iter().all(|dot| over.indices[dot] == first.indices[dot]), "nothing outside the cell differs");
+    assert!(over.indices != first.indices, "the cell was drawn again");
+    assert!(over.indices == engine.render_into(0x100, 0, Vec::new()).unwrap().indices, "the page drawn whole");
+}
+
 /// Decision 67, REQ-L1-010: concealed text is drawn only while
 /// revealed; mix changes the page's backgrounds.
 #[test]
