@@ -452,7 +452,10 @@ impl Core {
             picture_targets: BTreeMap::new(),
             picture_focus: None,
             showing: None,
-            hearing: Hearing::default(),
+            // REQ-5524, DEC-7904 item 14 (gap M8): the total every tab's
+            // sound may hold, from the machine's memory, measured once; the
+            // sound helper is told the same figure when it starts.
+            hearing: Hearing::new(protocol::audio::total_held_samples(confine::physical_memory())),
             sleep: Sleep::default(),
             generation: 0,
             store_pages: BTreeMap::new(),

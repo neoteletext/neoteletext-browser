@@ -4,7 +4,8 @@
 //! read holds every bound, a decoder's is never a watch list or a pause,
 //! and it writes back to the bytes that read as it; the second form's cue
 //! points and the sound helper's cues heard and time spent hold theirs
-//! (RULE-109, RULE-111, REQ-6626). Every timed operation's offset is
+//! (RULE-109, RULE-111, REQ-6626), and a view's render share is a whole
+//! percentage (script-api.md section 3.7, DEC-7888). Every timed operation's offset is
 //! within the schedule's horizon (script-api.md section 3.5.3), and a
 //! device's refusal is never the budget's, which is a script's own.
 #![no_main]
@@ -14,7 +15,7 @@ use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_E
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
 use protocol::script::Refusal;
-use protocol::sound::{FromSound, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
+use protocol::sound::{FromSound, MOST_PERCENT, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
 
 /// The audio channels of a view.
 const CHANNELS: u8 = 4;
@@ -107,6 +108,7 @@ fuzz_target!(|data: &[u8]| {
             FromSound::Metered { values, .. } => assert!(values.len() <= MAX_WATCH_SLOTS),
             FromSound::CueHeard { audio_channel, number, .. } => assert!(*audio_channel < CHANNELS && *number <= MAX_CUE),
             FromSound::LocalRefused { audio_channel, what, .. } => assert!(*audio_channel < CHANNELS && *what != Refusal::Budget),
+            FromSound::RenderShare { share, .. } => assert!(share.used_percent <= MOST_PERCENT && share.fair_percent <= MOST_PERCENT),
             _ => {}
         }
         let mut written = Vec::new();

@@ -49,6 +49,59 @@ fn typed(browser: &mut Browser, text: &str) {
     browser.key(Key::Text(text), Modifiers::default(), 0);
 }
 
+/// Where `field` was last drawn.
+fn field_at(browser: &Browser, field: Field) -> Rect {
+    browser.settings.controls.fields.iter().find(|(each, _)| *each == field).map(|&(_, rect)| rect).unwrap()
+}
+
+/// TODO-7757 step 7: any volume from 0 to 100 is set, not only the tens
+/// the old buttons stepped through: typed in the volume's field and sent
+/// on Enter; stepped by one with Up and Down and with the buttons, and by
+/// ten with Page Up and Page Down, each sent at once; held to 0 to 100;
+/// and anything else typed goes to the trusted core to refuse.
+#[test]
+fn the_panel_sets_any_volume() {
+    let mut browser = open();
+    let volume = field_at(&browser, Field::Volume);
+    assert_eq!(press(&mut browser, volume), [Output::TextInput(true)]);
+    typed(&mut browser, "37");
+    browser.key(Key::Enter, Modifiers::default(), 0);
+    assert_eq!(browser.take_outputs(), [Output::TextInput(false), Output::Setting(SettingChange::Volume(37))], "what is typed replaces 80");
+
+    browser.set_settings(SettingsView { volume: 37, ..view() });
+    browser.draw(&mut Recorder::new(), 1440.0, 900.0, 0);
+    let (quieter, louder) = (browser.settings.controls.quieter, browser.settings.controls.louder);
+    assert_eq!(press(&mut browser, louder), [Output::Setting(SettingChange::Volume(38))]);
+    assert_eq!(press(&mut browser, quieter), [Output::Setting(SettingChange::Volume(36))]);
+
+    assert_eq!(press(&mut browser, volume), [Output::TextInput(true)]);
+    let mut stepped = |key| {
+        browser.key(key, Modifiers::default(), 0);
+        browser.take_outputs()
+    };
+    assert_eq!(stepped(Key::Up), [Output::Setting(SettingChange::Volume(38))]);
+    assert_eq!(stepped(Key::Up), [Output::Setting(SettingChange::Volume(39))], "from the step shown, before the trusted core answers");
+    assert_eq!(stepped(Key::PageDown), [Output::Setting(SettingChange::Volume(29))]);
+    assert_eq!(stepped(Key::Down), [Output::Setting(SettingChange::Volume(28))]);
+    for _ in 0..4 {
+        stepped(Key::PageDown);
+    }
+    assert_eq!(stepped(Key::PageDown), [Output::Setting(SettingChange::Volume(0))], "never below 0");
+    for _ in 0..10 {
+        stepped(Key::PageUp);
+    }
+    assert_eq!(stepped(Key::Up), [Output::Setting(SettingChange::Volume(100))], "never above 100");
+    assert_eq!(browser.settings.volume.text(), "100", "the field shows the step");
+
+    typed(&mut browser, "x");
+    browser.key(Key::Enter, Modifiers::default(), 0);
+    assert_eq!(
+        browser.take_outputs(),
+        [Output::TextInput(false), Output::Setting(SettingChange::Volume(NOT_A_VOLUME))],
+        "not a volume: the trusted core refuses it, as the panel decides nothing"
+    );
+}
+
 /// `installation-and-updates.md` section 3.4: the panel says the
 /// version and the trusted core's word, offers Install only when the
 /// trusted core offers a version, and asks for checking on or off.
@@ -83,11 +136,11 @@ fn each_control_asks_for_its_change() {
     let home = controls.fields[0].1;
     assert_eq!(press(&mut browser, this_page), [Output::Setting(SettingChange::HomeIsThisPage)]);
     assert_eq!(press(&mut browser, off), [Output::Setting(SettingChange::Sound(false))]);
-    assert_eq!(press(&mut browser, quieter), [Output::Setting(SettingChange::Volume(70))]);
-    assert_eq!(press(&mut browser, louder), [Output::Setting(SettingChange::Volume(90))]);
+    assert_eq!(press(&mut browser, quieter), [Output::Setting(SettingChange::Volume(79))]);
+    assert_eq!(press(&mut browser, louder), [Output::Setting(SettingChange::Volume(81))]);
     // A proxy's kind waits for its host and port.
     assert_eq!(press(&mut browser, socks), []);
-    let (host, port, apply) = (browser.settings.controls.fields[1].1, browser.settings.controls.fields[2].1, browser.settings.controls.apply);
+    let (host, port, apply) = (field_at(&browser, Field::ProxyHost), field_at(&browser, Field::ProxyPort), browser.settings.controls.apply);
     assert_eq!(press(&mut browser, host), [Output::TextInput(true)]);
     typed(&mut browser, "127.0.0.1");
     browser.key(Key::Tab, Modifiers::default(), 0);

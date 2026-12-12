@@ -148,6 +148,10 @@ fn every_kind_round_trips() {
         // RULE-27 (DEC-7143): whether the view's sound is heard, either way.
         ToDecoder::SoundHeard(false),
         ToDecoder::SoundHeard(true),
+        // Script-api.md section 3.7's `renderShare` (DEC-7888), at both
+        // ends of its bounds.
+        ToDecoder::RenderShare(crate::sound::RenderShare { used_percent: 0, fair_percent: 0 }),
+        ToDecoder::RenderShare(crate::sound::RenderShare { used_percent: crate::sound::MOST_PERCENT, fair_percent: 70 }),
         ToDecoder::PictureFont(FontPart { language: interface_core::canvas::PictureLanguage::Regis, total: 0, offset: 0, bytes: Vec::new() }),
         ToDecoder::PictureFont(FontPart { language: interface_core::canvas::PictureLanguage::Naplps, total: 9, offset: 4, bytes: b"glyph".to_vec() }),
         ToDecoder::View(View { page: 0x302, reveal: true, hold: false, mix: true, subpage: Some(2) }),
@@ -509,4 +513,24 @@ fn malformed_snapshot_messages_are_refused() {
     assert!(raw(kinds::KIND_SNAPSHOT_REFUSED, &[1, 0, 0, 0, 9]).is_err());
     assert!(raw(kinds::KIND_SNAPSHOT_REFUSED, &[1, 0, 0, 0, 0, 0]).is_err(), "runs on");
     assert!(raw(kinds::KIND_SNAPSHOT_DRAWN, &[1, 0, 0, 0, 7]).is_err(), "an image of no kind");
+}
+
+/// Script-api.md section 3.7's `renderShare` (DEC-7888): a share past a
+/// whole per cent is refused on writing and on reading, and one that runs
+/// on is refused. Does not compile on the code before it, which had no
+/// such message.
+#[test]
+fn a_render_share_past_a_whole_is_refused() {
+    let past = crate::sound::MOST_PERCENT + 1;
+    assert!(write_to_decoder(&mut Vec::new(), &ToDecoder::RenderShare(crate::sound::RenderShare { used_percent: past, fair_percent: 0 })).is_err());
+    let raw = |payload: &[u8]| {
+        let mut bytes = vec![kinds::KIND_RENDER_SHARE];
+        bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(payload);
+        read_from_core(&mut bytes.as_slice())
+    };
+    assert_eq!(raw(&[1, 2]).unwrap(), Some(ToDecoder::RenderShare(crate::sound::RenderShare { used_percent: 1, fair_percent: 2 })));
+    assert!(raw(&[0, past]).is_err());
+    assert!(raw(&[past, 0]).is_err());
+    assert!(raw(&[1, 2, 3]).is_err(), "runs on");
 }

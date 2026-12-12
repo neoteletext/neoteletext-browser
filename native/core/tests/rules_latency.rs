@@ -246,10 +246,12 @@ fn device(mixers: &Mutex<Mixers>, told: &Receiver<Told>, core: &Sender<ToCore>, 
             sounding = sounds;
             let _ = seen.send(if sounds { Seen::Sounded(handed) } else { Seen::Silent });
         }
-        for told in told.try_iter() {
-            if let Told::Metered { channel, values, count } = told {
-                let message = FromSound::Metered { channel, values: values[..count].to_vec() };
-                let _ = core.send(ToCore::Sound(frame(&message, |out, message| write_from_sound(out, message))));
+        // The sound helper's loop: every report waiting, when the audio
+        // thread says some wait (TODO-7757 step 5).
+        if told.try_iter().any(|told| told == Told::Waiting) {
+            let reports = mixers.lock().unwrap().take_reports();
+            for message in reports.iter().filter(|report| matches!(report, FromSound::Metered { .. })) {
+                let _ = core.send(ToCore::Sound(frame(message, |out, message| write_from_sound(out, message))));
             }
         }
     }

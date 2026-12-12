@@ -260,6 +260,9 @@ pub struct Scripts {
     claims: Option<ScriptClaims>,
     /// The scripts' sound files and stream (version 2).
     sound: sound::Keeper,
+    /// The view's share of the audio thread's time the sound helper last
+    /// told, for the next step (section 3.7's `renderShare`, DEC-7888).
+    render_share: Option<protocol::sound::RenderShare>,
 }
 
 impl Default for Scripts {
@@ -326,6 +329,7 @@ impl Scripts {
             reports: reports::Reports::default(),
             claims: None,
             sound: sound::Keeper::default(),
+            render_share: None,
         }
     }
 
@@ -645,6 +649,14 @@ impl Scripts {
             self.wake(engine, out)?;
         }
         Ok(())
+    }
+
+    /// The sound helper's measure of the view's share of the audio
+    /// thread's time over the last second (section 3.7's `renderShare`,
+    /// DEC-7888): the latest is kept and carried by the next step, which it
+    /// does not hasten, since the budget is read when a script asks.
+    pub fn render_share(&mut self, share: protocol::sound::RenderShare) {
+        self.render_share = Some(share);
     }
 
     /// The sound helper heard a cue of the sound on `voice` (section 3.5:
@@ -1227,6 +1239,7 @@ impl Scripts {
             sound: told.sound,
             faults: told.faults,
             audio_values,
+            render_share: self.render_share.take(),
         };
         let numbers: Vec<Option<u32>> = taken.iter().map(|queued| queued.sequence).collect();
         match self.link.step(out, &step) {

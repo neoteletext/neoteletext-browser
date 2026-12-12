@@ -64,10 +64,26 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
         Event::Sound(FromSound::LocalOverrun { channel, count }) => core.local_overrun(channel, count)?,
         Event::Sound(FromSound::CueHeard { channel, audio_channel, number }) => core.cue_heard(channel, audio_channel, number),
         Event::Sound(FromSound::Spent { channel, microseconds }) => core.sound_spent(channel, microseconds),
+        // The view's share of the audio thread's time goes to its decoder,
+        // whose scripts' next step carries it (script-api.md section 3.7's
+        // `renderShare`, DEC-7888).
+        Event::Sound(FromSound::RenderShare { channel, share }) => core.tell(channel, protocol::decoder::ToDecoder::RenderShare(share)),
         // What the sound helper refused of a local sound goes to the view's
         // decoder, for the script that sent it (script-api.md section
         // 3.5.9); the decoder tells only a script whose local sound it is.
         Event::Sound(FromSound::LocalRefused { channel, audio_channel, device, what }) => {
+            // A refusal the page did not ask for is said in the tab's
+            // console too, so a channel without scripts is not left silent
+            // for no visible reason (TODO-6446); the ladder's steps are the
+            // page's to show (event 25's `degraded`).
+            let said = match what {
+                protocol::script::Refusal::Start => Some("was not started: the sound helper had no room or no instrument for it"),
+                protocol::script::Refusal::Queue => Some("dropped messages past MOST_SCHEDULED_BYTES"),
+                _ => None,
+            };
+            if let Some(said) = said {
+                core.channel_log(channel, Level::Warning, None, &format!("sound: audio channel {audio_channel} device {device} {said}"));
+            }
             core.tell(channel, protocol::decoder::ToDecoder::SoundRefused { audio_channel, device, what });
         }
         Event::SoundEnded(reason) => {

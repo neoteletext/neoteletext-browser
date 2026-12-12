@@ -4,12 +4,20 @@
 
 use protocol::audio::MOST_SCHEDULED_BYTES;
 
-use super::schedule::{DEVICES, Entry, MIX, Schedule, Visit, What, due};
+use super::schedule::{DEVICES, Entry, MIX, MOST_ENTRIES, Room, Schedule, Visit, What, due};
 
 /// A controller change, a setting.
 const SETTING: [u8; 3] = [0xB0, 7, 100];
 /// A note on of middle C.
 const NOTE: [u8; 3] = [0x90, 60, 100];
+
+/// A schedule given its whole room, as the reader gives it before it
+/// first schedules anything.
+fn given_room() -> Schedule {
+    let mut schedule = Schedule::default();
+    assert!(schedule.give_room(Room::new()).is_none(), "a new schedule takes its room");
+    schedule
+}
 
 /// What `schedule` gives up to `before` in the devices' domain, each as
 /// its sample and message, every one taken.
@@ -39,7 +47,7 @@ fn a_time_offset_is_placed_after_its_anchor_and_never_in_the_past() {
 /// before notes; otherwise the order sent.
 #[test]
 fn messages_are_given_in_time_order_settings_first_then_as_sent() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     let sent = [(200, NOTE), (100, NOTE), (100, SETTING), (100, [0x80, 60, 0]), (100, [0xB0, 1, 2]), (50, NOTE)];
     for (at, message) in sent {
         schedule.insert(Entry::new(at, 0, 1, What::Midi(message)), None).unwrap();
@@ -62,7 +70,7 @@ fn messages_are_given_in_time_order_settings_first_then_as_sent() {
 /// Only what is due before the visit's end is given; the rest waits.
 #[test]
 fn only_what_is_due_is_given() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     for at in [10, 127, 128, 300] {
         schedule.insert(Entry::new(at, 0, 1, What::Midi(NOTE)), None).unwrap();
     }
@@ -75,7 +83,7 @@ fn only_what_is_due_is_given() {
 /// queue, and its bytes the bound, only once both are done with it.
 #[test]
 fn an_entry_of_both_domains_leaves_once_both_are_done() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     schedule.insert(Entry::new(5, 0, 0, What::Stop(10)), None).unwrap();
     schedule.insert(Entry::new(5, 0, 0, What::Gain { gain: 50, fade_ms: 0 }), None).unwrap();
     assert_eq!(drain(&mut schedule, 128), [(5, What::Stop(10))], "a gain is the mix's alone");
@@ -93,7 +101,7 @@ fn an_entry_of_both_domains_leaves_once_both_are_done() {
 /// it, while another device's are given.
 #[test]
 fn a_held_device_keeps_its_later_messages_in_order() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     for (at, device) in [(1, 1), (2, 2), (3, 1), (4, 2)] {
         schedule.insert(Entry::new(at, 0, device, What::Midi(NOTE)), None).unwrap();
     }
@@ -115,7 +123,7 @@ fn a_held_device_keeps_its_later_messages_in_order() {
 /// fills, again only after it has taken one.
 #[test]
 fn past_its_bytes_a_message_is_dropped_counted_and_told_once_per_overflow() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     let mut taken = 0_usize;
     while schedule.insert(Entry::new(7, 0, 1, What::Midi(NOTE)), None).is_ok() {
         taken += 1;
@@ -140,7 +148,7 @@ fn past_its_bytes_a_message_is_dropped_counted_and_told_once_per_overflow() {
 /// its bytes freed by the reader once the audio thread has placed it.
 #[test]
 fn a_system_exclusive_message_is_charged_its_bytes_and_freed_by_the_reader() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     let bytes: Box<[u8]> = vec![0xF0, 0x7D, 1, 2, 0xF7].into_boxed_slice();
     schedule.insert(Entry::new(3, 0, 1, What::Exclusive(0)), Some(bytes.clone())).unwrap();
     assert_eq!(schedule.bytes(), size_of::<Entry>() + bytes.len());
@@ -167,7 +175,7 @@ fn a_system_exclusive_message_is_charged_its_bytes_and_freed_by_the_reader() {
 /// what is dropped frees its bytes.
 #[test]
 fn a_clear_drops_one_devices_messages_and_frees_their_bytes() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     schedule.insert(Entry::new(1, 0, 1, What::Midi(NOTE)), None).unwrap();
     schedule.insert(Entry::new(2, 0, 1, What::Exclusive(0)), Some(vec![0xF0, 0xF7].into_boxed_slice())).unwrap();
     schedule.insert(Entry::new(3, 0, 1, What::End(5)), None).unwrap();
@@ -181,7 +189,7 @@ fn a_clear_drops_one_devices_messages_and_frees_their_bytes() {
 /// time; what is due before it stays.
 #[test]
 fn what_is_ordered_after_a_stop_can_be_dropped() {
-    let mut schedule = Schedule::default();
+    let mut schedule = given_room();
     schedule.insert(Entry::new(10, 0, 1, What::Midi(NOTE)), None).unwrap();
     schedule.insert(Entry::new(500, 0, 1, What::Midi(NOTE)), None).unwrap();
     schedule.insert(Entry::new(100, 0, 0, What::Stop(5)), None).unwrap();
@@ -190,19 +198,34 @@ fn what_is_ordered_after_a_stop_can_be_dropped() {
     assert_eq!(drain(&mut schedule, 1_000), [(10, What::Midi(NOTE)), (100, What::Stop(5))]);
 }
 
-/// The reader grows the queue's room before it takes the lock: given that
-/// room, inserting never grows it, and the room is never shrunk.
+/// DEC-7933 item 32: the queue's room was grown by doubling, and each
+/// growth moved every entry under the mixers' lock (up to 313
+/// microseconds on oldvga, about 11 per cent of a block). The reader now
+/// gives the whole room once, before the lock, and filling the queue to its
+/// byte bound never grows or moves it; nothing is taken before the room is
+/// given, and a second room is given back to be freed off the lock.
 #[test]
-fn the_queues_room_is_grown_by_the_reader() {
-    let mut schedule = Schedule::default();
-    let room = schedule.wants_room().unwrap();
-    assert!(schedule.give_room(std::collections::VecDeque::with_capacity(room)).capacity() == 0, "the old, empty queue back");
-    assert_eq!(schedule.wants_room(), None);
-    for at in 0..room {
-        schedule.insert(Entry::new(u64::try_from(at).unwrap(), 0, 1, What::Midi(NOTE)), None).unwrap();
+fn the_whole_room_is_given_once_and_filling_the_queue_never_grows_it() {
+    let mut bare = Schedule::default();
+    assert!(bare.wants_room());
+    assert_eq!(bare.insert(Entry::new(1, 0, 1, What::Midi(NOTE)), None), Err(true), "without its room nothing is taken");
+    let mut schedule = given_room();
+    assert!(!schedule.wants_room());
+    let room = schedule.room();
+    assert!(room >= MOST_ENTRIES);
+    let mut taken = 0_usize;
+    while schedule.insert(Entry::new(u64::try_from(taken).unwrap(), 0, 1, What::Midi(NOTE)), None).is_ok() {
+        taken += 1;
     }
-    let more = schedule.wants_room().unwrap();
-    assert!(more > room);
-    let small = std::collections::VecDeque::with_capacity(1);
-    assert_eq!(schedule.give_room(small).capacity(), 1, "a smaller room is given back untouched");
+    assert_eq!(taken, MOST_ENTRIES, "the byte bound, not the room, refuses");
+    assert_eq!(schedule.room(), room, "never grown, so never moved under the lock");
+    assert!(schedule.give_room(Room::new()).is_some(), "a second room is given back");
+    // Done with and taken again many times over: the room stays.
+    for round in 0..4_u64 {
+        schedule.visit(u64::MAX, DEVICES, |_, _| Visit::Done);
+        for at in 0..MOST_ENTRIES {
+            schedule.insert(Entry::new(round + u64::try_from(at).unwrap(), 0, 1, What::Midi(NOTE)), None).unwrap();
+        }
+        assert_eq!(schedule.room(), room);
+    }
 }

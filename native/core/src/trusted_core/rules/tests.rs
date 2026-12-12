@@ -210,7 +210,10 @@ fn the_watch_list_goes_to_the_sound_helper_and_a_report_of_its_length_comes_back
     test.core.metered(channel, vec![1, 2]);
     assert_eq!(sent_to_decoder(&mut test, channel, &decoder), [], "no list was passed for this view");
 
-    let watch = vec![WatchSlot { channel: 0, kind: 1, part: 0 }, WatchSlot { channel: 0, kind: 3, part: 2 }];
+    let watch = vec![
+        WatchSlot { channel: 0, device: protocol::audio::CHANNEL_DEVICE, kind: 1, part: 0 },
+        WatchSlot { channel: 0, device: protocol::audio::CHANNEL_DEVICE, kind: 3, part: 2 },
+    ];
     let asks = RulesOpen { page: OPEN, generation: 1, interest: 0, watch: watch.clone(), wheel: Vec::new(), keys: Vec::new() };
     test.core.decoded(channel, FromDecoder::RulesOpen(asks)).unwrap();
     assert_eq!(sent_to_sound(&mut test, &sound), [ToSound::Audio { channel, audio: Audio::Watch(watch) }]);
@@ -227,7 +230,7 @@ fn the_watch_list_goes_to_the_sound_helper_and_a_report_of_its_length_comes_back
         page: PageSub::new(0x200, 0),
         generation: 1,
         interest: 0,
-        watch: vec![WatchSlot { channel: 1, kind: 1, part: 0 }],
+        watch: vec![WatchSlot { channel: 1, device: protocol::audio::CHANNEL_DEVICE, kind: 1, part: 0 }],
         wheel: Vec::new(),
         keys: Vec::new(),
     };

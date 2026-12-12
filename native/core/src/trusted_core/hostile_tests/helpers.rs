@@ -166,6 +166,7 @@ fn samples(helper: Helper, channel: u32) -> Vec<Vec<u8>> {
             FromSound::Metered { channel, values: vec![0, 1] },
             FromSound::LocalOverrun { channel, count: 3 },
             FromSound::Spent { channel, microseconds: 500 },
+            FromSound::RenderShare { channel, share: protocol::sound::RenderShare { used_percent: 40, fair_percent: 35 } },
         ]
         .iter()
         .map(|message| encoded(|bytes| protocol::sound::write_from_sound(bytes, message)))

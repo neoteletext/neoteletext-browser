@@ -177,7 +177,10 @@ fn devices_have_no_count_and_messages_go_only_to_a_live_one() {
     assert!(hearing.decoded(7, midi(0, u16::MAX), 0).is_none(), "and the other device's neither");
     assert!(hearing.decoded(7, Audio::LocalClear { channel: 0, device: u16::MAX }, 0).is_none());
     assert!(hearing.decoded(7, midi(1, 0), 0).is_some(), "another channel's device plays on");
-    assert!(hearing.decoded(7, Audio::Watch(vec![WatchSlot { channel: 0, kind: 1, part: 0 }]), 0).is_none(), "only the trusted core gives a watch list");
+    assert!(
+        hearing.decoded(7, Audio::Watch(vec![WatchSlot { channel: 0, device: protocol::audio::CHANNEL_DEVICE, kind: 1, part: 0 }]), 0).is_none(),
+        "only the trusted core gives a watch list"
+    );
     // An effect starts as any device does.
     assert!(hearing.decoded(7, device_start(3, 5, TAPE_ECHO), 0).is_some());
     // RULE-63's LocalSystemExclusive goes only to a live device, as a MIDI
@@ -200,7 +203,8 @@ fn the_anchor_is_no_sound_command_and_an_end_and_a_clear_are() {
     }
     assert_eq!(hearing.decoded(7, Audio::Anchor, 0), Some(ToSound::Audio { channel: 7, audio: Audio::Anchor }), "past the budget, the anchor passes");
     assert!(hearing.decoded(7, Audio::LocalEnd { channel: 0, device: 1, fade_ms: 5, at: 0 }, 0).is_none(), "an end is counted");
-    assert_eq!(hearing.take_commands_dropped(7), (1, vec![(0, 1)]), "the end's own device");
+    let refused = hearing.take_refused(7);
+    assert_eq!((refused.commands_dropped, refused.devices), (1, vec![(0, 1, Refusal::Budget)]), "the end's own device");
 }
 
 /// RULE-52 item 5 (REQ-6535): a hostile decoder that writes 10,000 sound
@@ -218,14 +222,15 @@ fn ten_thousand_sound_commands_in_a_tick_pass_only_the_budget() {
     // All within one tick of the presentation clock: microseconds 0 to 9,999.
     let passed = (0..FLOOD).filter(|&at| hearing.decoded(7, midi(u8::try_from(at % 128).unwrap()), u64::from(at)).is_some()).count();
     assert_eq!(u32::try_from(passed).unwrap() + 1, protocol::rules::SOUND_COMMAND_BUDGET, "the Local and the notes share the tick's budget");
+    let refused = hearing.take_refused(7);
     assert_eq!(
-        hearing.take_commands_dropped(7),
-        (FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET, vec![(0, 0)]),
+        (refused.commands_dropped, refused.devices),
+        (FLOOD + 1 - protocol::rules::SOUND_COMMAND_BUDGET, vec![(0, 0, Refusal::Budget)]),
         "every drop was of device 0 on audio channel 0"
     );
-    assert_eq!(hearing.take_commands_dropped(7), (0, Vec::new()), "taken once");
+    assert_eq!(hearing.take_refused(7), Refused::default(), "taken once");
     assert!(hearing.decoded(7, define(10), 1_000).is_some(), "an operation that is no sound command still passes");
-    assert!(hearing.decoded(8, start(), 1_000).is_none() || hearing.take_commands_dropped(8).0 == 0, "another view has a budget of its own");
+    assert!(hearing.decoded(8, start(), 1_000).is_none() || hearing.take_refused(8).commands_dropped == 0, "another view has a budget of its own");
     let next_tick = neoteletext_core::consts::presentation_tick_due_us(1);
     assert!(hearing.decoded(7, midi(60), next_tick).is_some(), "the next tick has the budget again");
 }
@@ -255,4 +260,65 @@ fn a_replaced_decoder_lets_its_sounds_go_and_the_new_one_is_told_the_page() {
     assert!(hearing.decoded(4, define(whole), 0).is_some(), "and no longer charged");
     assert_eq!(hearing.open(Some(4), page), [], "the page open is still known");
     assert_eq!(hearing.decoder_replaced(5), [], "a channel never heard has nothing to let go of");
+}
+
+/// TODO-6446: three tabs each define a sound of `MAX_HELD_SAMPLES`. Two
+/// fill the shared total, and the third tab's definition is refused; the
+/// refusal was silent. It is now kept for the third tab's console, naming
+/// the sound and what was held, and the third tab's play of it is refused
+/// as a start (event 25, reason `"start"`, device 0 on its audio channel),
+/// while the first two tabs are told nothing.
+#[test]
+fn a_tab_whose_sound_passes_the_shared_total_is_told_and_not_left_silent() {
+    // The least total, two channels' worth, as on a machine of little
+    // memory (DEC-7904 item 14).
+    let mut hearing = Hearing::new(2 * MAX_HELD_SAMPLES);
+    let longest = u32::try_from(MAX_HELD_SAMPLES).unwrap();
+    for tab in [1, 2] {
+        assert!(hearing.decoded(tab, define(longest), 0).is_some(), "tab {tab} fits");
+        assert!(hearing.decoded(tab, start(), 0).is_some());
+        assert_eq!(hearing.take_refused(tab), Refused::default(), "tab {tab} is told nothing");
+    }
+    assert!(hearing.decoded(3, define(longest), 0).is_none(), "the third passes the shared total");
+    assert!(hearing.decoded(3, start(), 0).is_none(), "its play has no sound to play");
+    let refused = hearing.take_refused(3);
+    assert_eq!(refused.commands_dropped, 0, "nothing was past the commands' budget");
+    assert_eq!(refused.devices, [(0, 0, Refusal::Start)], "its play is told as a start refused");
+    assert_eq!(
+        refused.held,
+        [HeldRefusal { sound: SOUND, streamed_on: None, samples: longest, channel_held: 0, all_held: 2 * MAX_HELD_SAMPLES, all_limit: 2 * MAX_HELD_SAMPLES }],
+        "the console is told which sound and why"
+    );
+    assert!(refused.held[0].sentence().contains("was not played"));
+    assert_eq!(hearing.take_refused(3), Refused::default(), "told once");
+    // A stream, charged its ring, is refused alike with the total full,
+    // and told with its audio channel.
+    assert!(hearing.decoded(3, Audio::Stream { channel: 2, sound: SOUND, rate_hz: 48_000 }, 0).is_none());
+    let held = hearing.take_refused(3).held;
+    assert_eq!(held.iter().map(|refusal| (refusal.streamed_on, refusal.samples)).collect::<Vec<_>>(), [(Some(2), STREAM_HELD_SAMPLES)]);
+}
+
+/// REQ-5524, DEC-7904 item 14 (gap M8): the total every tab together may
+/// hold is the figure sized from the machine's memory, not two channels'
+/// worth whatever the machine. On a machine whose eighth holds three
+/// channels' worth, three tabs each hold a whole channel's share and a
+/// fourth is refused, at the figure the sound helper is told
+/// (`ToSound::TotalHeld`), which its own test holds it to. Does not
+/// compile on the code before it, whose total was a constant; with that
+/// constant the third tab was refused.
+#[test]
+fn the_shared_total_is_the_figure_sized_from_the_machines_memory() {
+    /// Bytes of memory whose eighth is three channels' worth of 16-bit
+    /// samples.
+    const MEMORY_BYTES: u64 = 3 * MAX_HELD_SAMPLES * 2 * protocol::audio::HELD_MEMORY_SHARE_DIVISOR;
+    let total = protocol::audio::total_held_samples(Some(MEMORY_BYTES));
+    assert_eq!(total, 3 * MAX_HELD_SAMPLES);
+    let mut hearing = Hearing::new(total);
+    assert_eq!(hearing.total_held(), total, "the figure the sound helper is told");
+    let whole = u32::try_from(MAX_HELD_SAMPLES).unwrap();
+    for tab in [1, 2, 3] {
+        assert!(hearing.decoded(tab, define(whole), 0).is_some(), "tab {tab} fits");
+    }
+    assert!(hearing.decoded(4, define(whole), 0).is_none(), "the fourth passes the total");
+    assert_eq!(hearing.take_refused(4).held.first().map(|refusal| refusal.all_limit), Some(total));
 }

@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    BUTTON_WIDTH, Controls, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, MAX_VOLUME, PADDING, PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON,
+    BUTTON_WIDTH, Controls, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, PADDING, PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON, VOLUME_FIELD_WIDTH,
     WIDE_BUTTON,
 };
 use crate::browser::Browser;
@@ -14,7 +14,7 @@ use crate::browser::widgets::{button, field, panel, panel_rect};
 use crate::canvas::Canvas;
 use crate::geometry::Rect;
 use crate::settings::SettingsView;
-use crate::text::{centred, left_centred};
+use crate::text::left_centred;
 use crate::theme::{HEADING, INSECURE, MUTED, ROW_STATUS, ROW_TITLE, WHITE};
 
 impl Browser {
@@ -24,6 +24,9 @@ impl Browser {
         tips.push((controls.close, format!("Close settings ({})", self.keys_named("Cmd+,", "Ctrl+,"))));
         tips.push((controls.quieter, "Quieter".into()));
         tips.push((controls.louder, "Louder".into()));
+        if let Some(&(_, volume)) = controls.fields.iter().find(|(field, _)| *field == Field::Volume) {
+            tips.push((volume, "Volume, 0 to 100: type it, or step it with the arrow keys".into()));
+        }
     }
 
     /// The panel, over the window below the strip, while it is open.
@@ -58,7 +61,7 @@ impl Browser {
         let row = |y: f64| Rect::new(left, y, right, y + ROW);
 
         y = self.draw_settings_home(canvas, &mut controls, row(y), field_left);
-        y = draw_settings_sound(canvas, view.as_ref(), &mut controls, row(y), field_left);
+        y = self.draw_settings_sound(canvas, view.as_ref(), &mut controls, row(y), field_left);
         y = self.draw_settings_proxy(canvas, &mut controls, row(y), field_left);
         y = draw_settings_connections(canvas, view.as_ref(), &mut controls, row(y), field_left);
         y = draw_settings_restore(canvas, view.as_ref(), &mut controls, row(y), field_left);
@@ -159,6 +162,36 @@ impl Browser {
         y
     }
 
+    /// Sound: on or off, and the volume, a field between its buttons, in
+    /// `line`: any volume from 0 to 100 is typed there, or stepped with
+    /// the buttons or the arrow and page keys (TODO-7757 step 7). Returns
+    /// where the next row starts.
+    fn draw_settings_sound<C: Canvas + ?Sized>(
+        &mut self,
+        canvas: &mut C,
+        view: Option<&SettingsView>,
+        controls: &mut Controls,
+        line: Rect,
+        field_left: f64,
+    ) -> f64 {
+        let (right, y) = (line.x1, line.y0);
+        let sound = view.is_none_or(|view| view.sound);
+        left_centred(canvas, line, 0.0, "Sound", ROW_TITLE, WHITE);
+        controls.sound_on = Rect::new(field_left, y, field_left + BUTTON_WIDTH, y + ROW);
+        controls.sound_off = Rect::new(controls.sound_on.x1 + GAP, y, controls.sound_on.x1 + GAP + BUTTON_WIDTH, y + ROW);
+        button(canvas, controls.sound_on, "On", sound);
+        button(canvas, controls.sound_off, "Off", !sound);
+        controls.louder = Rect::new(right - SMALL_BUTTON, y, right, y + ROW);
+        let volume = Rect::new(controls.louder.x0 - GAP - VOLUME_FIELD_WIDTH, y, controls.louder.x0 - GAP, y + ROW);
+        controls.quieter = Rect::new(volume.x0 - GAP - SMALL_BUTTON, y, volume.x0 - GAP, y + ROW);
+        button(canvas, controls.quieter, "\u{2212}", false);
+        button(canvas, controls.louder, "+", false);
+        self.draw_settings_field(canvas, Field::Volume, volume);
+        controls.fields.push((Field::Volume, volume));
+        left_centred(canvas, Rect::new(controls.sound_off.x1 + GAP * 3.0, y, controls.quieter.x0, y + ROW), 0.0, "Volume", ROW_STATUS, MUTED);
+        y + ROW + ROW_GAP
+    }
+
     fn draw_settings_field<C: Canvas + ?Sized>(&mut self, canvas: &mut C, which: Field, rect: Rect) {
         let focused = self.settings.focus == Some(which);
         field(canvas, rect, self.settings.editor(which), focused);
@@ -175,27 +208,6 @@ fn draw_settings_local<C: Canvas + ?Sized>(canvas: &mut C, line: Rect, field_lef
     left_centred(canvas, said, 0.0, crate::browser::local_access::LOCAL_NETWORK_SETTING, ROW_STATUS, MUTED);
     canvas.pop_clip();
     line.y1 + ROW_GAP
-}
-
-/// Sound: on or off, and the volume, in `line`. Returns where the next row
-/// starts.
-fn draw_settings_sound<C: Canvas + ?Sized>(canvas: &mut C, view: Option<&SettingsView>, controls: &mut Controls, line: Rect, field_left: f64) -> f64 {
-    let (right, y) = (line.x1, line.y0);
-    let sound = view.is_none_or(|view| view.sound);
-    left_centred(canvas, line, 0.0, "Sound", ROW_TITLE, WHITE);
-    controls.sound_on = Rect::new(field_left, y, field_left + BUTTON_WIDTH, y + ROW);
-    controls.sound_off = Rect::new(controls.sound_on.x1 + GAP, y, controls.sound_on.x1 + GAP + BUTTON_WIDTH, y + ROW);
-    button(canvas, controls.sound_on, "On", sound);
-    button(canvas, controls.sound_off, "Off", !sound);
-    controls.louder = Rect::new(right - SMALL_BUTTON, y, right, y + ROW);
-    let readout = Rect::new(controls.louder.x0 - GAP - SMALL_BUTTON * 1.5, y, controls.louder.x0 - GAP, y + ROW);
-    controls.quieter = Rect::new(readout.x0 - GAP - SMALL_BUTTON, y, readout.x0 - GAP, y + ROW);
-    button(canvas, controls.quieter, "\u{2212}", false);
-    button(canvas, controls.louder, "+", false);
-    let volume = view.map_or(MAX_VOLUME, |view| view.volume);
-    centred(canvas, readout, &format!("{volume}"), ROW_TITLE, if sound { WHITE } else { MUTED });
-    left_centred(canvas, Rect::new(controls.sound_off.x1 + GAP * 3.0, y, controls.quieter.x0, y + ROW), 0.0, "Volume", ROW_STATUS, MUTED);
-    y + ROW + ROW_GAP
 }
 
 /// At start, the last session restored or the home address (requirement

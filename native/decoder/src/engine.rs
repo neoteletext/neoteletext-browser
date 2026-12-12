@@ -6,7 +6,7 @@ use std::time::Instant as Clock;
 
 use interface_core::canvas::{PAGE_HEIGHT, PAGE_WIDTH};
 use interface_core::channel::PAGES;
-use neoteletext_audio::{LEVEL_B_MINIMUM, ReceiverLimits};
+use neoteletext_audio::{LEVEL_B_MINIMUM, MIN_OPUS_DECODERS, ReceiverLimits};
 use neoteletext_core::acq::{Decoder, StoredPage};
 use neoteletext_core::config::Config;
 use neoteletext_core::consts::COLUMNS;
@@ -96,12 +96,32 @@ const FASTEXT_ROW: usize = 24;
 const AUDIO_ARENA: usize = 4 * 1024 * 1024;
 const AUDIO_OBJECTS: usize = 256;
 const AUDIO_RECORDS: usize = 8;
+/// The memory the decoder lends its audio receiver for the further devices
+/// scripts start beside each channel's own (the engine's
+/// `Receiver::add_device_table`, DEC-7904 items 6 and 14, gap M6): one
+/// sixty-fourth of the receiver's arena, so the table costs at most 1.6 %
+/// of what the receiver already holds. It is no count of devices a page is
+/// meant to meet: at `DeviceSlot::BYTES` a place it holds some thousands,
+/// and what bounds the devices that sound at once is the sound helper's
+/// render budget, whose ladder stops devices past it (DEC-7888).
+const AUDIO_DEVICE_TABLE_BYTES: usize = AUDIO_ARENA / 64;
+/// The places of that table.
+const AUDIO_DEVICES: usize = AUDIO_DEVICE_TABLE_BYTES / neoteletext_audio::receiver::DeviceSlot::BYTES;
 /// What the receiver built from these holds. The sound helper renders
 /// every local sound on the mixer's clock, so the port has no capacity of
 /// local sounds to refuse past (the engine's DEC-7888: only a port with
-/// no clock names one).
-const AUDIO_LIMITS: ReceiverLimits =
-    ReceiverLimits { store_bytes: AUDIO_ARENA, objects: AUDIO_OBJECTS, records_in_flight: AUDIO_RECORDS, local_capacity: None };
+/// no clock names one). The decoder lends the receiver a table of
+/// [`AUDIO_DEVICES`] further devices as it makes it, and no Opus decoders
+/// beyond its own, which `protocol::script::sound::MAX_STREAMS` follows.
+const AUDIO_LIMITS: ReceiverLimits = ReceiverLimits {
+    store_bytes: AUDIO_ARENA,
+    objects: AUDIO_OBJECTS,
+    records_in_flight: AUDIO_RECORDS,
+    local_capacity: None,
+    local_devices: AUDIO_DEVICES,
+    opus_decoders: MIN_OPUS_DECODERS,
+};
+const _: () = assert!(protocol::script::sound::MAX_STREAMS == AUDIO_LIMITS.opus_decoders - 1, "one decoder stays free for stored sounds");
 // REQ-AUD-017: a desktop receiver, audio Level B, holds at least that
 // level's minimum, which the engine names once (its DEC-2372).
 const _: () = assert!(AUDIO_LIMITS.meets(&LEVEL_B_MINIMUM), "the audio receiver is smaller than audio Level B's minimum");
@@ -333,13 +353,13 @@ impl Engine {
         // One store for the life of the process, as the engine's sessions
         // do; a bigger one needs a new process (decision 47). An engine
         // dropped gives it to the next made in its thread (TODO-7448).
-        let (decoder, audio) = storage::Storage::take(store_pages).lend();
+        let (decoder, audio, devices) = storage::Storage::take(store_pages).lend();
         // Detection decides the format; page files are encoded into
         // packets, so they take the same path as broadcasts.
         let reader = AutoReader::new(AutoConfig { encode_pages: true, ..AutoConfig::default() });
         let pushed_pages = AutoReader::new(AutoConfig { format: Some(Format::Tti), encode_pages: true, ..AutoConfig::default() });
         let pushed_packets = AutoReader::new(AutoConfig { format: Some(Format::T42(T42Variant::Plain)), ..AutoConfig::default() });
-        Self {
+        let mut engine = Self {
             decoder,
             reader,
             pushed_pages,
@@ -391,7 +411,11 @@ impl Engine {
             fixed_now_us: None,
             heard: crate::voice_sink::Heard::default(),
             animation: animation::Animated::default(),
-        }
+        };
+        // A new receiver holds no device, so lending the table tells the
+        // sink nothing.
+        engine.audio.add_device_table(devices, &mut Outbox::new(&mut engine.sounds, &mut engine.heard));
+        engine
     }
 
     /// The sub-pages the channel draws in ReGIS.
@@ -464,11 +488,13 @@ impl Engine {
         changed
     }
 
-    /// The channel's log lines read since the last call, then a warning
-    /// for each NAPLPS sub-page whose drawing met one of its renderer's
+    /// The channel's log lines read since the last call, with each start
+    /// of a sound refused for its length that no script is told of, then
+    /// a warning for each NAPLPS sub-page whose drawing met one of its renderer's
     /// work bounds since (DEC-6851): the page stops drawing, and the
     /// developer console says why.
     pub fn take_logs(&mut self) -> Vec<ChannelLog> {
+        self.tell_refused_starts();
         let mut logs = core::mem::take(&mut self.logs);
         logs.extend(self.naplps.take_notes().into_iter().map(|note| ChannelLog {
             level: interface_core::console::Level::Warning,

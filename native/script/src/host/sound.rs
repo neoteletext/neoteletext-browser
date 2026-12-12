@@ -1150,6 +1150,12 @@ impl Host {
         (!taken.is_empty()).then_some(taken)
     }
 
+    /// The view's share of the audio thread's time a step carried, kept
+    /// for the budget report until the next (section 3.7's `renderShare`).
+    pub fn render_share(&mut self, share: protocol::sound::RenderShare) {
+        self.render_share = Some(share);
+    }
+
     /// The values of `context`'s watch list a step carried.
     pub fn audio_values(&mut self, context: ContextId, values: &[i32]) {
         if let Some(watching) = self.audio.watching.get_mut(context.index())

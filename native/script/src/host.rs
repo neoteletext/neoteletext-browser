@@ -261,6 +261,10 @@ pub struct Host {
     sound_step: usize,
     /// Version 3's local sounds, waiting notes and watch lists.
     audio: sound::ScriptAudio,
+    /// The view's share of the audio thread's time and its fair share, as
+    /// the last step that carried one said (section 3.7's `renderShare`);
+    /// none while none was ever told, as in the page runner (3.5.11).
+    render_share: Option<protocol::sound::RenderShare>,
     title: Option<String>,
     navigate: Option<String>,
     watch_changed: bool,
@@ -340,7 +344,7 @@ fn within(value: i32, low: i32, high: i32, bound: &str, what: &str) -> Result<u8
 }
 
 /// Writes `text` as a JSON string.
-fn json_string(out: &mut String, text: &str) {
+pub(crate) fn json_string(out: &mut String, text: &str) {
     out.push('"');
     for character in text.chars() {
         match character {
@@ -430,6 +434,7 @@ impl Host {
             sound: Vec::new(),
             sound_step: 0,
             audio: sound::ScriptAudio::default(),
+            render_share: None,
             title: None,
             navigate: None,
             watch_changed: false,
@@ -1492,7 +1497,11 @@ impl Host {
         let (metered, scheduled) = self.audio.budget(context);
         // Timers and listeners have no count of their own (REQ-7743: they
         // are charged at their size against hostBytes); their limit is null.
-        let entries: [(&str, u64, Option<u64>); 16] = [
+        // The view's share of the audio thread's time against its fair
+        // share, in whole per cent; with no measure told, as in the page
+        // runner, its limit is null (section 3.7, 3.5.11).
+        let render_share = self.render_share.map_or((0, None), |share| (u64::from(share.used_percent), Some(u64::from(share.fair_percent))));
+        let entries: [(&str, u64, Option<u64>); 17] = [
             ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), Some(count(MAX_SCRIPT_BYTES))),
             ("heapBytes", count(self.heap_bytes), Some(u64::from(QUICKJS_HEAP_BYTES.unsigned_abs()))),
             ("timers", held.map_or(0, |held| count(held.timers.len())), None),
@@ -1503,6 +1512,7 @@ impl Host {
             ("soundCommands", count(self.sound_step), Some(count(SOUND_COMMAND_BUDGET))),
             ("meteredValues", count(metered), Some(count(MAX_WATCHED))),
             ("scheduledBytes", count(scheduled), Some(count(MOST_SCHEDULED_BYTES))),
+            ("renderShare", render_share.0, render_share.1),
             ("callbackPercent", u64::from(self.figures.callback_percent), Some(PERCENT)),
             ("callbackPercentMax", u64::from(self.figures.callback_percent_max), Some(PERCENT)),
             ("stepPercentMax", u64::from(self.figures.step_percent_max), Some(PERCENT)),

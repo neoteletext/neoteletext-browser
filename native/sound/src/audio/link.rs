@@ -25,8 +25,8 @@
 //! failed for good. Every local sound is then silent, its views are told
 //! their local sounds were stopped (RULE-62's overrun report), and no
 //! request is written again, so a stalled or hostile instrument process
-//! costs the audio thread at most [`Deadlines::block`] a step for a few
-//! steps.
+//! costs the audio thread at most each step's share of the render budget
+//! ([`StepWaits`]) for a few steps.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -61,15 +61,8 @@ const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 pub const LOCAL_RENDER_SHARE_PERCENT: u64 = 70;
 /// Per cent of a whole.
 const PERCENT: u64 = 100;
-/// How long the audio thread waits for one step's blocks: the step's
-/// share of the render budget, 70 per cent of 128 samples at 48 kHz, 1,866
-/// microseconds (DEC-7888 item 3: "the wait for the gathered blocks ends
-/// when the step's share of the budget is spent"). A block later than that
-/// is silence for the step and counts toward the link's misses; the
-/// densest family renders its block in 16.4 per cent of the step on
-/// oldvga, the slowest machine measured (DEC-7888's table).
-const BLOCK_DEADLINE: Duration =
-    Duration::from_micros(MAX_BLOCK_SAMPLES as u64 * MICROSECONDS_PER_SECOND * LOCAL_RENDER_SHARE_PERCENT / (MIX_RATE_HZ as u64 * PERCENT));
+/// The samples of the mix one step renders: a pulled block.
+const STEP_SAMPLES: u64 = MAX_BLOCK_SAMPLES as u64;
 /// How long the reader of the trusted core waits for an instrument to be
 /// made: on that thread alone, never the audio thread's. Making one and
 /// reading its banks and setup block takes well under a millisecond; a
@@ -80,9 +73,9 @@ const START_DEADLINE: Duration = Duration::from_secs(1);
 /// link has failed (DEC-7614): eight steps, 21 milliseconds, two usual
 /// device buffers. A process that misses that many steps running is not
 /// held up by a passing hiccup of the machine but stalled or hostile, and
-/// until it fails each step it costs the audio thread its wait
-/// ([`Deadlines::block`]), so eight bounds what it can take from every
-/// other tab to eight steps' share of the budget. Its own value since
+/// until it fails each step it costs the audio thread its wait (the
+/// step's share of the budget, `StepWaits`), so eight bounds what it can
+/// take from every other tab to eight steps' share of the budget. Its own value since
 /// TODO-7757 step 3, no longer RULE-62's count of buffers.
 pub const MISSES_BEFORE_GIVING_UP: u32 = 8;
 /// Blocks the reader thread may hold for the audio thread: one for each
@@ -97,8 +90,14 @@ const STARTS_WAITING: usize = 1;
 /// time is a deadline too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deadlines {
-    /// For one block, on the audio thread.
-    pub block: Duration,
+    /// For one block, on the audio thread. `None` where a device waits
+    /// for each buffer: the wait ends when the step's share of the render
+    /// budget of the buffer being filled is spent (DEC-7888 item 3), so a
+    /// small buffer and a large one both keep the thread within
+    /// `LOCAL_RENDER_SHARE` (TODO-7757 step 9). `Some` where no device
+    /// waits: as long as this from the request, a ceiling against an
+    /// instrument that has hung, not a budget.
+    pub block: Option<Duration>,
     /// For an instrument to be made.
     pub start: Duration,
     /// Whether a view whose local sounds take longer to render than the
@@ -111,20 +110,76 @@ pub struct Deadlines {
 }
 
 impl Deadlines {
-    /// The browser's: a device buffer for a block, a second for a start,
-    /// and a view that overruns its buffers stopped.
-    pub const SHIPPED: Self = Self { block: BLOCK_DEADLINE, start: START_DEADLINE, overrun_stops: true };
+    /// The browser's: a block waited for as long as its step's share of
+    /// the render budget, a second for a start, and a view that overruns
+    /// its buffers stopped.
+    pub const SHIPPED: Self = Self { block: None, start: START_DEADLINE, overrun_stops: true };
     /// For rendering that no device waits for (`neoteletext-script-run`'s
     /// file) and for tests on a loaded machine: a block may take as long
     /// as a start, and a view is never stopped for overrunning, so a slow
     /// build never turns a note into silence.
-    pub const PATIENT: Self = Self { block: START_DEADLINE, start: START_DEADLINE, overrun_stops: false };
+    pub const PATIENT: Self = Self { block: Some(START_DEADLINE), start: START_DEADLINE, overrun_stops: false };
     /// For sound rendered offline (`neoteletext-script-run render`,
     /// script-api.md section 3.5.11): no device waits, so a block is
     /// waited for as long as it takes to render, whatever the machine's
     /// load, and a view is never stopped. The wait is a ceiling against an
     /// instrument that has hung, not a budget.
-    pub const OFFLINE: Self = Self { block: OFFLINE_CEILING, start: OFFLINE_CEILING, overrun_stops: false };
+    pub const OFFLINE: Self = Self { block: Some(OFFLINE_CEILING), start: OFFLINE_CEILING, overrun_stops: false };
+}
+
+/// What the audio thread may still wait on local sounds in the device
+/// buffer it is filling, shared among the buffer's steps as they come
+/// (DEC-7888 item 3: "the wait for the gathered blocks ends when the
+/// step's share of the budget is spent"). The budget is
+/// [`LOCAL_RENDER_SHARE_PERCENT`] of the buffer's own time, so it follows
+/// the buffer RULE-97's policy has the device open with: 3,733
+/// microseconds over the two steps of the small buffer of 256 frames,
+/// 14,933 over the eight of 1,024. Each step may wait for what is left of
+/// it, shared over the steps left, so a step that waited less leaves the
+/// rest to those after it, and the waits of a whole buffer, however many
+/// steps and rounds it takes, never pass its budget. The densest family
+/// renders its block in 16.4 per cent of a step on oldvga, the slowest
+/// machine measured (DEC-7888's table), well within a step's share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StepWaits {
+    /// What is left of the buffer's budget.
+    left: Duration,
+    /// The steps of the mix the buffer has yet to render, as its length
+    /// gives them.
+    steps_left: u32,
+}
+
+impl StepWaits {
+    /// The budget of a device buffer of `frames` at `rate_hz`, over the
+    /// steps of the mix it takes, rounded up so no step is given another's
+    /// share. A buffer rendered in pieces (`SCRATCH_FRAMES`) has a budget
+    /// for each, which together are the buffer's.
+    #[must_use]
+    pub(super) fn for_buffer(frames: usize, rate_hz: u32) -> Self {
+        let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+        let rate_hz = u64::from(rate_hz.max(1));
+        let budget_us =
+            frames.saturating_mul(MICROSECONDS_PER_SECOND).saturating_mul(LOCAL_RENDER_SHARE_PERCENT).checked_div(rate_hz.saturating_mul(PERCENT)).unwrap_or(0);
+        let mixed = frames.saturating_mul(u64::from(MIX_RATE_HZ)).div_ceil(rate_hz);
+        let steps = mixed.div_ceil(STEP_SAMPLES);
+        Self { left: Duration::from_micros(budget_us), steps_left: u32::try_from(steps).unwrap_or(u32::MAX) }
+    }
+
+    /// How long the next step may wait for its blocks: what is left of the
+    /// budget shared over the steps left, or all of it for a step past
+    /// those the buffer's length gave (the mix's blocks fall across
+    /// buffers, so one buffer may take one step more).
+    #[must_use]
+    pub(super) fn allowance(&self) -> Duration {
+        self.left.checked_div(self.steps_left.max(1)).unwrap_or(Duration::ZERO)
+    }
+
+    /// A step's local sounds took `waited`: the steps after it share what
+    /// is left.
+    pub(super) fn spent(&mut self, waited: Duration) {
+        self.left = self.left.saturating_sub(waited);
+        self.steps_left = self.steps_left.saturating_sub(1);
+    }
 }
 
 /// How long [`Deadlines::OFFLINE`] waits for a block or a start before
@@ -226,10 +281,16 @@ impl Link {
         self.deadlines.overrun_stops
     }
 
-    /// How long a step's gather waits for this process's blocks.
+    /// When a step's gather stops waiting for this process's block asked
+    /// at `asked_at`: at `step_deadline`, where the step's share of the
+    /// render budget is spent ([`StepWaits`]), or where no device waits,
+    /// the link's ceiling after the request.
     #[must_use]
-    pub(super) fn block_deadline(&self) -> Duration {
-        self.deadlines.block
+    pub(super) fn block_deadline(&self, asked_at: Instant, step_deadline: Instant) -> Instant {
+        match self.deadlines.block {
+            None => step_deadline,
+            Some(ceiling) => asked_at.checked_add(ceiling).unwrap_or(asked_at),
+        }
     }
 
     /// Whether the link has failed for good.
@@ -411,5 +472,49 @@ fn read_replies(replies: impl Read, started: &SyncSender<(u32, bool)>, blocks: &
     };
     if let Some(link) = link.upgrade() {
         link.fail(&why);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TODO-7757 step 9 (DEC-7888 item 3): a step's wait for its blocks
+    /// follows the device buffer being filled. With the small buffer of
+    /// 256 frames each of its two steps may wait half of that buffer's
+    /// share, and with 1,024 frames an eighth of that one's; what a step
+    /// waits is taken from those after it, and a whole buffer's waits never
+    /// pass its share, one step more than its length gives included. Fails
+    /// on the code before it, whose wait was a fixed 1,866 microseconds a
+    /// gather, however many steps and rounds the buffer took (it does not
+    /// compile there: the budget is new).
+    #[test]
+    fn a_steps_wait_follows_the_buffer_in_use() {
+        const RATE_HZ: u32 = 48_000;
+        let share = |frames: u64| Duration::from_micros(frames * MICROSECONDS_PER_SECOND * LOCAL_RENDER_SHARE_PERCENT / (u64::from(RATE_HZ) * PERCENT));
+        assert_eq!(share(256), Duration::from_micros(3_733), "70 per cent of 5.33 milliseconds");
+        let mut small = StepWaits::for_buffer(256, RATE_HZ);
+        let mut large = StepWaits::for_buffer(1_024, RATE_HZ);
+        assert_eq!(small.allowance(), share(256) / 2, "two steps of 128");
+        assert_eq!(large.allowance(), share(1_024) / 8, "eight steps of 128");
+
+        let first = Duration::from_micros(3_000);
+        small.spent(first);
+        large.spent(first);
+        assert_eq!(small.allowance(), share(256).checked_sub(first).unwrap(), "the small buffer's last step has only what is left of its share");
+        assert_eq!(large.allowance(), share(1_024).checked_sub(first).unwrap() / 7, "the large buffer's seven steps share what is left of theirs");
+
+        for (frames, rate_hz) in [(256, RATE_HZ), (1_024, RATE_HZ), (480, RATE_HZ), (441, 44_100), (4_096, 192_000)] {
+            let mut waits = StepWaits::for_buffer(frames, rate_hz);
+            let budget = waits.left;
+            let mut waited = Duration::ZERO;
+            for _ in 0..=waits.steps_left {
+                let allowance = waits.allowance();
+                waited += allowance;
+                waits.spent(allowance);
+            }
+            assert!(waited <= budget, "{frames} frames at {rate_hz} Hz: {waited:?} waited of {budget:?}");
+        }
+        assert_eq!(StepWaits::for_buffer(441, 44_100).steps_left, 4, "10 milliseconds at 44.1 kHz is 480 samples of the mix, four steps");
     }
 }

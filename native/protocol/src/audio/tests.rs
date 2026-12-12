@@ -146,13 +146,77 @@ fn the_local_operations_round_trip_on_both_pipes() {
         write_to_sound(&mut bytes, &ToSound::Audio { channel: 7, audio: audio.clone() }).unwrap();
         assert_eq!(read_to_sound(&mut bytes.as_slice()).unwrap(), Some(ToSound::Audio { channel: 7, audio }));
     }
-    let slots = |count: usize| (0..count).map(|slot| WatchSlot { channel: 3, kind: 4, part: u8::try_from(slot % 16).unwrap() }).collect::<Vec<_>>();
-    for watch in [Audio::Watch(vec![]), Audio::Watch(vec![WatchSlot { channel: 0, kind: 1, part: 0 }]), Audio::Watch(slots(MAX_WATCH_SLOTS))] {
+    let slots = |count: usize| {
+        (0..count).map(|slot| WatchSlot { channel: 3, device: CHANNEL_DEVICE, kind: 4, part: u8::try_from(slot % 16).unwrap() }).collect::<Vec<_>>()
+    };
+    for watch in
+        [Audio::Watch(vec![]), Audio::Watch(vec![WatchSlot { channel: 0, device: CHANNEL_DEVICE, kind: 1, part: 0 }]), Audio::Watch(slots(MAX_WATCH_SLOTS))]
+    {
         let mut bytes = Vec::new();
         write_to_sound(&mut bytes, &ToSound::Audio { channel: 1, audio: watch.clone() }).unwrap();
         assert_eq!(read_to_sound(&mut bytes.as_slice()).unwrap(), Some(ToSound::Audio { channel: 1, audio: watch }));
     }
     assert!(write_to_sound(&mut Vec::new(), &ToSound::Audio { channel: 1, audio: Audio::Watch(slots(MAX_WATCH_SLOTS + 1)) }).is_err());
+}
+
+/// DEC-7904 item 14 (gap M8): a sound has no two-minute cap; its length is
+/// bounded by one channel's share of what the sound helper holds. Five
+/// minutes at the highest rate is carried, and one sample past the share
+/// is not. Fails on the code before it, which refused anything past two
+/// minutes.
+#[test]
+fn a_sound_longer_than_two_minutes_is_carried_within_a_channels_share() {
+    const FIVE_MINUTES_SECONDS: u32 = 300;
+    const FIVE_MINUTES: u32 = HIGHEST_RATE_HZ * FIVE_MINUTES_SECONDS;
+    const LAST_OF_FIVE_MINUTES: u32 = FIVE_MINUTES - 1;
+    assert_eq!(u64::from(MAX_SOUND_SAMPLES), MAX_HELD_SAMPLES);
+    for samples in [FIVE_MINUTES, MAX_SOUND_SAMPLES] {
+        let define = Audio::Define { sound: SOUND, rate_hz: HIGHEST_RATE_HZ, samples };
+        let mut bytes = Vec::new();
+        decoder_writes(&mut bytes, &FromDecoder::Audio(define.clone())).unwrap();
+        assert_eq!(read_from_decoder(&mut bytes.as_slice()).unwrap(), Some(FromDecoder::Audio(define)));
+    }
+    let last = Audio::Samples { sound: SOUND, first: LAST_OF_FIVE_MINUTES, pcm: vec![0] };
+    assert!(decoder_writes(&mut Vec::new(), &FromDecoder::Audio(last)).is_ok(), "the last sample of five minutes");
+    assert!(
+        decoder_writes(&mut Vec::new(), &FromDecoder::Audio(Audio::Define { sound: SOUND, rate_hz: HIGHEST_RATE_HZ, samples: MAX_SOUND_SAMPLES + 1 })).is_err()
+    );
+}
+
+/// DEC-7904 item 14 (gap M8): the total every tab's sound may hold is an
+/// eighth of the machine's memory, never below two channels' worth (the
+/// figure before) nor above every tab's whole share, and the least when
+/// the machine does not say. Does not compile on the code before it,
+/// whose total was a constant.
+#[test]
+fn the_total_held_follows_the_machines_memory_within_its_bounds() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(total_held_samples(None), LEAST_TOTAL_HELD_SAMPLES);
+    assert_eq!(LEAST_TOTAL_HELD_SAMPLES, 2 * MAX_HELD_SAMPLES, "never below the figure before");
+    assert_eq!(total_held_samples(Some(GIB / 4)), LEAST_TOTAL_HELD_SAMPLES, "a small machine has the least");
+    // An eighth of 8 GiB is 1 GiB: 512 Mi samples, 32 channels' worth.
+    assert_eq!(total_held_samples(Some(8 * GIB)), GIB / 2);
+    assert_eq!(total_held_samples(Some(8 * GIB)), 32 * MAX_HELD_SAMPLES);
+    assert_eq!(total_held_samples(Some(u64::MAX)), MOST_TOTAL_HELD_SAMPLES, "never past every tab's share");
+}
+
+/// Script-api.md section 3.5.8 (gap M3): a watch slot names the device it
+/// meters, so a script's device is metered apart from the others on its
+/// channel; a level is the audio channel's, and a level slot naming a
+/// device is refused. Does not compile on the code before it, whose slot
+/// had no device.
+#[test]
+fn a_watch_slot_carries_its_device_and_a_level_names_none() {
+    const SCRIPT_DEVICE: u16 = 0x1234;
+    let watch = Audio::Watch(vec![
+        WatchSlot { channel: 2, device: SCRIPT_DEVICE, kind: WATCH_VOICES, part: 1 },
+        WatchSlot { channel: 2, device: CHANNEL_DEVICE, kind: WATCH_VOICES, part: 1 },
+    ]);
+    let mut bytes = Vec::new();
+    write_to_sound(&mut bytes, &ToSound::Audio { channel: 1, audio: watch.clone() }).unwrap();
+    assert_eq!(read_to_sound(&mut bytes.as_slice()).unwrap(), Some(ToSound::Audio { channel: 1, audio: watch }));
+    let level = Audio::Watch(vec![WatchSlot { channel: 2, device: SCRIPT_DEVICE, kind: WATCH_LEVEL, part: 0 }]);
+    assert!(write_to_sound(&mut Vec::new(), &ToSound::Audio { channel: 1, audio: level }).is_err());
 }
 
 /// RULE-63 (REQ-6535): the decoder may not send `Watch`, which is the
@@ -161,7 +225,7 @@ fn the_local_operations_round_trip_on_both_pipes() {
 fn a_decoder_cannot_send_a_watch_list() {
     assert!(decoder_writes(&mut Vec::new(), &FromDecoder::Audio(Audio::Watch(vec![]))).is_err());
     let mut payload = Vec::new();
-    push(&mut payload, &Audio::Watch(vec![WatchSlot { channel: 0, kind: 1, part: 0 }]), Sender::Core).unwrap();
+    push(&mut payload, &Audio::Watch(vec![WatchSlot { channel: 0, device: CHANNEL_DEVICE, kind: 1, part: 0 }]), Sender::Core).unwrap();
     assert!(read(&mut Fields::new(&payload), Sender::Decoder).is_err());
 }
 

@@ -266,10 +266,10 @@ fn an_operation_on_an_unknown_channel_makes_no_mixer() {
 #[test]
 fn a_sound_plays_the_buffer_allocated_before_the_lock() {
     let mut mixers = Mixers::new(8_000);
-    let leftover = mixers.apply(1, Operation::Define { sound: SOUND, rate_hz: 8_000, samples: vec![8_000; 4_000] });
+    let leftover = mixers.apply(1, Operation::Define { sound: SOUND, rate_hz: 8_000, samples: vec![8_000; 4_000] }, None);
     assert!(leftover.mixer.is_none() && leftover.buffer.is_none(), "the buffer was taken");
     let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
-    let _ = mixers.apply(1, Operation::Other(start));
+    let _ = mixers.apply(1, Operation::Other(start), None);
     let mut data = vec![0_i32; 400];
     mixers.render(&mut data);
     // After the 5 ms ramp, 40 samples at 8 kHz.
@@ -300,11 +300,11 @@ fn a_definition_and_a_live_sound_are_given_their_buffers_before_the_lock() {
 fn a_refused_ring_is_handed_back_to_be_freed_outside_the_lock() {
     let mut mixers = Mixers::new(8_000);
     let wrong = Mixer::stream_ring(8_000) + 1;
-    let leftover = mixers.apply(3, Operation::Stream { channel: 0, sound: SOUND, rate_hz: 8_000, ring: vec![0; wrong] });
+    let leftover = mixers.apply(3, Operation::Stream { channel: 0, sound: SOUND, rate_hz: 8_000, ring: vec![0; wrong] }, None);
     assert_eq!(leftover.buffer.map(|ring| ring.len()), Some(wrong));
     let start = Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
-    let _ = mixers.apply(3, Operation::Other(start));
-    let _ = mixers.apply(3, Operation::Other(Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] }));
+    let _ = mixers.apply(3, Operation::Other(start), None);
+    let _ = mixers.apply(3, Operation::Other(Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![6_000; 4_000] }), None);
     assert_eq!(mixers.sounding(), BTreeSet::new(), "no live sound to play");
 }
 
@@ -326,25 +326,36 @@ fn sounds(mixers: &Mutex<Mixers>, handle: u8, voice: u8) -> bool {
 /// core's ledger releases a sound as soon as it is forgotten, but a voice
 /// may still be playing it out, and a decoder that forgot what it looped
 /// or queued, then defined more, held beyond the ledger. A definition
-/// beyond `MAX_HELD_SAMPLES` for a channel, or `MAX_TOTAL_HELD_SAMPLES`
-/// for all, is refused and plays nothing, while what is held plays on. A
-/// sound let go of that a voice still plays stays counted until the voices
-/// are done with it, and one never played is let go of at once.
+/// beyond `MAX_HELD_SAMPLES` for a channel, or for all beyond the total the
+/// trusted core sized from the machine's memory and told it
+/// (`ToSound::TotalHeld`, DEC-7904 item 14), is refused and plays nothing,
+/// while what is held plays on. A sound let go of that a voice still plays
+/// stays counted until the voices are done with it, and one never played
+/// is let go of at once. The total given here is two and a half channels'
+/// worth, past the least of two that held before it was told, and the
+/// helper refuses at exactly that figure, as the core's ledger does
+/// (`hearing::tests::the_shared_total_is_the_figure_sized_from_the_machines_memory`).
 #[test]
 fn the_sound_helper_holds_no_more_than_its_bound_counting_what_voices_play_out() {
-    use protocol::audio::{MAX_HELD_SAMPLES, MAX_SOUND_SAMPLES, MAX_TOTAL_HELD_SAMPLES};
+    use protocol::audio::{HELD_MEMORY_SHARE_DIVISOR, LEAST_TOTAL_HELD_SAMPLES, MAX_HELD_SAMPLES, total_held_samples};
     const RATE: u32 = 48_000;
-    let longest = u64::from(MAX_SOUND_SAMPLES);
-    // Two of the longest sounds fit in a channel, five in all, and the
-    // tests below rest on it.
-    assert_eq!((MAX_HELD_SAMPLES / longest, MAX_TOTAL_HELD_SAMPLES / longest), (2, 5));
+    /// Half a channel's share: two fit in a channel.
+    const PIECE: u64 = MAX_HELD_SAMPLES / 2;
+    /// Bytes of 16-bit samples in one.
+    const PIECE_BYTES: u64 = PIECE * 2;
+    /// A machine whose share of memory holds five pieces.
+    const MEMORY_BYTES: u64 = 5 * PIECE_BYTES * HELD_MEMORY_SHARE_DIVISOR;
+    let total = total_held_samples(Some(MEMORY_BYTES));
+    assert_eq!(total, 5 * PIECE);
+    assert_eq!(LEAST_TOTAL_HELD_SAMPLES, 4 * PIECE, "the fifth piece is past the least total");
+    let piece = u32::try_from(PIECE).unwrap();
     let mixers = Mutex::new(Mixers::new(RATE));
-    let define =
-        |channel: u32, handle: u8| apply(&mixers, channel, Audio::Define { sound: Sound { handle, generation: 1 }, rate_hz: RATE, samples: MAX_SOUND_SAMPLES });
+    set_total_held(&mixers, total);
+    let define = |channel: u32, handle: u8| apply(&mixers, channel, Audio::Define { sound: Sound { handle, generation: 1 }, rate_hz: RATE, samples: piece });
     for handle in 0..3 {
         define(1, handle);
     }
-    assert!(!sounds(&mixers, 2, 0), "the third sound of channel 1 was refused");
+    assert!(!sounds(&mixers, 2, 0), "the third piece of channel 1 was refused");
     assert!(sounds(&mixers, 0, 1), "what the channel holds plays on");
 
     // Handle 0 plays on: let go of, it is still held.
@@ -364,13 +375,35 @@ fn the_sound_helper_holds_no_more_than_its_bound_counting_what_voices_play_out()
     assert!(sounds(&mixers, 5, 3));
 
     // Channel 1 holds two; channels 2 and 3 hold three more between them,
-    // and the sixth is refused though its channel holds only one.
+    // the fifth piece within the total told, and the sixth is refused
+    // though its channel holds only one.
     for (channel, handle) in [(2, 0), (2, 1), (3, 0), (3, 1)] {
         define(channel, handle);
     }
     let held = |channel: u32| mixers.lock().unwrap().channels.get(&channel).map_or(0, |held| held.held.samples());
-    let longest = usize::try_from(longest).unwrap();
-    assert_eq!([held(1), held(2), held(3)], [2 * longest, 2 * longest, longest]);
+    let piece = usize::try_from(piece).unwrap();
+    assert_eq!([held(1), held(2), held(3)], [2 * piece, 2 * piece, piece]);
+}
+
+/// TODO-6446: a definition the helper refuses past what it may hold left
+/// its start silent, with nothing told. The start of a sound the helper
+/// does not hold is now told as a start refused (script-api.md section
+/// 3.5.10, reason `"start"`) on its audio channel, device 0, while a start
+/// of a sound held tells nothing.
+#[test]
+fn a_start_of_a_sound_refused_for_room_is_told_as_a_start_refused() {
+    use protocol::audio::MAX_HELD_SAMPLES;
+    const RATE: u32 = 48_000;
+    let mixers = Mutex::new(Mixers::new(RATE));
+    let held = Sound { handle: 1, generation: 1 };
+    let refused = Sound { handle: 2, generation: 1 };
+    let channel_share = u32::try_from(MAX_HELD_SAMPLES).unwrap();
+    assert_eq!(apply(&mixers, 1, Audio::Define { sound: held, rate_hz: RATE, samples: channel_share }), None);
+    assert_eq!(apply(&mixers, 1, Audio::Define { sound: refused, rate_hz: RATE, samples: 1 }), None, "past the channel's share");
+    let start =
+        |sound: Sound, voice: u8| Audio::Start { channel: voice, sound, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 };
+    assert_eq!(apply(&mixers, 1, start(held, 0)), None, "a sound held starts and tells nothing");
+    assert_eq!(apply(&mixers, 1, start(refused, 3)), Some((3, CHANNEL_ITSELF, Refusal::Start)), "the refused sound's start is told");
 }
 
 /// A start of `SOUND` on audio channel `voice` at full gain.
@@ -561,4 +594,63 @@ fn the_device_runs_on_until_the_resampler_and_the_limiter_have_let_the_last_soun
     }
     assert!(!mixers.lock().unwrap().device_wanted(), "and then the device may stop, after {} frames", tail.len());
     assert!(tail.len() >= delay && tail[..delay].iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
+}
+
+/// TODO-7757 step 5 (RULE-109, RULE-33 item 3): what the audio thread
+/// reports waits in the mixers and the queue carries only the word that it
+/// waits, so with more reports made than the queue has room for before the
+/// loop takes any, a cue heard still reaches the loop, and a view's
+/// metered values reach it once, the latest. On the code before it each
+/// report took a place of its own in a queue of 64, so a cue heard after
+/// the metered values filled it was dropped, and a page waiting for it
+/// waited for ever; this test does not compile there, `Told::Waiting` and
+/// `Mixers::take_reports` being new.
+#[test]
+fn a_cue_heard_reaches_the_loop_past_the_queues_room_and_metered_values_coalesce() {
+    /// The device's rate, and the stream's, a sixth of it: a second and a
+    /// half of the stream fits its ring (`STREAM_RING_MS`, 1.6 seconds).
+    const RATE: u32 = 48_000;
+    const STREAM_RATE: u32 = 8_000;
+    const STREAM_SAMPLES: usize = 12_000;
+    /// The cue, three quarters of a second into the stream: heard after
+    /// more buffers than the queue of the code before had room for
+    /// reports, and before the buffers of the first look have all played.
+    const CUE: u8 = 9;
+    const CUE_AT: u64 = 6_000;
+    const VIEW: u32 = 5;
+    const LEVEL: i16 = 6_000;
+    // Half a tick of frames: one metered report for each buffer.
+    let half_tick = usize::try_from(RATE / REPORTS_PER_SECOND).unwrap();
+    let (tell, told) = std::sync::mpsc::sync_channel(TOLD_QUEUE);
+    let mut mixers = Mixers::new(RATE);
+    mixers.tell(tell);
+    let mixers = Mutex::new(mixers);
+    apply(&mixers, VIEW, Audio::Stream { channel: 0, sound: SOUND, rate_hz: STREAM_RATE });
+    apply(&mixers, VIEW, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
+    apply(&mixers, VIEW, Audio::StreamSamples { channel: 0, sound: SOUND, pcm: vec![LEVEL; STREAM_SAMPLES] });
+    apply(&mixers, VIEW, Audio::Cue { channel: 0, sound: SOUND, position: CUE_AT, number: CUE });
+    apply(&mixers, VIEW, Audio::Watch(vec![WatchSlot { channel: 0, device: protocol::audio::CHANNEL_DEVICE, kind: WATCH_LEVEL, part: 0 }]));
+    let mut data = vec![0_i16; half_tick];
+    let mut scratch = vec![0_i32; half_tick];
+    let mut look = || {
+        // More buffers than the queue has room: past the stream's end by
+        // the second look.
+        for _ in 0..=TOLD_QUEUE {
+            render(&mixers, &mut data, 1, &mut scratch);
+        }
+        let queued: Vec<Told> = told.try_iter().collect();
+        assert_eq!(queued, [Told::Waiting], "one word that reports wait");
+        let reports = mixers.lock().unwrap().take_reports();
+        let cues: Vec<FromSound> = reports.iter().filter(|report| matches!(report, FromSound::CueHeard { .. })).cloned().collect();
+        let metered: Vec<FromSound> = reports.into_iter().filter(|report| matches!(report, FromSound::Metered { .. })).collect();
+        (cues, metered)
+    };
+    let (cues, metered) = look();
+    assert_eq!(cues, [FromSound::CueHeard { channel: VIEW, audio_channel: 0, number: CUE }], "the cue reaches the loop");
+    assert_eq!(metered.len(), 1, "the view's values once: {metered:?}");
+    // The stream has ended: the one report is the latest buffer's, silent,
+    // and the word is sent again once the loop took the last.
+    let (cues, metered) = look();
+    assert_eq!(cues, []);
+    assert_eq!(metered, [FromSound::Metered { channel: VIEW, values: vec![0] }], "the latest");
 }

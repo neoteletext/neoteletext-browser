@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::browser::{Browser, Output};
+use crate::browser::{Browser, Key, Output};
 use crate::canvas::PageShape;
 use crate::editor::Editor;
 use crate::geometry::Rect;
@@ -36,9 +36,25 @@ const BUTTON_WIDTH: f64 = 80.0;
 const WIDE_BUTTON: f64 = 130.0;
 const SMALL_BUTTON: f64 = 32.0;
 const PORT_WIDTH: f64 = 90.0;
-/// A step of the volume's buttons.
-const VOLUME_STEP: u8 = 10;
+/// The volume field: room for its three digits and the caret within a
+/// field's padding.
+const VOLUME_FIELD_WIDTH: f64 = 56.0;
 const MAX_VOLUME: u8 = 100;
+/// The volume's least step, of its buttons and of Up and Down in its
+/// field: one, so that any volume from 0 to 100 can be set (TODO-7757
+/// step 7), as a spin button's step is (WAI-ARIA Authoring Practices,
+/// the spinbutton pattern).
+const VOLUME_FINE_STEP: u8 = 1;
+/// The volume's larger step, of Page Up and Page Down in its field: a
+/// tenth of its range, for the same pattern's larger step.
+const VOLUME_PAGE_STEP: u8 = MAX_VOLUME / 10;
+/// The volume field's limit: the digits of [`MAX_VOLUME`].
+const VOLUME_LIMIT: usize = MAX_VOLUME.ilog10() as usize + 1;
+/// What the volume field sends when its text is not a number of 0 to 255:
+/// a volume the trusted core refuses with its word, as a port that is not
+/// a number goes as 0; the panel decides nothing.
+const NOT_A_VOLUME: u8 = u8::MAX;
+const _: () = assert!(NOT_A_VOLUME > MAX_VOLUME, "the trusted core refuses it");
 /// The fields' limits: the address field's; a proxy's host, which SOCKS5
 /// carries in at most 255 bytes; a port's five digits.
 const HOME_LIMIT: usize = crate::browser::MAX_ADDRESS;
@@ -49,12 +65,15 @@ const PORT_LIMIT: usize = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Home,
+    /// The volume, typed, or stepped with the arrow and page keys.
+    Volume,
     ProxyHost,
     ProxyPort,
 }
 
 impl Field {
-    const ALL: [Self; 3] = [Self::Home, Self::ProxyHost, Self::ProxyPort];
+    /// In the order they are drawn, which Tab follows.
+    const ALL: [Self; 4] = [Self::Home, Self::Volume, Self::ProxyHost, Self::ProxyPort];
 }
 
 /// A proxy's kind, as the panel's buttons choose it.
@@ -111,6 +130,7 @@ pub(super) struct SettingsUi {
     open: bool,
     focus: Option<Field>,
     home: Editor,
+    volume: Editor,
     host: Editor,
     port: Editor,
     /// The proxy kind chosen, applied with the host and port.
@@ -126,6 +146,7 @@ impl Default for SettingsUi {
             open: false,
             focus: None,
             home: Editor::new(HOME_LIMIT),
+            volume: Editor::new(VOLUME_LIMIT),
             host: Editor::new(HOST_LIMIT),
             port: Editor::new(PORT_LIMIT),
             kind: Kind::None,
@@ -138,6 +159,7 @@ impl SettingsUi {
     fn editor(&mut self, field: Field) -> &mut Editor {
         match field {
             Field::Home => &mut self.home,
+            Field::Volume => &mut self.volume,
             Field::ProxyHost => &mut self.host,
             Field::ProxyPort => &mut self.port,
         }
@@ -150,6 +172,9 @@ impl SettingsUi {
         if focus != Some(Field::Home) {
             self.home.set(&view.home);
         }
+        if focus != Some(Field::Volume) {
+            self.volume.set(&format!("{}", view.volume));
+        }
         let (kind, host, port) = match &view.proxy {
             ProxyView::None => (Kind::None, String::new(), String::new()),
             ProxyView::Http { host, port } => (Kind::Http, host.clone(), format!("{port}")),
@@ -160,6 +185,35 @@ impl SettingsUi {
             self.host.set(&host);
             self.port.set(&port);
         }
+    }
+
+    /// The volume the settings hold, or the most until the trusted core
+    /// has said.
+    fn volume_setting(&self) -> u8 {
+        self.view.as_ref().map_or(MAX_VOLUME, |view| view.volume)
+    }
+
+    /// The volume typed in its field.
+    fn typed_volume(&self) -> u8 {
+        self.volume.text().trim().parse().unwrap_or(NOT_A_VOLUME)
+    }
+
+    /// The volume `key` steps the volume field to, from the volume typed,
+    /// or from the setting while the text is not a volume: Up and Down by
+    /// [`VOLUME_FINE_STEP`], Page Up and Page Down by [`VOLUME_PAGE_STEP`],
+    /// held to 0 to 100 (the spinbutton pattern's keys). `None` for any
+    /// other key, which edits the text.
+    fn volume_stepped(&self, key: Key<'_>) -> Option<u8> {
+        let typed = self.typed_volume();
+        let from = if typed <= MAX_VOLUME { typed } else { self.volume_setting() };
+        let stepped = match key {
+            Key::Up => from.saturating_add(VOLUME_FINE_STEP),
+            Key::Down => from.saturating_sub(VOLUME_FINE_STEP),
+            Key::PageUp => from.saturating_add(VOLUME_PAGE_STEP),
+            Key::PageDown => from.saturating_sub(VOLUME_PAGE_STEP),
+            _ => return None,
+        };
+        Some(stepped.min(MAX_VOLUME))
     }
 
     /// The proxy the kind, host and port fields name.
@@ -263,8 +317,13 @@ impl Browser {
         }
         self.settings.focus = Some(field);
         let editor = self.settings.editor(field);
-        let end = editor.text().len();
-        editor.place(end, false);
+        if field == Field::Volume {
+            // A volume is typed whole: what is typed replaces it.
+            editor.select_all();
+        } else {
+            let end = editor.text().len();
+            editor.place(end, false);
+        }
     }
 
     fn unfocus_settings(&mut self) {
@@ -282,6 +341,7 @@ impl Browser {
     fn submit(&mut self, field: Field) {
         let change = match field {
             Field::Home => SettingChange::Home(String::from(self.settings.home.text().trim())),
+            Field::Volume => SettingChange::Volume(self.settings.typed_volume()),
             Field::ProxyHost | Field::ProxyPort => SettingChange::Proxy(self.settings.proxy()),
         };
         self.unfocus_settings();

@@ -69,6 +69,8 @@ fn last_load_held(keeper: &Keeper, engine: &mut Engine) -> bool {
 /// held sounds under handles the keeper counted free (TODO-7650 B5).
 #[test]
 fn a_load_past_a_bound_is_refused_before_the_receiver_holds_any_of_it() {
+    /// The length of each of two files, in seconds.
+    const FIRST_SECONDS: usize = 200;
     let mut engine = Engine::new();
     engine.open_page(Some(PAGE));
     let mut keeper = Keeper::default();
@@ -77,12 +79,39 @@ fn a_load_past_a_bound_is_refused_before_the_receiver_holds_any_of_it() {
     assert_eq!(load(&mut keeper, &mut engine, 1, &file_of("long", frames)), LoadOutcome::Bound(String::from("MAX_SOUND_SAMPLES")));
     assert!(!last_load_held(&keeper, &mut engine), "nothing of the refused file reached the receiver");
 
-    // Two files of 100 seconds: the second would hold 200 of the 180.
-    let hundred_seconds = 100 * FRAMES_PER_SECOND;
-    assert!(u64::from(MAX_LOADED_SOUND_SECONDS) < 2 * 100);
-    assert!(matches!(load(&mut keeper, &mut engine, 2, &file_of("first", hundred_seconds)), LoadOutcome::Loaded(_)));
-    assert_eq!(load(&mut keeper, &mut engine, 3, &file_of("second", hundred_seconds)), LoadOutcome::Bound(String::from("MAX_LOADED_SOUND_SECONDS")));
+    // Two files of 200 seconds: the second would hold 400 of the 349.
+    let first_seconds = u32::try_from(FIRST_SECONDS).unwrap();
+    assert!(MAX_LOADED_SOUND_SECONDS > first_seconds && MAX_LOADED_SOUND_SECONDS < 2 * first_seconds);
+    assert!(matches!(load(&mut keeper, &mut engine, 2, &file_of("first", FIRST_SECONDS * FRAMES_PER_SECOND)), LoadOutcome::Loaded(_)));
+    assert_eq!(
+        load(&mut keeper, &mut engine, 3, &file_of("second", FIRST_SECONDS * FRAMES_PER_SECOND)),
+        LoadOutcome::Bound(String::from("MAX_LOADED_SOUND_SECONDS"))
+    );
     assert!(!last_load_held(&keeper, &mut engine), "nothing of the second file reached the receiver");
+}
+
+/// `MAX_LOADED_SOUND_SECONDS` is what one channel's share of the sound
+/// helper (`MAX_HELD_SAMPLES`) holds at the highest rate, 349 seconds,
+/// not a round number (DEC-7904 item 14, gap M8): a file of 200 seconds
+/// loads, and then one that fills the share to its last whole second, and
+/// not a second more. Fails on the code before it, whose bound of 180
+/// seconds refused the first file.
+#[test]
+fn the_loaded_seconds_follow_a_channels_held_share() {
+    use protocol::audio::{HIGHEST_RATE_HZ, MAX_HELD_SAMPLES};
+    const FIRST_SECONDS: usize = 200;
+    assert_eq!(u64::from(MAX_LOADED_SOUND_SECONDS), MAX_HELD_SAMPLES / u64::from(HIGHEST_RATE_HZ));
+    let rest = usize::try_from(MAX_LOADED_SOUND_SECONDS).unwrap() - FIRST_SECONDS;
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    let mut keeper = Keeper::default();
+    assert!(matches!(load(&mut keeper, &mut engine, 1, &file_of("first", FIRST_SECONDS * FRAMES_PER_SECOND)), LoadOutcome::Loaded(_)));
+    assert_eq!(
+        load(&mut keeper, &mut engine, 2, &file_of("past", (rest + 1) * FRAMES_PER_SECOND)),
+        LoadOutcome::Bound(String::from("MAX_LOADED_SOUND_SECONDS")),
+        "a second past the share"
+    );
+    assert!(matches!(load(&mut keeper, &mut engine, 3, &file_of("rest", rest * FRAMES_PER_SECOND)), LoadOutcome::Loaded(_)), "the share's last second");
 }
 
 /// A script's play uses the generation its handle was loaded with (design

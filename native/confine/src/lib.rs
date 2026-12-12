@@ -46,6 +46,7 @@ mod image;
 pub mod instance;
 #[cfg(target_os = "linux")]
 mod linux;
+mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
 mod process;
@@ -71,6 +72,7 @@ pub use linux::display;
 pub use linux::probe;
 #[cfg(target_os = "linux")]
 pub use linux::scheduling;
+pub use machine::physical_memory;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use macos::{probe, probe_command};

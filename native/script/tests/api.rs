@@ -543,7 +543,7 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,meteredValues,scheduledBytes,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,meteredValues,scheduledBytes,renderShare,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -557,6 +557,24 @@ fn the_standard_globals_work_within_their_bounds() {
     let logged: Vec<(u8, &str)> = log.iter().map(|line| (line.level, line.text.as_str())).collect();
     assert_eq!(&logged[..5], &[(0, "d 1"), (2, "i {\"a\":1}"), (3, "w [1,2]"), (4, "e null undefined"), (1, "l in a log")]);
     assert_eq!(logged[5].1.len(), 400, "a log line is cut to MAX_LOG_CHARS");
+}
+
+/// Section 3.7's `renderShare` (DEC-7888): before the sound helper has
+/// told the view's share of the audio thread's time, the entry's limit is
+/// null, as in the page runner (3.5.11); a step carrying one gives the
+/// share used and the fair share as its limit, which hold until another
+/// is told. Does not compile on the code before it, whose steps carried
+/// no share and whose budget had no such entry.
+#[test]
+fn the_render_share_a_step_carries_is_the_budgets() {
+    let mut container = page(&script(r#"nt.addEventListener("tick", () => console.log(JSON.stringify(nt.budget().renderShare)));"#));
+    let share = protocol::sound::RenderShare { used_percent: 23, fair_percent: 35 };
+    let before = container.step(&tick(1, 0)).unwrap();
+    let told = container.step(&Step { render_share: Some(share), ..tick(2, 1) }).unwrap();
+    let kept = container.step(&tick(3, 2)).unwrap();
+    assert_eq!(lines(&before), ["{\"used\":0,\"limit\":null}"]);
+    assert_eq!(lines(&told), ["{\"used\":23,\"limit\":35}"]);
+    assert_eq!(lines(&kept), ["{\"used\":23,\"limit\":35}"], "kept until another is told");
 }
 
 /// Departure D15 and the security review's finding S-13 (TODO-7279): two
@@ -659,6 +677,8 @@ equal("a setting described", keys.describe("algorithm").greatest, 31);
 equal("its group, priority and unit", [keys.describe("algorithm").group, keys.describe("algorithm").priority, keys.describe("algorithm").unit].join(), "ALGORITHM,1,panel number");
 equal("a law both ways", [keys.describe("transpose").toUnit(36), keys.describe("transpose").fromUnit(-5), typeof keys.describe("algorithm").toUnit].join(), "12,19,undefined");
 equal("the drums by name", nt.sound.kinds.synth808.drums.slice(0, 3).join(), "bass_drum,rim_shot,snare_drum");
+equal("an inert setting says why, in its family's words", nt.sound.kinds.hallreverb.settings.find((setting) => setting.name === "size").inert, "accepted and changes nothing: the size is fixed at 0.80");
+equal("a setting that changes the sound is not inert", keys.describe("algorithm").inert, null);
 equal("the budget used and left", nt.sound.budget.used > 0 && nt.sound.budget.left >= 0, true);
 nt.sound.addEventListener("refused", (e) => console.log("refused " + e.reason + " " + (e.device === drums) + " " + drums.live));
 nt.sound.addEventListener("degraded", (e) => console.log("degraded " + e.step + " " + (e.device === keys) + " " + keys.live));
@@ -743,7 +763,7 @@ fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
     assert_eq!(view(&hidden).sound, vec![midi(1, 0x80, 62, 64, protocol::script::batch::MOST_AT)]);
     let shown = container.step(&Step { flags: StepFlags { resumed: true, ..tick(4, 3).flags }, ..tick(4, 3) }).unwrap();
     assert_checks(&lines(&batch), 0);
-    assert_checks(&lines(&shown), 17);
+    assert_checks(&lines(&shown), 19);
     assert!(lines(&shown).contains(&"hidden false".to_owned()));
 }
 

@@ -47,7 +47,7 @@ use std::time::Instant;
 use neoteletext_audio::CHANNELS;
 use neoteletext_audio_mix::{LOCAL_BLOCK_SAMPLES, Mixer, PULLED_LOOKAHEAD_SAMPLES, Pull, SoundKey, Taps, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
-use protocol::audio::{LocalStart, MAX_WATCH_SLOTS, WatchSlot};
+use protocol::audio::{CHANNEL_DEVICE, LocalStart, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::instruments::{ChannelMasks, MAX_BLOCK_SAMPLES, METER_PARTS, PartMeter, PlacedBytes, TAP_CHANNELS, TapBlock};
 
 use super::link::{Asked, Gathered, Link};
@@ -665,10 +665,10 @@ impl Locals {
 
     /// Renders the view's ahead strips' blocks asked a step before: they
     /// have had a step to come. On the audio thread.
-    pub(super) fn gather_ahead(&mut self) {
+    pub(super) fn gather_ahead(&mut self, step_deadline: Instant) {
         let mut waited = 0;
         for strip in self.strips.iter_mut().filter(|strip| strip.ahead && strip.outstanding()) {
-            waited = gather_strip(strip, Instant::now()).saturating_add(waited);
+            waited = gather_strip(strip, Instant::now(), step_deadline).saturating_add(waited);
         }
         self.waited_us = self.waited_us.saturating_add(waited);
     }
@@ -695,17 +695,19 @@ impl Locals {
     }
 
     /// Gathers the blocks asked for this step, waiting for each no later
-    /// than its process's deadline from `asked_at`, and holds them for the
-    /// mixer; a strip asked ahead is left for the next step unless this
-    /// step's pulls need its block. On the audio thread.
-    pub(super) fn gather(&mut self, asked_at: Instant, now: u64) {
+    /// than its process's deadline: `step_deadline`, where the step's
+    /// share of the render budget is spent, or the process's ceiling from
+    /// `asked_at` where no device waits (`Link::block_deadline`); and holds
+    /// them for the mixer. A strip asked ahead is left for the next step
+    /// unless this step's pulls need its block. On the audio thread.
+    pub(super) fn gather(&mut self, asked_at: Instant, step_deadline: Instant, now: u64) {
         let step_end = now.saturating_add(BLOCK_SAMPLES);
         let mut waited = 0;
         for strip in &mut self.strips {
             if !strip.outstanding() || (strip.ahead && strip.needed(step_end).is_some_and(|needed| strip.rendered >= needed)) {
                 continue;
             }
-            waited = gather_strip(strip, asked_at).saturating_add(waited);
+            waited = gather_strip(strip, asked_at, step_deadline).saturating_add(waited);
         }
         self.waited_us = self.waited_us.saturating_add(waited);
     }
@@ -728,8 +730,8 @@ impl Locals {
     /// The values of a watch list, in its order (RULE-33 item 3): a level
     /// from the mixer's peak of that audio channel's voice since the last
     /// report, the envelope's stage and level and the voice count from the
-    /// channel's own device, or its oldest open one (a page's rules reach
-    /// only that one, script-api.md section 3.5.2). The count written.
+    /// device the slot names (script-api.md section 3.5.8, gap M3). The
+    /// count written.
     pub(super) fn metered(&self, mixer: &mut Mixer, watch: &[WatchSlot], values: &mut [u8; MAX_WATCH_SLOTS]) -> usize {
         // One peak for each audio channel, taken once however many slots
         // read it.
@@ -743,7 +745,7 @@ impl Locals {
                     None => 0,
                 }
             } else {
-                self.strips.get(voice).and_then(metered_device).map_or(0, |device| device.meter(slot.kind, slot.part))
+                self.strips.get(voice).and_then(|strip| metered_device(strip, slot.device)).map_or(0, |device| device.meter(slot.kind, slot.part))
             };
             count = count.saturating_add(1);
         }
@@ -799,11 +801,17 @@ impl Locals {
     }
 }
 
-/// The device a watch reads on a strip: device 0 if open, else the oldest
-/// open one.
-fn metered_device(strip: &Strip) -> Option<&Device> {
-    let open = || strip.devices.iter().map(Box::as_ref).filter(|device| device.live());
-    open().find(|device| device.id == 0).or_else(|| open().next())
+/// The device a watch slot naming `device` reads on a strip: a script's
+/// device by its local id, so that two devices of one family sharing the
+/// channel are metered apart (gap M3); for [`CHANNEL_DEVICE`], the one a
+/// page's rules reach, device 0 if open, else the oldest open one
+/// (script-api.md section 3.5.2).
+fn metered_device(strip: &Strip, device: u16) -> Option<&Device> {
+    let open = || strip.devices.iter().map(Box::as_ref).filter(|open| open.live());
+    if device != CHANNEL_DEVICE {
+        return open().find(|open| open.id == device);
+    }
+    open().find(|open| open.id == CHANNEL_DEVICE).or_else(|| open().next())
 }
 
 /// Places one scheduled entry for a device of `strip`, if it falls due in
@@ -883,12 +891,14 @@ fn place_one(strip: &mut Strip, entry: &Entry, exclusive: &[u8], now: u64, step_
 
 /// Gathers every block a strip's devices were asked for, sums them through
 /// their fades and holds the sum for the mixer: the microseconds waited.
-fn gather_strip(strip: &mut Strip, asked_at: Instant) -> u64 {
+/// Each block is waited for until its link's deadline for a request made
+/// at `asked_at` in a step that ends its waits at `step_deadline`.
+fn gather_strip(strip: &mut Strip, asked_at: Instant, step_deadline: Instant) -> u64 {
     let mut sum = [0_i32; BLOCK];
     let mut waited = 0_u64;
     for device in strip.devices.iter_mut().filter(|device| device.outstanding.is_some()) {
         let before = device.waited_us;
-        let deadline = asked_at.checked_add(device.link.block_deadline()).unwrap_or(asked_at);
+        let deadline = device.link.block_deadline(asked_at, step_deadline);
         device.gather(deadline, &mut sum);
         waited = waited.saturating_add(device.waited_us.saturating_sub(before));
         #[cfg(feature = "timed-test")]

@@ -31,6 +31,62 @@ const KIND_UNLINK: u8 = 10;
 /// The sound helper or the instrument process refused something of a
 /// view's local sound (script-api.md section 3.5.9's `refused`).
 const KIND_LOCAL_REFUSED: u8 = 11;
+/// A view's share of the audio thread's time over the last second, and
+/// its fair share (script-api.md section 3.7's `renderShare`, DEC-7888).
+const KIND_RENDER_SHARE: u8 = 12;
+/// The most samples the sound helper holds for every channel together,
+/// sized from the machine's memory (REQ-5524, DEC-7904 item 14).
+const KIND_TOTAL_HELD: u8 = 13;
+
+/// A whole percentage's ceiling.
+pub const MOST_PERCENT: u8 = 100;
+
+/// One view's share of the audio thread's time over the last second
+/// (script-api.md section 3.7's `renderShare`, DEC-7888 item 1): what its
+/// local sounds took, and the fair share it is measured against, each a
+/// whole percentage of the second, as `callbackPercent` is, so that it is
+/// no fine clock. The sound helper measures it; the trusted core relays it
+/// to the view's decoder, whose next step carries it to the script host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderShare {
+    /// The per cent of the second the audio thread waited on the view's
+    /// local sounds, at most [`MOST_PERCENT`].
+    pub used_percent: u8,
+    /// Its fair share of the render budget (`LOCAL_RENDER_SHARE` divided
+    /// among the views waited on over that second), at most
+    /// [`MOST_PERCENT`].
+    pub fair_percent: u8,
+}
+
+impl RenderShare {
+    /// The bytes it takes on the wire.
+    pub const BYTES: usize = 2;
+
+    /// Whether both shares are whole percentages.
+    ///
+    /// # Errors
+    /// [`ProtocolError::BadValue`] when one is past [`MOST_PERCENT`].
+    pub fn check(self) -> Result<(), ProtocolError> {
+        if self.used_percent > MOST_PERCENT || self.fair_percent > MOST_PERCENT {
+            return Err(ProtocolError::BadValue("render share"));
+        }
+        Ok(())
+    }
+
+    /// Writes it, checked.
+    pub(crate) fn push(self, payload: &mut Vec<u8>) -> Result<(), ProtocolError> {
+        self.check()?;
+        payload.extend_from_slice(&[self.used_percent, self.fair_percent]);
+        Ok(())
+    }
+
+    /// Reads what [`RenderShare::push`] wrote, checked.
+    pub(crate) fn read(fields: &mut Fields<'_>) -> Result<Self, ProtocolError> {
+        let share = Self { used_percent: fields.u8()?, fair_percent: fields.u8()? };
+        share.check()?;
+        Ok(share)
+    }
+}
 
 /// From the trusted core to the sound helper.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +124,24 @@ pub enum ToSound {
         /// The broker's number for it.
         link: u32,
     },
+    /// The most samples of sound the sound helper holds for every channel
+    /// together (REQ-5524): the figure the trusted core sized from the
+    /// machine's memory once (`audio::total_held_samples`, DEC-7904 item
+    /// 14, gap M8) and holds its own ledger to, told before any sound, so
+    /// that both refuse at the same figure.
+    TotalHeld {
+        /// The samples, from [`audio::LEAST_TOTAL_HELD_SAMPLES`] to
+        /// [`audio::MOST_TOTAL_HELD_SAMPLES`].
+        samples: u64,
+    },
+}
+
+/// A total of held samples within its bounds.
+fn check_total_held(samples: u64) -> Result<(), ProtocolError> {
+    if !(audio::LEAST_TOTAL_HELD_SAMPLES..=audio::MOST_TOTAL_HELD_SAMPLES).contains(&samples) {
+        return Err(ProtocolError::BadValue("total held samples"));
+    }
+    Ok(())
 }
 
 /// From the sound helper to the trusted core.
@@ -131,6 +205,16 @@ pub enum FromSound {
         /// Why.
         what: crate::script::Refusal,
     },
+    /// The view's share of the audio thread's time over the last second,
+    /// told once a second for each view with local sounds whose time is
+    /// budgeted, and once with nothing used when it has none any more
+    /// (script-api.md section 3.7's `renderShare`, DEC-7888).
+    RenderShare {
+        /// The view's channel.
+        channel: u32,
+        /// Its share, and its fair share.
+        share: RenderShare,
+    },
 }
 
 /// A refusal the sound helper may report: of a start or of the queue, on
@@ -173,6 +257,11 @@ pub fn write_to_sound(out: &mut dyn Write, message: &ToSound) -> Result<(), Prot
             payload.extend_from_slice(&link.to_be_bytes());
             KIND_UNLINK
         }
+        ToSound::TotalHeld { samples } => {
+            check_total_held(*samples)?;
+            payload.extend_from_slice(&samples.to_be_bytes());
+            KIND_TOTAL_HELD
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -197,6 +286,11 @@ pub fn read_to_sound(input: &mut dyn Read) -> Result<Option<ToSound>, ProtocolEr
         KIND_CLOSE => ToSound::Close,
         KIND_INSTRUMENTS => ToSound::Instruments { channel: fields.u32()?, link: fields.u32()? },
         KIND_UNLINK => ToSound::Unlink { link: fields.u32()? },
+        KIND_TOTAL_HELD => {
+            let samples = fields.u64()?;
+            check_total_held(samples)?;
+            ToSound::TotalHeld { samples }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -242,6 +336,11 @@ pub fn write_from_sound(out: &mut dyn Write, message: &FromSound) -> Result<(), 
             payload.push(what.code());
             KIND_LOCAL_REFUSED
         }
+        FromSound::RenderShare { channel, share } => {
+            payload.extend_from_slice(&channel.to_be_bytes());
+            share.push(&mut payload)?;
+            KIND_RENDER_SHARE
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -273,6 +372,7 @@ pub fn read_from_sound(input: &mut dyn Read) -> Result<Option<FromSound>, Protoc
             check_local_refused(audio_channel, what)?;
             FromSound::LocalRefused { channel, audio_channel, device, what }
         }
+        KIND_RENDER_SHARE => FromSound::RenderShare { channel: fields.u32()?, share: RenderShare::read(&mut fields)? },
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -295,6 +395,8 @@ mod tests {
             ToSound::Close,
             ToSound::Instruments { channel: 3, link: u32::MAX },
             ToSound::Unlink { link: 9 },
+            ToSound::TotalHeld { samples: audio::LEAST_TOTAL_HELD_SAMPLES },
+            ToSound::TotalHeld { samples: audio::MOST_TOTAL_HELD_SAMPLES },
         ] {
             let mut bytes = Vec::new();
             write_to_sound(&mut bytes, &message).unwrap();
@@ -308,6 +410,14 @@ mod tests {
     #[test]
     fn out_of_bounds_is_refused() {
         assert!(write_to_sound(&mut Vec::new(), &ToSound::Settings { sound: true, volume: 101 }).is_err());
+        // REQ-5524, DEC-7904 item 14: a total never below the least nor
+        // past every tab's share, on writing and on reading.
+        for samples in [audio::LEAST_TOTAL_HELD_SAMPLES - 1, audio::MOST_TOTAL_HELD_SAMPLES + 1] {
+            assert!(write_to_sound(&mut Vec::new(), &ToSound::TotalHeld { samples }).is_err());
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, KIND_TOTAL_HELD, &samples.to_be_bytes()).unwrap();
+            assert!(read_to_sound(&mut bytes.as_slice()).is_err());
+        }
         let mut bytes = Vec::new();
         write_frame(&mut bytes, KIND_SETTINGS, &[2, 50]).unwrap();
         assert!(read_to_sound(&mut bytes.as_slice()).is_err(), "a flag that is not one");
@@ -318,5 +428,28 @@ mod tests {
         let mut bytes = Vec::new();
         write_frame(&mut bytes, KIND_CLOSE, &[]).unwrap();
         assert!(read_from_sound(&mut bytes.as_slice()).is_err(), "the sound helper may not send what the core sends");
+    }
+
+    /// Script-api.md section 3.7's `renderShare` (DEC-7888): the sound
+    /// helper's report of a view's share round trips, at both ends of its
+    /// bounds, and a share past a whole per cent is refused both ways. Does
+    /// not compile on the code before it, which had no such report.
+    #[test]
+    fn a_render_share_round_trips_and_past_a_whole_is_refused() {
+        for share in [RenderShare { used_percent: 0, fair_percent: 0 }, RenderShare { used_percent: MOST_PERCENT, fair_percent: 35 }] {
+            let message = FromSound::RenderShare { channel: u32::MAX, share };
+            let mut bytes = Vec::new();
+            write_from_sound(&mut bytes, &message).unwrap();
+            assert_eq!(read_from_sound(&mut bytes.as_slice()).unwrap(), Some(message));
+        }
+        let past = MOST_PERCENT + 1;
+        for share in [RenderShare { used_percent: past, fair_percent: 0 }, RenderShare { used_percent: 0, fair_percent: past }] {
+            assert!(write_from_sound(&mut Vec::new(), &FromSound::RenderShare { channel: 1, share }).is_err());
+            let mut bytes = Vec::new();
+            let mut payload = 1_u32.to_be_bytes().to_vec();
+            payload.extend_from_slice(&[share.used_percent, share.fair_percent]);
+            write_frame(&mut bytes, KIND_RENDER_SHARE, &payload).unwrap();
+            assert!(read_from_sound(&mut bytes.as_slice()).is_err(), "{share:?}");
+        }
     }
 }

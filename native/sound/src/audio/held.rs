@@ -1,6 +1,8 @@
 //! What one channel's mixer holds of samples, against what the sound
 //! helper may hold (REQ-5524: `protocol::audio::MAX_HELD_SAMPLES` for one
-//! channel, `MAX_TOTAL_HELD_SAMPLES` for all; TODO-7650 B5). The trusted
+//! channel, and for all the total the trusted core sized from the
+//! machine's memory and told it, `ToSound::TotalHeld`; DEC-7904 item 14,
+//! TODO-7650 B5). The trusted
 //! core's ledger charges what a decoder names, and releases a sound as
 //! soon as it is forgotten; but the mixer keeps a forgotten sound while a
 //! voice plays it out, so a decoder that forgot sounds it had looped or
@@ -20,9 +22,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use neoteletext_audio_mix::SoundKey;
-use protocol::audio::{MAX_HELD_SAMPLES, MAX_TOTAL_HELD_SAMPLES};
+use protocol::audio::{HIGHEST_RATE_HZ, MAX_HELD_SAMPLES};
 
 use super::local::VOICES;
+use super::resample::MIX_RATE_HZ;
+
+// The protocol's bounds in seconds of sound (`MAX_LOADED_SOUND_SECONDS`)
+// count at the highest rate a sound has, which is the mix's.
+const _: () = assert!(HIGHEST_RATE_HZ == MIX_RATE_HZ);
 
 /// The buffers let go of that the mixer may still hold: each voice's
 /// sound, the one it fades out and the one queued after it
@@ -52,12 +59,11 @@ impl Held {
     }
 
     /// Whether a buffer of `samples` may be given under a name, in place of
-    /// the one of `replaced` samples that name's key holds, while the other
-    /// channels hold `others`.
-    pub(super) fn has_room(&self, samples: usize, replaced: usize, others: usize) -> bool {
+    /// the one of `replaced` samples that name's key holds, while what the
+    /// other channels hold leaves this one `held_room` of the total.
+    pub(super) fn has_room(&self, samples: usize, replaced: usize, held_room: u64) -> bool {
         let held = u64::try_from(self.samples().saturating_sub(replaced).saturating_add(samples)).unwrap_or(u64::MAX);
-        let all = held.saturating_add(u64::try_from(others).unwrap_or(u64::MAX));
-        held <= MAX_HELD_SAMPLES && all <= MAX_TOTAL_HELD_SAMPLES
+        held <= MAX_HELD_SAMPLES && held <= held_room
     }
 
     /// The samples the buffer under `key` holds.

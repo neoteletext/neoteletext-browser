@@ -471,7 +471,7 @@ impl Held {
             return nothing_asked(self.page);
         }
         let index = self.evaluator.index();
-        let watch = index.watch.iter().map(|slot| WatchSlot { channel: slot.channel, kind: slot.kind, part: slot.part }).collect();
+        let watch = index.watch.iter().map(|slot| WatchSlot { channel: slot.channel, device: slot.device, kind: slot.kind, part: slot.part }).collect();
         let empty = Bounds { left: 0, top: 0, right: 0, bottom: 0 };
         let mut bounds = [empty; MAX_RECTS];
         let picture = parts.picture.size();

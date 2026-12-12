@@ -738,6 +738,9 @@ impl Container {
         for values in &step.audio_values {
             self.machine.host().audio_values(values.context, &values.values);
         }
+        if let Some(share) = step.render_share {
+            self.machine.host().render_share(share);
+        }
         let mut owners = Vec::with_capacity(step.sound.len());
         for report in &step.sound {
             let owner = self.machine.host().sound_reported(report);

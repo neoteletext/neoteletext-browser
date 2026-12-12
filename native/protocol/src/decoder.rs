@@ -220,6 +220,10 @@ pub enum ToDecoder {
     /// page's rules read no audio channel as playing. A decoder begins
     /// with it on.
     SoundHeard(bool),
+    /// The view's share of the sound helper's audio thread over the last
+    /// second, and its fair share (script-api.md section 3.7's
+    /// `renderShare`, DEC-7888): kept for the scripts' next step.
+    RenderShare(crate::sound::RenderShare),
     /// Draw the snapshot whose bytes came before as [`ToDecoder::Whole`]
     /// (REQ-6885 item 1), to a decoder in snapshot mode alone: the page,
     /// and the sub-code asked, 3F7F for the page as a whole.
@@ -629,6 +633,10 @@ pub fn write_to_decoder(out: &mut dyn Write, message: &ToDecoder) -> Result<(), 
         ToDecoder::PaintGradually(gradual) => push_flag(&mut payload, *gradual, kinds::KIND_PAINT_GRADUALLY),
         ToDecoder::ReducedMotion(reduced) => push_flag(&mut payload, *reduced, kinds::KIND_REDUCED_MOTION),
         ToDecoder::SoundHeard(heard) => push_flag(&mut payload, *heard, kinds::KIND_SOUND_HEARD),
+        ToDecoder::RenderShare(share) => {
+            share.push(&mut payload)?;
+            kinds::KIND_RENDER_SHARE
+        }
         ToDecoder::Script(order) => script::push_order(&mut payload, order).map(|()| kinds::KIND_SCRIPT_ORDER)?,
         ToDecoder::PictureFont(part) => {
             crate::regis::push_font_part(&mut payload, part)?;
@@ -864,6 +872,7 @@ pub fn read_from_core(input: &mut dyn Read) -> Result<Option<ToDecoder>, Protoco
         kinds::KIND_PAINT_GRADUALLY => ToDecoder::PaintGradually(fields.flag("paint gradually")?),
         kinds::KIND_REDUCED_MOTION => ToDecoder::ReducedMotion(fields.flag("reduced motion")?),
         kinds::KIND_SOUND_HEARD => ToDecoder::SoundHeard(fields.flag("sound heard")?),
+        kinds::KIND_RENDER_SHARE => ToDecoder::RenderShare(crate::sound::RenderShare::read(&mut fields)?),
         kinds::KIND_SCRIPT_ORDER => ToDecoder::Script(script::read_order(&mut fields)?),
         kinds::KIND_PICTURE_FONT => ToDecoder::PictureFont(crate::regis::read_font_part(&mut fields)?),
         kinds::KIND_SNAPSHOT => {

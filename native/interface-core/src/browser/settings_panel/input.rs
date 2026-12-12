@@ -1,7 +1,9 @@
 //! The settings panel's input: the keys of its fields, and presses on
 //! its controls, each a change asked of the trusted core.
 
-use super::{Field, Kind, MAX_VOLUME, PANEL_WIDTH, VOLUME_STEP};
+use alloc::format;
+
+use super::{Field, Kind, MAX_VOLUME, PANEL_WIDTH, VOLUME_FINE_STEP};
 use crate::browser::widgets::panel_rect;
 use crate::browser::{Browser, Key, Modifiers, OpenKind, Output};
 use crate::canvas::PictureLanguage;
@@ -21,6 +23,15 @@ impl Browser {
             }
             return None;
         };
+        if field == Field::Volume
+            && let Some(volume) = self.settings.volume_stepped(key)
+        {
+            // Each step is asked for at once, as a button's press is, and
+            // the field shows it while it keeps the keys.
+            self.settings.volume.set(&format!("{volume}"));
+            self.change(SettingChange::Volume(volume));
+            return Some(true);
+        }
         let editor = self.settings.editor(field);
         match key {
             Key::Text(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
@@ -129,9 +140,9 @@ impl Browser {
         } else if controls.sound_off.contains(point) {
             Some(SettingChange::Sound(false))
         } else if controls.quieter.contains(point) {
-            Some(SettingChange::Volume(volume.saturating_sub(VOLUME_STEP)))
+            Some(SettingChange::Volume(volume.saturating_sub(VOLUME_FINE_STEP)))
         } else if controls.louder.contains(point) {
-            Some(SettingChange::Volume(volume.saturating_add(VOLUME_STEP).min(MAX_VOLUME)))
+            Some(SettingChange::Volume(volume.saturating_add(VOLUME_FINE_STEP).min(MAX_VOLUME)))
         } else if controls.apply.contains(point) {
             Some(SettingChange::Proxy(self.settings.proxy()))
         } else if let Some(&(kind, _)) = controls.kinds.iter().find(|(_, rect)| rect.contains(point)) {
