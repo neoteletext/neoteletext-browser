@@ -258,7 +258,7 @@ impl Naplps {
             batch.naplps = Some(NaplpsAppend { new_generation: core::mem::take(&mut self.new_generation), bytes: core::mem::take(&mut self.staged) });
         }
         if self.drawn() {
-            self.cast.take_batch(batch, title);
+            self.cast.take_batch(batch, title, self.tick);
         }
     }
 
@@ -947,6 +947,16 @@ impl Host {
         })?;
         self.naplps.cast.keep_texture(index, lengths, size, body_bytes);
         Ok(Reply::Undefined)
+    }
+
+    /// The next tick at which the host has a frame of one of `context`'s
+    /// cycles to send, or the cycle's own operation to start it again in
+    /// phase, after a record made the receiver forget it (TODO-7993).
+    pub(super) fn naplps_wake(&self, context: ContextId) -> Option<u64> {
+        if !self.naplps.drawn() {
+            return None;
+        }
+        self.naplps.cast.next_drive(context, self.naplps.tick)
     }
 
     /// Moves the step's NAPLPS into its batch.

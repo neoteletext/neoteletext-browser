@@ -29,6 +29,7 @@ use super::limits::{
 use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
 use super::writer::Definitions;
 use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL};
+use crate::cycle::Cycle;
 use crate::host::animation::{Property as Animated, Subject};
 use crate::host::{Host, Ints, Payload, Reply, has_control, range, text_of, type_error};
 use crate::json::{self, Fields, Path, Value};
@@ -135,15 +136,6 @@ struct Texture {
     lengths: Lengths,
     size: (i64, i64),
     body: Vec<u8>,
-}
-
-/// A frame cycle as it was last started (ANIM-14).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cycle {
-    first: u8,
-    last: u8,
-    period: u16,
-    once: bool,
 }
 
 /// An actor or a region, as its state stands.
@@ -401,12 +393,13 @@ impl Cast {
         }
     }
 
-    /// The operations that give an object sent again its frame, cycle
-    /// and forced look back: the record carries the rest of its state.
-    fn restore(actor: &Actor, out: &mut Vec<Operation>) {
+    /// The operations that give an object sent again in step `tick` its
+    /// frame, cycle and forced look back: the record carries the rest of
+    /// its state. A cycle keeps its phase ([`Cycle::forgotten`]).
+    fn restore(actor: &mut Actor, tick: u64, out: &mut Vec<Operation>) {
         let target = AnimateTarget::object(actor.number);
-        match actor.cycle {
-            Some(Cycle { first, last, period, once }) => out.push(Operation { target, kind: OperationKind::Cycle { first, last, period, once } }),
+        match &mut actor.cycle {
+            Some(cycle) => out.extend(cycle.forgotten(tick).map(|kind| Operation { target, kind })),
             None if actor.frame != 0 => out.push(Operation { target, kind: OperationKind::Frame(actor.frame) }),
             None => {}
         }
@@ -415,10 +408,34 @@ impl Cast {
         }
     }
 
-    /// Moves what the step changed into its batch: the objects, whole or
-    /// the one that changed, then the animation operations, as many as a
-    /// batch holds; the rest leave with the next. `title` is the page's.
-    pub(super) fn take_batch(&mut self, batch: &mut Batch, title: &str) {
+    /// The operation step `tick` sends for an actor whose cycle the host
+    /// runs ([`Cycle::drive`]). A cycle that ran once to its end leaves
+    /// the actor on its last frame.
+    fn drive(actor: &mut Actor, tick: u64, out: &mut Vec<Operation>) {
+        let Some(cycle) = &mut actor.cycle else { return };
+        let driven = cycle.drive(tick);
+        out.extend(driven.send.map(|kind| Operation { target: AnimateTarget::object(actor.number), kind }));
+        if let Some(frame) = driven.ended {
+            (actor.frame, actor.cycle) = (frame, None);
+        }
+    }
+
+    /// The next tick after `tick` at which a cycle of one of `context`'s
+    /// actors that the host runs has something to send.
+    pub(super) fn next_drive(&self, context: ContextId, tick: u64) -> Option<u64> {
+        self.actors.iter().filter(|actor| actor.context == context).filter_map(|actor| actor.cycle?.next_drive(tick)).min()
+    }
+
+    /// The frame an actor shows at tick `tick` as the host knows it: its
+    /// cycle's, or its own.
+    fn frame_now(actor: &Actor, tick: u64) -> u8 {
+        actor.cycle.and_then(|cycle| cycle.frame_at(tick)).map_or(actor.frame, |(frame, _)| frame)
+    }
+
+    /// Moves what step `tick` changed into its batch: the objects, whole
+    /// or the one that changed, then the animation operations, as many as
+    /// a batch holds; the rest leave with the next. `title` is the page's.
+    pub(super) fn take_batch(&mut self, batch: &mut Batch, title: &str, tick: u64) {
         self.changed.retain(|number| self.actors.iter().any(|actor| actor.number == *number));
         self.changed.dedup();
         if self.whole || self.changed.len() > 1 {
@@ -427,16 +444,21 @@ impl Cast {
             // so the operations still waiting are spent and each object's
             // frame, cycle and look are given back.
             self.operations.clear();
-            for actor in &self.actors {
-                Self::restore(actor, &mut self.operations);
+            for actor in &mut self.actors {
+                Self::restore(actor, tick, &mut self.operations);
             }
             batch.naplps_objects =
                 Some(NaplpsObjects { one: false, title: title.to_owned(), objects: self.actors.iter().map(|actor| self.record(actor)).collect() });
-        } else if let Some(actor) = self.changed.first().and_then(|number| self.actors.iter().find(|actor| actor.number == *number)) {
+        } else if let Some(actor) = self.changed.first().and_then(|number| self.actors.iter_mut().find(|actor| actor.number == *number)) {
             let target = AnimateTarget::object(actor.number);
             self.operations.retain(|operation| operation.target != target);
-            Self::restore(actor, &mut self.operations);
-            batch.naplps_objects = Some(NaplpsObjects { one: true, title: String::new(), objects: vec![self.record(actor)] });
+            Self::restore(actor, tick, &mut self.operations);
+            let number = actor.number;
+            let objects = self.actors.iter().filter(|actor| actor.number == number).map(|actor| self.record(actor)).collect();
+            batch.naplps_objects = Some(NaplpsObjects { one: true, title: String::new(), objects });
+        }
+        for actor in &mut self.actors {
+            Self::drive(actor, tick, &mut self.operations);
         }
         self.whole = false;
         self.changed.clear();
@@ -619,7 +641,7 @@ impl Cast {
             frames: object.frames,
             label: object.label,
             frame: 0,
-            cycle: object.cycle.map(|period| Cycle { first: 0, last: 1, period, once: false }),
+            cycle: object.cycle.map(|period| Cycle::new(0, 1, period, false)),
             look: 0,
         };
         match place.and_then(|place| self.actors.get_mut(place)) {
@@ -1309,6 +1331,7 @@ impl Host {
         let operation = json::one_of(operation, &operation_path, &["show", "hide", "order", "frame", "cycle", "stopCycle", "look", "reset", "move"])?;
         let (id, id_path) = fields.required("id")?;
         let id = id_of(id, &id_path)?;
+        let tick = self.naplps.tick;
         let cast = &self.naplps.cast;
         let place = cast.object_place(context, id).ok_or_else(|| id_path.type_error(&format!("no object or region has the id {}", json::quote(id))))?;
         let mut actor = cast.actors.get(place).cloned().ok_or_else(|| type_error("no such object"))?;
@@ -1344,13 +1367,21 @@ impl Host {
                 let period = u16::try_from(json::integer(value, &at, 1, i64::from(MAX_CYCLE_PERIOD), "MAX_CYCLE_PERIOD")?).unwrap_or(1);
                 let once = fields.optional("once").map(|(value, at)| json::boolean(value, &at)).transpose()?.unwrap_or(false);
                 fields.finish(&["operation", "id", "first", "last", "periodTicks", "once"])?;
-                actor.cycle = Some(Cycle { first, last, period, once });
+                // It leaves with this step's batch, and the receiver's
+                // cycle starts at the tick after (ANIM-14).
+                actor.cycle = Some(Cycle::new(first, last, period, once).sent_in(tick));
                 Some(OperationKind::Cycle { first, last, period, once })
             }
             "stopCycle" => {
                 fields.finish(&["operation", "id"])?;
+                // The receiver keeps the frame the cycle shows at this
+                // tick (ANIM-6), and so does the host, for the record
+                // sent again. While the host runs the cycle the receiver
+                // has none to stop, and is given that frame.
+                let driven = actor.cycle.is_some_and(|cycle| cycle.driven());
+                actor.frame = Cast::frame_now(&actor, tick);
                 actor.cycle = None;
-                Some(OperationKind::StopCycle)
+                Some(if driven { OperationKind::Frame(actor.frame) } else { OperationKind::StopCycle })
             }
             "look" => {
                 let (value, at) = fields.required("look")?;

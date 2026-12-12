@@ -799,8 +799,11 @@ impl Host {
         let origin = held.origin.unwrap_or(self.tick);
         let timer = held.timers.iter().map(|timer| origin.saturating_add(timer.due)).min();
         let note = self.next_note_due(context);
-        let renderer = if context == ContextId::Page { self.teletext.next_due(self.tick) } else { None };
-        [timer, note, renderer, self.regis_wake(context), self.ui_wake(context), self.animations.next_due(context, self.tick)].into_iter().flatten().min()
+        let renderer = self.teletext.next_due(context, self.tick);
+        [timer, note, renderer, self.regis_wake(context), self.naplps_wake(context), self.ui_wake(context), self.animations.next_due(context, self.tick)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// The next change of the shared store to tell, with the context to tell.

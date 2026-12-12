@@ -27,10 +27,11 @@
 //!   sprite's animation state** (ANIM-6, "last writer wins"). So when a
 //!   sprite is made, changed by `set` or removed, the host declares every
 //!   sprite as it now stands, its place, visibility, layer and order in
-//!   the record itself, and follows it with the frame or the cycle of
-//!   each sprite that has one. A cycle is therefore started again: one
-//!   that runs once from the frame it had reached, one that repeats from
-//!   its first frame;
+//!   the record itself, and follows it with the frame of each sprite
+//!   that has one. A cycle keeps its phase ([`crate::cycle`]): the host
+//!   gives the receiver its frames until the tick it can start the
+//!   receiver's cycle again in phase, so that no sprite's removal
+//!   disturbs another's animation;
 //! - a page's sprites and controls share [`MAX_ANIMATED_OBJECTS`]
 //!   animation states, and the engine never gives one back but by a
 //!   `SPRITES` record. The host counts them, and declares the sprites
@@ -49,7 +50,7 @@ use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
-use neoteletext_rules::animate::{Cycle, Operation, OperationKind};
+use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
 use protocol::script::batch::{FrameRef, MAX_WHEEL_THINGS, Sprite as Declared};
 use protocol::script::{Batch, ContextId};
@@ -64,6 +65,7 @@ use super::enhancement::{Layout, Reference};
 use super::limits::MAX_ID_BYTES;
 use super::text::Languages;
 use super::{range, type_error};
+use crate::cycle::Cycle;
 use crate::host::Reply;
 use crate::json::{self, Fields, Path, Value};
 use crate::limits::MAX_LABEL_BYTES;
@@ -170,9 +172,7 @@ impl Sprite {
         }
         match (self.news, self.cycle) {
             (FrameNews::None, _) => {}
-            (FrameNews::Cycle, Some(cycle)) => {
-                kinds.push(OperationKind::Cycle { first: cycle.first, last: cycle.last, period: cycle.period, once: cycle.once });
-            }
+            (FrameNews::Cycle, Some(cycle)) => kinds.push(cycle.operation()),
             (FrameNews::Stop, _) => kinds.push(OperationKind::StopCycle),
             (FrameNews::Frame | FrameNews::Cycle, _) => kinds.push(OperationKind::Frame(self.frame)),
         }
@@ -205,7 +205,19 @@ impl Sprite {
 
     /// The frame shown at `tick`.
     fn frame_at(&self, tick: u64) -> u8 {
-        self.cycle.map_or(self.frame, |cycle| cycle.frame_at(tick32(tick)).0)
+        self.cycle.and_then(|cycle| cycle.frame_at(tick)).map_or(self.frame, |(frame, _)| frame)
+    }
+
+    /// What step `tick` sends for its cycle while the host runs it
+    /// ([`Cycle::drive`]). A cycle that ran once to its end leaves the
+    /// sprite on its last frame.
+    fn drive(&mut self, tick: u64, out: &mut Vec<Operation>) {
+        let Some(cycle) = &mut self.cycle else { return };
+        let driven = cycle.drive(tick);
+        out.extend(driven.send.map(|kind| Operation { target: Target::object(self.number), kind }));
+        if let Some(frame) = driven.ended {
+            (self.frame, self.cycle) = (frame, None);
+        }
     }
 
     /// Its cells at `tick`, cut to the cells a sprite may write (section
@@ -283,11 +295,6 @@ impl<'t> Matching<'t> {
         }
         Ok(text.strip_prefix('.').map_or(Self::Id(text), Self::Class))
     }
-}
-
-/// A tick as the engine's cycles count it.
-fn tick32(tick: u64) -> u32 {
-    u32::try_from(tick).unwrap_or(u32::MAX)
 }
 
 /// One ANIMATE operation on a sprite or a control, as `TT_ANIMATE` reads
@@ -776,7 +783,7 @@ impl Sprites {
                 lasting_room(sprite)?;
                 // The receiver starts a cycle at the tick after its
                 // operation is applied (ANIM-14).
-                let cycle = Cycle { first: from, last: to, period, once, start: tick32(tick).saturating_add(1) };
+                let cycle = Cycle::new(from, to, period, once).sent_in(tick);
                 (sprite.frame, sprite.cycle, sprite.news) = (from, Some(cycle), FrameNews::Cycle);
                 WRITTEN_FRAME
             }
@@ -784,9 +791,11 @@ impl Sprites {
                 if let Some(cycle) = sprite.cycle.take() {
                     // The receiver stops at the frame it shows; the host
                     // follows by the cycle's own rule. A cycle the
-                    // decoder was never told of is its first frame.
-                    sprite.frame = cycle.frame_at(tick32(tick)).0;
-                    sprite.news = if sprite.news == FrameNews::Cycle { FrameNews::Frame } else { FrameNews::Stop };
+                    // decoder was never told of is its first frame, and
+                    // while the host runs a cycle the receiver has none
+                    // to stop: both are given the frame.
+                    sprite.frame = cycle.frame_at(tick).map_or(sprite.frame, |(frame, _)| frame);
+                    sprite.news = if sprite.news == FrameNews::Cycle || cycle.driven() { FrameNews::Frame } else { FrameNews::Stop };
                 }
                 WRITTEN_FRAME
             }
@@ -911,10 +920,13 @@ impl Sprites {
 
     /// A step begins at the tick `tick`: a cycle that ran once and has
     /// reached its last frame is over, as the receiver ended it (ANIM-14).
+    /// One the host runs is ended by [`Sprite::drive`], which sends the
+    /// last frame.
     pub fn begin_step(&mut self, tick: u64) {
         for sprite in &mut self.list {
             if let Some(cycle) = sprite.cycle
-                && let (frame, true) = cycle.frame_at(tick32(tick))
+                && !cycle.driven()
+                && let Some((frame, true)) = cycle.frame_at(tick)
                 && sprite.news != FrameNews::Cycle
             {
                 (sprite.frame, sprite.cycle) = (frame, None);
@@ -938,7 +950,9 @@ impl Sprites {
             }
         }
         let news: Vec<Vec<OperationKind>> = self.list.iter().map(Sprite::news).collect();
-        let operations = news.iter().fold(0_usize, |sum, kinds| sum.saturating_add(kinds.len()));
+        // A cycle the host runs sends at most one operation a step.
+        let driving = self.list.iter().filter(|sprite| sprite.cycle.is_some_and(|cycle| cycle.driven())).count();
+        let operations = news.iter().fold(driving, |sum, kinds| sum.saturating_add(kinds.len()));
         let states = self.list.iter().zip(&news).filter(|(sprite, kinds)| sprite.stated || !kinds.is_empty()).count();
         let staged = batch.animate.as_ref().map_or(0, Vec::len);
         // The sprites are declared again when one was made, changed or
@@ -951,20 +965,18 @@ impl Sprites {
         let mut out = Vec::new();
         if declare {
             batch.sprites = Some(self.list.iter().map(Sprite::declared).collect());
-            let now = tick32(tick);
             for sprite in &mut self.list {
                 sprite.told = sprite.now;
                 let target = Target::object(sprite.number);
-                if let Some(cycle) = sprite.cycle {
-                    // A cycle that runs once goes on from the frame it
-                    // had reached; one that repeats starts again.
-                    let first = if cycle.once { cycle.frame_at(now).0 } else { cycle.first };
-                    let again = Cycle { first, start: now.saturating_add(1), ..cycle };
-                    sprite.cycle = Some(again);
-                    out.push(Operation { target, kind: OperationKind::Cycle { first, last: again.last, period: again.period, once: again.once } });
-                } else if sprite.frame != 0 {
-                    out.push(Operation { target, kind: OperationKind::Frame(sprite.frame) });
+                // The record leaves frame 0 shown and no cycle running
+                // (ANIM-6): a frame is given back, and a cycle kept in
+                // its phase, at most one operation a sprite.
+                match &mut sprite.cycle {
+                    Some(cycle) => out.extend(cycle.forgotten(tick).map(|kind| Operation { target, kind })),
+                    None if sprite.frame != 0 => out.push(Operation { target, kind: OperationKind::Frame(sprite.frame) }),
+                    None => {}
                 }
+                sprite.drive(tick, &mut out);
                 sprite.stated = sprite.lasting();
                 sprite.news = FrameNews::None;
             }
@@ -974,6 +986,7 @@ impl Sprites {
                 sprite.told = sprite.now;
                 sprite.news = FrameNews::None;
                 out.extend(kinds.into_iter().map(|kind| Operation { target: Target::object(sprite.number), kind }));
+                sprite.drive(tick, &mut out);
             }
         }
         if !out.is_empty() {
@@ -984,6 +997,13 @@ impl Sprites {
             self.wheel_told.clone_from(&wheel);
             batch.watch.get_or_insert_default().wheel = Some(wheel);
         }
+    }
+
+    /// The next tick after `tick` at which a cycle of one of `context`'s
+    /// sprites that the host runs has something to send.
+    #[must_use]
+    pub fn next_drive(&self, context: ContextId, tick: u64) -> Option<u64> {
+        self.list.iter().filter(|sprite| sprite.owner == context).filter_map(|sprite| sprite.cycle?.next_drive(tick)).min()
     }
 
     /// The sprites' entries of the budget report (section 3.7), each

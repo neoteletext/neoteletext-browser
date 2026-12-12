@@ -11,7 +11,7 @@ use protocol::script::batch::FrameRef;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
 use super::limits::{DEFAULT_SPRITE_LAYER, KEEP_LAYER};
-use crate::host::{Host, Payload, Reply};
+use crate::host::{Host, Input, InputPayload, Payload, Reply};
 use crate::ops::{EventKind, Op};
 use crate::random::SEED_BYTES;
 
@@ -188,9 +188,10 @@ fn a_sprites_frames_and_changes_leave_as_the_receivers_record_and_operations() {
 /// Section 5.7 and ANIM-6, ANIM-14: a frame, a cycle and its stop are the
 /// operations 17, 18 and 19. A `SPRITES` record forgets every sprite's
 /// animation state, so when a sprite is made or removed the page's
-/// sprites are declared as they stand and each sprite's frame or cycle
-/// is sent after: a cycle that runs once from the frame it had reached,
-/// one that repeats from its first.
+/// sprites are declared as they stand and each sprite's frame is sent
+/// after, a cycle's the frame it has reached, which the host then runs
+/// until it can start the receiver's cycle again in phase; stopped
+/// meanwhile, the receiver has no cycle to stop and is given the frame.
 #[test]
 fn a_frame_and_a_cycle_are_the_receivers_and_are_sent_again_after_a_declaration() {
     let mut host = host();
@@ -209,23 +210,21 @@ fn a_frame_and_a_cycle_are_the_receivers_and_are_sent_again_after_a_declaration(
         Some(vec![object(1, OperationKind::Move { relative: false, x: 9, y: 9 }), object(1, OperationKind::Frame(2)), object(2, once), object(3, repeating)])
     );
     // The cycles began at tick 2. At tick 25 the once cycle shows frame
-    // 2. A fourth sprite is made: all are declared, sprite 1 where it now
-    // is, and the frame and the cycles follow.
+    // 2, and so does the repeating one. A fourth sprite is made: all are
+    // declared, sprite 1 where it now is, and each frame follows.
     let _ = step(&mut host, 25);
     assert_eq!(sprite(&mut host, "d", &of_public(4, 5, 5, "")), Reply::Int(4));
     let declared = step(&mut host, 26);
     let sprites = declared.sprites.unwrap();
     assert_eq!(sprites.iter().map(|one| (one.number, one.row, one.column)).collect::<Vec<_>>(), vec![(1, 9, 9), (2, 5, 5), (3, 5, 5), (4, 5, 5)]);
-    assert_eq!(
-        declared.animate,
-        Some(vec![object(1, OperationKind::Frame(2)), object(2, OperationKind::Cycle { first: 2, last: 3, period: 10, once: true }), object(3, repeating)])
-    );
-    // Stopped, a cycle is operation 19; a frame of 0 needs no state.
+    assert_eq!(declared.animate, Some(vec![object(1, OperationKind::Frame(2)), object(2, OperationKind::Frame(2)), object(3, OperationKind::Frame(2))]));
+    // The host runs the repeating cycle, so a stop is its frame at the
+    // tick; a frame of 0 needs no state.
     assert_eq!(animate(&mut host, r#"{"operation":"stopCycle","id":"c"}"#), Reply::Undefined);
     assert_eq!(animate(&mut host, r#"{"operation":"frame","id":"a","frame":0}"#), Reply::Undefined);
-    assert_eq!(step(&mut host, 27).animate, Some(vec![object(1, OperationKind::Frame(0)), object(3, OperationKind::StopCycle)]));
-    // The once cycle, begun again at tick 26 from frame 2, has ended by
-    // tick 40: a removal then declares sprite 2 at its last frame.
+    assert_eq!(step(&mut host, 27).animate, Some(vec![object(1, OperationKind::Frame(0)), object(3, OperationKind::Frame(2))]));
+    // The once cycle, begun at tick 2, has ended by tick 40: a removal
+    // then declares sprite 2 at its last frame.
     let _ = step(&mut host, 40);
     assert_eq!(call(&mut host, Op::TT_REMOVE, &[], "d"), Reply::Int(1));
     let after = step(&mut host, 41);
@@ -406,4 +405,125 @@ fn a_host_run_animation_moves_a_sprite_each_tick_with_no_script() {
     host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
     type_refused(&call(&mut host, Op::TT_ANIMATION_START, &[], r#"{"id":"nothing","keyframes":[{"row":2}],"timing":{"duration":100}}"#));
     refused(&call(&mut host, Op::TT_ANIMATION_START, &[], r#"{"id":"s","keyframes":[{"frame":4}],"timing":{"duration":100}}"#), "MAX_OBJECT_FRAMES");
+}
+
+/// The channel context's number at the host call.
+const CHANNEL: i32 = 1;
+
+/// The tick the test's cycles start at: their operations are applied at
+/// tick 0, and a cycle starts at the tick after (ANIM-14).
+const CYCLE_START: u32 = 1;
+
+/// ANIM-14's frame of a cycle of frames 0 and 1, `period` ticks a frame,
+/// started at [`CYCLE_START`], with the engine's own reckoning.
+fn cycle_frame(period: u16, tick: u32) -> u8 {
+    neoteletext_rules::animate::Cycle { first: 0, last: 1, period, once: false, start: CYCLE_START }.frame_at(tick).0
+}
+
+/// A `SPRITES` record makes the receiver forget every sprite's animation
+/// state (ANIM-6), but removing one sprite leaves the others' cycles
+/// running as they were started (section 5.7; ANIM-14; the decision
+/// amending DEC-7380 item 8, TODO-8001): the channel context's beacon,
+/// cycled every 60 ticks, and the page's gull, every 15, keep their phase
+/// while the page removes two of its moving kites. The receiver here is
+/// the engine's own animation state, given each step's batch at the
+/// step's tick as the decoder gives it, and the host is stepped only at
+/// the page's ticks, every other one, and the ticks the host asks to be
+/// stepped at. On every tick each sprite shows ANIM-14's frame for the
+/// cycle as the script started it, except that on the last tick of a
+/// round, where the host may start the receiver's cycle again in phase,
+/// the operation shows the first frame a tick early (ANIM-14: the frame
+/// is `first` from the operation's own tick). On fd58d3c7 the host sent
+/// each repeating cycle again from its first frame after the record, so
+/// the beacon started again at each removal.
+#[test]
+fn removing_a_sprite_leaves_every_other_cycle_in_phase() {
+    const BEACON_PERIOD: u16 = 60;
+    const GULL_PERIOD: u16 = 15;
+    const PAGE_TICKS: u64 = 2;
+    const REMOVALS: [(u64, &str); 2] = [(100, "kite-0"), (230, "kite-1")];
+    const LAST_TICK: u64 = 400;
+    const KITE_ROW: i32 = 10;
+    let mut host = Host::new();
+    host.open(opening(ContextId::Channel), 1);
+    host.open(opening(ContextId::Page), 1);
+    host.begin_step(0);
+    let page = 0x101;
+    let shown = Input {
+        kind: EventKind::PAGE_SHOW,
+        ints: [page, 0, i32::from(Renderer::Teletext.code()), 0],
+        payload: InputPayload::Text("https://example.test/chan/101".into()),
+    };
+    assert!(host.take_in(ContextId::Channel, &shown));
+    host.begin_callback(ContextId::Channel, Some(EventKind::PAGE_SHOW), page);
+    let channel = |host: &mut Host, op: Op, document: &str| host.call(CHANNEL, op.number(), &[], Payload::Text(document.as_bytes()));
+    let cycle = |id: &str, period: u16| format!(r#"{{"operation":"cycle","id":"{id}","first":0,"last":1,"periodTicks":{period}}}"#);
+    let made = |reply: Reply| match reply {
+        Reply::Int(handle) => u16::try_from(handle).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let beacon = made(channel(&mut host, Op::TT_SPRITE, &format!(r#"{{"id":"beacon","sprite":{}}}"#, of_public(2, 12, 39, r#","layer":3"#))));
+    assert_eq!(channel(&mut host, Op::TT_ANIMATE, &cycle("beacon", BEACON_PERIOD)), Reply::Undefined);
+    host.end_callback();
+    host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
+    let gull = made(sprite(&mut host, "gull", &of_public(2, 5, 5, "")));
+    assert_eq!(animate(&mut host, &cycle("gull", GULL_PERIOD)), Reply::Undefined);
+    let mut kites: Vec<String> = Vec::new();
+    for index in 0..3 {
+        let id = format!("kite-{index}");
+        made(sprite(&mut host, &id, &of_public(1, KITE_ROW, 30 - index * 5, "")));
+        kites.push(id);
+    }
+    host.end_callback();
+
+    let mut states: std::collections::BTreeMap<u16, neoteletext_rules::animate::AnimationState> = std::collections::BTreeMap::new();
+    let mut declared_at = Vec::new();
+    let mut tick = 0_u64;
+    let mut batch = host.take_batch(0, &[]);
+    for shown in 0..=LAST_TICK {
+        let receiver_tick = u32::try_from(shown).unwrap();
+        if shown == tick {
+            // The decoder's order: the record, then the operations.
+            if batch.sprites.is_some() {
+                states.clear();
+                declared_at.push(shown);
+            }
+            for operation in batch.animate.iter().flatten() {
+                states.entry(operation.target.number).or_default().apply(operation.kind, (0, 0), receiver_tick);
+            }
+        }
+        for (number, period, name) in [(beacon, BEACON_PERIOD, "beacon"), (gull, GULL_PERIOD, "gull")] {
+            let frame = states.get(&number).map_or(0, |state| state.frame_at(receiver_tick));
+            let expected = cycle_frame(period, receiver_tick);
+            // Two frames a round.
+            let round_ends = (receiver_tick + 1 - CYCLE_START).is_multiple_of(u32::from(period) * 2);
+            assert!(
+                frame == expected || (round_ends && frame == 0),
+                "the {name} shows frame {frame} at tick {shown}, where its cycle shows {expected}; the sprites were declared at ticks {declared_at:?}"
+            );
+        }
+        if shown == tick {
+            let page_tick = (tick / PAGE_TICKS + 1) * PAGE_TICKS;
+            let due = [host.next_due(ContextId::Channel), host.next_due(ContextId::Page)].into_iter().flatten().filter(|due| *due > tick).min();
+            tick = due.map_or(page_tick, |due| due.min(page_tick));
+            host.begin_step(tick);
+            if tick.is_multiple_of(PAGE_TICKS) {
+                host.begin_callback(ContextId::Page, Some(EventKind::TICK), 0);
+                if let Some(&(_, id)) = REMOVALS.iter().find(|(at, _)| *at == tick) {
+                    assert_eq!(call(&mut host, Op::TT_REMOVE, &[], id), Reply::Int(1));
+                    kites.retain(|kite| kite != id);
+                }
+                // Each kite bobs a column each way, an operation a step.
+                let sway = i32::from(tick.is_multiple_of(PAGE_TICKS * 2));
+                for (index, id) in (0_i32..).zip(&kites) {
+                    let moved = format!(r#"{{"operation":"move","id":"{id}","row":{KITE_ROW},"column":{}}}"#, 30 - index * 5 + sway);
+                    assert_eq!(animate(&mut host, &moved), Reply::Undefined);
+                }
+                host.end_callback();
+            }
+            batch = host.take_batch(u32::try_from(tick).unwrap(), &[]);
+        }
+    }
+    let expected: Vec<u64> = core::iter::once(0).chain(REMOVALS.iter().map(|(at, _)| *at)).collect();
+    assert_eq!(declared_at, expected, "the sprites declared first, then at each removal and only there");
 }
