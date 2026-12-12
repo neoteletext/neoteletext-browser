@@ -42,16 +42,23 @@ use windows as platform;
 pub const CHANNELS: usize = 2;
 
 /// The most frames a buffer may be asked for or granted: a second at
-/// 192 kHz, the highest rate a stream is accepted at. A platform that
-/// reports more is held to this, so a buffer is never allocated larger.
+/// [`MAX_RATE_HZ`]. A platform that reports more is held to this, so a
+/// buffer is never allocated larger. The largest allocation it sizes is
+/// the Linux stream's period of samples: 768,000 frames of [`CHANNELS`]
+/// 16-bit samples, 3,072,000 bytes; everything the helper renders into
+/// is sized by its own constants, whatever the device's buffer
+/// (TODO-7757 step 6).
 pub const MAX_BUFFER_FRAMES: u32 = MAX_RATE_HZ;
 
 /// The lowest rate a device's stream is accepted at (the telephone rate),
 /// and the highest: a device that reports a rate outside them is refused
 /// rather than trusted with the mixers' sizes.
 pub const MIN_RATE_HZ: u32 = 8_000;
-/// See [`MIN_RATE_HZ`].
-pub const MAX_RATE_HZ: u32 = 192_000;
+/// See [`MIN_RATE_HZ`]: 768 kHz, four times 192 kHz and the highest rate
+/// converters offer, so a converter running at 352.8, 384, 705.6 or 768
+/// kHz plays (TODO-7757 step 6). The limiter sizes its look-ahead by it
+/// too.
+pub const MAX_RATE_HZ: u32 = 768_000;
 
 /// What fills each buffer: interleaved frames of [`CHANNELS`] samples,
 /// called on the audio thread. It must not block for long: the device
@@ -192,6 +199,24 @@ mod tests {
             Ok(Described { rate_hz: 44_100, granted: Granted::Own }),
             "a range backwards grants only the device's own size"
         );
+    }
+
+    /// TODO-7757 step 6: a converter at 384 kHz, past the old bound of
+    /// 192 kHz, is played, its buffer sizes held to the bound of a second
+    /// at the highest rate; and every rate a converter is sold at, up to
+    /// 768 kHz, is within it.
+    #[test]
+    fn a_device_at_384_khz_is_played_with_its_buffers_bounded() {
+        const FAST_CONVERTER_HZ: u32 = 384_000;
+        assert_eq!(
+            checked(Described { rate_hz: FAST_CONVERTER_HZ, granted: Granted::Range(64, u32::MAX) }),
+            Ok(Described { rate_hz: FAST_CONVERTER_HZ, granted: Granted::Range(64, MAX_BUFFER_FRAMES) }),
+            "384 kHz is accepted, and its range held to the bound"
+        );
+        assert_eq!(MAX_BUFFER_FRAMES, 768_000, "a second at 768 kHz");
+        for rate_hz in [352_800, 384_000, 705_600, 768_000] {
+            assert!(checked(Described { rate_hz, granted: Granted::Own }).is_ok(), "{rate_hz} Hz");
+        }
     }
 
     /// A buffer of no frames or of more than the bound is refused before

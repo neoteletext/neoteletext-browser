@@ -25,6 +25,15 @@
 //! [`Limiter::new`], before the audio thread runs: [`Limiter::process`]
 //! never allocates, frees, locks or calls the operating system.
 
+// The highest output rate the limiter sizes its buffers for is the highest
+// a stream is accepted at (TODO-7757 step 6), so every device played is
+// looked ahead by its own 1.5 milliseconds. A rate above it is looked
+// ahead by `MAX_RATE_HZ`'s worth of frames, so the device's word never
+// sizes an allocation without a bound: at 768 kHz the look-ahead is 1,152
+// frames, and the three rings of the helper's one channel hold 1,153
+// entries each, 18,448 bytes in all.
+use sound_output::MAX_RATE_HZ;
+
 /// Full scale: the largest magnitude a 16-bit sample holds on both sides
 /// of zero.
 const FULL_SCALE: i32 = 32_767;
@@ -70,12 +79,6 @@ const LOOKAHEAD_US: u64 = 1_500;
 /// after a single click four times over the ceiling the gain is back
 /// within 1 % of one in 435 milliseconds.
 const RELEASE_MS: u64 = 100;
-
-/// The highest output rate the limiter sizes its buffers for: four times
-/// 192 kHz, above any rate an output device offers. A device that names a
-/// higher one is looked ahead by this many hertz' worth of frames, so the
-/// device's word never sizes an allocation without a bound.
-const MAX_RATE_HZ: u32 = 768_000;
 
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
