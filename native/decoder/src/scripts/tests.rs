@@ -1045,6 +1045,27 @@ fn a_page_opened_again_shows_its_files_colours_and_not_an_earlier_visits() {
     assert!(!uses_redefined(&fixture), "the page file's colours again");
 }
 
+/// Section 12.3 with sprites (DEC-7923's known gap): a page context that
+/// opens again starts on its page file's sprites. A script's sprites are
+/// held beside the stored page, not in it, so writing the page file's
+/// packets back left the earlier context's sprite on screen, where the
+/// pointer still found it.
+#[test]
+fn a_page_opened_again_has_no_sprite_of_an_earlier_visit() {
+    let page = ScriptPage { page: 0x100, sub: 0, renderer: Renderer::Teletext, designation: None };
+    // A cell inside sprite 1 of `sprite_batch`: column 11, row 7.
+    let (x, y) = (11 * 12 + 1, 7 * 20 + 1);
+    let (mut fixture, _, _) = Fixture::started();
+    assert!(fixture.engine.script_pick(page, x, y).is_empty(), "the page file has no sprite");
+    let applied = (0..8).any(|sequence| fixture.answer(sprite_batch(sequence)).applied);
+    assert!(applied, "no step drew on the open page");
+    assert_eq!(fixture.engine.script_pick(page, x, y), vec![1], "the script's sprite");
+    fixture.show(Some(0x101));
+    written(&mut fixture.out);
+    fixture.show(Some(0x100));
+    assert_eq!(fixture.engine.script_pick(page, x, y), Vec::<i32>::new(), "no sprite of the earlier visit");
+}
+
 /// Section 12.3 and 12.1: a page of sub-pages has a page file, which
 /// holds its sub-pages and no sub-page 0, so the channel file's script
 /// for its bare number makes no blank JavaScript page: one would be shown
