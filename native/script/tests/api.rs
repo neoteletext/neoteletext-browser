@@ -186,7 +186,7 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
           seen.push(["pointerdown", e.x, e.y, e.button, e.buttons, e.pointerId, e.pointerType, e.isPrimary, e.localX, e.localY, e.things.length, e.target === nt, p.x, p.y, p.buttons, p.inside, p.target, "pressure" in e].join());
         });
         nt.addEventListener("pointermove", (e) => seen.push(["pointermove", e.x, e.y].join()));
-        nt.addEventListener("wheel", (e) => seen.push(["wheel", e.deltaX, e.deltaY].join()));
+        nt.addEventListener("wheel", (e) => seen.push(["wheel", e.deltaX, e.deltaY, e.x, e.y, e.localX, e.localY, e.pointerId, e.pointerType, e.row, e.column].join()));
         nt.addEventListener("focus", () => seen.push("focus"));
         nt.addEventListener("blur", () => seen.push("blur"));
         let ticks = 0;
@@ -200,7 +200,7 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
             "text,héllo,true",
             "pointerdown,12,7,1,2,5,touch,true,3,4,0,true,12,7,2,true,,false",
             "pointermove,13,8",
-            "wheel,0,-3",
+            "wheel,0.25,-3.25,12,7,2,3,1,mouse,7,12",
             "focus", "blur",
           ].join(" | "));
           done();
@@ -219,7 +219,10 @@ fn input_events_reach_their_listeners_and_answer_with_verdicts() {
         // Button 1, a touch (type 1 in bits 8 and 9), the primary pointer (bit 10).
         pointer(PointerAction::DOWN, (1 << 4) | (1 << 8) | (1 << 10), 12, 7),
         pointer(PointerAction::MOVE, 0, 13, 8),
-        plain_event(EventKind::Wheel, [0, -3, 0, 0]),
+        // Section 4.2 (TODO-7978 item 2): in 1/120ths of a step, a quarter
+        // across and three and a quarter up, with the pointer's number, its
+        // cell and its place within the thing hit.
+        ints_event(EventKind::Wheel, [30, -390, 0, 0], &[1, 12, 7, 2, 3]),
         plain_event(EventKind::Focus, [0; 4]),
         plain_event(EventKind::Blur, [0; 4]),
     ];
@@ -255,7 +258,7 @@ fn two_contexts_share_only_the_store() {
                 });
                 nt.addEventListener("keydown", (e) => { console.log("channel keydown " + e.key + " " + e.target); if (e.key === "a") e.preventDefault(); });
                 nt.addEventListener("sharedchange", (e) => console.log("channel sharedchange " + e.key + "=" + JSON.stringify(nt.shared.get(e.key))));
-                nt.addEventListener("pagehide", (e) => { console.log("channel pagehide " + e.page.number); done(); });
+                nt.addEventListener("pagehide", (e) => { console.log("channel pagehide " + e.page.number + " " + e.page.url + " " + e.page.renderer); done(); });
                 "#,
             )
             .as_bytes(),
@@ -310,7 +313,9 @@ fn two_contexts_share_only_the_store() {
             "channel keydown Enter null",
             // The page did not claim "a"; the channel did, and cancels it.
             "channel keydown a null",
-            "channel pagehide 100",
+            // Section 4.2: the same fields as pageshow's (the audit of 13
+            // December 2026: it had no url or renderer).
+            "channel pagehide 100 https://example.test/chan/100.tti teletext",
         ]
     );
     // Enter: heard, not cancelled. "a": cancelled by the channel context.
@@ -543,7 +548,12 @@ fn the_standard_globals_work_within_their_bounds() {
         console.debug("d", 1); console.info("i", { a: 1 }); console.warn("w", [1, 2]); console.error("e", null, undefined); nt.log("l", new Error("in a log").message);
         console.log("x".repeat(1000));
         const budget = nt.budget();
-        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,soundCommands,meteredValues,scheduledBytes,renderShare,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,slowedSteps,batchBytes,hostBytes,failures,triplets,colours,controls,sprites,bitmapCellsLossy,components,uiNodes");
+        equal("budget entries", Object.keys(budget).join(), "scriptBytes,heapBytes,timers,listeners,requests,sockets,callbackPercent,callbackPercentMax,stepPercentMax,secondPercent,slowedSteps,batchBytes,hostBytes,failures,sound,renderer,components");
+        equal("the sound's", Object.keys(budget.sound).join(), "soundCommands,meteredValues,scheduledBytes,renderShare");
+        equal("teletext's, by the standard's names", Object.keys(budget.renderer).join(), "localEnhancementTriplets,colourMapEntries,controls,sprites,bitmapCellsLossy");
+        equal("the components'", Object.keys(budget.components).join(), "components,uiNodes");
+        equal("an entry's unit and source", JSON.stringify(budget.renderer.localEnhancementTriplets), '{"used":0,"limit":208,"unit":"triplets","source":{"kind":"standard","reference":"EN 300 706 clause 12.3"}}');
+        equal("a host bound's", JSON.stringify([budget.failures.unit, budget.failures.source]), '["failures",{"kind":"host","reference":"MAX_CONSECUTIVE_FAILURES"}]');
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
         check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 8388608);
@@ -552,7 +562,7 @@ fn the_standard_globals_work_within_their_bounds() {
         "#,
     ));
     let batch = container.step(&tick(1, 0)).unwrap();
-    assert_checks(&lines(&batch), 22);
+    assert_checks(&lines(&batch), 27);
     let log = view(&batch).log;
     let logged: Vec<(u8, &str)> = log.iter().map(|line| (line.level, line.text.as_str())).collect();
     assert_eq!(&logged[..5], &[(0, "d 1"), (2, "i {\"a\":1}"), (3, "w [1,2]"), (4, "e null undefined"), (1, "l in a log")]);
@@ -567,14 +577,16 @@ fn the_standard_globals_work_within_their_bounds() {
 /// no share and whose budget had no such entry.
 #[test]
 fn the_render_share_a_step_carries_is_the_budgets() {
-    let mut container = page(&script(r#"nt.addEventListener("tick", () => console.log(JSON.stringify(nt.budget().renderShare)));"#));
+    let mut container = page(&script(
+        r#"nt.addEventListener("tick", () => { const share = nt.budget().sound.renderShare; console.log(JSON.stringify([share.used, share.limit, share.unit, share.source.kind])); });"#,
+    ));
     let share = protocol::sound::RenderShare { used_percent: 23, fair_percent: 35 };
     let before = container.step(&tick(1, 0)).unwrap();
     let told = container.step(&Step { render_share: Some(share), ..tick(2, 1) }).unwrap();
     let kept = container.step(&tick(3, 2)).unwrap();
-    assert_eq!(lines(&before), ["{\"used\":0,\"limit\":null}"]);
-    assert_eq!(lines(&told), ["{\"used\":23,\"limit\":35}"]);
-    assert_eq!(lines(&kept), ["{\"used\":23,\"limit\":35}"], "kept until another is told");
+    assert_eq!(lines(&before), ["[0,null,\"per cent\",\"host\"]"]);
+    assert_eq!(lines(&told), ["[23,35,\"per cent\",\"host\"]"]);
+    assert_eq!(lines(&kept), ["[23,35,\"per cent\",\"host\"]"], "kept until another is told");
 }
 
 /// Departure D15 and the security review's finding S-13 (TODO-7279): two
@@ -773,11 +785,11 @@ juno.portamento(90);
 const jupiter = nt.sound.channels[1].start("synth8");
 jupiter.keyMode("split", { split: "C4" });
 const clock = nt.sound.clock({ tempo: 120 });
-jupiter.arpeggio({ mode: "up and down", range: 2, clock });
+jupiter.arpeggio({ mode: "up_and_down", range: 2, clock });
 clock.start();
 const cs = nt.sound.channels[2].start("synth80", { tones: ["BRASS 1", "STRING 2"] });
 cs.ribbon(-0.5);
-throws("a mode synth60 lacks", TypeError, "an arpeggio's mode is up, up and down, down", () => nt.sound.channels[3].start("synth60").arpeggio({ mode: "random" }));
+throws("a mode synth60 lacks", TypeError, "an arpeggio's mode is up, up_and_down, down", () => nt.sound.channels[3].start("synth60").arpeggio({ mode: "random" }));
 throws("a ribbon past its length", RangeError, "FIELD_RANGE: ", () => cs.ribbon(1.5));
 throws("no such preset", TypeError, "no preset tone named", () => cs.tones[0].preset("BRASS 9"));
 equal("the presets in S80-42's order", nt.sound.kinds.synth80.presets.slice(0, 3).join(), "STRING 1,STRING 3,BRASS 1");
@@ -842,6 +854,61 @@ fn the_devices_missing_controls_send_their_messages() {
         panic!("no CS-80 start: {sound:?}")
     };
     assert!(!setup.is_empty(), "the preset tones in the setup");
+}
+
+const AUDIT_SOUND_PAGE: &str = r#"
+const juno = nt.sound.channels[0].start("synth106");
+juno.portamento(300);
+throws("past the knob's top", RangeError, "FIELD_RANGE: the Juno-106's portamento is 0 to 3000 milliseconds an octave", () => juno.portamento(3001));
+juno.noteOn(60);
+const jupiter = nt.sound.channels[1].start("synth8");
+jupiter.portamento({ mode: "on" });
+jupiter.portamento({ mode: "off" });
+throws("no message for upper only", TypeError, "the portamento mode is off or on", () => jupiter.portamento({ mode: "upper" }));
+const juno60 = nt.sound.channels[2].start("synth60");
+juno60.arpeggio({ mode: "up_and_down" });
+const vocoder = nt.sound.channels[3].start("bandvocoder");
+vocoder.carrier("own");
+vocoder.carrier(1);
+done();
+"#;
+
+/// The defects the documentation audit of 13 December 2026 found in the
+/// devices' own words, each fixed to the specification or the engine:
+/// the Juno-106's portamento takes milliseconds an octave and sends the
+/// knob's value by S106-41's law, 3 s × (v ÷ 127)², so 300 ms is 40
+/// (127 × √0.1), where it sent the milliseconds as the value and threw
+/// past 127; a note with no velocity is struck at MIDI 1.0's 64 for a
+/// sender without velocity sensitivity (printed page 10), not 100; the
+/// Jupiter-8's portamento switch is sent 127 for on and 0 for off, where
+/// it sent 2 and 1, which the engine's switch read as off (it is on from
+/// 64); the Juno-60's arpeggio takes its setting's name `up_and_down`;
+/// and the vocoder's carrier is sent as the engine reads it, an audio
+/// channel as itself and its own carrier as 127, where "own" was 0, the
+/// engine's channel 0, and channel n was n + 1. Fails on the code before.
+#[test]
+fn the_audits_sound_defects_send_what_the_engine_reads() {
+    let mut container = container();
+    container.open_with(opening(ContextId::Page), script(AUDIT_SOUND_PAGE).as_bytes()).unwrap();
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 2);
+    let sound = view(&batch).sound;
+    let of = |local: u16| -> Vec<(u8, u8, u8)> {
+        sound
+            .iter()
+            .filter_map(|operation| match *operation {
+                SoundOperation::Midi { local: to, status, data1, data2, .. } if to == local => Some((status, data1, data2)),
+                _ => None,
+            })
+            .collect()
+    };
+    let juno = of(1);
+    assert!(juno.contains(&(0xB0, 5, 40)), "the knob at 40 for 300 ms an octave: {juno:?}");
+    assert!(juno.contains(&(0x90, 60, 64)), "MIDI 1.0's velocity 64: {juno:?}");
+    let jupiter = of(2);
+    assert_eq!(jupiter.iter().filter(|(_, controller, _)| *controller == 118).copied().collect::<Vec<_>>(), [(0xB0, 118, 127), (0xB0, 118, 0)]);
+    let vocoder = of(4);
+    assert_eq!(vocoder.iter().filter(|(_, controller, _)| *controller == 103).copied().collect::<Vec<_>>(), [(0xB0, 103, 127), (0xB0, 103, 1)], "{vocoder:?}");
 }
 
 const SELECTORS_PAGE: &str = r#"

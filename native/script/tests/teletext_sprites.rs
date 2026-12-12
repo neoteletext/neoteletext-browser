@@ -227,7 +227,7 @@ fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
         r#"
         nt.addEventListener("pageshow", () => {
           nt.teletext.sprite("c", { frames: [{ source: "public", objectNumber: 2 }], row: 3, column: 3, rows: 1, columns: 1 });
-          equal("the page's sprites are counted with its own", nt.budget().sprites.used, 3);
+          equal("the page's sprites are counted with its own", nt.budget().renderer.sprites.used, 3);
           throws("the page's sprite is not the channel's to change", TypeError, "", () => nt.teletext.animation.move("one", 1, 1));
           done();
         });
@@ -240,12 +240,12 @@ fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
         const one = (more) => Object.assign({ frames: ["p"], row: 2, column: 2, rows: 1, columns: 1 }, more);
         tt.sprite("one", one());
         tt.sprite("two", one({ column: 4, layer: 3 }));
-        equal("numbers rise", nt.budget().sprites.used, 2);
+        equal("numbers rise", JSON.stringify(nt.budget().renderer.sprites), '{"used":2,"limit":' + tt.limits.maxSprites + ',"unit":"sprites","source":{"kind":"record","reference":"ANIM-7"}}');
         nt.addEventListener("tick", () => {
           let made = 0;
           try { for (;;) { tt.sprite("more-" + made, one({ row: 5, column: 5 })); made++; } } catch (error) { equal("refused by name", error.message.split(":")[0], "MAX_SPRITES"); }
           equal("the whole budget, the channel's one beside it", made + 3, tt.limits.maxSprites);
-          equal("all of them", nt.budget().sprites.used, tt.limits.maxSprites);
+          equal("all of them", nt.budget().renderer.sprites.used, tt.limits.maxSprites);
           throws("the channel's sprite is not the page's to change", TypeError, "", () => tt.animation.move("c", 1, 1));
           done();
         });

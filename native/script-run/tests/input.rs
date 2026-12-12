@@ -41,7 +41,7 @@ const INPUT: &str = "\
 6 pointer move 13 8
 6 pointer up 13 8 type=pen secondary
 7 pointer cancel 0 0
-8 wheel 0 -3
+8 wheel 30 -390 at=12,7 local=2,3
 9 focus
 9 blur
 10 navigate link https://channel.test/101
@@ -77,7 +77,7 @@ fn every_kind_of_line_is_the_event_the_specification_names() {
         "000006 pointermove pointerId=1 pointerType=mouse isPrimary=true button=0 buttons=0 x=13 y=8 localX=13 localY=8",
         "000006 pointerup pointerId=1 pointerType=pen isPrimary=false button=0 buttons=0 x=13 y=8 localX=13 localY=8",
         "000007 pointercancel pointerId=1",
-        "000008 wheel x=0 y=0 deltaX=0 deltaY=-3",
+        "000008 wheel pointerId=1 pointerType=mouse isPrimary=true button=0 buttons=0 x=12 y=7 localX=2 localY=3 deltaX=0.25 deltaY=-3.25",
         "000009 focus ",
         "000009 blur ",
         "000010 navigate cause=link to=https://channel.test/101|null",

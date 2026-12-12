@@ -177,7 +177,7 @@ fn budget(host: &mut Host, entry: &str) -> (usize, usize) {
     let Reply::Text(json) = call(host, Op::BUDGET, &[]) else { panic!("no budget") };
     let after = json.split(&format!("\"{entry}\":{{\"used\":")).nth(1).unwrap_or_else(|| panic!("no {entry} in {json}"));
     let used = after.split(',').next().unwrap().parse().unwrap();
-    let limit = after.split("\"limit\":").nth(1).unwrap().split('}').next().unwrap().parse().unwrap();
+    let limit = after.split("\"limit\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
     (used, limit)
 }
 
@@ -239,7 +239,7 @@ fn a_defined_colour_is_triplets_at_level_2_5_and_one_of_the_eight_at_level_1() {
         row_triplets(&all, 3).into_iter().filter(|(column, mode, _)| *column == 5 && [MODE_FOREGROUND_COLOUR, MODE_BACKGROUND_COLOUR].contains(mode)).collect();
     // A tie goes to the lower entry as the background (the cell rule).
     assert_eq!(colours, vec![(5, MODE_FOREGROUND_COLOUR, 17), (5, MODE_BACKGROUND_COLOUR, 16)]);
-    assert_eq!(budget(&mut host, "triplets"), (all.len(), LOCAL_TRIPLETS));
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), (all.len(), LOCAL_TRIPLETS));
 
     let mut level_1 = host_at(Level::One);
     draw(&mut level_1);
@@ -248,7 +248,7 @@ fn a_defined_colour_is_triplets_at_level_2_5_and_one_of_the_eight_at_level_1() {
     let shown = batch(&mut level_1);
     assert_eq!(rows(&shown), vec![3]);
     assert_eq!(shown.teletext_enhancement, None);
-    assert_eq!(budget(&mut level_1, "triplets").0, 0);
+    assert_eq!(budget(&mut level_1, "localEnhancementTriplets").0, 0);
 }
 
 /// Section 5.7, "the enhancement data lies over both", and DEC-7360 item 6: the
@@ -268,7 +268,7 @@ fn the_overlay_lies_over_a_bitmap_row_in_one_stream() {
     assert!(matches!(json(&mut host, Op::TT_ENHANCEMENT_FILL, &[3, 10, 1, 2], r#"{"background":20}"#), Reply::Text(_)));
     let after = triplets(&batch(&mut host));
     assert_eq!(backgrounds(&after), vec![(0, MODE_BACKGROUND_COLOUR, 17), (10, MODE_BACKGROUND_COLOUR, 20), (12, MODE_BACKGROUND_COLOUR, 17)]);
-    assert_eq!(budget(&mut host, "triplets").0, after.len());
+    assert_eq!(budget(&mut host, "localEnhancementTriplets").0, after.len());
     // A present with the enhancement data there changes nothing of the bitmap's.
     assert_eq!(present(&mut host), (0, 0));
     unchanged(&mut host);
@@ -303,7 +303,7 @@ fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
     assert!(cells > 0 && lossy_alone > 0, "{cells} cells, {lossy_alone} lossy");
     let alone = triplets(&batch(&mut host));
     assert!(!alone.is_empty() && alone.len() <= LOCAL_TRIPLETS, "{} triplets", alone.len());
-    assert_eq!(budget(&mut host, "triplets").0, alone.len());
+    assert_eq!(budget(&mut host, "localEnhancementTriplets").0, alone.len());
     assert_eq!(budget(&mut host, "bitmapCellsLossy"), (usize::try_from(lossy_alone).unwrap(), BITMAP_CELLS));
 
     // The same bitmap on a page whose program already holds 121 triplets:
@@ -318,7 +318,7 @@ fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
         program.push(format!(r#"{{"function":"g0Character","column":{column},"code":{}}}"#, b'x'));
     }
     assert_eq!(json(&mut shared, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{}]", program.join(","))), Reply::Int(121));
-    let enhancement_alone = budget(&mut shared, "triplets").0;
+    let enhancement_alone = budget(&mut shared, "localEnhancementTriplets").0;
     assert!(enhancement_alone > 100, "{enhancement_alone}");
     busy(&mut shared);
     let (_, lossy_shared) = present(&mut shared);
@@ -345,7 +345,7 @@ fn the_bitmap_takes_only_the_triplets_the_page_has_left() {
         }
     }
     assert!(refusals > 0);
-    let after = budget(&mut full, "triplets").0;
+    let after = budget(&mut full, "localEnhancementTriplets").0;
     assert!(after >= held.len() && after <= LOCAL_TRIPLETS, "{after}");
 }
 

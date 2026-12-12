@@ -31,4 +31,4 @@ volume.addEventListener("change", (e) => { if (e.value > 6) e.preventDefault(); 
 refresh.addEventListener("activate", () => loading.set({ value: 100, text: "Charts loaded" }));
 nt.addEventListener("keydown", (e) => { if (e.key === "Escape" && e.target !== name) { console.log("escape at " + (e.target === nt ? "nt" : e.target.id)); } });
 const used = nt.budget();
-console.log("made " + used.components.used + " components, " + used.objectStateBytes.used + " object state bytes, " + used.macros.used + " macros; focus on " + story.id);
+console.log("made " + used.components.components.used + " components, " + used.renderer.definableCodes.used + " macros; focus on " + story.id);

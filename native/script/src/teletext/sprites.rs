@@ -45,7 +45,6 @@
 pub mod limits;
 
 use std::cmp::Reverse;
-use std::fmt::Write as _;
 
 use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
 use neoteletext_rules::animate::{Operation, OperationKind};
@@ -989,8 +988,9 @@ impl Sprites {
 
     /// The sprites' entries of the budget report (section 3.7), each
     /// written after a comma.
-    pub fn budget(&self, out: &mut String) {
-        let _ = write!(out, ",\"sprites\":{{\"used\":{},\"limit\":{MAX_SPRITES}}}", self.list.len());
+    pub fn budget(&self, report: &mut crate::host::budget::Report) {
+        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        report.add(crate::host::budget::SPRITES, count(self.list.len()), Some(count(MAX_SPRITES)));
     }
 }
 

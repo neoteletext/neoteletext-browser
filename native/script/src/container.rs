@@ -72,6 +72,14 @@ const POINTER_ACTION_MASK: i32 = 0x0F;
 /// The whole numbers a pointer event's payload starts with: the pointer's
 /// number, its buttons, and its place within the thing hit.
 const POINTER_PAYLOAD_INTS: usize = 4;
+/// The whole numbers of a wheel event's payload: the pointer's number,
+/// its place, and its place within the thing hit (section 4.2: a wheel
+/// event carries the pointer event's fields).
+const WHEEL_PAYLOAD_INTS: usize = 5;
+/// Where a wheel event's payload holds the pointer's place and its place
+/// within the thing hit.
+const WHEEL_PLACE: core::ops::Range<usize> = 1..3;
+const WHEEL_LOCAL: core::ops::Range<usize> = 3..WHEEL_PAYLOAD_INTS;
 /// The low 31 bits of a tick count, as a tick event carries it.
 const TICK_MASK: u64 = 0x7FFF_FFFF;
 /// The name a script is run under when it has no address.
@@ -299,6 +307,13 @@ fn input_of(event: &Event) -> Result<Input, LinkError> {
         EventKind::POINTER => {
             let (words, rest) = event.payload.as_chunks::<4>();
             if !rest.is_empty() || words.len() < POINTER_PAYLOAD_INTS || words.len() > POINTER_PAYLOAD_INTS.saturating_add(MAX_POINTER_OBJECTS) {
+                return Err(wrong);
+            }
+            InputPayload::Ints(words.iter().map(|word| i32::from_be_bytes(*word)).collect())
+        }
+        EventKind::WHEEL => {
+            let (words, rest) = event.payload.as_chunks::<4>();
+            if !rest.is_empty() || words.len() != WHEEL_PAYLOAD_INTS {
                 return Err(wrong);
             }
             InputPayload::Ints(words.iter().map(|word| i32::from_be_bytes(*word)).collect())
@@ -736,6 +751,8 @@ impl Container {
             {
                 waiting.event.ints[0] = waiting.event.ints[0].saturating_add(first);
                 waiting.event.ints[1] = waiting.event.ints[1].saturating_add(second);
+                // The sum is told where the pointer is now.
+                waiting.event.payload = event.payload;
                 waiting.origin = origin;
                 return;
             }
@@ -839,7 +856,12 @@ impl Container {
                             local.copy_from_slice(&[numbers[1], numbers[2]]);
                         }
                     }
-                    EventKind::WHEEL => numbers[2] = Handle::NT.number(),
+                    EventKind::WHEEL => {
+                        numbers[2] = Handle::NT.number();
+                        if let (Some(place), Some(local)) = (ints_given.get(WHEEL_PLACE).map(<[i32]>::to_vec), ints_given.get_mut(WHEEL_LOCAL)) {
+                            local.copy_from_slice(&place);
+                        }
+                    }
                     _ => {}
                 }
             }

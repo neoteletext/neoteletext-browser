@@ -24,6 +24,11 @@ use protocol::script::{ContextId, MAX_SCRIPT_BYTES, MAX_SOURCE_PIECE_BYTES};
 /// Seconds in a minute: a zone's offset is told in minutes.
 const SECONDS_PER_MINUTE: i32 = 60;
 
+/// What a line a channel's script logged starts with in the console.
+const CHANNEL_SCRIPT_LABEL: &str = "channel script: ";
+/// What a line a page's script logged starts with in the console.
+const PAGE_SCRIPT_LABEL: &str = "page script: ";
+
 use super::super::Core;
 
 /// The most page scripts kept for each channel in case its decoder is
@@ -79,8 +84,18 @@ impl Core {
                 self.stop_scripts(channel, reason, &text);
             }
             ScriptReport::Log { level, context, text } => {
-                let who = if context == ContextId::Channel { "channel script" } else { "page script" };
-                self.channel_log(channel, protocol::script::batch::console_level(level), None, &format!("{who}: {text}"));
+                // The console keeps the longest line whole after both
+                // labels (script-api.md section 3.8): the script host
+                // bounds it to MAX_LOG_CHARS, so the decoder's shorter
+                // bound for its own lines is not applied to it.
+                const _: () = assert!(
+                    super::super::decoder_messages::CHANNEL_LOG_LABEL.len() + CHANNEL_SCRIPT_LABEL.len() + protocol::script::MAX_LOG_BYTES
+                        <= protocol::console::MAX_ENTRY
+                );
+                const _: () = assert!(PAGE_SCRIPT_LABEL.len() <= CHANNEL_SCRIPT_LABEL.len());
+                let who = if context == ContextId::Channel { CHANNEL_SCRIPT_LABEL } else { PAGE_SCRIPT_LABEL };
+                let level = protocol::script::batch::console_level(level);
+                self.channel_log_within(channel, level, None, &format!("{who}{text}"), who.len().saturating_add(protocol::script::MAX_LOG_BYTES));
             }
             // What became of an event the gate gave: its default is
             // taken unless a script cancelled it (section 4.1).

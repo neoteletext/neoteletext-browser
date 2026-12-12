@@ -147,7 +147,7 @@ fn the_bitmap_api_as_a_script_sees_it() {
     let source = script(include_str!("bitmap/api.js"));
     container.open_with(opening(ContextId::Page), source.as_bytes()).expect("the page opens");
     let first = container.step(&tick(0, 0)).unwrap();
-    assert_checks(&lines(&first), 68);
+    assert_checks(&lines(&first), 69);
 }
 
 /// What `figure.js` draws, made here the same way: each sixel's colour,

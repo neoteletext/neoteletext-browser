@@ -150,6 +150,45 @@ fn a_script_places_objects_and_hears_the_pointer_on_them() {
     );
 }
 
+/// Sections 4.2 and 7.10 (TODO-7978 item 3): `nt.naplps.on("click")` is
+/// heard as the release over the object pressed, as on ReGIS and
+/// teletext, where it was registered as a type nothing raises; a type no
+/// object or region has is refused. Section 3.4: `nt.pointer` is in the
+/// unit screen, y up, as the events are (TODO-7969), not the host's dot.
+#[test]
+fn a_naplps_click_is_heard_and_the_pointer_state_is_the_unit_screen() {
+    let mut container = container();
+    let mut open = opening(ContextId::Page);
+    open.renderer = Renderer::Naplps;
+    open.flags.pointer_press = true;
+    container
+        .open_with(
+            open,
+            script(
+                r#"
+        const n = nt.naplps;
+        n.defineMacro("dot", [{ op: "point", to: [[0, 0]] }]);
+        n.object("boat", { frames: ["dot"], x: 0.5, y: 0.25, width: 0.125, height: 0.0625, detectable: true });
+        throws("a type no object has", TypeError, 'nt.naplps.on: "press" is not an event of an object or region', () => n.on("press", "boat", () => {}));
+        n.on("click", "boat", (e) => console.log("clicked " + e.type + " " + e.id + " " + e.x + " " + e.y));
+        nt.addEventListener("pointerdown", () => { const p = nt.pointer; console.log("state " + p.x + " " + p.y + " " + p.inside); });
+        done();
+    "#,
+            )
+            .as_bytes(),
+        )
+        .expect("the page opens");
+    let mut receiver = Receiver::new();
+    let first = step(&mut container, &mut receiver, &tick(0, 0));
+    assert_checks(&lines(&first), 1);
+    let record = first.naplps_objects.as_ref().expect("the objects record");
+    let handle = (5 << 24) | i32::from(record.objects[0].number);
+    let at = |action: PointerAction| ints_event(EventKind::Pointer, [action.number() | 1024, 482, 279, handle], &[1, 1, 2, 59]);
+    let pressed = container.step(&with_events(1, 1, vec![at(PointerAction::DOWN), at(PointerAction::UP)])).expect("the step is answered");
+    let (x, y) = (482.0_f64 / 960.0, 260.0_f64 / 960.0);
+    assert_eq!(lines(&pressed), [format!("state {x} {y} true"), format!("clicked click boat {x} {y}")]);
+}
+
 /// Section 7 and section 3.1: `nt.naplps` is not on a page drawn by
 /// another renderer.
 #[test]

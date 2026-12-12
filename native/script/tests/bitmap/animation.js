@@ -13,7 +13,7 @@ nt.addEventListener("tick", () => {
   const y = 10 + Math.abs(20 - (t % 40));
   bm.rect(x, y, 6, 6, 7);
   bm.line(x, y, x + 5, y + 5, 1);
-  bm.text(1, 14, "SCORE " + String(t).padStart(3, "0"), { ink: 3, paper: 4 });
+  bm.text(1, 14, "SCORE " + String(t).padStart(3, "0"), { foreground: 3, background: 4 });
   const shown = bm.present();
   console.log(t + " " + shown.cells + " " + shown.lossy);
   t++;

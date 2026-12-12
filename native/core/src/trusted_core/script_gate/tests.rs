@@ -420,6 +420,9 @@ fn a_script_page_is_given_the_text_pointer_and_wheel_it_claims() {
     viewer.input(Intent::Mouse { action: MouseAction::Press, button: 0, at: point(100, 120) });
     viewer.input(Intent::Mouse { action: MouseAction::Release, button: 0, at: point(101, 121) });
     viewer.input(Intent::Wheel { dx: -120, dy: 240, at: point(100, 120) });
+    // A smooth device's fraction of a step (section 4.2), which a whole
+    // count of lines lost.
+    viewer.input(Intent::Wheel { dx: 0, dy: 30, at: point(100, 120) });
     let given = viewer.given();
     let pointers: Vec<ScriptPointer> =
         given.iter().filter_map(|message| if let ToDecoder::Script(ScriptOrder::Pointer(pointer)) = message { Some(*pointer) } else { None }).collect();
@@ -432,7 +435,15 @@ fn a_script_page_is_given_the_text_pointer_and_wheel_it_claims() {
     assert_eq!((pointers[0].action, pointers[0].x, pointers[0].y), (PointerAction::Move, 10, 10));
     assert_eq!((pointers[1].action, pointers[1].x, pointers[1].y), (PointerAction::Press, 100, 120));
     assert_eq!((pointers[2].action, pointers[2].x, pointers[2].y), (PointerAction::Release, 101, 121));
-    assert!(given.iter().any(|message| matches!(message, ToDecoder::Script(ScriptOrder::Wheel { x: 100, y: 120, delta_x: -1, delta_y: 2, .. }))), "{given:?}");
+    // The wheel in the intent's unit, 1/120th of a step, fractions and all.
+    let wheels: Vec<(u16, u16, i16, i16)> =
+        given
+            .iter()
+            .filter_map(|message| {
+                if let ToDecoder::Script(ScriptOrder::Wheel { x, y, delta_x, delta_y, .. }) = message { Some((*x, *y, *delta_x, *delta_y)) } else { None }
+            })
+            .collect();
+    assert_eq!(wheels, [(100, 120, -120, 240), (100, 120, 0, 30)], "{given:?}");
     // A press and a release are waited for, and have no default here.
     viewer.interface();
     assert_eq!(viewer.core.script_gate.input.pending.len(), 2, "the press and the release");
@@ -577,6 +588,23 @@ fn a_program_that_stops_while_no_page_is_reported_open_is_told_as_stopped() {
     viewer.tick();
     assert_eq!(views(&viewer.interface()), []);
     assert_eq!(viewer.core.script_gate.told.map(|view| view.run), Some(ScriptRun::Stopped));
+}
+
+/// Script API section 3.8: a script's log line, at most `MAX_LOG_CHARS`
+/// characters, reaches the channel's console whole after its labels,
+/// even when every character takes four bytes. The documentation audit
+/// of 13 December 2026 (TODO-8028): the trusted core cut it to the
+/// decoder's own `MAX_CHANNEL_LOG`, 200 bytes, and the console's entry to
+/// 240. Fails on the code before it.
+#[test]
+fn a_scripts_longest_log_line_reaches_the_console_whole() {
+    let mut viewer = Viewer::new();
+    let channel = viewer.channel();
+    let line = "\u{1F600}".repeat(protocol::script::MAX_LOG_CHARS);
+    viewer.report(ScriptReport::Log { level: 0, context: protocol::script::ContextId::Channel, text: line.clone() });
+    viewer.core.console.set_open(true);
+    let shown: Vec<String> = viewer.core.console.updates(Some(channel)).into_iter().flat_map(|update| update.entries).map(|entry| entry.text).collect();
+    assert!(shown.contains(&format!("channel: channel script: {line}")), "{:?}", shown.iter().map(String::len).collect::<Vec<_>>());
 }
 
 /// TODO-7410: the Log tab says why a channel's scripts stopped, in the

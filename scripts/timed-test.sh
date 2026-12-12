@@ -17,7 +17,7 @@
 #
 # SERVER_BINARY is neoteletext-app-server's teletext-server at program
 # protocol 15; MUSIC_PLAYER_FOLDER a checkout of
-# neoteletext-server-channel-musicplayer at the second form, its node
+# neoteletext-channel-musicplayer at the second form, its node
 # modules installed. The browser is built here with the feature
 # `timed-test`, into CARGO_TARGET_DIR, which must lie under
 # ~/devel/neoteletext-browser/**/native/target for the development

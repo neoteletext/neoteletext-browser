@@ -27,5 +27,5 @@ nt.addEventListener("tick", (e) => {
   attempt(() => tt.set(".c1", { row: e.tick % 24 }));
   attempt(() => tt.hits("s0", ".c0"));
   if (e.tick % 3 === 2) { for (const thing of held.splice(0, 9)) { tt.remove(thing.id); attempt(() => tt.animation.move(thing.id, 0, 1)); attempt(() => tt.animation.cycle(thing.id, 0, 1, 1)); } }
-  console.log("sprites " + nt.budget().sprites.used + " " + JSON.stringify(refusals));
+  console.log("sprites " + nt.budget().renderer.sprites.used + " " + JSON.stringify(refusals));
 });

@@ -28,7 +28,7 @@ throws("min and max", RangeError, "MAX_UI_NUMBER: max, 1, is greater than min, 1
 throws("a field's longest", RangeError, "MAX_UI_FIELD_CHARS: the field's value is at most its longest, 3 characters", () => ui.field({ at: { row: 1, column: 0, columns: 9 }, value: "abcd", longest: 3 }));
 throws("a row's cells", TypeError, "a table's row has no more cells than the table has columns", () => ui.table({ at: { row: 1, column: 0, columns: 9, rows: 2 }, columns: [{ title: "a", width: 3 }], rows: [["1", "2"]] }));
 throws("a format", TypeError, "format is \"HH:MM\" or \"HH:MM:SS\"", () => ui.clock({ at: { row: 1, column: 0, columns: 9 }, format: "H" }));
-equal("nothing was made", nt.budget().components.used, 0);
+equal("nothing was made", nt.budget().components.components.used, 0);
 
 // Teletext's own limits, by teletext's names.
 throws("the attribute cell", RangeError, "TELETEXT_ATTRIBUTE_CELL: a row of a component begins with the cell of its colour attribute, so a text is at least 2 columns wide", () => ui.text({ at: { row: 1, column: 0, columns: 1 }, text: "x" }));
@@ -40,7 +40,7 @@ throws("a frame's rows", RangeError, "TELETEXT_ROWS: a frame's title, rule, hint
 throws("a toggle's width", RangeError, "COLUMNS: a toggle is at least 6 columns wide", () => ui.toggle({ at: { row: 1, column: 0, columns: 5 }, text: "x" }));
 throws("a table's columns", RangeError, "COLUMNS: the table's columns take 12 cells with the cell of the row's colour, and the component has 11", () => ui.table({ at: { row: 1, column: 0, columns: 11, rows: 2 }, columns: [{ title: "a", width: 11 }] }));
 throws("an unshown character", TypeError, "the page's character sets cannot show", () => ui.text({ at: { row: 1, column: 0, columns: 9 }, text: "☃" }));
-equal("still nothing was made", JSON.stringify([nt.budget().components.used, nt.budget().triplets.used, nt.budget().controls.used]), "[0,0,0]");
+equal("still nothing was made", JSON.stringify([nt.budget().components.components.used, nt.budget().renderer.localEnhancementTriplets.used, nt.budget().renderer.controls.used]), "[0,0,0]");
 
 // A component: set, value, focus, remove.
 const cut = ui.text({ id: "cut", at: { row: 1, column: 0, columns: 6 }, text: "HARBOUR", fit: "cut" });
@@ -56,22 +56,22 @@ cut.set({ at: { row: 2, column: 3, columns: 6 } });
 equal("moved", [nt.teletext.page.at(1, 1), nt.teletext.page.at(2, 4)].join(), "32,84");
 throws("the focus rests on what takes keys", TypeError, "the focus rests only on an enabled component that takes keys", () => cut.focus());
 const menu = ui.menu({ at: { row: 4, column: 0, columns: 10, rows: 2 }, items: [{ text: "a", value: "A" }, { text: "b" }, { text: "c" }], selected: 2 });
-equal("a menu's value is its item's", JSON.stringify([menu.value, nt.budget().uiNodes.used, nt.budget().controls.used]), '["c"===0?0:2,3,2]'.replace('"c"===0?0:2', "2"));
+equal("a menu's value is its item's", JSON.stringify([menu.value, nt.budget().components.uiNodes.used, nt.budget().renderer.controls.used]), '["c"===0?0:2,3,2]'.replace('"c"===0?0:2', "2"));
 menu.set({ selected: 0 });
 equal("its own value", menu.value, "A");
 const off = ui.toggle({ at: { row: 7, column: 0, columns: 10 }, text: "x", disabled: true });
 throws("a disabled component takes no focus", TypeError, "the focus rests only", () => off.focus());
-equal("and no control", nt.budget().controls.used, 2);
+equal("and no control", nt.budget().renderer.controls.used, 2);
 off.set({ disabled: false });
 off.focus();
-equal("a control each", nt.budget().controls.used, 3);
-const before = nt.budget().triplets.used;
+equal("a control each", nt.budget().renderer.controls.used, 3);
+const before = nt.budget().renderer.localEnhancementTriplets.used;
 menu.remove();
 menu.remove();
 throws("removed", TypeError, "the component was removed", () => menu.set({ selected: 1 }));
-check("its triplets and controls are free", nt.budget().triplets.used < before && nt.budget().controls.used === 1 && nt.teletext.page.at(4, 1) === 32);
+check("its triplets and controls are free", nt.budget().renderer.localEnhancementTriplets.used < before && nt.budget().renderer.controls.used === 1 && nt.teletext.page.at(4, 1) === 32);
 const scope = nt.scope(() => { ui.band({ at: { row: 9, column: 0, columns: 40 }, text: "scoped" }); });
-equal("a scope's component", nt.budget().components.used, 3);
+equal("a scope's component", nt.budget().components.components.used, 3);
 scope.end();
-equal("gone with the scope", [nt.budget().components.used, nt.teletext.page.at(9, 18)].join(), "2,32");
+equal("gone with the scope", [nt.budget().components.components.used, nt.teletext.page.at(9, 18)].join(), "2,32");
 done();

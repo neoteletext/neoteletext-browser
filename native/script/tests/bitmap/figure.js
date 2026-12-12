@@ -8,16 +8,16 @@ if (!LEVEL_1) {
   bm.rect(60, 3, 6, 6, 4);
   bm.rect(62, 5, 2, 2, 6);
 }
-bm.text(12, 10, "SIXELS", LEVEL_1 ? { ink: 2 } : { ink: 3, paper: 4 });
+bm.text(12, 10, "SIXELS", LEVEL_1 ? { foreground: 2 } : { foreground: 3, background: 4 });
 let ticks = 0;
 nt.addEventListener("tick", () => {
   ticks++;
   if (ticks === 1) {
     const shown = bm.present();
-    console.log("first " + shown.cells + " " + shown.lossy + " " + nt.budget().triplets.used);
+    console.log("first " + shown.cells + " " + shown.lossy + " " + nt.budget().renderer.localEnhancementTriplets.used);
   } else if (!LEVEL_1 && ticks === 3) {
     // The enhancement data lies over the bitmap: two cells of row 4 inside the red block.
     nt.teletext.enhancement.put(4, 5, "OK", { foreground: 7, background: 2 });
-    console.log("overlay " + nt.budget().triplets.used);
+    console.log("overlay " + nt.budget().renderer.localEnhancementTriplets.used);
   }
 });

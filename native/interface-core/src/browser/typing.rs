@@ -32,7 +32,7 @@ const BAR_SHARE: f64 = 0.15;
 /// A block cursor's outline as a share of a cell's width.
 const BLOCK_LINE_SHARE: f64 = 0.12;
 /// The wheel's unit: 1/120th of a line (DOC-1938).
-const WHEEL_UNITS_PER_LINE: f64 = 120.0;
+const WHEEL_UNITS_PER_LINE: f64 = crate::WHEEL_UNITS_PER_LINE as f64;
 /// Turns of a wheel that moves in notches, in lines, as a channel gets
 /// them: at least a whole line a notch (DOC-1938). macOS
 /// reports a slow notch as a tenth of a line, which a list that moves a

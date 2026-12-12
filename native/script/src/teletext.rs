@@ -54,8 +54,6 @@ pub mod surface;
 pub mod text;
 pub mod ui;
 
-use std::fmt::Write as _;
-
 use neoteletext_core::consts::{
     ALPHA_BLACK, BLACK_BACKGROUND, COLOUR_BLACK, COLUMNS, CONCEAL, CONTIGUOUS_MOSAICS, DOUBLE_HEIGHT, DOUBLE_SIZE, DOUBLE_WIDTH, END_BOX, FLASH, HOLD_MOSAICS,
     MOSAIC_BLACK, NEW_BACKGROUND, NORMAL_SIZE, RELEASE_MOSAICS, SEPARATED_MOSAICS, SPACE, START_BOX, STEADY,
@@ -1740,17 +1738,15 @@ impl Slot {
 
     /// The teletext entries of the budget report (section 3.7), each
     /// written after a comma.
-    pub fn budget(&self, out: &mut String) {
+    pub fn budget(&self, report: &mut crate::host::budget::Report) {
+        use crate::host::budget;
+        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         if let Some(held) = self.0.as_ref() {
-            let _ = write!(
-                out,
-                ",\"triplets\":{{\"used\":{},\"limit\":{LOCAL_TRIPLETS}}},\"colours\":{{\"used\":{},\"limit\":{TELETEXT_DEFINABLE_COLOURS}}},\"controls\":{{\"used\":{},\"limit\":{MAX_CONTROLS}}}",
-                held.used,
-                held.colours.defined(),
-                held.model.controls.len(),
-            );
-            held.sprites.budget(out);
-            let _ = write!(out, ",\"bitmapCellsLossy\":{{\"used\":{},\"limit\":{}}}", held.bitmap.lossy(), bitmap::CELLS);
+            report.add(budget::LOCAL_ENHANCEMENT_TRIPLETS, count(held.used), Some(count(LOCAL_TRIPLETS)));
+            report.add(budget::COLOUR_MAP_ENTRIES, count(held.colours.defined()), Some(count(TELETEXT_DEFINABLE_COLOURS)));
+            report.add(budget::CONTROLS, count(held.model.controls.len()), Some(count(MAX_CONTROLS)));
+            held.sprites.budget(report);
+            report.add(budget::BITMAP_CELLS_LOSSY, count(held.bitmap.lossy()), Some(count(bitmap::CELLS)));
         }
     }
 

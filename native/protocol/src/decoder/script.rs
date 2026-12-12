@@ -155,9 +155,10 @@ pub enum ScriptOrder {
         x: u16,
         /// The pixel of the page's picture.
         y: u16,
-        /// Lines across, right positive.
+        /// Across, right positive, in 1/120ths of a wheel step
+        /// ([`crate::script::WHEEL_UNITS_PER_LINE`]).
         delta_x: i16,
-        /// Lines down, down positive.
+        /// Down, down positive, in 1/120ths of a wheel step.
         delta_y: i16,
     },
     /// The pointer on the open page, for a script that claims it (section

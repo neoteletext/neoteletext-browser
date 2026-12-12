@@ -1,6 +1,6 @@
 // Section 8 through nt.ui on a ReGIS page: ReGIS's own refusals by ReGIS's names, each leaving nothing made, and a component set, moved and removed as drawings (tests/ui_regis.rs).
 const ui = nt.ui;
-const drawings = () => nt.budget().drawings.used;
+const drawings = () => nt.budget().renderer.drawings.used;
 check("frozen", Object.isFrozen(ui) && typeof ui.menu === "function");
 equal("the vocabulary is the same", Object.keys(ui).sort().join(), "band,button,clock,field,frame,grid,keys,link,menu,paragraph,progress,slider,table,text,toggle");
 equal("the grid is ReGIS's text grid", JSON.stringify(ui.grid), '{"columns":60,"rows":27,"firstRow":0,"lastRow":26}');
@@ -19,7 +19,7 @@ throws("a table's columns", RangeError, "UI_GRID_COLUMNS: the table's columns ta
 throws("an unshown character", TypeError, "", () => ui.text({ at: { row: 1, column: 0, columns: 9 }, text: "☃" }));
 throws("a label a ReGIS drawing cannot carry", TypeError, "a label holds only ISO 8859-1's printable characters", () => ui.button({ at: { row: 1, column: 0, columns: 9 }, text: "x", label: "Ж" }));
 throws("a menu whose last row cannot be drawn", TypeError, "", () => ui.menu({ at: { row: 1, column: 0, columns: 9, rows: 2 }, items: [{ text: "a" }, { text: "b" }, { text: "☃" }] }));
-equal("nothing was made, of any refused component", JSON.stringify([nt.budget().components.used, drawings(), nt.budget().contentBytes.used]), "[0,0,0]");
+equal("nothing was made, of any refused component", JSON.stringify([nt.budget().components.components.used, drawings(), nt.budget().renderer.contentsBytes.used]), "[0,0,0]");
 
 // No attribute cell: n columns show n characters; and a text is drawn narrower before it is cut.
 const exact = ui.text({ id: "exact", at: { row: 1, column: 0, columns: 6 }, text: "HARBOR" });
@@ -44,7 +44,7 @@ const off = ui.button({ at: { row: 9, column: 0, columns: 10 }, text: "No", disa
 equal("a disabled button has no looks", drawings() - before, 5 + 3);
 const menu = ui.menu({ at: { row: 10, column: 0, columns: 10, rows: 2 }, items: [{ text: "a", value: "A" }, { text: "b" }, { text: "c" }], selected: 2 });
 equal("a menu: itself, four backgrounds, its group, its ring, and two a row", drawings() - before, 8 + 7 + 6);
-equal("a menu's value is its item's", JSON.stringify([menu.value, nt.budget().uiNodes.used]), "[2,3]");
+equal("a menu's value is its item's", JSON.stringify([menu.value, nt.budget().components.uiNodes.used]), "[2,3]");
 menu.set({ selected: 0 });
 equal("its own value", menu.value, "A");
 menu.set({ items: [{ text: "a" }] });

@@ -124,6 +124,9 @@ pub use sound::MAX_SOUND_REPORTS;
 pub const MAX_STEP_FAULTS: usize = 8;
 /// The longest name of a bound, in bytes.
 pub const MAX_BOUND_NAME_BYTES: usize = 64;
+/// The unit of a wheel event's amounts, from the viewer's input to the
+/// script host: 1/120th of a wheel step (script-api.md section 4.2).
+pub use interface_core::WHEEL_UNITS_PER_LINE;
 /// The most lines of the developer log in one step.
 pub const MAX_LOG_LINES: usize = 64;
 /// The longest line of the developer log, in characters.

@@ -6,10 +6,22 @@
 use super::{Fields, ProtocolError, push_count, push_text};
 
 pub use interface_core::console::{
-    ConsoleEntry, ConsoleTab, ConsoleUpdate, KEPT, Level, MAX_ENTRY, MAX_RECORDING_NAME, MAX_STATS, RecordingRequest, RecordingState, RecordingView, Stat,
+    ConsoleEntry, ConsoleTab, ConsoleUpdate, KEPT, Level, MAX_ENTRY, MAX_RECORDING_NAME, MAX_STAT_TEXT, MAX_STATS, RecordingRequest, RecordingState,
+    RecordingView, Stat,
 };
-/// The most entries a message carries.
-pub const MAX_ENTRIES: usize = 200;
+/// The most entries a message carries: as many of the longest as fit in a
+/// message with the most figures (asserted below).
+pub const MAX_ENTRIES: usize = 128;
+/// The bytes of an update outside its entries and figures: the channel,
+/// the replace flag, the count of entries, the figures' flag and count.
+const UPDATE_FIXED: usize = 4 + 1 + 2 + 1 + 2;
+/// The bytes of an entry outside its text: its tab, its level, its time and
+/// its text's length.
+const ENTRY_FIXED: usize = 1 + 1 + 8 + 2;
+/// The bytes of a text's length.
+const TEXT_LENGTH: usize = 2;
+const _: () = assert!(UPDATE_FIXED + MAX_ENTRIES * (ENTRY_FIXED + MAX_ENTRY) + MAX_STATS * 2 * (TEXT_LENGTH + MAX_STAT_TEXT) <= crate::MAX_PAYLOAD);
+const _: () = assert!(MAX_ENTRY <= u16::MAX as usize);
 
 fn tab_byte(tab: ConsoleTab) -> u8 {
     u8::try_from(tab.index()).unwrap_or(u8::MAX)
@@ -44,8 +56,8 @@ pub(crate) fn push_update(payload: &mut Vec<u8>, update: &ConsoleUpdate) -> Resu
     if let Some(stats) = &update.stats {
         push_count(payload, stats.len(), MAX_STATS, "too many figures")?;
         for stat in stats {
-            push_text(payload, &stat.label, MAX_ENTRY)?;
-            push_text(payload, &stat.value, MAX_ENTRY)?;
+            push_text(payload, &stat.label, MAX_STAT_TEXT)?;
+            push_text(payload, &stat.value, MAX_STAT_TEXT)?;
         }
     }
     Ok(())
@@ -65,7 +77,11 @@ pub(crate) fn read_update(fields: &mut Fields<'_>) -> Result<ConsoleUpdate, Prot
         .collect::<Result<Vec<_>, ProtocolError>>()?;
     let stats = if fields.flag("flag")? {
         let count = fields.count_u16(MAX_STATS, "too many figures")?;
-        Some((0..count).map(|_| Ok(Stat { label: fields.text(MAX_ENTRY)?, value: fields.text(MAX_ENTRY)? })).collect::<Result<Vec<_>, ProtocolError>>()?)
+        Some(
+            (0..count)
+                .map(|_| Ok(Stat { label: fields.text(MAX_STAT_TEXT)?, value: fields.text(MAX_STAT_TEXT)? }))
+                .collect::<Result<Vec<_>, ProtocolError>>()?,
+        )
     } else {
         None
     };

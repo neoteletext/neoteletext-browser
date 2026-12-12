@@ -672,13 +672,10 @@ impl Ui {
 
     /// The components' entries of the budget report (section 3.7), each
     /// written after a comma.
-    pub fn budget(&self, out: &mut String) {
-        let _ = write!(
-            out,
-            ",\"components\":{{\"used\":{},\"limit\":{MAX_COMPONENTS}}},\"uiNodes\":{{\"used\":{},\"limit\":{MAX_UI_NODES}}}",
-            self.list.len(),
-            self.nodes()
-        );
+    pub fn budget(&self, report: &mut crate::host::budget::Report) {
+        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        report.add(crate::host::budget::COMPONENTS, count(self.list.len()), Some(count(MAX_COMPONENTS)));
+        report.add(crate::host::budget::UI_NODES, count(self.nodes()), Some(count(MAX_UI_NODES)));
     }
 
     /// The component at `place` as a renderer is to draw it.

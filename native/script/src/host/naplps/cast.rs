@@ -19,8 +19,6 @@
 //! state. Everything kept is bounded by a named constant and counted
 //! against the container's host state (section 10.1 rule 7, TODO-7272).
 
-use std::fmt::Write as _;
-
 use std::collections::BTreeSet;
 
 use naplps::limits::{MAX_OBJECT_STATE_BYTES, object_state_bytes};
@@ -601,7 +599,8 @@ impl Cast {
 
     /// The NAPLPS entries of the budget report that are the cast's
     /// (section 3.7), for `context`'s share.
-    pub(super) fn budget(&self, context: ContextId, out: &mut String) {
+    pub(super) fn budget(&self, context: ContextId, report: &mut crate::host::budget::Report) {
+        use crate::host::budget;
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         // Both contexts draw on the one pool, so what is used is every
         // context's.
@@ -609,15 +608,15 @@ impl Cast {
         let symbols = self.symbols.iter().flatten().count();
         let drcs = self.drcs.iter().flatten().count();
         let textures = self.textures.iter().flatten().count();
-        let entries: [(&str, u64, u64); 5] = [
-            ("macros", count(symbols), count(DEFINABLE_CODES)),
-            ("macroBytes", count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
-            ("characters", count(drcs), count(DEFINABLE_CODES)),
-            ("textures", count(textures), count(TEXTURE_MASKS)),
-            ("objectStateBytes", count(self.object_bytes()), count(MAX_OBJECT_STATE_BYTES)),
+        let entries: [(budget::Entry, u64, u64); 5] = [
+            (budget::DEFINABLE_CODES, count(symbols), count(DEFINABLE_CODES)),
+            (budget::MACRO_BYTES, count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
+            (budget::DRCS_CODES, count(drcs), count(DEFINABLE_CODES)),
+            (budget::TEXTURES, count(textures), count(TEXTURE_MASKS)),
+            (budget::OBJECT_STATE_BYTES, count(self.object_bytes()), count(MAX_OBJECT_STATE_BYTES)),
         ];
-        for (name, used, limit) in entries {
-            let _ = write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}");
+        for (entry, used, limit) in entries {
+            report.add(entry, used, Some(limit));
         }
     }
 }

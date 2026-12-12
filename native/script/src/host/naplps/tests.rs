@@ -243,6 +243,24 @@ fn the_operand_forms_are_the_clauses_layouts() {
     assert_eq!(encode(r#"[{ "op": "nonSelectiveReset", "row": 1, "column": 2 }]"#).unwrap(), vec![0x1F, 0x41, 0x42]);
 }
 
+/// Section 7.4: what a TEXT instruction leaves out is unchanged, after a
+/// size control too, which sets the character field alone (clauses 6.2.7.6
+/// to 6.2.7.10). The code before it forgot TEXT's attributes at a size
+/// control and refused the next TEXT that left the rotation out
+/// (TODO-8014, the documentation's example 16-text.naplps).
+#[test]
+fn a_text_after_a_size_control_keeps_what_it_leaves_out() {
+    // The byte after TEXT's opcode: DATA_BIT, spacing (b5 b4), path (b3 b2), rotation (b1 b0), clause 5.3.2.3.
+    let fixed_byte = |bytes: &[u8]| bytes[bytes.iter().rposition(|&byte| byte == stream::opcode::TEXT).unwrap() + 1];
+    let normal = encode(r#"[{ "op": "size", "size": "normal" }, { "op": "text", "spacing": 1.25, "rowSpacing": 1.5 }]"#).unwrap();
+    reads_clean(&normal);
+    assert_eq!(fixed_byte(&normal), 0x40 | (1 << 4), "spacing 5/4, path right, rotation 0");
+    let kept =
+        encode(r#"[{ "op": "text", "rotation": 90, "path": "up" }, { "op": "size", "size": "double-size" }, { "op": "text", "spacing": 1.25 }]"#).unwrap();
+    reads_clean(&kept);
+    assert_eq!(fixed_byte(&kept), 0x40 | (1 << 4) | (2 << 2) | 1, "spacing 5/4 given, path up and rotation 90 kept");
+}
+
 /// `gridText` writes six-byte DOMAIN, TEXT with the cell's field, POINT
 /// SET at the cell's lower left, the characters, then TEXT, DOMAIN and
 /// the drawing point back (DEC-7716 items 4 to 6).

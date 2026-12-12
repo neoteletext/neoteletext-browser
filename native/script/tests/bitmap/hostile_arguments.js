@@ -15,7 +15,7 @@ nt.addEventListener("tick", () => {
     attempt(() => bm.rect(a, b, 5, 5, a));
     attempt(() => bm.blit(a, b, 2, 2, new Uint8Array([1, 2, 3, 4])));
     attempt(() => bm.blit(0, 0, a, b, big));
-    attempt(() => bm.text(a, b, "text", { ink: b, paper: a }));
+    attempt(() => bm.text(a, b, "text", { foreground: b, background: a }));
     attempt(() => bm.rows(a, b));
     attempt(() => bm.clear(a));
   }

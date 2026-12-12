@@ -18,8 +18,6 @@ pub mod stream;
 mod ui;
 pub mod writer;
 
-use std::fmt::Write as _;
-
 use protocol::script::batch::NaplpsAppend;
 use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
@@ -378,25 +376,23 @@ impl Naplps {
 
     /// The NAPLPS entries of the budget report (section 3.7), appended to
     /// the report's JSON object.
-    pub(super) fn budget(&self, context: ContextId, out: &mut String) {
+    pub(super) fn budget(&self, context: ContextId, report: &mut super::budget::Report) {
+        use super::budget;
         if !self.active {
             return;
         }
-        self.cast.budget(context, out);
+        self.cast.budget(context, report);
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         // A figure with no bound of its own is reported with a null
         // limit: WAITs play whole (the renderer withdrew its WAIT budget).
         // The bytes a second have no bound here: the decoder holds the
         // drawing they cost (DEC-8009 item 2).
-        let entries: [(&str, u64, Option<u64>); 2] = [
-            ("waitTicks", u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), None),
-            ("colorMapNames", count(self.names.iter().flatten().count()), Some(u64::from(ENTRIES))),
+        let entries: [(budget::Entry, u64, Option<u64>); 2] = [
+            (budget::WAIT_TICKS, u64::from(self.wait_tenths.saturating_mul(naplps::limits::TENTH_TICKS)), None),
+            (budget::COLOR_MAP_NAMES, count(self.names.iter().flatten().count()), Some(u64::from(ENTRIES))),
         ];
-        for (name, used, limit) in entries {
-            let _ = match limit {
-                Some(limit) => write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":{limit}}}"),
-                None => write!(out, ",\"{name}\":{{\"used\":{used},\"limit\":null}}"),
-            };
+        for (entry, used, limit) in entries {
+            report.add(entry, used, limit);
         }
     }
 

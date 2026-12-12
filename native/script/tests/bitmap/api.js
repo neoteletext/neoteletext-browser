@@ -62,12 +62,14 @@ throws("blit's data", TypeError, "data is a Uint8Array", () => bm.blit(0, 0, 1, 
 throws("a blit past the host's bytes", RangeError, "", () => bm.blit(0, 0, 1024, 1024, new Uint8Array(1024 * 1024)));
 
 // text reserves cells.
-bm.text(2, 3, "HI", { ink: 3, paper: 4 });
+bm.text(2, 3, "HI", { foreground: 3, background: 4 });
 bm.text(23, 39, "!");
 throws("text's row", RangeError, "TELETEXT_ROWS: ", () => bm.text(0, 0, "x"));
 throws("text's column", RangeError, "COLUMNS: ", () => bm.text(1, 40, "x"));
 throws("text past the row", RangeError, "COLUMNS: ", () => bm.text(1, 38, "abc"));
-throws("text's ink", RangeError, "BITMAP_COLOURS: a text's ink", () => bm.text(1, 0, "x", { ink: 9 }));
+throws("text's foreground", RangeError, "BITMAP_COLOURS: a text's foreground", () => bm.text(1, 0, "x", { foreground: 9 }));
+// Section 5.11's names only: version 2's ink is refused, not ignored.
+throws("an option text lacks", TypeError, 'bitmap.text\'s options have no member "ink"; they have foreground and background', () => bm.text(1, 0, "x", { ink: 9 }));
 throws("text is a string", TypeError, "text is a string", () => bm.text(1, 0, 7));
 throws("a mark is no G0 character", TypeError, "a bitmap's text is characters of the page's own G0 set", () => bm.text(1, 0, "é"));
 throws("unshown", TypeError, "the page's character sets cannot show", () => bm.text(1, 0, "☃"));
@@ -89,8 +91,8 @@ page.settings({ defaultScreenColour: 4 });
 const second = bm.present();
 equal("a second present changes nothing", second.cells, 0);
 equal("and loses what the first lost", second.lossy, first.lossy);
-equal("the budget's lossy cells", nt.budget().bitmapCellsLossy.used, first.lossy);
-equal("of the bitmap's cells", nt.budget().bitmapCellsLossy.limit, 920);
+equal("the budget's lossy cells", nt.budget().renderer.bitmapCellsLossy.used, first.lossy);
+equal("of the bitmap's cells", nt.budget().renderer.bitmapCellsLossy.limit, 920);
 
 // rows and release.
 bm.rows(10, 12);
