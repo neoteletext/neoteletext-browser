@@ -344,8 +344,8 @@
   const hits = (id, target) => JSON.parse(host(OP.TT_QUERY, TT.QUERY_HITS, json({ id, target })));
 
   // Everything the channel context drew is dropped with the page (section
-  // 3.1): the host has dropped its sprites already, listeners and all, so
-  // they are only forgotten here.
+  // 3.1): the host has dropped its sprites, controls and Local Objects
+  // already, listeners and all, so they are only forgotten here.
   core.pageHides.push(() => {
     if (isPage()) return;
     for (const id of Array.from(byId.keys())) forgetOne(id);

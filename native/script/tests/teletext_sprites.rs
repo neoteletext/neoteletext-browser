@@ -16,6 +16,7 @@ mod sprite_receiver;
 use std::fmt::Write as _;
 
 use common::{Opens as _, all_lines, assert_checks, container, ints_event, key, lines, opening, plain_event, run, script, text_event, tick, view, with_events};
+use neoteletext_core::consts::{COLUMNS, MODE_CONTROL};
 use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
@@ -161,10 +162,8 @@ fn the_sprite_api_as_a_script_sees_it() {
 
 /// Section 3.1: a page with no script of its own still has the channel
 /// context's sprites. The channel context draws them when it is shown
-/// the page, in the overlay's layer alone, within its share and of the
-/// page's public and global objects alone, since the Local Objects are
-/// the page context's; they are dropped when the page is hidden; nothing
-/// else of the page is its to draw.
+/// the page, in the overlay's layer alone and within its share; they are
+/// dropped when the page is hidden; the page's plane is not its to draw.
 #[test]
 fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     let mut container = container();
@@ -178,9 +177,7 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
           tt.sprite("badge", one({ column: 39, label: "Channel" }));
           throws("the overlay's layer alone", TypeError, "the channel context draws in the overlay's layer, 3, alone", () => tt.sprite("other", one({ layer: 2 })));
           throws("and stays there", TypeError, "the channel context draws in the overlay's layer", () => tt.animation.order("badge", 1, 0));
-          throws("the Local Objects are the page context's", TypeError, "nt.teletext.sprite", () => tt.sprite("other", one({ frames: ["mark"] })));
           throws("the plane is the page's", TypeError, "only the page context draws", () => tt.page.put(1, 0, "x"));
-          throws("controls are the page's", TypeError, "only the page context draws", () => tt.control("c", 1, 0, 4));
           for (let n = 0; n < 3; n++) tt.sprite("more-" + n, one({ class: "more", row: 2, column: n }));
           throws("its share", RangeError, "CHANNEL_SHARE_SPRITES: ", () => tt.sprite("one-more", one()));
           equal("removed by class", tt.remove(".more"), 3);
@@ -200,7 +197,7 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     let opened = container.step(&tick(0, 0)).unwrap();
     assert_checks(&lines(&opened), 1);
     let shown = container.step(&with_events(1, 1, vec![page_shown()])).unwrap();
-    assert_checks(&lines(&shown), 9);
+    assert_checks(&lines(&shown), 7);
     let declared = shown.sprites.clone().unwrap();
     assert_eq!(declared.iter().map(|one| (one.number, one.row, one.column, one.layer)).collect::<Vec<_>>(), vec![(1, 2, 38, 3)]);
     let star = FrameRef { source: ObjectSource::Public, kind: ObjectKind::Passive, number: ObjectNumber(1) };
@@ -208,10 +205,10 @@ fn the_channel_context_draws_its_sprites_on_a_page_with_no_script() {
     assert_eq!(shown.labels, Some(vec![Label { handle: 1, label: "Channel".into() }]));
 
     let hidden = container.step(&with_events(2, 2, vec![plain_event(EventKind::PageHide, [0x100, 0, 0, 0])])).unwrap();
-    assert_checks(&lines(&hidden), 11);
+    assert_checks(&lines(&hidden), 9);
     // Shown the page again, it draws again, on a state of its own.
     let again = container.step(&with_events(3, 3, vec![page_shown()])).unwrap();
-    assert_checks(&lines(&again), 19);
+    assert_checks(&lines(&again), 15);
     assert_eq!(again.sprites.as_ref().map(Vec::len), Some(1));
 }
 
@@ -264,6 +261,121 @@ fn the_two_levels_share_a_pages_sprites_without_reaching_each_others() {
     receiver.take(&first, 0);
     let picture = receiver.picture(0);
     assert!(picture.contains("02 text |  p p"), "{picture}");
+}
+
+/// The column triplets of controls (column mode 00101) in `triplets`:
+/// one where each control starts on a row.
+fn control_triplets(triplets: &[protocol::script::batch::Triplet]) -> usize {
+    triplets.iter().filter(|triplet| usize::from(triplet.address) < COLUMNS && triplet.mode == MODE_CONTROL).count()
+}
+
+/// Section 3.1 and DEC-7766 (TODO-7961): on a teletext page the channel
+/// context declares controls, and defines Local Objects of its own that
+/// its sprites show, within its share of `MAX_SPRITES`
+/// (`CHANNEL_SHARE_SPRITES`, sprites and controls together), on a page
+/// with no script of its own; the page's X/26 carries them, a receiver
+/// draws the sprite's Local Object, and they go with the page. This failed
+/// on 50771b6d, which refused both from the channel context.
+#[test]
+fn the_channel_context_declares_controls_and_shows_its_own_local_objects() {
+    let mut container = container();
+    let channel = script(
+        r#"
+        const tt = nt.teletext;
+        nt.addEventListener("pageshow", () => {
+          tt.defineObject("time", tt.block(5, 1).text(0, 0, "12:34").definition());
+          tt.sprite("clock", { frames: ["time"], row: 1, column: 35, rows: 1, columns: 5, label: "Clock" });
+          equal("a control gives nothing", tt.control("home", 2, 0, 4, { label: "Home" }), undefined);
+          equal("its bounds", JSON.stringify(tt.bounds("home")), '{"x":0,"y":2,"width":4,"height":1}');
+          tt.sprite("spare", { frames: ["time"], row: 3, column: 0, rows: 1, columns: 5 });
+          tt.control("more", 4, 0, 4);
+          throws("the share holds sprites and controls", RangeError, "CHANNEL_SHARE_SPRITES: ", () => tt.control("past", 5, 0, 4));
+          tt.control("more", 6, 0, 4);
+          equal("a control replaced in a full share", JSON.stringify(tt.bounds("more")), '{"x":0,"y":6,"width":4,"height":1}');
+          equal("removed", tt.remove("spare"), 1);
+          done();
+        });
+        nt.addEventListener("pagehide", () => {
+          throws("its controls go with the page", TypeError, "", () => tt.animation.hide("home"));
+          done();
+        });
+        "#,
+    );
+    container.open_with(opening(ContextId::Channel), channel.as_bytes()).unwrap();
+    let shown = container.step(&with_events(0, 0, vec![page_shown()])).unwrap();
+    assert_checks(&lines(&shown), 5);
+    let triplets = shown.teletext_enhancement.clone().expect("the channel's controls and object are the page's X/26");
+    assert_eq!(control_triplets(&triplets), 2, "two controls of the channel's: {triplets:?}");
+    let declared = shown.sprites.clone().unwrap();
+    assert_eq!(declared.iter().map(|one| (one.number, one.row, one.column, one.layer)).collect::<Vec<_>>(), vec![(1, 1, 35, 3)]);
+    assert_eq!(declared[0].frames.iter().map(|frame| (frame.source, frame.kind)).collect::<Vec<_>>(), vec![(ObjectSource::Local, ObjectKind::Passive)]);
+    let mut receiver = SpriteReceiver::new("en");
+    receiver.take(&shown, 0);
+    let picture = receiver.picture(0);
+    assert_eq!(receiver.refused, Vec::<String>::new());
+    assert!(picture.contains("12:34"), "the channel's Local Object drawn by its sprite:\n{picture}");
+    let hidden = container.step(&with_events(1, 1, vec![plain_event(EventKind::PageHide, [0x100, 0, 0, 0])])).unwrap();
+    assert_checks(&lines(&hidden), 6);
+}
+
+/// Section 3.1 (TODO-7961): the two levels' Local Objects are apart. Each
+/// names its own, an id the same in both names two objects, each
+/// context's sprite shows its own, and the channel's objects and controls
+/// are laid out after the page's in the X/26 the page's script sends.
+#[test]
+fn the_two_levels_local_objects_and_controls_are_apart() {
+    let mut container = container();
+    let channel = script(
+        r#"
+        const tt = nt.teletext;
+        nt.addEventListener("pageshow", () => {
+          tt.defineObject("mark", tt.block(1, 1).text(0, 0, "c").definition());
+          tt.sprite("theirs", { frames: ["mark"], row: 3, column: 3, rows: 1, columns: 1 });
+          tt.control("home", 20, 0, 4);
+          throws("the page's control is not the channel's", TypeError, "", () => tt.animation.hide("door"));
+          done();
+        });
+        "#,
+    );
+    let page = script(
+        r#"
+        const tt = nt.teletext;
+        tt.defineObject("mark", tt.block(1, 1).text(0, 0, "p").definition());
+        tt.sprite("mine", { frames: ["mark"], row: 2, column: 2, rows: 1, columns: 1 });
+        tt.control("door", 10, 0, 4);
+        let ticks = 0;
+        nt.addEventListener("tick", () => {
+          if (++ticks < 2) return;
+          throws("the channel's control is not the page's", TypeError, "", () => tt.animation.hide("home"));
+          tt.removeObject("mark");
+          done();
+        });
+        done();
+        "#,
+    );
+    container.open_with(opening(ContextId::Channel), channel.as_bytes()).unwrap();
+    let mut open = opening(ContextId::Page);
+    open.tick_divisor = 1;
+    container.open_with(open, page.as_bytes()).unwrap();
+    let first = container.step(&with_events(0, 0, vec![page_shown()])).unwrap();
+    assert_checks(&lines(&first), 1);
+    let triplets = first.teletext_enhancement.clone().unwrap();
+    assert_eq!(control_triplets(&triplets), 2, "the page's control and the channel's: {triplets:?}");
+    let declared = first.sprites.clone().unwrap();
+    assert_eq!(declared.len(), 2);
+    let numbers: Vec<_> = declared.iter().map(|one| (one.frames[0].source, one.frames[0].number)).collect();
+    assert!(numbers.iter().all(|(source, _)| *source == ObjectSource::Local), "{numbers:?}");
+    assert_ne!(numbers[0].1, numbers[1].1, "one id, two objects");
+    let mut receiver = SpriteReceiver::new("en");
+    receiver.take(&first, 0);
+    let picture = receiver.picture(0);
+    assert!(picture.contains("02 text |  p") && picture.contains("03 text |   c"), "{picture}");
+    // The page's object removed, the channel's of the same id is kept.
+    let after = container.step(&tick(1, 1)).unwrap();
+    assert_checks(&lines(&after), 1);
+    receiver.take(&after, 1);
+    let picture = receiver.picture(1);
+    assert!(!picture.contains("02 text |  p") && picture.contains("03 text |   c"), "{picture}");
 }
 
 /// The security review's leads on host memory and on bounds (TODO-7272,

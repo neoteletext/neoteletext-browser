@@ -28,6 +28,7 @@
 //! are left alone.
 
 use neoteletext_core::consts::{ALPHA_BLACK, COLOUR_BLACK, COLOUR_WHITE, DOUBLE_HEIGHT, MOSAIC_BIT5, MOSAIC_BLACK, MOSAIC_FULL, SPACE};
+use protocol::script::ContextId;
 use protocol::script::batch::Label;
 use protocol::script::teletext::{control_cell, control_handle};
 
@@ -435,7 +436,8 @@ impl Painter for Teletext {
                 index: *part,
             }));
         }
-        let room = self.control_room();
+        let room = self.control_room(ContextId::Page);
+        let channel_cells = self.channel_cells();
         self.change(|model| {
             model.controls.retain(|control| !removed.contains(&(control.row, control.column)));
             for rect in &erased {
@@ -460,7 +462,7 @@ impl Painter for Teletext {
                 }
                 // Each row of a component the pointer takes is a control,
                 // one of the page's places it shares with its sprites.
-                if model.controls.len() >= room {
+                if super::owned_controls(&model.controls, &channel_cells, ContextId::Page) >= room {
                     return Err(super::things_full());
                 }
                 model.controls.push(Control { row: *row, column: *column, width: *width, height: 1, look: 0, hidden: false, scope: 0 });

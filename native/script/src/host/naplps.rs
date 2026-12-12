@@ -498,10 +498,18 @@ impl Host {
             let (width, height) = measure_text(text, &text_path, attributes, &self.naplps.language)?;
             return Ok(Reply::Text(format!("{{\"width\":{width},\"height\":{height}}}")));
         }
-        // The picture stream and the colour map are the page's (section
-        // 3.1: renderer state belongs to the page).
+        // The channel context defines the macros its objects use, in its
+        // own share of the macro set (section 3.1: "NAPLPS objects and
+        // regions in layer 3 and the macros they use").
+        if op == Op::NP_DEFINE_MACRO {
+            let [] = ints.exactly()?;
+            let (value, path) = document(op, CALL_MACRO, payload)?;
+            return self.naplps_define_macro(context, &value, &path);
+        }
+        // The picture stream, the colour map and the other definitions are
+        // the page's (section 3.1: renderer state belongs to the page).
         if context != ContextId::Page {
-            return Err(type_error("the picture stream, the colour map and the definitions are the page context's"));
+            return Err(type_error("the picture stream, the colour map, DRCS characters and textures are the page context's"));
         }
         let [] = ints.exactly()?;
         match op {
@@ -521,10 +529,6 @@ impl Host {
                 let call = if op == Op::NP_REPAINT { CALL_REPAINT } else { CALL_PAINT };
                 let (value, path) = document(op, call, payload)?;
                 self.naplps_paint(op == Op::NP_REPAINT, &value, &path)
-            }
-            Op::NP_DEFINE_MACRO => {
-                let (value, path) = document(op, CALL_MACRO, payload)?;
-                self.naplps_define_macro(context, &value, &path)
             }
             Op::NP_DEFINE_CHARACTER => {
                 let (value, path) = document(op, CALL_CHARACTER, payload)?;
@@ -750,6 +754,12 @@ impl Host {
             options.finish(&["execute", "domain"])?;
         }
         fields.finish(&["id", "instructions", "options"])?;
+        // DEFP MACRO draws as it stores, into the picture stream, which is
+        // the page's (section 3.1): the channel context's macros are drawn
+        // by its objects alone.
+        if execute && context != ContextId::Page {
+            return Err(path.type_error("the channel context's macros are drawn by its objects: a DEFP MACRO (execute) draws into the picture stream, which is the page context's (script-api.md section 3.1)"));
+        }
         self.naplps.begin();
         if execute && entry != self.naplps.state.lengths {
             return Err(path.rule(
