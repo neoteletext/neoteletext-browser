@@ -883,6 +883,10 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
         // S80-48: the CS-80's ribbon, coarse and fine.
         ("CS80_RIBBON", RIBBON),
         ("CS80_RIBBON_FINE", RIBBON_FINE),
+        // S8-15: the Jupiter-8's PORTAMENTO SW, and the value the engine
+        // sends for a switch on (S8-21 item 5).
+        ("SYNTH8_PORTAMENTO_SWITCH", neoteletext_audio_instruments::synth8::interface::PORTAMENTO_SWITCH),
+        ("SYNTH8_SWITCH_ON", neoteletext_audio_instruments::synth8::patch::SWITCH_ON_VALUE),
     ]
     .into_iter()
     .map(|(name, number)| (name, i64::from(number)))

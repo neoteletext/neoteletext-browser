@@ -51,10 +51,12 @@ function soundDevices(port) {
   // S6581-28: the frequency register counts 2^24 steps a clock cycle.
   const SID_FREQUENCY_STEPS = 16777216;
   const DEFAULT_SPLIT = 60;
-  // What a device with no velocity of its own is struck with, and what a
-  // release carries: MIDI 1.0's values for a sender without one (64 is its
-  // release velocity when none is sensed).
-  const DEFAULT_VELOCITY = 100;
+  // What a key is struck with when the script gives no velocity, and what a
+  // release carries: MIDI 1.0's 64 for a sender without velocity
+  // sensitivity, for a note on and its note off alike (MIDI 1.0 4.2,
+  // "Velocity" and "Note-Off", printed page 10, PDF 42; script-api.md
+  // section 3.5.7, "the host sends 64").
+  const DEFAULT_VELOCITY = 64;
   const RELEASE_VELOCITY = 64;
   // S303-3 and S808-4 as section 3.5.7 writes them: 127 an accent, 64 none.
   const ACCENT_VELOCITY = 127;
@@ -74,9 +76,16 @@ function soundDevices(port) {
     BANK_SELECT: 0, MODULATION: 1, BREATH: 2, FOOT: 4, PORTAMENTO_TIME: 5, BALANCE: 8, BANK_SELECT_FINE: 32,
     MODULATION_FINE: 33, HOLD: 64, PORTAMENTO: 65, ALL_SOUND_OFF: 120, ALL_NOTES_OFF: 123,
   };
-  // S8-15: the Jupiter-8's portamento mode controller.
-  const JUPITER_PORTAMENTO_MODE = 118;
-  const JUPITER_PORTAMENTO_MODES = { off: 0, upper: 1, on: 2 };
+  // S8-15: the Jupiter-8's PORTAMENTO SW, controller 118, a switch the
+  // engine reads as on from 64 (synth8::patch::SWITCH_ON); on is sent as
+  // the engine's own value for a switch on, off as 0. The panel's UPPER
+  // ONLY position has no message in the engine, so it is not offered.
+  const JUPITER_PORTAMENTO = { off: 0, on: MIDI.SYNTH8_SWITCH_ON };
+  // S106-41: the Juno-106's portamento takes 3 × (v ÷ 127)² seconds an
+  // octave at its PORTAMENTO knob's value v, the knob's top 127 being 3
+  // seconds (the engine's synth106::law::PORTAMENTO_LONGEST_MILLISECONDS,
+  // which this layer cannot link: the law is in the instrument's feature).
+  const JUNO_PORTAMENTO_LONGEST_MS = 3000;
   // S8-19: each assign mode as the API names it, and the position of the
   // setting `assign_mode` it is, which the host sends at its canonical
   // value (S8-21 item 4).
@@ -502,6 +511,16 @@ function soundDevices(port) {
     if (number < 0 || number >= channel.number) throw new RangeError("AUDIO_CHANNELS: an effect hears only the channels below its own");
     return number;
   }
+  // The vocoder's carrier as its controller 103 takes it (bandvocoder.md
+  // section 8; the engine's bandvocoder::CARRIER): an audio channel, 0 to
+  // 3, as it is; "own", its own carrier, as the setting's start value,
+  // which is the engine's own carrier (bandvocoder::defaults::CARRIER, 127:
+  // "4 and above, the own carrier"). It was sent as 0 and a channel n as
+  // n + 1, which the engine read as channel 0 and channel n + 1.
+  function carrierValue(channel, carrier) {
+    if (carrier === "own") return KINDS_TABLE.bandvocoder.fields[fieldNumber("bandvocoder", "carrier")].start;
+    return below(channel, carrier);
+  }
   function takeMask(channel, channels) {
     if (!Array.isArray(channels)) throw new TypeError("the channels taken are an array");
     return channels.reduce((mask, one) => mask | (1 << below(channel, one)), 0);
@@ -513,21 +532,16 @@ function soundDevices(port) {
     return found.tone;
   }
 
-  // The arpeggiators' modes as the API names them (section 3.5.7), in the
-  // order of synth60's positions; synth8 has random besides.
-  const ARPEGGIO_MODE_NAMES = ["up", "up and down", "down", "random"];
-  const ARPEGGIO_MODES = ["up", "up_and_down", "down"];
-  // synth8's positions of `arpeggio_mode`, in its order (S8-32).
-  const SYNTH8_ARPEGGIO_MODES = ["up", "down", "up_and_down", "random"];
   // synth8's ARPEGGIO_CLOCKS order (S8-33), and synth60's positions.
   const ARPEGGIO_CLOCK_NAMES = ["internal", "eighths", "eighth_triplets", "sixteenths"];
-  // A mode's place in the family's own order: synth60's up, up and down,
-  // down; synth8's up, down, up and down, random.
-  function arpeggioMode(mode, count) {
-    const place = ARPEGGIO_MODE_NAMES.indexOf(mode);
-    if (place < 0 || place >= count) throw new TypeError("an arpeggio's mode is " + ARPEGGIO_MODE_NAMES.slice(0, count).join(", "));
-    if (count === 3) return place;
-    return [0, 2, 1, 3][place];
+  // An arpeggio's mode by the name of its position of the setting
+  // `arpeggio_mode` (section 3.5.7): synth60's up, up_and_down and down
+  // (S106-42), synth8's up, down, up_and_down and random (S8-32). The verb
+  // and the setting take the same names.
+  function arpeggioMode(kind, mode) {
+    const field = KINDS_TABLE[kind].fields[fieldNumber(kind, "arpeggio_mode")];
+    if (typeof mode !== "string" || !field.values.includes(mode)) throw new TypeError("an arpeggio's mode is " + field.values.join(", "));
+    return mode;
   }
   // What steps the arpeggio: its own clock without a page's clock; on the
   // page's clock, a step each of its steps where the family has that
@@ -838,9 +852,21 @@ function soundDevices(port) {
       if (kind === "synth106") {
         methods.push({
           // S106-41: the PORTAMENTO switch and knob, settings no patch
-          // holds (DEC-7904 item 11).
+          // holds (DEC-7904 item 11). The time is the milliseconds the
+          // glide takes an octave, turned into the knob's value by the
+          // instrument's own law, T = longest × (v ÷ top)², so v = top ×
+          // √(T ÷ longest), to the nearest value.
           portamento(time, options) {
-            setSettings(device, 0, "", time === false ? { portamento: false } : { portamento: true, portamento_time: time }, options);
+            if (time === false) {
+              setSettings(device, 0, "", { portamento: false }, options);
+              return;
+            }
+            if (typeof time !== "number" || !Number.isFinite(time)) throw new TypeError("the portamento's time is milliseconds an octave, or false");
+            if (time < 0 || time > JUNO_PORTAMENTO_LONGEST_MS) {
+              throw new RangeError("FIELD_RANGE: the Juno-106's portamento is 0 to " + JUNO_PORTAMENTO_LONGEST_MS + " milliseconds an octave (S106-41), not " + time);
+            }
+            const top = KINDS_TABLE[kind].fields[fieldNumber(kind, "portamento_time")].greatest;
+            setSettings(device, 0, "", { portamento: true, portamento_time: Math.round(top * Math.sqrt(time / JUNO_PORTAMENTO_LONGEST_MS)) }, options);
           },
         });
       } else {
@@ -856,7 +882,7 @@ function soundDevices(port) {
             }
             const a = arpeggio || {};
             const settings = { arpeggio: true, arpeggio_clock: divisionOf(a) };
-            if (a.mode !== undefined) settings.arpeggio_mode = ARPEGGIO_MODES[arpeggioMode(a.mode, 3)];
+            if (a.mode !== undefined) settings.arpeggio_mode = arpeggioMode(kind, a.mode);
             if (a.range !== undefined) settings.arpeggio_range = a.range;
             if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
             setSettings(device, 0, "", settings, options);
@@ -928,11 +954,11 @@ function soundDevices(port) {
         },
         portamento(portamento, options) {
           const p = portamento || {};
-          const mode = JUPITER_PORTAMENTO_MODES[p.mode];
-          if (mode === undefined) throw new TypeError("the portamento mode is upper, off or on");
+          const mode = Object.prototype.hasOwnProperty.call(JUPITER_PORTAMENTO, p.mode) ? JUPITER_PORTAMENTO[p.mode] : undefined;
+          if (mode === undefined) throw new TypeError("the portamento mode is off or on");
           const messages = [];
           if (p.rate !== undefined) messages.push([MIDI.CONTROL_CHANGE, CC.PORTAMENTO_TIME, data(p.rate, "a portamento rate")]);
-          messages.push([MIDI.CONTROL_CHANGE, JUPITER_PORTAMENTO_MODE, mode]);
+          messages.push([MIDI.CONTROL_CHANGE, MIDI.SYNTH8_PORTAMENTO_SWITCH, mode]);
           send(device, messages, options);
         },
         balance(amount, options) { control(device, 0, CC.BALANCE, amount, options); },
@@ -947,7 +973,7 @@ function soundDevices(port) {
           const a = arpeggio || {};
           // The positions of the settings, by their names (S8-32).
           const settings = { arpeggio: true, arpeggio_clock: divisionOf(a) };
-          if (a.mode !== undefined) settings.arpeggio_mode = SYNTH8_ARPEGGIO_MODES[arpeggioMode(a.mode, 4)];
+          if (a.mode !== undefined) settings.arpeggio_mode = arpeggioMode(kind, a.mode);
           if (a.range !== undefined) settings.arpeggio_range = int(a.range, undefined, "an arpeggio's range");
           if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
           setSettings(device, 0, "", settings, options);
@@ -1102,7 +1128,7 @@ function soundDevices(port) {
             setSettings(device, 0, "", named, o);
           },
           carrier(carrier, options) {
-            setSettings(device, 0, "", "carrier", carrier === "own" ? 0 : below(channel, carrier) + 1, options);
+            setSettings(device, 0, "", "carrier", carrierValue(channel, carrier), options);
           },
           hold(down, options) { control(device, 0, CC.HOLD, down ? DATA_MASK : 0, options); },
           freeze: freeze("release"),
@@ -1135,7 +1161,7 @@ function soundDevices(port) {
       if (o.take !== undefined) named.take = takeMask(channel, o.take);
       settings(pairsOf(kind, named, ""));
       if (o.modulator !== undefined) settings([[fieldNumber(kind, "modulator"), settingValue(kind, fieldNumber(kind, "modulator"), below(channel, o.modulator))]]);
-      if (o.carrier !== undefined) settings([[fieldNumber(kind, "carrier"), o.carrier === "own" ? 0 : below(channel, o.carrier) + 1]]);
+      if (o.carrier !== undefined) settings([[fieldNumber(kind, "carrier"), carrierValue(channel, o.carrier)]]);
     }
     return new Uint8Array(list);
   }
