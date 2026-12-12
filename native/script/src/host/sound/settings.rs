@@ -60,6 +60,12 @@ pub(super) fn set_field(code: u8, variant: u8, part: u8, number: u16, value: i32
     owned(messages)
 }
 
+/// Whether setting `number` of the kind is set only at a start (TE-3);
+/// a number of no setting is not, and `set_field` refuses it.
+pub(super) fn start_only(code: u8, variant: u8, number: u16) -> bool {
+    field(code, variant, number).is_ok_and(|setting| !setting.settable)
+}
+
 /// The family's answer as the messages held.
 fn owned(messages: Result<SettingMessages, SettingError>) -> Result<Vec<Owned>, Reply> {
     match messages {

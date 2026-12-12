@@ -627,6 +627,75 @@ fn starts_patches_registers_and_settings_are_the_engines_own_messages() {
     );
 }
 
+/// What a sound operation sends, without the device and time it is for.
+fn message_of(operation: &SoundOperation) -> Option<(u8, u8, u8, Vec<u8>)> {
+    match operation {
+        SoundOperation::Midi { status, data1, data2, .. } => Some((*status, *data1, *data2, Vec::new())),
+        SoundOperation::SystemExclusive { bytes, .. } => Some((0xF0, 0, 0, bytes.clone())),
+        _ => None,
+    }
+}
+
+/// Section 3.5.5's `start` and section 16's `MOST_BLOCK_BYTES` (TODO-7995):
+/// a setup larger than one block fills the setup block and sends the rest
+/// after the start as ordinary messages at the start's time, so that a
+/// whole synth53 panel, as page 124 of the audio demonstration channel
+/// starts its device with, makes the device with every setting; a setting
+/// only a start sets that falls beyond the block refuses the start.
+#[test]
+fn a_setup_beyond_one_block_follows_the_start_as_ordinary_messages() {
+    use crate::limits::MOST_BLOCK_BYTES;
+    use neoteletext_audio_instruments::effects::interface::{ECHO_TIME_COARSE, setting_of_code as setting};
+    use neoteletext_audio_instruments::midi::block::check;
+    const SYNTH53: i32 = 16;
+    const SETUP_SETTING: u8 = 3;
+    const SETUP_CONTROL: u8 = 2;
+    const AT: u16 = 40;
+    let fields = neoteletext_audio_instruments::watch::settings(16, 0).unwrap();
+    let pairs: Vec<(u16, u16)> = (0..fields.len())
+        .map(|index| {
+            let number = u16::try_from(index).unwrap();
+            let value = sound::default_value(16, 0, number).unwrap_or(fields[index].least);
+            (number, u16::try_from(value).unwrap())
+        })
+        .collect();
+    let list: Vec<u8> = pairs.iter().flat_map(|(number, value)| [[SETUP_SETTING].as_slice(), &number.to_be_bytes(), &value.to_be_bytes()].concat()).collect();
+    let mut host = host();
+    let Reply::Int(device) = call_bytes(&mut host, Op::SYNTH_START, &[0, SYNTH53, 0, 100, FADE, 0, 0, 0, i32::from(AT)], &list) else {
+        panic!("the start was refused")
+    };
+    let sent = sound(&host.take_batch(1, &[]));
+    let Some(SoundOperation::LocalStart { setup, at: AT, .. }) = sent.first() else { panic!("no start: {sent:?}") };
+    assert!(setup.len() <= MOST_BLOCK_BYTES, "the setup block is within its bound");
+    let in_block = check(setup).unwrap();
+    let local = u16::try_from(device).unwrap();
+    let beyond = &sent[1..];
+    assert!(!beyond.is_empty(), "a whole synth53 panel is more than one block");
+    assert!(
+        beyond.iter().all(|operation| matches!(operation, SoundOperation::Midi { local: to, at: AT, .. } | SoundOperation::SystemExclusive { local: to, at: AT, .. } if *to == local)),
+        "the rest follows the start, to its device, at its time: {beyond:?}"
+    );
+    // The same settings set on a device already started are the messages
+    // the block and what follows it hold together, the last ones those
+    // that follow the start, in order.
+    let other = start(&mut host, 1, SYNTH53, 0);
+    assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[other, 3, 1, 0], &settings_bytes(&pairs)), Reply::Undefined);
+    let settings_sent: Vec<_> = sound(&host.take_batch(2, &[])).iter().filter_map(message_of).collect();
+    assert_eq!(in_block + beyond.len(), settings_sent.len(), "every setting is sent, in the block or after it");
+    let followed: Vec<_> = beyond.iter().filter_map(message_of).collect();
+    assert_eq!(settings_sent[settings_sent.len() - followed.len()..], followed[..]);
+    // The tape echo's tape length is read only at the start (TE-3): after
+    // more controls than one block holds, it would come too late.
+    let (tape, _) = setting(22, "tape_length").unwrap();
+    let controls: Vec<u8> = (0..MOST_BLOCK_BYTES / 3).flat_map(|_| [SETUP_CONTROL, 0, ECHO_TIME_COARSE, 3]).collect();
+    let mut late = controls.clone();
+    late.extend([SETUP_SETTING, 0, u8::try_from(tape).unwrap(), 0, 32]);
+    refuses(&mut host, "MOST_BLOCK_BYTES", |host| call_bytes(host, Op::SYNTH_START, &[2, 22, 0, 100, FADE, 0, 0, 0, 0], &late));
+    let mut early = vec![SETUP_SETTING, 0, u8::try_from(tape).unwrap(), 0, 32];
+    early.extend(controls);
+    assert!(matches!(call_bytes(&mut host, Op::SYNTH_START, &[2, 22, 0, 100, FADE, 0, 0, 0, 0], &early), Reply::Int(_)), "in the block, it starts");
+}
+
 /// DEC-7904 items 6, 7 and 14 (DEC-7888): any number of devices share a
 /// channel, instruments and effects alike, with no count of them; a
 /// start the instrument process refused, and a device the render
