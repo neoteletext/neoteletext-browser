@@ -144,9 +144,7 @@ impl App {
         // changed nothing is not presented, and the window keeps the last.
         #[cfg(feature = "timed-test")]
         protocol::timed_test::mark("interface", "scene", Instant::now(), format_args!(""));
-        let damage = self.view.painter.render();
-        #[cfg(feature = "timed-test")]
-        protocol::timed_test::mark("interface", "rendered", Instant::now(), format_args!(""));
+        let damage = self.view.painter.prepare();
         // A frame that changed nothing delays no frame after it
         // (REQ-RCH-001).
         self.view.pace.drawn(now, !damage.is_empty());
@@ -160,10 +158,16 @@ impl App {
         let drawn = started.elapsed();
         let Ok(mut buffer) = graphics.surface.buffer_mut() else { return };
         let age = buffer.age();
-        self.view.painter.copy_to(&mut buffer, &damage, age);
+        // Drawn straight into the buffer when it holds the last frame;
+        // otherwise only what it lacks is copied to it (TODO-6563 idea 18).
+        self.view.painter.draw_into(&mut buffer, &damage, age);
         let copied = started.elapsed();
         #[cfg(feature = "timed-test")]
-        protocol::timed_test::mark("interface", "copied", Instant::now(), format_args!(""));
+        {
+            let at = Instant::now();
+            protocol::timed_test::mark("interface", "rendered", at, format_args!(""));
+            protocol::timed_test::mark("interface", "copied", at, format_args!(""));
+        }
         graphics.window.pre_present_notify();
         let rects: Vec<presenter::Rect> = damage
             .boxes()
@@ -194,7 +198,7 @@ impl App {
             let presented = started.elapsed();
             let pixels: u32 = damage.boxes().iter().map(|area| area.area()).sum();
             eprintln!(
-                "neoteletext-interface: frame at {now} ms: drawn {:?}, rendered {:?}, presented {:?}, {width}x{height}, damage {} boxes, {pixels} pixels, age {age}",
+                "neoteletext-interface: frame at {now} ms: scene {:?}, drawn into the buffer {:?}, presented {:?}, {width}x{height}, damage {} boxes, {pixels} pixels, age {age}",
                 drawn,
                 copied.saturating_sub(drawn),
                 presented.saturating_sub(copied),
@@ -324,25 +328,37 @@ impl App {
     /// it is not shown: changes to a page no longer held, or a broken frame,
     /// which ends the interface.
     pub(super) fn show_frame(&mut self, event_loop: &ActiveEventLoop, key: PageKey, version: u32, image: &[u8]) -> bool {
-        let held = self.view.held.get(&key).map(|(version, indices)| (*version, indices.as_slice()));
-        let image = match frame::decode(image, held) {
-            Ok(image) => image,
+        // The frame held is read into in place: a changed area is laid over
+        // it, and only that area is coloured again and drawn (TODO-6563
+        // item 3).
+        let (base, colours, mut indices) =
+            self.view.held.remove(&key).map_or((None, None, Vec::new()), |(version, colours, indices)| (Some(version), Some(colours), indices));
+        let held = base.map(|version| frame::Held { version, colours });
+        let read = match frame::decode_into(image, held, &mut indices) {
+            Ok(read) => read,
             // Changes to a page this window stopped showing while
             // they were on their way: the trusted core sends the
             // page whole when it is shown again.
-            Err(FrameError::Base) if held.is_none() => return false,
+            Err(FrameError::Base) if base.is_none() => return false,
             Err(error) => {
                 self.exit = Some(format!("bad page image from the trusted core: {error}"));
                 event_loop.exit();
                 return false;
             }
         };
-        if let Err(error) = self.view.painter.set_page(key, &image.palette, image.screen, &image.indices) {
+        let painted = match read.area.filter(|area| !area.whole()) {
+            Some(area) => {
+                let dots = draw_raster::DeviceBox { x0: area.x, y0: area.y, x1: area.x.saturating_add(area.width), y1: area.y.saturating_add(area.height) };
+                self.view.painter.set_page_area(key, &read.palette, read.screen, &indices, dots)
+            }
+            None => self.view.painter.set_page(key, &read.palette, read.screen, &indices),
+        };
+        if let Err(error) = painted {
             self.exit = Some(format!("bad page image: {error:?}"));
             event_loop.exit();
             return false;
         }
-        self.view.held.insert(key, (version, image.indices));
+        self.view.held.insert(key, (version, read.palette.len(), indices));
         self.view.browser.frame_version(key, version);
         true
     }

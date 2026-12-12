@@ -141,6 +141,12 @@ pub(crate) struct ImagePaint<'a> {
     /// The first device column the taps are for.
     from: u16,
     columns: Vec<Tap>,
+    /// For nearest sampling, the columns as runs that take one pixel of
+    /// the image, as its pixel and how many columns take it: an image
+    /// drawn larger, as a teletext page always is, fills a row a block at
+    /// a time instead of a column at a time (TODO-6563 idea 18). The same
+    /// pixels as the taps, column for column, by construction.
+    runs: Vec<(usize, usize)>,
     /// The taps down, first column and length of the last row made: a row
     /// that samples the same is not made again.
     last: Option<(Tap, u16, usize)>,
@@ -153,8 +159,17 @@ impl<'a> ImagePaint<'a> {
     /// `pixels` mapped to device pixels by `across` and `down`, for the
     /// columns `from..to`.
     pub(crate) fn new(pixels: &'a Pixels, sampling: Sampling, across: Axis, down: Axis, from: u16, to: u16) -> Self {
-        let columns = (from..to).map(|column| tap(across, column, pixels.width, sampling)).collect();
-        Self { pixels, sampling, down, from, columns, last: None, mixed: Vec::new() }
+        let columns: Vec<Tap> = (from..to).map(|column| tap(across, column, pixels.width, sampling)).collect();
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        if sampling == Sampling::Nearest {
+            for column in &columns {
+                match runs.last_mut() {
+                    Some((pixel, count)) if *pixel == column.first => *count = count.saturating_add(1),
+                    _ => runs.push((column.first, 1)),
+                }
+            }
+        }
+        Self { pixels, sampling, down, from, columns, runs, last: None, mixed: Vec::new() }
     }
 
     /// The colours of `length` pixels of row `y` from column `x`, as 0RGB
@@ -171,6 +186,12 @@ impl<'a> ImagePaint<'a> {
         let columns = self.columns.get(skip..skip.saturating_add(length)).unwrap_or_default();
         let (upper, lower) = (self.pixels.row(row.first), self.pixels.row(row.second));
         match self.sampling {
+            // The whole width, as a box's row mostly is: run by run.
+            Sampling::Nearest if skip == 0 && length == self.columns.len() => {
+                for &(pixel, count) in &self.runs {
+                    out.extend(core::iter::repeat_n(upper.get(pixel).copied().unwrap_or_default(), count));
+                }
+            }
             Sampling::Nearest => out.extend(columns.iter().map(|column| upper.get(column.first).copied().unwrap_or_default())),
             Sampling::Smooth => {
                 // Down first, once for each column of the image the taps

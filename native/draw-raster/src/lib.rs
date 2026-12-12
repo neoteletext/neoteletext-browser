@@ -8,7 +8,10 @@
 //!
 //! A frame's drawing calls are kept and compared with the last frame's;
 //! only the box of device pixels that holds every call that changed is
-//! drawn again (`damage`).
+//! drawn again (`damage`). It is drawn straight into the presenter's
+//! buffer when that holds the last frame, with no copy; otherwise into the
+//! painter's own copy of the window, from which only what the buffer lacks
+//! is copied (TODO-6563 idea 18).
 
 // No panicking constructs: it draws the pages and the text the trusted
 // core sends, in the interface's process (finding F-105). The same list is
@@ -38,7 +41,7 @@ mod text;
 pub use damage::{Damage, DeviceBox, MAX_BOXES};
 pub use pages::RegisPart;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use interface_core::canvas::{PAGE_HEIGHT, PAGE_WIDTH, PageKey};
@@ -54,6 +57,13 @@ use crate::text::StyleKey;
 
 const OPAQUE: u8 = u8::MAX;
 const PAGE_DOTS: usize = PAGE_WIDTH as usize * PAGE_HEIGHT as usize;
+/// How many frames presented back the damage of each is kept: a buffer
+/// that holds a frame up to one more than this old is given only what
+/// changed since, and an older one is written whole. A presenter's buffer
+/// holds the last frame (macOS's layer, Windows' window: an age of one)
+/// or, with Wayland's two shared memory buffers, the one before (two);
+/// three is room for a compositor that keeps a buffer a frame longer.
+const KEPT_DAMAGES: usize = 3;
 const ROBOTO: &[u8] = include_bytes!("../fonts/Roboto.ttf");
 const OPEN_SANS: &[u8] = include_bytes!("../fonts/OpenSans.ttf");
 
@@ -78,9 +88,18 @@ impl Family {
 /// The drawing back end on the processor: draws into the window's pixels
 /// with its own rasteriser and lays text out with `parley`.
 pub struct Painter {
-    /// The whole window, one 0RGB word a pixel, as the last frame left it,
-    /// and the clips open while a box is drawn.
+    /// The window's size and the clips open while a box is drawn.
     surface: Surface,
+    /// The painter's own copy of the window, one 0RGB word a pixel, as the
+    /// last frame drawn into it left it.
+    words: Vec<u32>,
+    /// Where the painter's own copy is behind the window: the boxes drawn
+    /// straight into a presenter's buffer since it was last drawn into.
+    behind: Damage,
+    /// The damage of each of the last frames presented, oldest first, at
+    /// most [`KEPT_DAMAGES`]: what a buffer that holds an older frame
+    /// lacks.
+    history: VecDeque<Damage>,
     /// The rasteriser's working store.
     scratch: Scratch,
     /// Glyph outlines, hinted at the sizes drawn.
@@ -155,6 +174,9 @@ impl Painter {
         }
         Self {
             surface: Surface::new(0, 0),
+            words: Vec::new(),
+            behind: Damage::default(),
+            history: VecDeque::new(),
             scratch: Scratch::default(),
             glyphs: Glyphs::default(),
             fonts,
@@ -189,6 +211,10 @@ impl Painter {
             self.width = width;
             self.height = height;
             self.surface = Surface::new(width, height);
+            self.words = vec![0; self.surface.words()];
+            // The whole window is drawn next, wherever it goes.
+            self.behind = Damage::default();
+            self.history.clear();
             self.whole = true;
         }
         self.scale = scale;
@@ -205,9 +231,10 @@ impl Painter {
         DeviceBox::whole(self.width, self.height)
     }
 
-    /// Draws what changed since the last frame into the painter's copy of
-    /// the window, and says where: empty when nothing did.
-    pub fn render(&mut self) -> Damage {
+    /// Works out what changed since the last frame, without drawing it:
+    /// empty when nothing did, and nothing need be drawn or presented.
+    /// [`Painter::draw_into`] draws it.
+    pub fn prepare(&mut self) -> Damage {
         let frame = std::mem::take(&mut self.frame);
         self.glyphs.next_frame();
         let damage = if self.whole {
@@ -220,37 +247,106 @@ impl Painter {
         self.whole = false;
         self.changed.clear();
         self.regis_changed.clear();
-        for &area in damage.boxes() {
-            self.draw_box(&frame, area);
-        }
         self.last = frame;
         damage
     }
 
-    /// Writes the window into a surface's `words`, as one 0RGB word a
-    /// pixel: only `damage` when the surface holds the last frame (an
-    /// `age` of one), or all of it.
-    pub fn copy_to(&self, words: &mut [u32], damage: &Damage, age: u8) {
-        let drawn = &self.surface.words;
-        if age != 1 || words.len() != drawn.len() {
-            words.iter_mut().zip(drawn).for_each(|(word, &drawn)| *word = drawn);
+    /// Draws `damage`, as [`Painter::prepare`] gave it, into `target`, a
+    /// presenter's buffer of the window's size that holds the frame
+    /// presented `age` frames ago (0: not known). When it holds the last
+    /// (an age of one) the damage is drawn straight into it, with no copy.
+    /// Otherwise it is drawn into the painter's own copy, with what that
+    /// copy is behind, and copied out: only the boxes changed since the
+    /// buffer's frame when the painter kept them, else the whole window.
+    /// Called once for each frame presented, which its damage is kept as.
+    pub fn draw_into(&mut self, target: &mut [u32], damage: &Damage, age: u8) {
+        if damage.is_empty() {
             return;
         }
-        let width = usize::from(self.width);
-        for area in damage.boxes() {
-            for row in area.y0..area.y1 {
-                let Some(start) = usize::from(row).checked_mul(width).and_then(|start| start.checked_add(usize::from(area.x0))) else { continue };
-                let range = start..start.saturating_add(usize::from(area.width()));
-                if let (Some(to), Some(from)) = (words.get_mut(range.clone()), drawn.get(range)) {
-                    to.copy_from_slice(from);
+        let frame = std::mem::take(&mut self.last);
+        let fits = target.len() == self.words.len();
+        if age == 1 && fits {
+            for &area in damage.boxes() {
+                self.draw_box(target, &frame, area);
+                self.behind.add(area);
+            }
+        } else {
+            self.draw_own(&frame, damage);
+            // The frames presented since the buffer's: the last `age - 1`.
+            let back = usize::from(age).checked_sub(1).filter(|&back| age != 0 && fits && back <= self.history.len());
+            match back {
+                Some(back) => {
+                    let mut lacking = damage.clone();
+                    for kept in self.history.iter().rev().take(back) {
+                        for &area in kept.boxes() {
+                            lacking.add(area);
+                        }
+                    }
+                    copy_boxes(&self.words, target, self.width, &lacking);
                 }
+                None => target.iter_mut().zip(&self.words).for_each(|(word, &drawn)| *word = drawn),
             }
         }
+        self.last = frame;
+        if self.history.len() >= KEPT_DAMAGES {
+            self.history.pop_front();
+        }
+        self.history.push_back(damage.clone());
+    }
+
+    /// Draws `damage`, and every box the painter's own copy is behind, of
+    /// `frame` into the painter's own copy.
+    fn draw_own(&mut self, frame: &Frame, damage: &Damage) {
+        let mut owed = std::mem::take(&mut self.behind);
+        for &area in damage.boxes() {
+            owed.add(area);
+        }
+        let mut words = std::mem::take(&mut self.words);
+        for &area in owed.boxes() {
+            self.draw_box(&mut words, frame, area);
+        }
+        self.words = words;
+    }
+
+    /// Draws what changed since the last frame into the painter's own copy
+    /// of the window, and says where: empty when nothing did.
+    pub fn render(&mut self) -> Damage {
+        let damage = self.prepare();
+        let frame = std::mem::take(&mut self.last);
+        self.draw_own(&frame, &damage);
+        self.last = frame;
+        damage
+    }
+
+    /// Writes the painter's own copy of the window into a surface's
+    /// `words`, as one 0RGB word a pixel: only `damage` when the surface
+    /// holds the last frame (an `age` of one), or all of it.
+    pub fn copy_to(&self, words: &mut [u32], damage: &Damage, age: u8) {
+        if age != 1 || words.len() != self.words.len() {
+            words.iter_mut().zip(&self.words).for_each(|(word, &drawn)| *word = drawn);
+            return;
+        }
+        copy_boxes(&self.words, words, self.width, damage);
     }
 
     /// Renders the frame and writes the whole window into `words`.
     pub fn finish(&mut self, words: &mut [u32]) {
         let damage = self.render();
         self.copy_to(words, &damage, 0);
+    }
+}
+
+/// Copies the boxes of `damage` from `from` to `to`, two windows `width`
+/// pixels across of the same size.
+fn copy_boxes(from: &[u32], to: &mut [u32], width: u16, damage: &Damage) {
+    let width = usize::from(width);
+    for area in damage.boxes() {
+        for row in area.y0..area.y1 {
+            let Some(start) = usize::from(row).checked_mul(width).and_then(|start| start.checked_add(usize::from(area.x0))) else { continue };
+            let range = start..start.saturating_add(usize::from(area.width()));
+            if let (Some(to), Some(from)) = (to.get_mut(range.clone()), from.get(range)) {
+                to.copy_from_slice(from);
+            }
+        }
     }
 }

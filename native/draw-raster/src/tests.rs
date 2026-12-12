@@ -380,6 +380,56 @@ fn the_aspect_correction_stretches_the_drawn_page_and_keeps_its_screen() {
     assert!(on.0.abs_diff(off.0 * 16 / 13) <= 1, "16/13 as wide: {off:?} {on:?}");
 }
 
+/// TODO-6563 idea 18: drawn straight into a buffer that holds the last
+/// frame, into one of two buffers presented in turn (an age of two, as
+/// Wayland's are), or into a new buffer, every buffer presented holds what
+/// a painter drawing every frame whole draws; so does one presented after
+/// frames drawn into another, which the painter's own copy was behind.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "a test's small frame numbers and sizes"
+)]
+fn a_frame_drawn_into_the_buffer_is_the_frame_drawn_whole() {
+    const SIZE: (u16, u16) = (8, 6);
+    const FRAMES: usize = 12;
+    let words = usize::from(SIZE.0) * usize::from(SIZE.1);
+    // A frame: the window grey, and a box that moves and changes colour.
+    let scene = |painter: &mut Painter, frame: usize| {
+        painter.begin(SIZE.0, SIZE.1, 1.0);
+        painter.fill(Rect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 6.0 }, 0.0, Colour { red: 9, green: 9, blue: 9 });
+        let at = (frame % 6) as f64;
+        let ink = (frame * 20) as u8;
+        painter.fill(Rect { x0: at, y0: at.min(4.0), x1: at + 2.0, y1: at.min(4.0) + 2.0 }, 0.0, Colour { red: ink, green: 1, blue: 2 });
+    };
+    // The buffers a presenter cycles through, each with the frame it last
+    // held; which is presented each frame.
+    for (name, buffers, order) in [
+        ("one buffer", 1, (0..FRAMES).map(|_| 0).collect::<Vec<usize>>()),
+        ("two in turn", 2, (0..FRAMES).map(|frame| frame % 2).collect()),
+        ("one, then another, then the first", 2, (0..FRAMES).map(|frame| usize::from((5..8).contains(&frame))).collect()),
+    ] {
+        let (mut painter, mut whole) = (Painter::new(Family::Roboto), Painter::new(Family::Roboto));
+        let mut held: Vec<(Vec<u32>, Option<usize>)> = (0..buffers).map(|_| (vec![0; words], None)).collect();
+        let mut expected = vec![0; words];
+        for (frame, &buffer) in order.iter().enumerate() {
+            scene(&mut painter, frame);
+            let damage = painter.prepare();
+            scene(&mut whole, frame);
+            whole.redraw_whole();
+            whole.finish(&mut expected);
+            let (target, last) = &mut held[buffer];
+            let age = last.map_or(0, |last| u8::try_from(frame - last).unwrap_or(0));
+            painter.draw_into(target, &damage, age);
+            *last = Some(frame);
+            assert_eq!(*target, expected, "{name}: frame {frame}, age {age}");
+        }
+    }
+}
+
 #[test]
 fn a_surface_that_holds_the_last_frame_takes_only_the_damage() {
     let mut painter = Painter::new(Family::Roboto);
@@ -428,6 +478,51 @@ fn a_page_with_an_index_outside_its_palette_is_refused() {
     indices[7] = 0;
     assert_eq!(painter.set_page(key, &[[9, 8, 7]], 0, &indices), Ok(()));
     assert_eq!(painter.screen(key), Some(Colour { red: 9, green: 8, blue: 7 }));
+}
+
+/// TODO-6563 item 3: a page's new frame given with the area it changed is
+/// coloured again only there, in place, and draws and marks as changed
+/// what the same frame given whole does; an area outside the page, or an
+/// index outside the palette, is refused.
+#[test]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing, reason = "a test's own sizes and places")]
+fn a_page_area_is_the_page_set_whole() {
+    const WINDOW: (u16, u16) = (600, 500);
+    let key = PageKey { channel: 1, page: 0x100 };
+    let palette = [[0, 0, 0], [255, 255, 255], [255, 0, 0]];
+    let before = vec![1; PAGE_DOTS];
+    let width = usize::from(PAGE_WIDTH);
+    // The cell at column 3, row 2, part of it red, and the area given
+    // larger than what changed, as a decoder's damage may be.
+    let mut after = before.clone();
+    for y in 42..58 {
+        for x in 38..46 {
+            after[y * width + x] = 2;
+        }
+    }
+    let area = DeviceBox { x0: 36, y0: 40, x1: 48, y1: 60 };
+    let drawn = |painter: &mut Painter| {
+        painter.begin(WINDOW.0, WINDOW.1, 1.0);
+        assert!(painter.page(key, Rect { x0: 0.0, y0: 0.0, x1: f64::from(WINDOW.0), y1: f64::from(WINDOW.1) }));
+        let mut words = vec![0; usize::from(WINDOW.0) * usize::from(WINDOW.1)];
+        painter.finish(&mut words);
+        words
+    };
+    let (mut whole, mut part) = (Painter::new(Family::Roboto), Painter::new(Family::Roboto));
+    for painter in [&mut whole, &mut part] {
+        painter.set_page(key, &palette, 0, &before).unwrap();
+        drawn(painter);
+    }
+    whole.set_page(key, &palette, 0, &after).unwrap();
+    part.set_page_area(key, &palette, 0, &after, area).unwrap();
+    assert_eq!(part.changed.get(&key), whole.changed.get(&key), "the dots that changed, and no more");
+    assert_eq!(part.changed.get(&key), Some(&DeviceBox { x0: 38, y0: 42, x1: 46, y1: 58 }));
+    assert!(drawn(&mut part) == drawn(&mut whole), "drawn alike");
+    let outside = DeviceBox { x0: PAGE_WIDTH - 4, y0: 0, x1: PAGE_WIDTH + 8, y1: 20 };
+    assert_eq!(part.set_page_area(key, &palette, 0, &after, outside), Err(PageError::Size));
+    let mut broken = after.clone();
+    broken[41 * width + 40] = 3;
+    assert_eq!(part.set_page_area(key, &palette, 0, &broken, area), Err(PageError::Index));
 }
 
 /// A ReGIS picture's bytes: every pixel colour 0 but `lit`, pixels of
