@@ -40,6 +40,9 @@ count_file="$checkout/native/build-number"
 # ended: the flag answers in milliseconds, and a broker started instead is
 # not waited for.
 readonly RUN_SECONDS=10
+# The seconds a program asked to end at RUN_SECONDS has before it is
+# killed.
+readonly KILL_SECONDS=2
 # The largest third number a version holds (`update::version::Version`),
 # after which the count starts again at 1 (REQ-7047 item 3).
 readonly LARGEST_COUNT=65535
@@ -74,16 +77,30 @@ build() {
 
 # Runs the program with the arguments given, apart from the owner's
 # session: stdout in $log/stdout, stderr in $log/stderr, its status
-# returned. Anything it started is ended after RUN_SECONDS.
+# returned. Anything it started is ended after RUN_SECONDS. The deadline
+# is kept here, not by timeout(1), which macOS does not have.
 run_apart() {
     rm -rf -- "$home"
     mkdir -p "$home/config" "$home/data" "$home/cache" "$home/state" "$home/runtime" "$home/tmp"
     chmod 700 "$home/runtime"
-    local status=0
+    local status=0 started watcher
     env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" \
         XDG_STATE_HOME="$home/state" XDG_RUNTIME_DIR="$home/runtime" TMPDIR="$home/tmp" \
-        timeout --kill-after=2 "$RUN_SECONDS" "$@" >"$log/stdout" 2>"$log/stderr" </dev/null || status=$?
-    # A confined process may have left timeout's process group.
+        "$@" >"$log/stdout" 2>"$log/stderr" </dev/null &
+    started=$!
+    (
+        sleep "$RUN_SECONDS"
+        kill -TERM "$started" 2>/dev/null || exit 0
+        sleep "$KILL_SECONDS"
+        kill -KILL "$started" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    wait "$started" || status=$?
+    # The watcher and its sleep, which would otherwise outlive the test.
+    pkill -KILL -P "$watcher" 2>/dev/null
+    kill -KILL "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    # A confined process may have left the program's process group.
     pkill -KILL -f "^$program" 2>/dev/null
     return "$status"
 }
@@ -192,9 +209,18 @@ a_release_build_is_the_named_version_and_counts_nothing() {
 
 # REQ-7047 verification (f) and item 4: `neoteletext --version` alone
 # prints the program's name, its version and a line end on standard
-# output and succeeds, with no display, starting no process or thread and
-# connecting to nothing (a window needs a connection to the display).
-the_version_flag_prints_the_version_and_starts_nothing() {
+# output and succeeds, with no display.
+the_version_flag_prints_the_version() {
+    printf '20\n' >"$count_file"
+    build || { cat "$log/build"; return 1; }
+    run_apart "$program" --version || { echo "--version failed:"; cat "$log/stdout" "$log/stderr"; return 1; }
+    cmp -s "$log/stdout" <(printf 'neoteletext %s.21\n' "$major_minor") || { echo "--version printed:"; od -c "$log/stdout" | head; return 1; }
+}
+
+# REQ-7047 verification (f) and item 4: and it starts no process or
+# thread and connects to nothing (a window needs a connection to the
+# display), as strace sees it.
+the_version_flag_starts_nothing() {
     printf '20\n' >"$count_file"
     build || { cat "$log/build"; return 1; }
     local trace="$log/trace"
@@ -213,7 +239,12 @@ run_test a_number_above_the_largest_is_not_a_count a_number_above_the_largest_is
 run_test more_than_six_bytes_are_not_a_count more_than_six_bytes_are_not_a_count
 run_test the_count_starts_again_after_the_largest the_count_starts_again_after_the_largest
 run_test a_release_build_is_the_named_version_and_counts_nothing a_release_build_is_the_named_version_and_counts_nothing
-run_test the_version_flag_prints_the_version_and_starts_nothing the_version_flag_prints_the_version_and_starts_nothing
+run_test the_version_flag_prints_the_version the_version_flag_prints_the_version
+if [[ "$(uname -s)" == Linux ]]; then
+    run_test the_version_flag_starts_nothing the_version_flag_starts_nothing
+else
+    ignore_test the_version_flag_starts_nothing "needs strace, which is Linux's (macOS's dtruss needs System Integrity Protection off): the push gate on Linux runs it"
+fi
 # Running `--version extra` starts the browser, which no test may do; the
 # flag is read inside main(), where no test can reach it.
 ignore_test version_with_another_argument_is_not_the_flag "untested: main() reads the flag inline, so only running the browser could show it; needs the argument check moved into a function a unit test can call"
