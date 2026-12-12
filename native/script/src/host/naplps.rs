@@ -87,6 +87,17 @@ struct Held {
     bytes: Vec<u8>,
 }
 
+/// The stream as it was before a call began its first generation.
+struct Unstarted {
+    state: State,
+    staged: Vec<u8>,
+    new_generation: bool,
+    callback_bytes: usize,
+    second: VecDeque<(u64, usize)>,
+    generation_tick: Option<u64>,
+    wait_tenths: u32,
+}
+
 /// What the host keeps for the open page's NAPLPS.
 #[derive(Clone, Debug)]
 #[expect(clippy::struct_excessive_bools, reason = "four independent facts: which context draws, whether the generation started and whether the step opens one")]
@@ -335,6 +346,32 @@ impl Naplps {
         (encoder.out, state)
     }
 
+    /// What [`Naplps::begin`] changes, kept while no generation has begun,
+    /// so that a refused call can leave things as they were.
+    fn unstarted(&self) -> Option<Unstarted> {
+        (!self.started).then(|| Unstarted {
+            state: self.state.clone(),
+            staged: self.staged.clone(),
+            new_generation: self.new_generation,
+            callback_bytes: self.callback_bytes,
+            second: self.second.clone(),
+            generation_tick: self.generation_tick,
+            wait_tenths: self.wait_tenths,
+        })
+    }
+
+    /// Undoes [`Naplps::begin`] to what [`Naplps::unstarted`] kept.
+    fn unbegin(&mut self, unstarted: Unstarted) {
+        self.started = false;
+        self.state = unstarted.state;
+        self.staged = unstarted.staged;
+        self.new_generation = unstarted.new_generation;
+        self.callback_bytes = unstarted.callback_bytes;
+        self.second = unstarted.second;
+        self.generation_tick = unstarted.generation_tick;
+        self.wait_tenths = unstarted.wait_tenths;
+    }
+
     /// Starts the first generation if none has begun: its opening is
     /// owed by the host and staged as a new generation.
     fn begin(&mut self) {
@@ -554,6 +591,23 @@ impl Host {
             let (width, height) = measure_text(text, &text_path, attributes, &self.naplps.language)?;
             return Ok(Reply::Text(format!("{{\"width\":{width},\"height\":{height}}}")));
         }
+        // A call that throws changes nothing (script-api.md's conventions):
+        // one refused while it would open the first generation does not
+        // leave that generation's opening, a RESET that wipes the page
+        // file's picture, staged.
+        let unstarted = self.naplps.unstarted();
+        let reply = self.naplps_stream_operation(context, op, ints, payload);
+        if reply.is_err()
+            && let Some(unstarted) = unstarted
+        {
+            self.naplps.unbegin(unstarted);
+        }
+        reply
+    }
+
+    /// The NAPLPS operations on the picture stream, the colour map and the
+    /// definitions: every one that may open the first generation.
+    fn naplps_stream_operation(&mut self, context: ContextId, op: Op, ints: &Ints<'_>, payload: Payload<'_>) -> Result<Reply, Reply> {
         // The channel context defines the macros its objects use, in its
         // own share of the macro set (section 3.1: "NAPLPS objects and
         // regions in layer 3 and the macros they use").
