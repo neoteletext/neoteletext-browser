@@ -118,7 +118,10 @@ fn in_worker(given: &[Blob], outside: &mut Local) -> Result<Vec<Blob>, Failure> 
         program: &program,
         arguments: &arguments,
         role: confine::Role::Script,
-        environment: &[],
+        // What the browser gives its script host: nothing on Linux and macOS;
+        // on Windows the profile folders, without which no AppContainer can be
+        // made and the worker is not started (decision 58).
+        environment: &confine::environment(confine::Role::Script),
         writable: None,
         image: None,
     })
