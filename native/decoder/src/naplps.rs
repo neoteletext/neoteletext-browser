@@ -64,7 +64,7 @@ use protocol::regis::{REGIS_COLOURS, RegisPick, RegisViewer};
 
 use crate::animation::frames::Paint;
 use crate::animation::{Counters, WholePicture, next_cycle_tick};
-use crate::parts::{Figures, Sent, parts_to_send};
+use crate::parts::{Changed, Figures, Sent, parts_to_send};
 use crate::regis::Drawn;
 use crate::work_meter::Meter;
 
@@ -126,6 +126,20 @@ struct Rebuilds(Meter);
 impl Default for Rebuilds {
     fn default() -> Self {
         Self(Meter::new(REBUILD_WORK_HELD, REBUILD_WORK_PER_SECOND))
+    }
+}
+
+/// The rows of the picture presented that the renderer's `damage` says
+/// changed (`Terminal::take_damage`: no pixel outside it differs from
+/// the picture last taken), both included; nothing when it has none.
+fn changed_rows(damage: Option<naplps::Rect>) -> Changed {
+    match damage {
+        Some(rect) => {
+            let row = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+            // A rectangle is at least one row tall (`naplps::Rect`).
+            Changed::Rows(row(rect.y), row(rect.bottom().saturating_sub(1).max(rect.y)))
+        }
+        None => Changed::Nothing,
     }
 }
 
@@ -1353,14 +1367,20 @@ impl NaplpsPages {
             );
             Self::note(&mut self.notes, key, text);
         }
-        let _ = held.terminal.take_damage();
+        // The renderer's damage is every pixel of the picture presented
+        // that changed since it was last taken here, which is since the
+        // picture last sent (ANIM-4): only its rows are compared and kept.
+        // Comparing the whole 960 by 540 raster at every repaint was the
+        // December 2026 frame measurements' issue 10. A picture sent whole
+        // next (none sent yet, or another sub-page's) takes no rows.
+        let rows = changed_rows(held.terminal.take_damage());
         let palette = held.palette();
         let figures = Figures { commits: held.records, work: held.bytes, language: PICTURE };
         let pick = held.pick();
         // The canvas presented is the whole raster (DEC-7716 item 1): it
         // is compared and sent as it stands, with no copy of its own.
         let pixels = held.presented.pixels();
-        let (mut parts, pick_changed) = parts_to_send(&mut held.sent, same_sub, pixels, palette, &pick, crate::parts::Changed::Unknown, figures)?;
+        let (mut parts, pick_changed) = parts_to_send(&mut held.sent, same_sub, pixels, palette, &pick, rows, figures)?;
         self.sent_sub.insert(key.0, key.1);
         let more = parts.split_off(1);
         Some(Drawn { page: key.0, sub: key.1, picture: parts.pop()?, pick: pick_changed.then_some(pick), more })
@@ -1492,6 +1512,41 @@ mod tests {
         pages.read(&record(0x100, 2, 0, b"Again"));
         let again = pages.take(0x100, Some(0)).unwrap();
         assert_eq!((again.picture.commits, again.picture.work), (1, 5), "a new generation starts the picture again");
+    }
+
+    /// TODO-7722 step 10, the December 2026 frame measurements' issue 10:
+    /// a repaint compares only the rows the renderer's damage names, not
+    /// the whole 960 by 540 raster. The picture presented is changed here
+    /// behind the renderer's back, everywhere; the next repaint, of text
+    /// added at the raster's foot, sends parts in the foot's rows alone.
+    /// Before, every repaint compared the whole picture, so it sent the
+    /// rows changed behind its back too.
+    #[test]
+    fn a_repaint_compares_only_the_rows_the_renderer_damaged() {
+        let mut pages = NaplpsPages::default();
+        // As in the test above: RESET, SELECT COLOR 2, and text at the
+        // raster's foot.
+        pages.read(&record(0x100, 1, 0, b"\x0e\x20\x50\x40\x3e\x48\x0fHello"));
+        assert!(pages.take(0x100, Some(0)).unwrap().picture.whole());
+        let held = pages.pages.get_mut(&(0x100, 0)).unwrap();
+        let screen = held.terminal.screen_colour();
+        let other = if screen == 15 { 14 } else { 15 };
+        held.presented.clear(other);
+        pages.read(&record(0x100, 1, 12, b" there"));
+        let more = pages.take(0x100, Some(0)).unwrap();
+        assert!(!more.picture.whole());
+        for part in core::iter::once(&more.picture).chain(&more.more) {
+            assert!(usize::from(part.area.y) >= HEIGHT / 2, "only the damaged rows at the foot are compared: {:?}", part.area);
+        }
+    }
+
+    /// The renderer's damage gives its rows, both included, and none
+    /// gives nothing changed.
+    #[test]
+    fn the_damage_gives_the_rows_it_covers() {
+        assert_eq!(changed_rows(None), Changed::Nothing);
+        assert_eq!(changed_rows(Some(naplps::Rect { x: 10, y: 20, width: 5, height: 3 })), Changed::Rows(20, 22));
+        assert_eq!(changed_rows(Some(naplps::Rect { x: 0, y: 539, width: 960, height: 1 })), Changed::Rows(539, 539));
     }
 
     /// DEC-7716 items 1 to 3: a fill of the unit screen past its top

@@ -145,7 +145,6 @@ pub(crate) fn parts_to_send(
     let (areas, base_number, pick_changed) = match &base {
         Some(sent) => {
             let areas = match rows {
-                Changed::Unknown => changed_areas(&sent.pixels, pixels, width),
                 Changed::Nothing => Vec::new(),
                 Changed::Rows(first, last) => {
                     let within = span((first, last));
@@ -177,7 +176,6 @@ pub(crate) fn parts_to_send(
     match base {
         Some(sent) => {
             match rows {
-                Changed::Unknown => sent.pixels.copy_from_slice(pixels),
                 Changed::Nothing => {}
                 Changed::Rows(first, last) => {
                     let within = span((first, last));
@@ -201,8 +199,6 @@ pub(crate) fn parts_to_send(
 /// before, which is the one last sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Changed {
-    /// It cannot say: the whole picture is compared.
-    Unknown,
     /// No pixel changed.
     Nothing,
     /// The rows from the first to the last, both included.
@@ -215,6 +211,9 @@ mod tests {
     use super::*;
     use protocol::regis::{PICTURE_HEIGHT, PICTURE_WIDTH};
 
+    /// Every row of the picture changed: the whole picture is compared.
+    const EVERY_ROW: Changed = Changed::Rows(0, PICTURE_HEIGHT - 1);
+
     /// ANIM-5: a picture whose colours alone changed, as a NAPLPS BLINK
     /// makes, is sent as a part of no pixels carrying the new colours.
     #[test]
@@ -224,10 +223,10 @@ mod tests {
         palette[1] = [255, 255, 255];
         let figures = Figures { commits: 0, work: 0, language: PictureLanguage::Naplps };
         let mut sent = None;
-        let (first, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+        let (first, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
         assert!(first[0].whole());
         palette[1] = [255, 0, 0];
-        let (blinked, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+        let (blinked, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
         assert_eq!(blinked.len(), 1);
         assert!(!blinked[0].whole() && blinked[0].packed.is_empty() && blinked[0].area == RegisArea::default(), "no pixels");
         assert_eq!(blinked[0].palette, palette, "the new colours");
@@ -243,13 +242,13 @@ mod tests {
         let figures = Figures { commits: 0, work: 0, language: PictureLanguage::Regis };
         let (mut whole, mut hinted) = (None, None);
         for sent in [&mut whole, &mut hinted] {
-            parts_to_send(sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            parts_to_send(sent, false, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
         }
         for row in 100..=110 {
             pixels[row * PICTURE_WIDTH + 30] = 2;
             pixels[row * PICTURE_WIDTH + 700] = 3;
         }
-        let (all, _) = parts_to_send(&mut whole, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+        let (all, _) = parts_to_send(&mut whole, true, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
         let (rows, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Rows(100, 110), figures).unwrap();
         let areas = |parts: &[RegisPicture]| parts.iter().map(|part| (part.area, part.packed.clone())).collect::<Vec<_>>();
         assert_eq!(areas(&rows), areas(&all));
@@ -257,7 +256,7 @@ mod tests {
         let (nothing, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Nothing, figures).unwrap();
         assert_eq!(nothing.len(), 1);
         assert_eq!(nothing[0].packed, [] as [u8; 0]);
-        let (again, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+        let (again, _) = parts_to_send(&mut hinted, true, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
         assert_eq!(again[0].packed, [] as [u8; 0], "what the rows kept is the picture sent");
     }
 
@@ -273,7 +272,7 @@ mod tests {
             let palette = [[0_u8; 3]; REGIS_COLOURS];
             let figures = Figures { commits: 0, work: 0, language };
             let mut sent = None;
-            let (parts, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let (parts, _) = parts_to_send(&mut sent, false, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
             let shape: Vec<_> = parts.iter().map(|part| (part.number, part.base, part.area)).collect();
             assert_eq!(shape, [(1, 0, RegisArea::first_band(language)), (2, 1, RegisArea { x: 0, y: 400, width: 960, height: 140 })]);
             assert!(parts.iter().all(|part| part.packed.len() <= MAX_PART_PACKED));
@@ -287,7 +286,7 @@ mod tests {
             for row in 10..530 {
                 pixels[row * PICTURE_WIDTH + 40] = 15 - pixels[row * PICTURE_WIDTH + 40];
             }
-            let (tall, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), Changed::Unknown, figures).unwrap();
+            let (tall, _) = parts_to_send(&mut sent, true, &pixels, palette, &RegisPick::default(), EVERY_ROW, figures).unwrap();
             let shape: Vec<_> = tall.iter().map(|part| (part.number, part.base, part.area.y, part.area.height)).collect();
             assert_eq!(shape, [(3, 2, 10, u16::try_from(BAND_LINES).unwrap()), (4, 3, 410, 120)]);
         }
