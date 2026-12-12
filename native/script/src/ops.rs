@@ -314,6 +314,11 @@ numbered! {
     NP_OVERLAPS = 318,
     /// NAPLPS: the objects matching a target whose rectangles overlap one's, JSON `{ id, target }`.
     NP_HITS = 319,
+    /// The text tools (section 3.10): the runs of one character set the
+    /// engine's encoder splits a text into, start and end in UTF-16 code
+    /// units and the set's number, as an `Int32Array`'s bytes (DEC-7699
+    /// item 10's G3).
+    TEXT_RUNS = 400,
     /// The text tools (section 3.10): each string's width in the
     /// renderer's own unit, as a `Float64Array`'s bytes.
     TEXT_MEASURE = 401,

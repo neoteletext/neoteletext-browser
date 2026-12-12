@@ -281,7 +281,15 @@ fn host_call(caller: &mut Caller<'_, State>, arguments: &CallArguments) -> Resul
             PAYLOAD_INTS => Payload::Ints(bytes),
             _ => return Err(outside("a payload of no known kind")),
         };
-        state.host.call(arguments.context, arguments.op, numbers, payload)
+        // The graphics functions read the clock against the entry's own
+        // deadline inside their loops, and a call they stopped there ends
+        // the entry as time (DEC-7699 item 10; `crate::graphics`).
+        state.host.deadline = state.deadline;
+        let reply = state.host.call(arguments.context, arguments.op, numbers, payload);
+        if state.host.take_time_up() {
+            return Err(wasmtime::Error::new(TimeUp));
+        }
+        reply
     };
     let capacity = usize::try_from(arguments.out_capacity).unwrap_or(0).min(MAX_RESULT_BYTES);
     let (status, kind, value, bytes): (i32, i32, i32, Vec<u8>) = match reply {

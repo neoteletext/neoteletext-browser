@@ -777,3 +777,10 @@ path = "fuzz_targets/script_regis_rotated.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "script_text_tools"
+path = "fuzz_targets/script_text_tools.rs"
+test = false
+doc = false
+bench = false

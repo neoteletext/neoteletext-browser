@@ -215,6 +215,171 @@ impl Languages {
     }
 }
 
+/// Combining marks the encoder writes over the letter before them, one
+/// mark a cell (the engine's REQ-CHR-014): Unicode's block of Combining
+/// Diacritical Marks, U+0300 to U+036F.
+const COMBINING_MARKS: core::ops::RangeInclusive<char> = '\u{300}'..='\u{36F}';
+/// The kana voicing marks, combining and half-width, which the encoder
+/// joins to the kana before them (the engine's REQ-2188 item 4: `kana.rs`).
+const VOICING_MARKS: [char; 4] = ['\u{3099}', '\u{309A}', '\u{FF9E}', '\u{FF9F}'];
+
+/// Whether the encoder writes `character` in the cell of the character
+/// before it rather than a cell of its own: a wrap keeps it with that
+/// character.
+pub(crate) fn attached(character: char) -> bool {
+    COMBINING_MARKS.contains(&character) || VOICING_MARKS.contains(&character)
+}
+
+/// Each character's set in one piece of a text, or none when the cells the
+/// encoder wrote cannot be matched to the characters one to one.
+enum PieceSets {
+    /// The Table 32 value of each character of the piece, in order.
+    Each(Vec<u8>),
+    /// The cells and the characters do not match (an Arabic ligature, say).
+    Unmatched,
+    /// The piece is wider than a row.
+    TooWide,
+}
+
+impl Languages {
+    /// `nt.text.runs` (script-api.md section 3.10; DEC-7699 item 10's G3;
+    /// operation 400): the runs of one character set the engine's encoder
+    /// (`write_runs`, DEC-2199) writes `text` in, in the language of the
+    /// place `language` names (−1 the page's), as byte ranges of `text` in
+    /// order, each with the Table 32 value of its set. Adjacent ranges of
+    /// one set are joined, and the ranges cover the text without gap.
+    ///
+    /// The encoder writes a row at a time and reports cells, not
+    /// characters, so the text is encoded in pieces of at most a row's
+    /// forty characters, never cut before a mark it joins to its letter,
+    /// and each cell's set (the row set triplet in force, as
+    /// [`Self::plane`] reads it) is matched to the character it shows: in
+    /// order for a left-to-right language, from the far end for a
+    /// right-to-left one, whose cells are in visual order. A piece whose
+    /// cells are all of one set needs no matching. A piece whose cells and
+    /// characters do not match one to one (a ligature) is encoded again in
+    /// halves, down to single characters, so every character has the set
+    /// the encoder writes it in, alone or with its neighbours.
+    ///
+    /// # Errors
+    /// `RangeError MAX_TEXT_CHARS` for a text longer than that, before any
+    /// encoding; otherwise as [`Self::plane`]: a `TypeError` naming a
+    /// character no set shows.
+    pub fn runs(&self, text: &str, language: i32) -> Result<Vec<(usize, usize, u8)>, Reply> {
+        let characters: Vec<(usize, char)> = text.char_indices().collect();
+        if characters.len() > MAX_TEXT_CHARS {
+            return Err(range("MAX_TEXT_CHARS", &format!("nt.text.runs: a text is at most {MAX_TEXT_CHARS} characters, not {}", characters.len())));
+        }
+        let tag = self.tag(language)?;
+        let right_to_left = self.list.iter().find(|held| held.tag == tag.unwrap_or(self.page.as_str())).is_some_and(|held| held.direction == Direction::Rtl);
+        let byte_at = |index: usize| characters.get(index).map_or(text.len(), |(at, _)| *at);
+        // Never start a piece on a mark the encoder joins to the letter
+        // before it.
+        let cut = |from: usize, mut to: usize| {
+            while to > from.saturating_add(1) && characters.get(to).is_some_and(|(_, character)| attached(*character)) {
+                to = to.saturating_sub(1);
+            }
+            to
+        };
+        let mut sets: Vec<u8> = Vec::with_capacity(characters.len());
+        let mut from = 0;
+        while from < characters.len() {
+            let mut to = cut(from, from.saturating_add(COLUMNS).min(characters.len()));
+            loop {
+                let piece = text.get(byte_at(from)..byte_at(to)).unwrap_or("");
+                let count = to.saturating_sub(from);
+                match self.piece_sets(piece, tag, right_to_left)? {
+                    PieceSets::Each(each) => {
+                        sets.extend(each);
+                        break;
+                    }
+                    PieceSets::Unmatched | PieceSets::TooWide if count > 1 => to = cut(from, from.saturating_add(count.div_ceil(2))),
+                    // One character, or one with the marks it carries, that
+                    // still does not match: what it is written in.
+                    _ => {
+                        let set = self.single_set(piece, tag)?;
+                        sets.extend(core::iter::repeat_n(set, count));
+                        break;
+                    }
+                }
+            }
+            from = to;
+        }
+        let mut out: Vec<(usize, usize, u8)> = Vec::new();
+        for (index, set) in sets.into_iter().enumerate() {
+            let (start, end) = (byte_at(index), byte_at(index.saturating_add(1)));
+            match out.last_mut() {
+                Some(last) if last.2 == set && last.1 == start => last.1 = end,
+                _ => out.push((start, end, set)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The encoder's cells for `piece` on an empty row, each with its set's
+    /// Table 32 value; `None` when the piece is wider than a row.
+    fn piece_cells(&self, piece: &str, tag: Option<&str>) -> Result<Option<Vec<u8>>, Reply> {
+        let runs = [TextRun { row: ANY_ROW, column: 0, text: piece, language: tag }];
+        let page = PageText { language: Some(self.page.as_str()), designation: self.page_value, level: Level::NeoTeletext, runs: &runs };
+        let mut grid = [[SPACE; COLUMNS]; ROWS];
+        let encoded = match write_runs(&mut grid, &page, &[]) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                return match error.fault {
+                    RunFault::OutOfColumns(_) => Ok(None),
+                    other => Err(fault(&other, ANY_ROW)),
+                };
+            }
+        };
+        let cells = encoded.runs.first().map_or(0, |report| usize::from(report.cells));
+        let mut set = self.page_value;
+        let mut pending = encoded.triplets.iter().filter(|triplet| triplet.address < ROW_ADDRESS_BASE && triplet.mode == MODE_ROW_SET).peekable();
+        let mut out = Vec::with_capacity(cells);
+        for column in 0..cells {
+            while let Some(triplet) = pending.next_if(|triplet| usize::from(triplet.address) <= column) {
+                set = triplet.data;
+            }
+            out.push(set);
+        }
+        Ok(Some(out))
+    }
+
+    /// Each character's set in `piece`, matched from its cells.
+    fn piece_sets(&self, piece: &str, tag: Option<&str>, right_to_left: bool) -> Result<PieceSets, Reply> {
+        let Some(cells) = self.piece_cells(piece, tag)? else { return Ok(PieceSets::TooWide) };
+        let characters: Vec<char> = piece.chars().collect();
+        // One set for every cell: every character is in it.
+        if let Some(first) = cells.first()
+            && cells.iter().all(|set| set == first)
+        {
+            return Ok(PieceSets::Each(vec![*first; characters.len()]));
+        }
+        let own_cells = characters.iter().enumerate().filter(|(index, character)| *index == 0 || !attached(**character)).count();
+        if own_cells != cells.len() {
+            return Ok(PieceSets::Unmatched);
+        }
+        let mut each = Vec::with_capacity(characters.len());
+        let mut cell = 0_usize;
+        for (index, character) in characters.iter().enumerate() {
+            if index > 0 && attached(*character) {
+                // A joined mark takes its letter's set.
+                each.push(each.last().copied().unwrap_or(self.page_value));
+                continue;
+            }
+            let at = if right_to_left { cells.len().saturating_sub(cell).saturating_sub(1) } else { cell };
+            each.push(cells.get(at).copied().unwrap_or(self.page_value));
+            cell = cell.saturating_add(1);
+        }
+        Ok(PieceSets::Each(each))
+    }
+
+    /// The set a piece the matching could not split is written in: its
+    /// first cell's, or the page's for a piece of no cell.
+    fn single_set(&self, piece: &str, tag: Option<&str>) -> Result<u8, Reply> {
+        Ok(self.piece_cells(piece, tag)?.and_then(|cells| cells.first().copied()).unwrap_or(self.page_value))
+    }
+}
+
 /// The error a script is given for what the encoder refused.
 fn fault(fault: &RunFault, row: u8) -> Reply {
     match fault {
