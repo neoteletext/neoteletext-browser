@@ -946,7 +946,10 @@ fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
         equal("UTF-16 offsets", Array.from(nt.text.wrap("café au", 4)).join(), "0,4,5,7");
         throws("an unknown option named", TypeError, "nt.text.measure: $.options: no member \"langauge\" here; did you mean \"language\"?", () => nt.text.measure(["x"], { langauge: "en" }));
         throws("a width of 0", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 0));
-        throws("a width past the page", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 41));
+        // 1 to 80 cells, NAPLPS's grid, since the text tools serve every
+        // renderer (script-api.md section 3.10).
+        equal("the widest grid", Array.from(nt.text.wrap("x", 80)).join(), "0,1");
+        throws("a width past the widest grid", RangeError, "TEXT_WRAP_WIDTH", () => nt.text.wrap("x", 81));
         // NAPLPS measures in the unit screen: the default character field
         // is 1/40 wide (ANSI X3.110 clause 5.3.2.3).
         equal("NAPLPS widths", Array.from(nt.text.measure(["ab"], { renderer: "naplps" })).join(), "0.05");
@@ -958,5 +961,5 @@ fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
         "#,
     ));
     let batch = container.step(&tick(1, 0)).unwrap();
-    assert_checks(&lines(&batch), 11);
+    assert_checks(&lines(&batch), 12);
 }
