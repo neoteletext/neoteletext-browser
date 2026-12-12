@@ -34,7 +34,7 @@ ring.workspace = true
 aws-lc-rs = { version = "=1.18.2" }
 # MIT or Apache-2.0, under `tough`: the root metadata read back, and the
 # repository's addresses on disk.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 url.workspace = true
 # MIT or Unlicense, under `tough`: the metadata's expiry times.
 jiff = { version = "=0.2.38", default-features = false, features = ["std"] }

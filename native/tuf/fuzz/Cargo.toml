@@ -15,7 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 tough = { version = "=0.24.0", default-features = false }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 neoteletext-updater = { path = "../updater" }
 
 # Imported by its library name, `updater` (its `[lib]`), which cargo-machete
