@@ -8,8 +8,18 @@ use alloc::vec::Vec;
 /// The most entries a tab keeps for a channel (requirement 19.8).
 pub const KEPT: usize = 1000;
 
-/// The longest entry: a packet's hexadecimal and text with its address.
-pub const MAX_ENTRY: usize = 240;
+/// The longest entry, in bytes: a script's log line whole, which is the
+/// longest an entry carries. A script's line is at most 400 characters
+/// (script-api.md section 3.8, `MAX_LOG_CHARS`), each at most four bytes
+/// of UTF-8, after its source's label, "channel script: ", 16 bytes:
+/// 16 + 400 × 4. A packet's hexadecimal and text with its address, which
+/// set the 240 bytes this was, cut a script's line at about 220
+/// characters (the documentation audit of 13 December 2026). The trusted
+/// core asserts that a script's line fits.
+pub const MAX_ENTRY: usize = 16 + 400 * 4;
+
+/// The longest label or value of a figure of the Stats tab, in bytes.
+pub const MAX_STAT_TEXT: usize = 240;
 
 /// The console's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

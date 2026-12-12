@@ -79,6 +79,9 @@ impl Core {
                 self.stop_scripts(channel, reason, &text);
             }
             ScriptReport::Log { level, context, text } => {
+                // The console keeps the longest line whole after the
+                // longer label (script-api.md section 3.8).
+                const _: () = assert!("channel script: ".len() + protocol::script::MAX_LOG_BYTES <= protocol::console::MAX_ENTRY);
                 let who = if context == ContextId::Channel { "channel script" } else { "page script" };
                 self.channel_log(channel, protocol::script::batch::console_level(level), None, &format!("{who}: {text}"));
             }
