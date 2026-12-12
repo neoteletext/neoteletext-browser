@@ -412,8 +412,9 @@ tree_packages() {
 # Their names alone.
 tree_names() { tree_packages "$@" | sed 's/ .*//' | sort -u; }
 # The engine's crates among them: those from a git source, which
-# check_engine_pin holds to the engine's one commit.
-engine_names() { tree_packages "$@" | sed -n 's/^\([^ ]*\) v[^ ]* (\(https\|file\):.*/\1/p' | sort -u; }
+# check_engine_pin holds to the engine's one commit. An extended
+# expression, since `\|` in a basic one is GNU sed's alone.
+engine_names() { tree_packages "$@" | sed -E -n 's/^([^ ]*) v[^ ]* \((https|file):.*/\1/p' | sort -u; }
 
 check_dependency_trees() {
     step "the trusted core's engine crates, no instrument in the sound helper, no interpreter or toolkit where none may be, and no compiler in a shipped program (requirements 1.3, 2.2 and 3.2; DEC-7699 item 4)"
