@@ -792,11 +792,11 @@ linux_steps() {
     # last build looks older than that build, and Cargo reuses it.
     rsync -a --no-times --checksum --delete --exclude target --exclude tools --exclude .git \
         --exclude native/fuzz/corpus --exclude native/fuzz/artifacts --exclude native/tuf/fuzz/corpus --exclude native/tuf/fuzz/artifacts \
-        ./ "$linux_host:neoteletext-browser-check/"
+        ./ "$(host_path neoteletext-browser-check/)"
     # The host fetches the engine from its published repository, as Cargo
     # does here. rustup installs the toolchain rust-toolchain.toml pins if
     # the host does not have it yet.
-    ssh "$linux_host" "set -e; . ~/.cargo/env; cd neoteletext-browser-check; rustup toolchain install
+    on_host "set -e; . ~/.cargo/env; cd neoteletext-browser-check; rustup toolchain install
         native/script/qjs/build.sh --check
         (cd native && cargo clippy --quiet --workspace --all-targets -- -D warnings && cargo test --quiet --workspace \\
             && cargo clippy --quiet --workspace --all-targets --no-default-features -- -D warnings)

@@ -1,5 +1,5 @@
 # Copied by neoteletext-common gates/sync; change it there, not here.
-# neoteletext-common gates at bd758c3d4b02a983ff8371c990b0a46714b7846e
+# neoteletext-common gates at 525924b99df91d52fb13ee2d5bbab50de1dfef5d
 # The gate machinery every neoteletext repository shares (DEVELOPMENT.md
 # section 9). A
 # repository's scripts/check.sh sets its own steps and sources its copy of
@@ -9,7 +9,9 @@
 # Before sourcing, check.sh defines:
 #   CHECKED_PATHS   the paths the gates read, as git pathspecs; a stamp is
 #                   keyed on these alone, so a change elsewhere runs no gate
-#   linux_host      the Linux host of the full gate
+#   linux_host      the Linux host of the full gate, or local: the gate
+#                   runs on a Linux machine, and its Linux steps run there
+#                   too, in the same copy under $HOME, without ssh
 #   commit_steps    the commit gate's steps: the code compiles clean
 # and, where it has them:
 #   push_steps      what a push of the work branch adds: shapes and tests
@@ -45,13 +47,40 @@ need_tool() {
     command -v "$1" >/dev/null 2>&1 || fail "$1 is not installed, so this gate cannot run; $2"
 }
 need_host() {
+    if [[ "$linux_host" == local ]]; then
+        [[ "$(uname -s)" == Linux ]] || fail "the Linux host is local, but this machine runs $(uname -s); the full gate needs Linux"
+        return 0
+    fi
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$linux_host" true || fail "$linux_host is unreachable; the full gate needs it"
 }
 # A tool on the Linux host. A command over ssh has neither folder on its path.
 need_host_tool() {
-    # shellcheck disable=SC2029 # the tool's name is expanded here on purpose
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$linux_host" "PATH=\$HOME/.cargo/bin:\$HOME/.local/bin:\$PATH command -v $1 >/dev/null 2>&1" ||
+    # shellcheck disable=SC2016 # $HOME and $PATH are the host's, expanded there
+    on_host 'PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH command -v '"$1"' >/dev/null 2>&1' ||
         fail "$1 is not installed on $linux_host, so this gate cannot run; $2"
+}
+# Runs a command on the Linux host, from its home folder. With the host
+# local (DEC-8048: nothing compiles on chunko, so the gates run whole on
+# foundintelquiet4060, which is also their Linux host) the command runs here
+# with the environment an ssh command gets, not the gate's own, so that the
+# Linux steps see what they would see over ssh; CARGO_BUILD_JOBS alone is
+# kept, so that the two halves of the gate can share the machine.
+on_host() {
+    if [[ "$linux_host" == local ]]; then
+        (cd "$HOME" && env -i HOME="$HOME" USER="${USER:-}" LANG="${LANG:-C.UTF-8}" PATH=/usr/local/bin:/usr/bin:/bin \
+            ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} bash -c "$1")
+    else
+        # shellcheck disable=SC2029 # the command is expanded here on purpose
+        ssh -o BatchMode=yes "$linux_host" "$1"
+    fi
+}
+# A path on the Linux host, relative to its home folder, as rsync names it.
+host_path() {
+    if [[ "$linux_host" == local ]]; then
+        printf '%s/%s' "$HOME" "$1"
+    else
+        printf '%s:%s' "$linux_host" "$1"
+    fi
 }
 
 # Each step prints its time as it ends; a pass records its steps' times,
