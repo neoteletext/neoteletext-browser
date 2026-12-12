@@ -213,6 +213,9 @@ pub struct Scripts {
     api_max: Option<u16>,
     /// The page and sub-code shown, of the active tab.
     open: Option<PageSub>,
+    /// The open page whose channel-file script was asked of the trusted
+    /// core while it is open: asked once an opening (section 12.5 step 1).
+    channel_file_asked: Option<PageSub>,
     /// The query of the address the open page was opened at, as the
     /// trusted core told it before the page (section 3.3): empty for none.
     query: String,
@@ -300,6 +303,7 @@ impl Scripts {
             link: HostLink::new(),
             api_max: None,
             open: None,
+            channel_file_asked: None,
             query: String::new(),
             shown: None,
             paused: false,
@@ -522,34 +526,33 @@ impl Scripts {
     }
 
     fn page_file_named(&mut self, page: PageSub, name: Option<String>, engine: &mut Engine, out: &mut dyn Write) -> Result<Outcome, ProtocolError> {
-        match name {
-            Some(name) => {
-                if self.pages.get(&page).is_some_and(|held| held.name != name) {
-                    self.pages.remove(&page);
-                    self.arrived.retain(|held| *held != page);
-                }
-                if !self.pages.contains_key(&page) && self.wanted.get(&page) != Some(&name) && self.link.stopped().is_none() {
-                    report(out, ScriptReport::Wanted { page, name: name.clone() })?;
-                    while self.wanted.len() >= MAX_NAMED_PAGES {
-                        self.wanted.pop_first();
-                    }
-                    self.wanted.insert(page, name.clone());
-                }
-                while self.named.len() >= MAX_NAMED_PAGES && !self.named.contains_key(&page) {
-                    self.named.pop_first();
-                }
-                self.named.insert(page, name);
+        if let Some(name) = name {
+            if self.pages.get(&page).is_some_and(|held| held.name != name) {
+                self.pages.remove(&page);
+                self.arrived.retain(|held| *held != page);
             }
-            // The file names none any more: the script it named goes, and
-            // the channel file's, if it names one, comes with the page's
-            // next fetch.
-            None => {
-                if self.named.remove(&page).is_some() {
-                    self.wanted.remove(&page);
-                    self.pages.remove(&page);
-                    self.arrived.retain(|held| *held != page);
+            if !self.pages.contains_key(&page) && self.wanted.get(&page) != Some(&name) && self.link.stopped().is_none() {
+                report(out, ScriptReport::Wanted { page, name: name.clone() })?;
+                while self.wanted.len() >= MAX_NAMED_PAGES {
+                    self.wanted.pop_first();
                 }
+                self.wanted.insert(page, name.clone());
             }
+            while self.named.len() >= MAX_NAMED_PAGES && !self.named.contains_key(&page) {
+                self.named.pop_first();
+            }
+            self.named.insert(page, name);
+        } else {
+            // The file names none, or none any more: the script it named
+            // goes, and the channel file's, if it names one, is wanted.
+            if self.named.remove(&page).is_some() {
+                self.wanted.remove(&page);
+                self.pages.remove(&page);
+                self.arrived.retain(|held| *held != page);
+            }
+            // The open page's file came and names none: the channel
+            // file's script for it is wanted now, not before.
+            self.want_channel_file_script(page, out)?;
         }
         self.settle(engine, out)
     }
@@ -568,9 +571,28 @@ impl Scripts {
     pub fn page_opened(&mut self, page: Option<PageSub>, engine: &mut Engine, out: &mut dyn Write) -> Result<Outcome, ProtocolError> {
         if let Some(page) = page.filter(|page| self.open != Some(*page)) {
             self.open = Some(page);
+            self.channel_file_asked = None;
             self.epoch = self.epoch.wrapping_add(1);
+            // A page shown from a file already held: what its file named
+            // was read when it came.
+            if engine.script_page_held(page.page, page.sub) && !self.named.contains_key(&page) {
+                self.want_channel_file_script(page, out)?;
+            }
         }
         self.settle(engine, out)
+    }
+
+    /// Section 12.6 (TODO-7412): the channel file's script for the open
+    /// page is wanted only once the page's own file is known to name none,
+    /// so that a page file naming its own never has the channel file's
+    /// fetched for it. Asked once an opening, and not while the decoder
+    /// already holds a page script for it or its scripts are stopped.
+    fn want_channel_file_script(&mut self, page: PageSub, out: &mut dyn Write) -> Result<(), ProtocolError> {
+        if self.open != Some(page) || self.channel_file_asked == Some(page) || self.pages.contains_key(&page) || self.link.stopped().is_some() {
+            return Ok(());
+        }
+        self.channel_file_asked = Some(page);
+        report(out, ScriptReport::ChannelFileScriptWanted { page })
     }
 
     /// The channel's tab is hidden, or shown again (section 3.1's table):

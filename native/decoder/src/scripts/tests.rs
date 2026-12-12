@@ -20,8 +20,24 @@ fn at(page: u16) -> PageSub {
 }
 
 /// What the decoder wrote, split as the trusted core splits it: its own
-/// reports, and the script link's messages for the script host.
+/// reports, and the script link's messages for the script host. The asks
+/// for a channel file's script, a matter of what the fetcher fetches and
+/// not of the contexts these tests follow, are left out:
+/// [`channel_file_scripts_wanted`] reads them.
 fn written(out: &mut Vec<u8>) -> (Vec<ScriptReport>, Vec<ToScriptHost>) {
+    let (mut reports, link) = written_whole(out);
+    reports.retain(|report| !matches!(report, ScriptReport::ChannelFileScriptWanted { .. }));
+    (reports, link)
+}
+
+/// The pages whose channel-file script the decoder asked for in what it
+/// wrote (section 12.5 step 1), in order.
+fn channel_file_scripts_wanted(out: &mut Vec<u8>) -> Vec<PageSub> {
+    written_whole(out).0.into_iter().filter_map(|report| if let ScriptReport::ChannelFileScriptWanted { page } = report { Some(page) } else { None }).collect()
+}
+
+/// Everything the decoder wrote, split as the trusted core splits it.
+fn written_whole(out: &mut Vec<u8>) -> (Vec<ScriptReport>, Vec<ToScriptHost>) {
     let mut input = out.as_slice();
     let (mut reports, mut link) = (Vec::new(), Vec::new());
     while let Some(message) = read_decoder_output(&mut input).unwrap() {
@@ -699,6 +715,50 @@ fn the_page_files_own_script_wins_over_the_channel_files() {
     fixture.order(source(ContextId::Page, 0x100, "other.js", PAGE));
     let (_, link) = written(&mut fixture.out);
     assert!(link.iter().any(|message| matches!(message, ToScriptHost::ContextOpen(open) if open.script_url.ends_with("other.js"))), "{link:?}");
+}
+
+/// Section 12.6 (TODO-7412): the channel file's script for a page is
+/// wanted only once the page's own file is read and names none, so a page
+/// file that names its own never has the channel file's fetched for it.
+/// A page shown from a file already held is asked for as it opens; one
+/// whose file is still coming, when the file comes; each once an opening,
+/// and never while the decoder holds a page script for it.
+#[test]
+fn the_channel_files_script_is_wanted_only_for_a_page_whose_file_names_none() {
+    let mut fixture = Fixture::new();
+    // Page 100's file names its own script; page 101's names none.
+    fixture.scripts.page_file_names(at(0x100), Some("own.js".to_owned()), &mut fixture.engine, &mut fixture.out).unwrap();
+    fixture.scripts.page_file_names(at(0x101), None, &mut fixture.engine, &mut fixture.out).unwrap();
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "neither page is open");
+    fixture.show(Some(0x100));
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "the page file names its own script");
+    fixture.show(Some(0x101));
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [at(0x101)], "a page held whose file names none");
+    fixture.show(Some(0x101));
+    fixture.scripts.page_file_names(at(0x101), None, &mut fixture.engine, &mut fixture.out).unwrap();
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "once an opening");
+
+    // Page 102 opens before its file comes: nothing is known of its
+    // script until the file is read.
+    fixture.show(Some(0x102));
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "the page's file is not read yet");
+    fixture.engine.feed_whole(false, false, b"PN,10200\nSC,0000\nPS,8000\nJS,own-102.js\nOL,1,TWO\n");
+    let names = fixture.engine.take_script_names();
+    assert_eq!(names.last(), Some(&(0x102, 0, Some("own-102.js".to_owned()))), "{names:?}");
+    fixture.scripts.page_file_names(at(0x102), Some("own-102.js".to_owned()), &mut fixture.engine, &mut fixture.out).unwrap();
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "the file that came names its own script");
+    fixture.show(Some(0x103));
+    fixture.engine.feed_whole(false, false, b"PN,10300\nSC,0000\nPS,8000\nOL,1,THREE\n");
+    let _ = fixture.engine.take_script_names();
+    fixture.scripts.page_file_names(at(0x103), None, &mut fixture.engine, &mut fixture.out).unwrap();
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [at(0x103)], "the file that came names none");
+
+    // A page whose channel-file script the decoder holds is not asked for
+    // again when it opens again.
+    fixture.order(source(ContextId::Page, 0x101, "other.js", PAGE));
+    fixture.show(Some(0x100));
+    fixture.show(Some(0x101));
+    assert_eq!(channel_file_scripts_wanted(&mut fixture.out), [], "its script is held");
 }
 
 /// DEC-7282 item 10 and section 12.4: a fetched page file's `JS` line is

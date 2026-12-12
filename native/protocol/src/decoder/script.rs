@@ -53,6 +53,7 @@ const REPORT_STOPPED: u8 = 6;
 const REPORT_LABEL: u8 = 7;
 const REPORT_WANTED: u8 = 8;
 const REPORT_SOUND: u8 = 9;
+const REPORT_CHANNEL_FILE_SCRIPT_WANTED: u8 = 10;
 
 /// What only the trusted core knows of a channel, which every context of
 /// its scripts is told (section 3.3 and the fields of `CONTEXT_OPEN`).
@@ -473,6 +474,19 @@ pub enum ScriptReport {
         /// The script's name (section 12.2).
         name: String,
     },
+    /// The open page's file is held and names no script of its own, and
+    /// the decoder holds no page script for it: the script the channel
+    /// file names for exactly that page and sub-code, if it names one, is
+    /// wanted (section 12.5 step 1, DEC-7922). Said only once the page
+    /// file is read, so that a page file that names its own script never
+    /// has the channel file's fetched for it (section 12.6, TODO-7412).
+    /// It carries the page alone, never a name: the trusted core asks the
+    /// fetcher with `ToFetcher::FetchChannelFileScript`, unless that
+    /// page's fetch already brought it.
+    ChannelFileScriptWanted {
+        /// The page and sub-code shown.
+        page: PageSub,
+    },
     /// A sound file or a stream file the decoder wants of the channel's
     /// fetcher, by name (script API version 2, section 12.5 items 4 and 5):
     /// the trusted core counts it and sends it on unread.
@@ -686,6 +700,10 @@ pub(super) fn push_report(payload: &mut Vec<u8>, report: &ScriptReport) -> Resul
             payload.push(REPORT_WANTED);
             push_named(payload, *page, name)?;
         }
+        ScriptReport::ChannelFileScriptWanted { page } => {
+            payload.push(REPORT_CHANNEL_FILE_SCRIPT_WANTED);
+            crate::rules::push_page_sub(payload, *page)?;
+        }
         ScriptReport::Sound(ask) => {
             payload.push(REPORT_SOUND);
             ask.write(payload)?;
@@ -746,6 +764,7 @@ pub(super) fn read_report(fields: &mut Fields<'_>) -> Result<ScriptReport, Proto
             let (page, name) = read_named(fields)?;
             ScriptReport::Wanted { page, name }
         }
+        REPORT_CHANNEL_FILE_SCRIPT_WANTED => ScriptReport::ChannelFileScriptWanted { page: crate::rules::read_page_sub(fields)? },
         REPORT_SOUND => ScriptReport::Sound(crate::script::sound::SoundAsk::read(fields)?),
         _ => return Err(ProtocolError::BadValue("script report")),
     })
@@ -810,6 +829,7 @@ mod tests {
             ScriptReport::Stopped { reason: FailReason::Link, text: "MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND".into() },
             ScriptReport::Label { page: page(), handle: -5, label: "Forecast".into() },
             ScriptReport::Wanted { page: page(), name: "boat.js".into() },
+            ScriptReport::ChannelFileScriptWanted { page: page() },
         ]
     }
 

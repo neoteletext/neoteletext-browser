@@ -103,6 +103,14 @@ impl Core {
             #[cfg(not(all(feature = "interaction", feature = "links")))]
             ScriptReport::Navigate { .. } => {}
             ScriptReport::Wanted { page, name } => self.script_wanted(channel, page, &name),
+            // The open page's file is read and names no script of its own
+            // (section 12.6; TODO-7412): the channel file's is asked for,
+            // unless its page's fetch already brought it. A build without
+            // input opens no page for its decoder to ask of.
+            #[cfg(feature = "interaction")]
+            ScriptReport::ChannelFileScriptWanted { page } => self.ask_page_script(channel, page),
+            #[cfg(not(feature = "interaction"))]
+            ScriptReport::ChannelFileScriptWanted { .. } => {}
             ScriptReport::Sound(ask) => self.script_sound(channel, ask),
         }
         Ok(())
