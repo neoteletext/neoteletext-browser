@@ -609,8 +609,16 @@ fn a_request_reaches_the_partitions_web_client_with_its_tab_and_token_and_its_an
 /// channel's scripts stay stopped.
 #[test]
 fn a_script_host_its_watchdog_ended_is_read_as_stopped_for_time() {
+    // macOS's /bin/sh is a shim that reads /private/var/select/sh to choose
+    // a shell, which a script host's profile does not let it read, so it
+    // cannot start confined there; bash, one of the shells it chooses
+    // between, can.
+    #[cfg(target_os = "macos")]
+    const SHELL: &str = "/bin/bash";
+    #[cfg(not(target_os = "macos"))]
+    const SHELL: &str = "/bin/sh";
     let exit = |code: &str| {
-        let mut child = stand_in("/bin/sh", &["-c", &format!("exit {code}")], confine::Role::Script);
+        let mut child = stand_in(SHELL, &["-c", &format!("exit {code}")], confine::Role::Script);
         child.wait().unwrap()
     };
     assert!(ended_by_its_watchdog(&exit("70")));
