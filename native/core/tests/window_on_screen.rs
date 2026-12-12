@@ -11,7 +11,9 @@
 //! `cargo nextest run -p neoteletext --test window_on_screen --run-ignored only`.
 //! The window is opened without taking the focus (`NEOTELETEXT_BACKGROUND`),
 //! which only a debug build reads, so a release build has no such check.
-#![cfg(all(target_os = "macos", debug_assertions))]
+//! The reference channel's module it shares speaks the fetcher's input
+//! messages, which exist only with typing compiled in.
+#![cfg(all(target_os = "macos", debug_assertions, feature = "interaction"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a test")]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
@@ -151,6 +153,7 @@ fn the_interface_s_window_reaches_the_screen() {
             read_font: &refuse_read,
             save: &|_, _| Err(String::from("this test saves nothing")),
             declared: Arc::new(|_| {}),
+            connections: &|_, _, _| Err(String::from("this test connects nothing")),
             script_image: &|| None,
         };
         serve(core, &programs, &handlers)
