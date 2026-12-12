@@ -451,10 +451,36 @@ impl Cast {
         }
     }
 
+    /// A cast of `context`'s share alone: its actors and regions as they
+    /// stand and as they were made, and the symbols of its pool. The
+    /// numbers and the symbols' counts go on from where they were, so no
+    /// handle the context holds names another thing. Its objects are sent
+    /// again with the next batch, since what the receiver holds of them
+    /// may be gone with the other context's generation.
+    pub(super) fn keep_only(&self, context: ContextId) -> Self {
+        let mut kept = Self { counts: self.counts.clone(), next_number: self.next_number, ..Self::default() };
+        for slot in pool(context) {
+            if let (Some(to), Some(from)) = (kept.symbols.get_mut(slot), self.symbols.get(slot)) {
+                to.clone_from(from);
+            }
+        }
+        kept.actors = self.actors.iter().filter(|actor| actor.context == context).cloned().collect();
+        kept.originals = self.originals.iter().filter(|actor| actor.context == context).cloned().collect();
+        kept.whole = !kept.actors.is_empty();
+        kept.wheel_changed = true;
+        kept
+    }
+
+    /// The handles of `context`'s actors and regions.
+    pub(super) fn handles_of(&self, context: ContextId) -> Vec<i32> {
+        self.actors.iter().filter(|actor| actor.context == context).map(|actor| handle(KIND_ACTOR, i32::from(actor.number))).collect()
+    }
+
     /// Everything of `context` goes: its actors, regions and symbols.
     pub(super) fn drop_context(&mut self, context: ContextId) {
         let before = self.actors.len();
         self.actors.retain(|actor| actor.context != context);
+        self.originals.retain(|actor| actor.context != context);
         self.whole |= self.actors.len() != before;
         self.wheel_changed = true;
         for slot in pool(context) {

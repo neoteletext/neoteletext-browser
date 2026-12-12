@@ -646,6 +646,9 @@ impl Host {
                 let shown = u8::try_from(third).ok().and_then(|code| Renderer::of(code).ok()).unwrap_or(Renderer::Teletext);
                 let open = held.open.clone();
                 let removed = self.teletext.page_shown(shown, u16::try_from(first).unwrap_or(0), u16::try_from(second).unwrap_or(NO_SUBCODE), &open);
+                // And its NAPLPS share on a NAPLPS page, whether or not the
+                // page's own script has arrived yet.
+                self.naplps.page_shown(shown, &open);
                 if let Some(held) = self.context_mut(context) {
                     held.listens.retain(|(handle, _)| !removed.contains(handle));
                 }
@@ -656,7 +659,8 @@ impl Host {
                     return false;
                 }
                 // Everything the channel context drew goes with the page.
-                let removed = self.teletext.page_hidden();
+                let mut removed = self.teletext.page_hidden();
+                removed.extend(self.naplps.page_hidden());
                 if let Some(held) = self.context_mut(context) {
                     held.listens.retain(|(handle, _)| !removed.contains(handle));
                 }

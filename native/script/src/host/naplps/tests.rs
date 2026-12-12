@@ -11,7 +11,7 @@ use protocol::script::{ContextFlags, Level};
 
 use super::stream::{Encoder, Lengths, NoDefinitions, Place, State, truncated};
 use super::*;
-use crate::host::EventKind;
+use crate::host::{EventKind, Input, InputPayload};
 use crate::random::SEED_BYTES;
 
 const PAGE: i32 = 2;
@@ -345,4 +345,53 @@ fn measure_gives_the_unit_screen() {
     assert!((number("width") - 0.075).abs() < 1e-12 && (number("height") - 0.039_062_5).abs() < 1e-12);
     let (width, height) = measure_text("ab", &Path::root("test"), None, "en").unwrap();
     assert!((width - 0.05).abs() < 1e-12 && (height - 0.039_062_5).abs() < 1e-12);
+}
+
+/// A page's script that arrives late opens the page context after the
+/// channel context drew its share on the page at `pageshow` (section
+/// 3.1; DEC-7965 item 4). The channel's region stays, its handle still
+/// names it, and the record is sent again with the page context; at
+/// `pagehide` it goes with the page. On the old host the channel context
+/// could not draw before the page context opened, and the page context's
+/// opening wiped the whole cast, the channel's share with it.
+#[test]
+fn a_page_context_opened_late_keeps_what_the_channel_context_drew() {
+    const CHANNEL: i32 = 1;
+    let mut host = Host::new();
+    host.open(opening(ContextId::Channel, Renderer::Naplps), 100);
+    host.begin_step(0);
+    let page = 0x1A0;
+    let shown = Input {
+        kind: EventKind::PAGE_SHOW,
+        ints: [page, 0, i32::from(Renderer::Naplps.code()), 0],
+        payload: InputPayload::Text("https://example.test/chan/1A0".into()),
+    };
+    assert!(host.take_in(ContextId::Channel, &shown));
+    host.begin_callback(ContextId::Channel, Some(EventKind::PAGE_SHOW), page);
+    let region = r#"{ "id": "beacon", "region": { "x": 0.875, "y": 0.5, "width": 0.0625, "height": 0.0625 } }"#;
+    let made = host.call(CHANNEL, Op::NP_OBJECT.number(), &[cast::KIND_REGION_OBJECT], Payload::Text(region.as_bytes()));
+    let Reply::Int(handle) = made else { panic!("the channel context draws on a NAPLPS page with no script yet: {made:?}") };
+    host.end_callback();
+    let first = host.take_batch(0, &[]).naplps_objects.expect("the channel's region is sent");
+    let numbers = |record: &protocol::script::batch::NaplpsObjects| record.objects.iter().map(|object| object.number).collect::<Vec<_>>();
+    let beacon = numbers(&first);
+    assert_eq!(beacon.len(), 1);
+    // The page's script arrives: its context opens on the page shown.
+    host.open(opening(ContextId::Page, Renderer::Naplps), 200);
+    at(&mut host, 1);
+    assert!(host.naplps.is_thing(ContextId::Channel, handle), "the channel's handle still names its region");
+    let again = host.take_batch(1, &[]).naplps_objects.expect("the channel's region is sent again with the page context");
+    assert_eq!(numbers(&again), beacon);
+    host.end_callback();
+    // The page's script replaced on the page shown: closed and opened
+    // again with no pagehide, and the channel's region stays.
+    host.close(ContextId::Page);
+    host.open(opening(ContextId::Page, Renderer::Naplps), 200);
+    assert!(host.naplps.is_thing(ContextId::Channel, handle), "the channel's region outlives the page's script");
+    // At pagehide it goes with the page.
+    host.close(ContextId::Page);
+    let hidden = Input { kind: EventKind::PAGE_HIDE, ints: [page, 0, 0, 0], payload: InputPayload::None };
+    assert!(host.take_in(ContextId::Channel, &hidden));
+    assert!(!host.naplps.is_thing(ContextId::Channel, handle), "the channel's region went with the page");
+    assert!(!host.naplps.drawn());
 }
