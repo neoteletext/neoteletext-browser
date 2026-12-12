@@ -17,7 +17,7 @@ pub use neoteletext_core::limits::MAX_SPRITES;
 pub use neoteletext_core::limits::{FIRST_SPRITE_ROW, LAST_FRAME, LAST_LAYER, LAST_SPRITE_ROW, MAX_OBJECT_FRAMES};
 pub use neoteletext_rules::limits::{KEEP_LAYER, MAX_CYCLE_PERIOD};
 
-use super::super::limits::{MAX_CONTROLS, MAX_ID_BYTES, PLANE_ROWS};
+use super::super::limits::{MAX_CONTROLS, PLANE_ROWS};
 
 /// `value` as a signed whole number, at compile time; a constant that did
 /// not fit would fail the build here.
@@ -84,9 +84,6 @@ pub const DEFAULT_PAPER: u8 = neoteletext_core::consts::COLOUR_BLACK;
 /// for half a step's output before any sprite was made (DEC-8009 item 3,
 /// DEC-8017).
 pub const SPRITE_DECLARED_BYTES: usize = size_of::<protocol::script::batch::Sprite>() + MAX_OBJECT_FRAMES * size_of::<protocol::script::batch::FrameRef>();
-/// The most bytes a sprite's names hold: its id and its classes, each at
-/// most [`MAX_ID_BYTES`], and an id for each Local Object frame.
-pub const SPRITE_NAME_BYTES: usize = (2 + MAX_OBJECT_FRAMES) * MAX_ID_BYTES;
 /// A character cell's designation byte when no Modified G0 and G2
 /// Character Set Designation is to be written for it: a space, which
 /// every set shows alike.

@@ -56,7 +56,7 @@ use protocol::script::{Batch, ContextId};
 use self::limits::{
     CELL_BYTES, CELL_CHARACTER, CELL_CONTIGUOUS, CELL_NONE, CELL_SEPARATED, DEFAULT_INK, DEFAULT_PAPER, DEFAULT_SPRITE_LAYER, FIRST_SPRITE_LAYER,
     FIRST_SPRITE_ROW, LAST_SIXELS, LAST_SPRITE_LAYER, LAST_SPRITE_ROW, MAX_BLOCK_COLUMNS, MAX_BLOCK_ROWS, MAX_CYCLE_PERIOD, MAX_FRAMES, MAX_OBJECT_FRAMES,
-    MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, SPRITE_COLUMN_REACH, SPRITE_DECLARED_BYTES, SPRITE_NAME_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
+    MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, SPRITE_COLUMN_REACH, SPRITE_DECLARED_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
 };
 use super::enhancement::{Layout, Reference};
 use super::limits::MAX_ID_BYTES;
@@ -520,13 +520,41 @@ pub struct Made {
     pub label: Option<String>,
 }
 
+/// The most bytes one sprite holds: its fields, every frame as named and
+/// as sent, and its id, its classes and an id for each Local Object frame,
+/// each at most [`MAX_ID_BYTES`].
+pub const SPRITE_HELD_BYTES: usize =
+    size_of::<Sprite>() + MAX_OBJECT_FRAMES * (size_of::<Reference>() + size_of::<FrameRef>()) + (2 + MAX_OBJECT_FRAMES) * MAX_ID_BYTES;
+
 impl Sprites {
-    /// The bytes held: fixed, a page's sprites with their names at most,
-    /// whatever a script asks.
+    /// The bytes held, as each sprite holds them: its fields, its frames
+    /// as named and as sent, and its names. A sprite holds 1 to
+    /// [`MAX_OBJECT_FRAMES`] frames (255, DEC-8017), so a fixed bound of
+    /// every sprite at every frame and its longest names would count over
+    /// 2 MB for a page that holds none, 2,088,896 bytes of names alone
+    /// (127 sprites of 257 ids of 64 bytes, DEC-8009 item 3); the host state's
+    /// bound holds what is made instead, and a sprite is checked against
+    /// it before it is kept (`Host::room`).
     #[must_use]
-    pub const fn state_bytes() -> usize {
-        let frames = MAX_OBJECT_FRAMES.saturating_mul(size_of::<Reference>().saturating_add(size_of::<FrameRef>()));
-        size_of::<Self>().saturating_add(MAX_SPRITES.saturating_mul(size_of::<Sprite>().saturating_add(frames).saturating_add(SPRITE_NAME_BYTES)))
+    pub fn state_bytes(&self) -> usize {
+        let frame = size_of::<Reference>().saturating_add(size_of::<FrameRef>());
+        self.list.iter().fold(size_of::<Self>(), |sum, sprite| {
+            let names = sprite.frames.iter().fold(sprite.id.len().saturating_add(sprite.class.len()), |names, reference| match reference {
+                Reference::Local(id) => names.saturating_add(id.len()),
+                Reference::Public(_) | Reference::Global(_) => names,
+            });
+            sum.saturating_add(size_of::<Sprite>()).saturating_add(sprite.frames.len().saturating_mul(frame)).saturating_add(names)
+        })
+    }
+
+    /// The most a call that makes or changes sprites may add to the bytes
+    /// held: for each sprite it may make or change, as
+    /// [`Self::output_bound`] counts them, the most one sprite holds
+    /// ([`SPRITE_HELD_BYTES`]).
+    #[must_use]
+    pub fn state_bound(&self, changes_all: bool) -> usize {
+        let changed = if changes_all { self.list.len() } else { 1 };
+        changed.saturating_mul(SPRITE_HELD_BYTES)
     }
 
     /// The most a call that makes or changes sprites may add to the step's

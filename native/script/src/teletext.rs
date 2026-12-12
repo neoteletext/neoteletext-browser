@@ -727,7 +727,7 @@ impl Teletext {
             .saturating_add(size_of::<[[u8; COLUMNS]; PLANE_ROWS]>())
             .saturating_add(LOCAL_TRIPLETS.saturating_mul(size_of::<Triplet>()).saturating_mul(2))
             .saturating_add(self.languages.state_bytes())
-            .saturating_add(Sprites::state_bytes())
+            .saturating_add(self.sprites.state_bytes())
             .saturating_add(MAX_CONTROLS.saturating_mul(size_of::<ControlName>().saturating_add(limits::MAX_ID_BYTES.saturating_mul(2))))
             .saturating_add(MAX_SPRITES_AND_CONTROLS.saturating_mul(size_of::<(u16, u8)>().saturating_add(size_of::<i32>())))
             .saturating_add(size_of::<bitmap::Bitmap>())
@@ -1659,12 +1659,14 @@ impl Slot {
         })
     }
 
-    /// The most a call of `op` may add to the step's output for the
-    /// sprites (see [`Sprites::output_bound`]); none for a page that has
-    /// no teletext state.
+    /// The most a call of `op` may add, for the sprites, to the bytes held
+    /// and to the step's output (see [`Sprites::state_bound`] and
+    /// [`Sprites::output_bound`]); one sprite's for a page that has no
+    /// teletext state yet.
     #[must_use]
-    pub fn sprite_output_bound(&self, op: Op) -> usize {
-        self.0.as_ref().map_or(SPRITE_DECLARED_BYTES, |held| held.sprites.output_bound(op == Op::TT_SET))
+    pub fn sprite_bounds(&self, op: Op) -> (usize, usize) {
+        let all = op == Op::TT_SET;
+        self.0.as_ref().map_or((sprites::SPRITE_HELD_BYTES, SPRITE_DECLARED_BYTES), |held| (held.sprites.state_bound(all), held.sprites.output_bound(all)))
     }
 
     /// What the last call wrote of each sprite, by its number, as
