@@ -11,7 +11,7 @@ use neoteletext_core::acq::{Decoder, StoredPage};
 use neoteletext_core::config::Config;
 use neoteletext_core::consts::COLUMNS;
 use neoteletext_core::consts::{ENHANCEMENT_PACKETS_LEVEL_35, MAGAZINES, MOT_PACKETS};
-use neoteletext_core::render::{ChangeTracker, FlashPhase};
+use neoteletext_core::render::{DamageTracker, FlashPhase};
 use neoteletext_formats::detect::{AutoConfig, AutoReader, Format};
 use neoteletext_formats::t42::T42Variant;
 use neoteletext_image::palette::Rgba;
@@ -129,6 +129,10 @@ pub struct Rendered {
     pub screen: u8,
     /// One palette index per dot, row by row.
     pub indices: Vec<u8>,
+    /// The only dots that may differ from the last frame it was drawn over
+    /// (the engine's damage rectangle, in dots): none when none may, the
+    /// whole page when it was drawn over no frame.
+    pub damage: Option<protocol::frame::PageArea>,
     /// The flash phase it was drawn in and the rates its cells flash at,
     /// when the page has flashing cells: it is drawn again only when the
     /// phase of a rate it uses changes.
@@ -254,10 +258,14 @@ pub struct Engine {
     /// sub-pages the store holds (security review of 3 December 2026,
     /// P10-2): see [`Self::bound_receiver_rows`].
     receiver_rows: BTreeMap<(u16, u16), ReceiverRow>,
-    /// Which rows of each page drawn changed since it was last drawn (the
-    /// engine's REQ-RND-019 and REQ-RND-032): a flash phase redraws only
-    /// the rows that look different in it (the engine's E.107).
-    trackers: RefCell<BTreeMap<u16, ChangeTracker>>,
+    /// Which rectangle of each page shown changed since it was last drawn
+    /// (the engine's ANIM-4, REQ-6529): only that rectangle is drawn again
+    /// over the last frame, and only it is sent (animation.md ANIM-5,
+    /// TODO-6563 item 3). A flash phase changes only the cells that look
+    /// different in it (the engine's REQ-RND-032). Each tracker keeps the
+    /// grid it last saw, so they are kept for the pages shown alone
+    /// ([`Engine::keep_trackers`]).
+    trackers: RefCell<BTreeMap<u16, DamageTracker>>,
     /// How the pages the user changed are drawn: reveal, hold, mix and a
     /// sub-page (`page-controls.md`, decision 67).
     views: BTreeMap<u16, View>,

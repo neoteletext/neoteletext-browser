@@ -96,7 +96,9 @@ fn keys_round_trip_and_pages_reach_the_screen_within_budget() {
         let rendered = engine.render(PAGE).expect("the page renders");
         renders.push(started.elapsed());
         let started = Instant::now();
-        let (version, image) = frames.accept(key, rendered.palette, rendered.screen, rendered.indices, Instant::now()).expect("a new image");
+        let serial = u64::from(index) + 1;
+        let current = neoteletext::frames::Current { palette: &rendered.palette, screen: rendered.screen, indices: &rendered.indices, serial, after: 0 };
+        let (version, image) = frames.accept(key, current, None, Instant::now()).expect("a new image");
         encodes.push(started.elapsed());
         let started = Instant::now();
         let read = protocol::frame::decode(&image, held.as_ref().map(|(version, indices): &(u32, Vec<u8>)| (*version, indices.as_slice())))

@@ -185,11 +185,23 @@ enum Event {
     ProxyResolved(String, Result<std::net::SocketAddr, String>),
 }
 
-/// The frame a decoder last sent of a page (animation.md ANIM-5).
+/// The frame a decoder last sent of a page (animation.md ANIM-5): its
+/// palette, screen colour and dots, changed in place by each rectangle
+/// laid over it, and the serials of it and of the frame it was made from
+/// ([`frames::Current`]).
 struct DecodedFrame {
     palette: Vec<[u8; 3]>,
     screen: u8,
     dots: Vec<u8>,
+    serial: u64,
+    after: u64,
+}
+
+impl DecodedFrame {
+    /// The frame as the frames of a window are given it.
+    fn current(&self) -> frames::Current<'_> {
+        frames::Current { palette: &self.palette, screen: self.screen, indices: &self.dots, serial: self.serial, after: self.after }
+    }
 }
 
 struct Core {
@@ -290,6 +302,9 @@ struct Core {
     /// palette, screen colour and dots: what a changed rectangle is laid
     /// over (animation.md ANIM-5).
     decoded: BTreeMap<PageKey, DecodedFrame>,
+    /// The serial of the last change of any frame in `decoded`: each
+    /// change takes the next, so none is reused.
+    decoded_serial: u64,
     /// The tiles of the wall being selected in turn (REQ-1559).
     #[cfg(feature = "interaction")]
     wall_fill: wall_fill::WallFill,
@@ -473,6 +488,7 @@ impl Core {
             frame_phase: None,
             reduced_motion: false,
             decoded: BTreeMap::new(),
+            decoded_serial: 0,
             #[cfg(feature = "interaction")]
             wall_fill: wall_fill::WallFill::default(),
             #[cfg(feature = "interaction")]

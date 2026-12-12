@@ -19,7 +19,7 @@
 use std::time::{Duration, Instant};
 
 use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH, PAGE_HEIGHT, PAGE_WIDTH, PageKey};
-use neoteletext::frames::{Frames, MIN_FRAME_INTERVAL};
+use neoteletext::frames::{Current, Frames, MIN_FRAME_INTERVAL};
 use protocol::frame;
 
 const KEY: PageKey = PageKey { channel: 1, page: 0x100 };
@@ -36,6 +36,11 @@ const SECOND: Duration = Duration::from_secs(1);
 const GENERAL_CHANGE: f64 = 0.1;
 /// How long each test draws for.
 const DRAWN_FOR: Duration = Duration::from_secs(3);
+
+/// `image`, drawn whole, as the trusted core holds it.
+fn current(image: &frame::Image, serial: u64) -> Current<'_> {
+    Current { palette: &image.palette, screen: image.screen, indices: &image.indices, serial, after: 0 }
+}
 
 /// What the interface was shown, and when.
 struct Shown {
@@ -57,30 +62,34 @@ fn play(draw: impl Fn(u32) -> (Vec<[u8; 3]>, u8, Vec<u8>)) -> (Vec<Shown>, frame
         shown.push(Shown { at, image });
     };
     let ticks = u32::try_from(DRAWN_FOR.as_micros() / MIN_FRAME_INTERVAL.as_micros()).unwrap();
-    let mut last_drawn = None;
+    // The frame the trusted core holds of the page, each drawn whole.
+    let mut last_drawn: Option<frame::Image> = None;
     for tick in 0..ticks {
         let now = start + MIN_FRAME_INTERVAL * tick;
         let (palette, screen, indices) = draw(tick);
-        last_drawn = Some(frame::Image { palette: palette.clone(), screen, indices: indices.clone() });
-        if let Some((version, bytes)) = frames.accept(KEY, palette, screen, indices, now) {
+        let drawn = &*last_drawn.insert(frame::Image { palette, screen, indices });
+        let serial = u64::from(tick) + 1;
+        if let Some((version, bytes)) = frames.accept(KEY, current(drawn, serial), None, now) {
             take(now, version, &bytes, &mut shown);
         }
         if frames.next_due().is_some_and(|due| due <= now) {
-            for (_, version, bytes) in frames.due(now) {
+            for (_, version, bytes) in frames.due(now, |_| Some(current(drawn, serial))) {
                 take(now, version, &bytes, &mut shown);
             }
         }
     }
     // Nothing more is drawn: what is held falls due, within a few seconds.
+    let last_drawn = last_drawn.unwrap();
+    let serial = u64::from(ticks);
     let mut now = start + DRAWN_FOR;
     while let Some(due) = frames.next_due() {
         assert!(due <= now + 4 * SECOND, "a held frame waits too long");
         now = now.max(due);
-        for (_, version, bytes) in frames.due(now) {
+        for (_, version, bytes) in frames.due(now, |_| Some(current(&last_drawn, serial))) {
             take(now, version, &bytes, &mut shown);
         }
     }
-    (shown, last_drawn.unwrap())
+    (shown, last_drawn)
 }
 
 /// A page of one colour, `index`, on the screen colour `screen`.
