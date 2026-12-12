@@ -298,6 +298,11 @@ fn a_static_channels_scripts_run_by_the_channel_file_and_by_a_page_files_own_lin
     );
     let asked = browser.asked();
     assert_eq!(asked.iter().filter(|path| *path == "/chan/own.js").count(), 1, "the page file's script, asked for once by its name: {asked:?}");
+    // Script API section 12.6 (TODO-7412, the engine's TODO-7413): the
+    // channel file's script for page 101 is not fetched, since page 101's
+    // file names its own. Engine 8ea74d86's agent asked for it with the
+    // page, before the page file was read.
+    assert!(!asked.iter().any(|path| path == "/chan/other.js"), "the channel file's script for a page whose file names its own: {asked:?}");
     assert_eq!(browser.core.script_state(browser.channel), ScriptState::Running);
     for (channel, decoder) in &browser.core.decoders {
         assert!(decoder.heard(), "the decoder of channel {channel} never said it was confined");
