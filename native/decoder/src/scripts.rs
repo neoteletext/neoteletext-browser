@@ -12,7 +12,8 @@
 //!   specification's section 10.5 are held here again ([`rates`]); a
 //!   script host that passes one, answers out of turn, or does not answer
 //!   by its deadline is failed for good, and the trusted core is told to
-//!   end it.
+//!   end it. The output rate alone slows rather than fails (REQ-7744): a
+//!   batch it has no room for waits, and no step is asked, until it has.
 //! - **A batch reaches only the open page**, as it was when the step was
 //!   asked ([`crate::Engine::apply_script`]). A batch for a page the
 //!   viewer has left draws nothing.
@@ -65,6 +66,9 @@ const DEFAULT_LANGUAGE: &str = "en";
 /// beside the steps, since the trusted core counts both against
 /// `MAX_STEPS_UNANSWERED` and ends a script host that passes it.
 const MAX_UNANSWERED: usize = protocol::script::relay::MAX_STEPS_UNANSWERED - 2 * protocol::script::CONTEXTS;
+/// What the page's log says when a batch waits for the output rate's room.
+const OUTPUT_SLOWED: &str =
+    "MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND: the scripts gave more output in a second than they may and are slowed: their next steps wait until it has room";
 
 /// A script held whole, as it arrived.
 #[derive(Debug, PartialEq, Eq)]
@@ -253,6 +257,13 @@ pub struct Scripts {
     /// opening's first, or something to report.
     owed: bool,
     rates: rates::Rates,
+    /// Batches the output rate had no room for, in the order they came,
+    /// each with what it answers, its verdicts already told: they are
+    /// applied as the rate has room, and no step is asked while any waits
+    /// (REQ-7744 item 1). At most the steps and closes that may wait for
+    /// their batch ([`MAX_UNANSWERED`] and the closes beside them), each
+    /// within the link's bound on a batch.
+    held: VecDeque<(Waiting, Batch)>,
     /// The drawings painted since the last step.
     painted: Vec<i32>,
     /// What else a step reports of the page and its sounds.
@@ -325,6 +336,7 @@ impl Scripts {
             missed: 0,
             owed: false,
             rates: rates::Rates::default(),
+            held: VecDeque::new(),
             painted: Vec::new(),
             reports: reports::Reports::default(),
             claims: None,
@@ -1123,20 +1135,26 @@ impl Scripts {
         let now = engine.now_us();
         let deadline =
             self.deadline().map(|at| now.saturating_add(u64::try_from(at.saturating_duration_since(Instant::now()).as_micros()).unwrap_or(u64::MAX)));
-        let step = if self.paused {
-            None
-        } else {
-            self.next_tick().map(|tick| {
-                let decoder_tick = u32::try_from(tick).unwrap_or(u32::MAX).saturating_add(self.base.unwrap_or(0));
-                // `due_after` gives when the tick after its argument is due.
-                decoder_tick.checked_sub(1).map_or(0, due_after)
-            })
-        };
+        let step = if self.paused { None } else { self.next_tick().map(|tick| self.due_us_of(tick)) };
         // A cycle that runs once, and a script's sound, end with nothing
         // else to wake the loop: it looks again at the next tick.
         let watching = (!self.paused && self.reports.watching()).then(|| due_after(tick_at(now)));
         let feeding = self.sound.due_us(now);
-        [deadline, step, watching, feeding].into_iter().flatten().min()
+        // A held batch is applied at the tick the output rate has room.
+        let held = self
+            .held
+            .front()
+            .filter(|_| !self.paused)
+            .and_then(|(_, batch)| self.rates.output_fits_at(rates::output_bytes(batch)))
+            .map(|tick| self.due_us_of(tick));
+        [deadline, step, watching, feeding, held].into_iter().flatten().min()
+    }
+
+    /// When container tick `tick` is due, on the engine's clock.
+    fn due_us_of(&self, tick: u64) -> u64 {
+        let decoder_tick = u32::try_from(tick).unwrap_or(u32::MAX).saturating_add(self.base.unwrap_or(0));
+        // `due_after` gives when the tick after its argument is due.
+        decoder_tick.checked_sub(1).map_or(0, due_after)
     }
 
     /// When the script host is taken for hung (section 3.2 rule 5(b);
@@ -1208,7 +1226,9 @@ impl Scripts {
     /// page has to report. With no room for one more the tick is counted
     /// as missed (section 3.2).
     fn step(&mut self, engine: &Engine, ticking: bool, flags: StepFlags, out: &mut dyn Write) -> Result<(), ProtocolError> {
-        if !self.link.has_room() || self.link.unanswered() >= MAX_UNANSWERED {
+        // While a batch waits for the output rate's room the scripts are
+        // slowed: no step is asked, and the ticks are counted as missed.
+        if !self.link.has_room() || self.link.unanswered() >= MAX_UNANSWERED || !self.held.is_empty() {
             if ticking {
                 self.missed = self.missed.saturating_add(1);
                 self.last_tick = Some(self.tick(engine));
@@ -1286,7 +1306,7 @@ impl Scripts {
     fn stopped_now(&mut self, stopped: &Stopped, out: &mut dyn Write) -> Result<(), ProtocolError> {
         self.reports.forget();
         self.sound.scripts_stopped();
-        let waiting: Vec<Waiting> = self.waiting.drain(..).collect();
+        let waiting: Vec<Waiting> = self.waiting.drain(..).chain(self.held.drain(..).map(|(waiting, _)| waiting)).collect();
         for step in &waiting {
             Self::defaults(&step.events, out)?;
         }
@@ -1323,11 +1343,71 @@ impl Scripts {
                     return Ok(outcome);
                 };
                 self.silence.answered(Instant::now());
-                outcome = self.take_batch(&waiting, &batch, engine, out)?;
+                let bytes = rates::output_bytes(&batch);
+                let fits = self.held.is_empty() && self.rates.output_fits(waiting.tick, bytes);
+                // A batch larger than a second's output alone can never
+                // have room: taking it fails the script host, as it did.
+                if fits || self.rates.output_fits_at(bytes).is_none() {
+                    outcome = self.take_batch(&waiting, &batch, engine, out)?;
+                } else {
+                    self.hold(waiting, *batch, out)?;
+                }
                 self.wake(engine, out)?;
             }
         }
         Ok(outcome)
+    }
+
+    /// Holds a batch the output rate has no room for (REQ-7744 item 1):
+    /// its verdicts are told now, so that the events' defaults are not
+    /// delayed with its drawing, and the page's log says once that the
+    /// scripts are slowed.
+    fn hold(&mut self, mut waiting: Waiting, batch: Batch, out: &mut dyn Write) -> Result<(), ProtocolError> {
+        let verdicts = batch.verdicts.as_deref().unwrap_or_default();
+        if verdicts.len() > waiting.events.len() {
+            Self::defaults(&waiting.events, out)?;
+            return self.fail(FailReason::Link, "the script host answered more events than its step carried", out);
+        }
+        for (place, sequence) in waiting.events.iter_mut().enumerate() {
+            let verdict = verdicts.get(place).copied().unwrap_or_default();
+            if let Some(sequence) = sequence.take() {
+                report(out, ScriptReport::Verdict { sequence, cancelled: verdict.cancelled, handled: verdict.handled })?;
+            }
+        }
+        if self.held.is_empty() {
+            report(out, ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: log_line(OUTPUT_SLOWED) })?;
+        }
+        self.held.push_back((waiting, batch));
+        Ok(())
+    }
+
+    /// Applies the held batches the output rate now has room for, in
+    /// their order, each counted at the tick it is applied at; what they
+    /// changed, when any was applied, for the loop to draw. Nothing while
+    /// the page is paused: its ticks do not move.
+    ///
+    /// # Errors
+    /// When the decoder's output cannot be written.
+    pub fn release_held(&mut self, engine: &mut Engine, out: &mut dyn Write) -> Result<Option<Outcome>, ProtocolError> {
+        if self.held.is_empty() || self.paused || self.link.stopped().is_some() {
+            return Ok(None);
+        }
+        let now = self.tick(engine);
+        let mut outcome = Outcome::default();
+        while let Some((_, batch)) = self.held.front() {
+            if !self.rates.output_fits(now, rates::output_bytes(batch)) {
+                break;
+            }
+            let Some((mut waiting, batch)) = self.held.pop_front() else { break };
+            waiting.tick = now;
+            let taken = self.take_batch(&waiting, &batch, engine, out)?;
+            outcome.arrived.extend(taken.arrived);
+            outcome.applied |= taken.applied;
+            if self.link.stopped().is_some() {
+                break;
+            }
+        }
+        Ok(Some(outcome))
     }
 
     /// Takes the batch that answers `waiting`: counts it against the

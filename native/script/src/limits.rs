@@ -38,21 +38,76 @@ pub const QUICKJS_STACK_BYTES: i32 = 768 * 1024;
 /// item 7).
 pub use neoteletext_script_code::MAX_WASM_STACK_BYTES;
 
-/// The longest a context's top level may run before the container is
-/// stopped (DEC-7256).
-pub const START_TIME_LIMIT: Duration = Duration::from_secs(1);
-/// The longest one callback, with its microtasks, may run before the
-/// container is stopped (DEC-7256).
+/// One tick of the presentation clock: a sixtieth of a second, 16.7 ms.
+pub const TICK_TIME: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND);
+/// The window [`SECOND_TIME_BUDGET`] is counted over: [`TICKS_PER_SECOND`]
+/// consecutive ticks, one second.
+pub const SECOND_WINDOW: Duration = Duration::from_secs(1);
+const _: () = assert!(TICK_TIME.as_nanos() * (TICKS_PER_SECOND as u128) <= SECOND_WINDOW.as_nanos());
+/// The figure a callback's time is reported against (`callbackPercent`,
+/// section 3.7). It stops nothing (REQ-7744 item 2, DEC-7745 item 2): a
+/// callback that runs longer is charged in full to the step and to the
+/// second's window, so the step starts nothing more and, once the window
+/// holds the share, the scripts are slowed. Only [`RUNAWAY_TIME_LIMIT`]
+/// interrupts an entry.
 pub const CALLBACK_TIME_LIMIT: Duration = Duration::from_millis(50);
 /// The time everything one step runs may use, in both contexts: past it no
-/// further callback of the step starts (script-api.md section 3.2 rule 2;
-/// TODO-7271).
+/// further callback of the step starts and the rest waits for the next
+/// step (script-api.md section 3.2 rule 2; TODO-7271). It stops nothing.
+///
+/// Derivation: a tick, [`TICK_TIME`] (16.7 ms), less the decoder's share
+/// of a tick, [`DECODER_TICK_ALLOWANCE`] (4.7 ms), so that a step at its
+/// budget and the decoder's work on its batch fit one tick together.
 pub const STEP_TIME_BUDGET: Duration = Duration::from_millis(12);
+/// What a tick leaves the decoder beside a step at its budget: applying
+/// the step's batch and drawing the page. Not yet measured: it is the
+/// remainder of the tick the step budget was set to, and the decoder's
+/// share of a tick at the output rate's ceiling is to be measured on
+/// oldvga in the final pass of DEC-8009 and the step budget fixed from it.
+pub const DECODER_TICK_ALLOWANCE: Duration = TICK_TIME.saturating_sub(STEP_TIME_BUDGET);
+const _: () = assert!(STEP_TIME_BUDGET.as_nanos() < TICK_TIME.as_nanos() && DECODER_TICK_ALLOWANCE.as_nanos() > 0);
 /// The script time a container may use in any [`TICKS_PER_SECOND`]
-/// consecutive ticks before it is stopped for good (rule 3; TODO-7271).
+/// consecutive ticks: its share of the processor, half of it (rule 3;
+/// TODO-7271). Passing it stops nothing (REQ-7744 item 1, DEC-7745 item
+/// 2): the scripts are slowed, and no callback, top level or step of
+/// theirs starts until their use over the window is back under it.
 pub const SECOND_TIME_BUDGET: Duration = Duration::from_millis(500);
-/// The longest the one handling of `close` may run.
-pub const CLOSE_TIME_LIMIT: Duration = Duration::from_millis(50);
+/// The runaway bound: the longest any one entry into the scripts (a
+/// context's top level, a callback with its microtasks, the handling of
+/// `close`) may run without returning before it is interrupted and the
+/// container stopped for good (REQ-7744 item 3). It is what stops an
+/// infinite loop; every other time limit slows.
+///
+/// Derivation: the largest entry for which slowing still holds the
+/// scripts to their share, B / W, of the processor, where B is
+/// [`SECOND_TIME_BUDGET`] and W [`SECOND_WINDOW`]. The scripts start
+/// nothing once their window holds B, and an entry is counted in the
+/// window until a window has passed after its end. The most they can use
+/// is B in short callbacks, then one entry of R that starts with the
+/// window just under B, then nothing until that entry leaves the window:
+/// B + R of processor time in at least B + R + W of time. That is within
+/// the share when (B + R) / (B + R + W) <= B / W, that is when
+/// R <= B * B / (W - B): 500 ms with today's figures, ten times the
+/// callback figure and enough for a first render of 300 ms (REQ-7744's
+/// measured Hackaday pages). It replaces `START_TIME_LIMIT` (1 s) and
+/// `CLOSE_TIME_LIMIT` (50 ms) as stopping rules; to be measured on oldvga
+/// with B in the final pass (DEC-7693, DEC-7699).
+pub const RUNAWAY_TIME_LIMIT: Duration = runaway_limit();
+const _: () = assert!(RUNAWAY_TIME_LIMIT.as_nanos() >= 10 * CALLBACK_TIME_LIMIT.as_nanos(), "the runaway bound is far past the callback figure");
+const _: () = assert!(SECOND_TIME_BUDGET.as_nanos() < SECOND_WINDOW.as_nanos(), "the share is less than the whole processor");
+
+/// [`RUNAWAY_TIME_LIMIT`]'s derivation, B * B / (W - B), in nanoseconds.
+#[allow(clippy::cast_possible_truncation, reason = "half a second squared over half a second is far below u64's range; the assertion above checks the result")]
+const fn runaway_limit() -> Duration {
+    let share = SECOND_TIME_BUDGET.as_nanos();
+    let window = SECOND_WINDOW.as_nanos();
+    let nanos = match share.saturating_mul(share).checked_div(window.saturating_sub(share)) {
+        Some(nanos) => nanos,
+        None => 0,
+    };
+    Duration::from_nanos(nanos as u64)
+}
+
 /// How far past its limit a callback or a top level may be before the
 /// watchdog thread ends the process (rule 5(b)).
 pub const WATCHDOG_GRACE: Duration = Duration::from_millis(10);
@@ -67,8 +122,10 @@ pub const WATCHDOG_GRACE: Duration = Duration::from_millis(10);
 pub const TIME_CHECK_MARGIN: Duration = Duration::from_millis(10);
 const _: () = assert!(TIME_CHECK_MARGIN.as_nanos() <= WATCHDOG_GRACE.as_nanos());
 /// The longest a container may take to be made: the module instantiated,
-/// the C library and QuickJS started. Nothing of a script runs in it.
-pub const CONTAINER_START_LIMIT: Duration = START_TIME_LIMIT;
+/// the C library and QuickJS started. Nothing of a script runs in it: a
+/// second, the start limit it was made equal to before the runaway bound
+/// replaced that limit (REQ-7744), a ceiling far above the work.
+pub const CONTAINER_START_LIMIT: Duration = Duration::from_secs(1);
 /// The longest compiling the prelude to bytecode may take, once for an
 /// engine (rdm TODO-7386). It is the browser's own source and a fixed
 /// amount of work, measured at 0.15 s optimised and 0.6 s unoptimised on

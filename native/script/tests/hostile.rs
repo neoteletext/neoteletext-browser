@@ -13,7 +13,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Opens as _, Took, all_lines, limited, lines, opening, tick, timed, view};
-use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, SOUND_COMMAND_BUDGET, START_TIME_LIMIT, TIME_CHECK_MARGIN, WASM_MEMORY_BYTES};
+use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, RUNAWAY_TIME_LIMIT, SOUND_COMMAND_BUDGET, TIME_CHECK_MARGIN, WASM_MEMORY_BYTES};
 use neoteletext_script::{Container, LinkError};
 use protocol::script::batch::SoundOperation;
 use protocol::script::{Batch, ContextId, FailReason};
@@ -35,7 +35,7 @@ fn open(source: &str) -> (Container, Result<(), LinkError>, Took) {
 /// had no processor for it.
 const STARVED_TRIES: usize = 5;
 
-/// Opens a script whose top level ends at once. The start limit is on the
+/// Opens a script whose top level ends at once. The runaway bound is on the
 /// wall clock, and on a machine with no processor free the prelude alone
 /// can wait past it (most of all in a build that is not optimised): when
 /// the opening was stopped for time and the thread's own measure shows it
@@ -47,7 +47,7 @@ fn opened(name: &str, source: &str) -> Container {
         let (container, opened, took) = open(source);
         match opened {
             Ok(()) => return container,
-            Err(LinkError::Stopped(FailReason::Time, _)) if took.wall.saturating_sub(took.running) > START_TIME_LIMIT / 10 => {}
+            Err(LinkError::Stopped(FailReason::Time, _)) if took.wall.saturating_sub(took.running) > RUNAWAY_TIME_LIMIT / 10 => {}
             Err(error) => panic!("{name} did not open: {error}"),
         }
     }
@@ -77,25 +77,26 @@ fn assert_stopped_for_good(container: &mut Container, reason: FailReason) {
 }
 
 /// Runs a script whose top level never ends: it must be stopped by the
-/// start limit.
+/// runaway bound (REQ-7744 item 3).
 #[track_caller]
 fn stopped_at_its_top_level(name: &str, source: &str) {
     let (mut container, opened, took) = open(source);
     assert!(matches!(opened, Err(LinkError::Stopped(FailReason::Time, _))), "{name}: {opened:?}");
-    assert_within(took, START_TIME_LIMIT, name);
+    assert_within(took, RUNAWAY_TIME_LIMIT, name);
     assert_stopped_for_good(&mut container, FailReason::Time);
 }
 
 /// Runs a script that sets a timer for the next tick whose callback never
 /// ends: the first step runs nothing, the second must be stopped by the
-/// callback limit, and its batch must still be answered and say so.
+/// runaway bound, not the callback figure (REQ-7744 item 3), and its
+/// batch must still be answered and say so.
 #[track_caller]
 fn stopped_in_its_callback(name: &str, source: &str) -> Batch {
     let mut container = opened(name, source);
     container.step(&tick(1, 0)).unwrap();
     let (batch, took) = timed(|| container.step(&tick(2, 1)));
     let batch = batch.unwrap_or_else(|error| panic!("{name}: the step in which the container stopped was not answered: {error}"));
-    assert_within(took, CALLBACK_TIME_LIMIT, name);
+    assert_within(took, RUNAWAY_TIME_LIMIT, name);
     assert_eq!(view(&batch).states.iter().map(|state| state.stopped).collect::<Vec<_>>(), vec![Some(FailReason::Time)], "{name}");
     assert!(view(&batch).log.iter().any(|line| line.level == 4 && line.text.contains("time limit")), "{name}: {:?}", lines(&batch));
     assert_stopped_for_good(&mut container, FailReason::Time);
@@ -112,9 +113,10 @@ fn after_its_callback(source: &str) -> (Container, Batch, Took) {
 }
 
 /// S-04 (TODO-7270): the review measured 3.07 s under the 1 s start limit
-/// for the copy at the top level.
+/// for the copy at the top level. The runaway bound replaced that limit
+/// (REQ-7744 item 4).
 #[test]
-fn a_top_level_that_never_ends_is_stopped_at_the_start_limit() {
+fn a_top_level_that_never_ends_is_stopped_at_the_runaway_bound() {
     common::unless_starved(|| {
         stopped_at_its_top_level("toploop.js", hostile!("toploop"));
         stopped_at_its_top_level("copy_top.js", hostile!("copy_top"));
@@ -126,9 +128,10 @@ fn a_top_level_that_never_ends_is_stopped_at_the_start_limit() {
 
 /// S-04 (TODO-7270): under the 50 ms callback limit the review measured
 /// 3.03 s for `copyWithin` over 40 MiB, 1.94 s for `fill` and 208 ms for a
-/// loop of host calls.
+/// loop of host calls. The runaway bound, not the callback figure, stops
+/// each now (REQ-7744 items 2 and 3).
 #[test]
-fn a_callback_that_never_ends_is_stopped_at_the_callback_limit() {
+fn a_callback_that_never_ends_is_stopped_at_the_runaway_bound() {
     common::unless_starved(|| {
         stopped_in_its_callback("loop.js", hostile!("loop"));
         stopped_in_its_callback("copy_cb.js", hostile!("copy_cb"));
@@ -161,7 +164,7 @@ fn the_stop_for_a_time_limit_is_logged_under_the_context_that_passed_it() {
 /// callback, the prelude describes it within the callback's own time: an
 /// object is described as JSON, so its `toString` never runs; a `stack`
 /// getter that never returns is the callback never returning, and is
-/// stopped at the callback's limit as the review measured.
+/// stopped at the runaway bound.
 #[test]
 fn describing_what_was_thrown_runs_no_page_code_after_the_callback() {
     common::unless_starved(|| {
@@ -187,9 +190,9 @@ fn describing_what_was_thrown_runs_no_page_code_after_the_callback() {
         ] {
             let (mut container, opened, took) = open(source);
             opened.unwrap();
-            // Page code that never returns would run to the start limit and
+            // Page code that never returns would run to the runaway bound and
             // stop the container.
-            assert!(took.running < START_TIME_LIMIT, "{source} ran {took:?}: the page's code was called to describe what it threw");
+            assert!(took.running < RUNAWAY_TIME_LIMIT, "{source} ran {took:?}: the page's code was called to describe what it threw");
             let log = lines(&container.step(&tick(1, 0)).unwrap());
             // The stack, where there is one, follows on the next line.
             let first = log[0].replace("     at", "\n    at");
@@ -202,13 +205,13 @@ fn describing_what_was_thrown_runs_no_page_code_after_the_callback() {
 /// Section 3.1's table: a memory limit passed stops the container for
 /// good. The scripts that allocate without end are stopped by memory or,
 /// if their callback's time runs out first, by time; either way within
-/// the callback's limit, and with the container's memory within its cap.
+/// the runaway bound, and with the container's memory within its cap.
 #[test]
 fn allocation_without_end_is_stopped_within_the_memory_cap() {
     common::unless_starved(|| {
         for (name, source) in [("alloc.js", hostile!("alloc")), ("bigstring.js", hostile!("bigstring"))] {
             let (mut container, batch, took) = after_its_callback(source);
-            assert!(took.running <= CALLBACK_TIME_LIMIT + TIME_CHECK_MARGIN, "{name} ran {took:?}");
+            assert!(took.running <= RUNAWAY_TIME_LIMIT + TIME_CHECK_MARGIN, "{name} ran {took:?}");
             assert!(container.memory().0 <= WASM_MEMORY_BYTES, "{name}: the container's memory is {} bytes", container.memory().0);
             match container.stop_reason() {
                 Some(reason) => {
@@ -222,10 +225,10 @@ fn allocation_without_end_is_stopped_within_the_memory_cap() {
                 }
             }
         }
-        // Typed arrays reach the heap's limit long before the start limit.
+        // Typed arrays reach the heap's limit long before the runaway bound.
         let (mut container, opened, took) = open("const keep = []; for (;;) keep.push(new Uint8Array(4 * 1024 * 1024));");
         assert!(matches!(opened, Err(LinkError::Stopped(FailReason::Memory, _))), "{opened:?}");
-        assert!(took.running < START_TIME_LIMIT);
+        assert!(took.running < RUNAWAY_TIME_LIMIT);
         assert_stopped_for_good(&mut container, FailReason::Memory);
     });
 }
@@ -239,7 +242,7 @@ fn recursion_without_end_is_stopped_at_the_stack_limit() {
     common::unless_starved(|| {
         for (name, source) in [("recurse.js", hostile!("recurse")), ("recurse2.js", hostile!("recurse2"))] {
             let (mut container, batch, took) = after_its_callback(source);
-            assert!(took.running <= CALLBACK_TIME_LIMIT + TIME_CHECK_MARGIN, "{name} ran {took:?}");
+            assert!(took.running <= RUNAWAY_TIME_LIMIT + TIME_CHECK_MARGIN, "{name} ran {took:?}");
             assert_eq!(container.stop_reason(), Some(FailReason::Stack), "{name}: {:?}", lines(&batch));
             assert_stopped_for_good(&mut container, FailReason::Stack);
         }

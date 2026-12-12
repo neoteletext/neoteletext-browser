@@ -332,6 +332,20 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
         }
         let now = engine.now_us();
         tick(&mut engine, now, &mut output)?;
+        // The scripts' batches that waited for the output rate's room
+        // (REQ-7744) are applied and drawn once it has room, as one frame
+        // each as they would have been when they came.
+        if let Some(outcome) = scripts.release_held(&mut engine, &mut output)? {
+            let mut drawing = Drawing {
+                showing: &showing,
+                shown_clock: &mut shown_clock,
+                sent: &mut sent,
+                spare: &mut spare,
+                flashing: &mut flashing,
+                missing: &mut missing,
+            };
+            script_outcome(&mut engine, &outcome, &mut drawing, &mut output)?;
+        }
         // A step of the scripts that is due is asked, and a script host
         // past its deadline is failed.
         scripts.wake(&mut engine, &mut output)?;

@@ -15,7 +15,7 @@ use protocol::ProtocolError;
 use protocol::script::{Batch, ContextId, ContextOpen, FailReason, Step};
 use protocol::web::{FromWebClient, ToWebClient};
 
-use crate::container::{Container, Settings};
+use crate::container::{Container, Settings, Share};
 use crate::limits::MAX_NETWORK_EVENTS_PER_STEP;
 use crate::machine::Engine;
 
@@ -143,13 +143,16 @@ pub struct InProcess {
     /// container before it was dropped: there is no later step to carry
     /// it (TODO-7338 item 3).
     closing: Option<Batch>,
+    /// What the scripts of the last container used of their share, for
+    /// the next one (REQ-7744).
+    share: Share,
 }
 
 impl InProcess {
     /// A link whose containers are made in `engine` with `settings`.
     #[must_use]
     pub const fn new(engine: Engine, settings: Settings) -> Self {
-        Self { engine, settings, container: None, waiting: Vec::new(), closing: None }
+        Self { engine, settings, container: None, waiting: Vec::new(), closing: None, share: Share::new() }
     }
 
     /// What the last context's `close` handling staged (its log lines,
@@ -169,8 +172,9 @@ impl ScriptLink for InProcess {
     fn open(&mut self, context: ContextOpen, source: &[u8]) -> Result<(), LinkError> {
         check_open(&context, source)?;
         if self.container.is_none() {
-            let made =
+            let mut made =
                 Container::new(&self.engine, &self.settings, context.zone_minutes).map_err(|stop| LinkError::Stopped(stop.reason(), stop.to_string()))?;
+            made.carry_share(core::mem::take(&mut self.share));
             self.container = Some(made);
         }
         let Some(container) = self.container.as_mut() else { return Err(LinkError::Context("could not be made")) };
@@ -190,6 +194,7 @@ impl ScriptLink for InProcess {
             container.close(context);
             if !container.is_open(ContextId::Channel) && !container.is_open(ContextId::Page) {
                 self.closing = Some(container.drain(0));
+                self.share = container.share();
                 self.container = None;
             }
         }

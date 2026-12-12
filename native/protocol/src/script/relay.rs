@@ -38,7 +38,9 @@ use super::{
 
 /// How long a step's answer is waited for before the page goes on without
 /// it (the specification's `STEP_DEADLINE`, section 10.6): twenty times
-/// the step's own budget of 12 ms and five times the longest callback.
+/// the step's own budget of 12 ms. A callback may run longer, up to the
+/// script library's runaway bound of half a second, without being stopped
+/// (REQ-7744): its step's events then keep their defaults.
 /// The trusted core takes a key's default no later than twice this
 /// whatever the script host does. It ends no script host: on 23 November
 /// 2026 it was measured that a script host given no processor, or one in
@@ -55,9 +57,9 @@ pub const STEP_DEADLINE: Duration = Duration::from_millis(250);
 /// processor time and says so within them; this bound is for a script
 /// host that can no longer say anything. It is forty times
 /// [`STEP_DEADLINE`]: the slowest honest answer is a step at its budget
-/// and a callback at its limit, about 60 ms of the script host's work, so
-/// a script host that takes this long was given less than one part in a
-/// hundred and sixty of a processor, or is hung.
+/// and an entry at the runaway bound, about 0.52 s of the script host's
+/// work (REQ-7744), so a script host that takes this long was given less
+/// than one part in nineteen of a processor, or is hung.
 pub const STEP_HUNG_AFTER: Duration = Duration::from_secs(10);
 
 /// As [`STEP_HUNG_AFTER`], from the last piece of an opening until the

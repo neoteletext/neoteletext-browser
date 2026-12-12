@@ -470,8 +470,8 @@ fn a_scripts_log_lines_keep_their_levels() {
 /// returns; the script host is ended for time, and the decoder reports
 /// the key as not cancelled, so the trusted core takes its default. How
 /// long that took is printed and not held to a bound here: the script
-/// host stops the handler after `CALLBACK_TIME_LIMIT` of its own
-/// processor time, which on a busy machine is longer on the wall clock,
+/// host stops the handler after `RUNAWAY_TIME_LIMIT` of its own
+/// processor time (REQ-7744 item 3), which on a busy machine is longer on the wall clock,
 /// and the bound the viewer has is the trusted core's own, twice
 /// [`STEP_DEADLINE`] (`script_gate::VERDICT_DEADLINE`), which holds
 /// whatever a decoder or a script host does and has its own test.

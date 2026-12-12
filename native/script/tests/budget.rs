@@ -1,7 +1,8 @@
 //! The budgets across the callbacks of a step and across a second
 //! (script-api.md section 3.2 rules 2 and 3; the security review's
-//! finding S-05, TODO-7271), and what the bounds on the queue of events
-//! keep (section 4.7). The review's `timers.js` made every step of the
+//! finding S-05, TODO-7271), which slow the scripts and never stop them
+//! (REQ-7744), and what the bounds on the queue of events keep (section
+//! 4.7). The review's `timers.js` made every step of the
 //! spike take 590 ms, tick after tick, and the page was never stopped.
 mod common;
 
@@ -10,8 +11,7 @@ use std::time::Duration;
 use common::{Opens as _, all_lines, claim, key, limited, lines, opening, tick, timed, view, with_events};
 use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, SECOND_TIME_BUDGET, STEP_TIME_BUDGET, TICKS_PER_SECOND, TIME_CHECK_MARGIN};
 use neoteletext_script::ops::KeyBit;
-use neoteletext_script::{Container, LinkError, Settings, TimeLimits};
-use protocol::script::{ContextId, EventKind, FailReason};
+use protocol::script::{ContextId, EventKind};
 
 /// How many turns of a script's busy loop take about `target` on this
 /// machine now: measured by running the loop at a top level, since a
@@ -31,31 +31,58 @@ fn turns_for(target: Duration) -> u64 {
     (u128::from(PROBE_TURNS) * target.as_nanos() / probe.as_nanos()).max(1).try_into().unwrap()
 }
 
-/// TODO-7271: with many timers each busy for a few milliseconds every
-/// tick, no step runs past its budget by more than the one callback that
-/// was running when the budget was used; the callbacks that could not
-/// start stay due; and the container is stopped once it has used more
-/// than the second's budget, here well within a second of ticks.
+/// The number a budget report (section 3.7, as `nt.budget()` gives it)
+/// says is used of `entry`, or none when it has no such entry.
+fn budget_used(report: &str, entry: &str) -> Option<u64> {
+    let after = report.split_once(&format!("\"{entry}\":{{\"used\":"))?.1;
+    after.split(|character: char| !character.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The seconds of ticks [`busy_timers_are_held_to_the_step_and_slowed_by_the_second`]
+/// runs for: long enough for the scripts to be slowed and let go again
+/// more than once.
+const BUSY_SECONDS: u64 = 3;
+
+/// REQ-7744 item 1 and TODO-7271: with many timers each busy for a few
+/// milliseconds every tick, no step runs past its budget by more than the
+/// one callback that was running when the budget was used; the callbacks
+/// that could not start stay due; once the scripts have used their share
+/// of a second they are slowed, never stopped: steps start nothing until
+/// their use over the second is back under it, and the budget report
+/// counts those steps; over the run they use no more than their share of
+/// each second and one step more; and keys that came while they were
+/// slowed are heard afterwards, in their order. Before, the container was
+/// stopped for good once it passed the second's budget.
 #[test]
-fn busy_timers_are_held_to_the_step_and_stopped_by_the_second() {
+fn busy_timers_are_held_to_the_step_and_slowed_by_the_second() {
     common::unless_starved(|| {
-        // About 4 ms a callback: a third of the step's budget, a twelfth of a callback's limit.
+        // About 4 ms a callback: a third of the step's budget, a twelfth of the callback figure.
         let turns = turns_for(Duration::from_millis(4));
         let source = format!(
             "let fired = 0; for (let i = 0; i < 8; i++) setInterval(() => {{ fired++; let x = 0; for (let j = 0; j < {turns}; j++) {{ x += j; }} }}, 0);
+             nt.addEventListener('keydown', (e) => console.log('down ' + e.key));
              nt.addEventListener('tick', () => console.log('tick ' + nt.now() + ' fired ' + fired));"
         );
         let mut container = limited();
         let mut open = opening(ContextId::Page);
-        claim(&mut open, &[]);
+        claim(&mut open, &["a", "b", "c"]);
         container.open_with(open, source.as_bytes()).unwrap();
         let mut log = Vec::new();
         let mut total = Duration::ZERO;
-        let mut stopped_at = None;
-        for at in 0..TICKS_PER_SECOND {
+        let mut slowed = 0;
+        let mut keys_sent_at = None;
+        for at in 0..BUSY_SECONDS * TICKS_PER_SECOND {
             let before = container.costs().callbacks;
-            let (batch, took) = timed(|| container.step(&tick(u32::try_from(at).unwrap(), at)));
-            let batch = batch.unwrap();
+            let sequence = u32::try_from(at).unwrap();
+            // The keys come in the step after the first one slowed.
+            let step = if slowed > 0 && keys_sent_at.is_none() {
+                keys_sent_at = Some(at);
+                with_events(sequence, at, vec![key(EventKind::KeyDown, "a", 0), key(EventKind::KeyDown, "b", 0), key(EventKind::KeyDown, "c", 0)])
+            } else {
+                tick(sequence, at)
+            };
+            let (batch, took) = timed(|| container.step(&step));
+            let batch = batch.unwrap_or_else(|error| panic!("tick {at}: the step was refused: {error}"));
             let ran = container.costs().callbacks - before;
             let used = container.costs().last_step;
             total += used;
@@ -69,53 +96,55 @@ fn busy_timers_are_held_to_the_step_and_stopped_by_the_second() {
             if at > 0 {
                 assert!(ran < 8, "tick {at}: {ran} callbacks ran in one step");
             }
-            log.extend(lines(&batch));
-            if view(&batch).states[0].stopped.is_some() {
-                assert_eq!(view(&batch).states[0].stopped, Some(FailReason::Time));
-                stopped_at = Some(at);
-                break;
-            }
+            assert_eq!(view(&batch).states[0].stopped, None, "tick {at}: the scripts were stopped: {:?}", lines(&batch));
+            log.extend(lines(&batch).into_iter().map(|line| (at, line)));
+            slowed = budget_used(&container.budget(ContextId::Page), "slowedSteps").unwrap_or(0);
         }
-        let stopped_at = stopped_at.unwrap_or_else(|| panic!("the container used {total:?} in a second of ticks and was not stopped"));
-        assert!(log.iter().any(|line| line.starts_with("SECOND_TIME_BUDGET: ")), "{log:?}");
-        // The second's window also holds what the context's opening was
-        // charged, which joins it at the first step's tick (finding P09-3)
-        // and is at most the opening's whole time: so the steps and the
-        // whole opening together passed the budget, and the steps alone ran
-        // over it by no more than one step and the callback then running.
+        assert_eq!(container.stop_reason(), None);
+        assert!(slowed > 0, "the scripts used {total:?} in {BUSY_SECONDS} seconds of ticks and were never slowed");
+        assert!(log.iter().any(|(_, line)| line.starts_with("SECOND_TIME_BUDGET: ")), "{log:?}");
+        // Each second of ticks holds the share and the one step that used
+        // the last of it; the opening's time is counted with the first.
         let opened: Duration = container.costs().opens.iter().sum();
+        let seconds = u32::try_from(BUSY_SECONDS).unwrap();
+        let longest = container.costs().longest_callback;
         assert!(
-            total + opened > SECOND_TIME_BUDGET && total <= SECOND_TIME_BUDGET + STEP_TIME_BUDGET + CALLBACK_TIME_LIMIT,
-            "stopped at tick {stopped_at} after {total:?} of steps and {opened:?} of opening"
+            total + opened <= (SECOND_TIME_BUDGET + STEP_TIME_BUDGET + longest) * seconds,
+            "{total:?} of steps and {opened:?} of opening in {BUSY_SECONDS} seconds of ticks"
         );
-        // The tick event itself could not start while the timers used the
-        // budget: no tick was heard after the first.
-        assert!(!log.iter().any(|line| line.starts_with("tick 1 ")), "{log:?}");
-        assert!(matches!(container.step(&tick(999, 999)), Err(LinkError::Stopped(FailReason::Time, _))));
+        // The keys waited while the scripts were slowed and were heard
+        // after, in their order.
+        let sent = keys_sent_at.expect("the keys were sent");
+        let heard: Vec<&str> = log.iter().filter(|(at, line)| *at >= sent && line.starts_with("down ")).map(|(_, line)| line.as_str()).collect();
+        assert_eq!(heard, vec!["down a", "down b", "down c"], "{log:?}");
     });
 }
 
-/// DEC-7699 item 6 (TODO-7702 step 2): an entry's deadline is its own limit
-/// or what is left of the second's budget, whichever is less, so a
-/// callback cannot run on past the second's budget before the host
-/// notices. Here a second's budget of 100 ms under a callback limit of a
-/// second: the endless callback is stopped at the second's budget, for
-/// time, with the second's budget named, where before it ran its whole
-/// second.
+/// REQ-7744 item 2: a callback that runs past the callback figure, three
+/// times over it, runs to its end and the scripts go on. Before, it was
+/// interrupted at `CALLBACK_TIME_LIMIT` and the container stopped for good.
 #[test]
-fn a_callback_is_stopped_at_what_is_left_of_the_seconds_budget() {
+fn a_callback_past_the_callback_figure_runs_to_its_end() {
     common::unless_starved(|| {
-        let second = Duration::from_millis(100);
-        let time = TimeLimits { callback: Duration::from_secs(1), step: Duration::from_secs(1), second, ..TimeLimits::default() };
-        let mut container = Container::new(common::engine(), &Settings { time, watchdog: None }, 600).unwrap();
+        let turns = turns_for(CALLBACK_TIME_LIMIT * 3);
+        let source = format!(
+            "setTimeout(() => {{ let x = 0; for (let j = 0; j < {turns}; j++) {{ x += j; }} console.log('long callback done'); }}, 0);
+             nt.addEventListener('tick', () => console.log('tick ' + nt.now()));"
+        );
+        let mut container = limited();
         let mut open = opening(ContextId::Page);
         claim(&mut open, &[]);
-        container.open_with(open, b"nt.addEventListener('tick', () => { for (;;) {} });").unwrap();
-        let (batch, took) = timed(|| container.step(&tick(0, 0)));
-        let batch = batch.unwrap();
-        assert_eq!(view(&batch).states[0].stopped, Some(FailReason::Time));
-        assert!(lines(&batch).iter().any(|line| line.starts_with("SECOND_TIME_BUDGET: ")), "{:?}", lines(&batch));
-        assert!(took.running <= second + TIME_CHECK_MARGIN, "the step ran {took:?}, past the second's budget of {second:?}");
+        container.open_with(open, source.as_bytes()).unwrap();
+        let mut log = Vec::new();
+        for at in 0..TICKS_PER_SECOND {
+            let batch = container.step(&tick(u32::try_from(at).unwrap(), at)).unwrap_or_else(|error| panic!("tick {at}: {error}"));
+            log.extend(lines(&batch));
+        }
+        assert_eq!(container.stop_reason(), None, "{log:?}");
+        assert!(log.iter().any(|line| line == "long callback done"), "{log:?}");
+        assert!(container.costs().longest_callback > CALLBACK_TIME_LIMIT, "the callback took {:?}", container.costs().longest_callback);
+        // The scripts went on after it.
+        assert!(log.iter().any(|line| line == &format!("tick {}", TICKS_PER_SECOND - 1)), "{log:?}");
     });
 }
 

@@ -234,8 +234,13 @@ pub struct TimeFigures {
     pub callback_percent_max: u32,
     /// The most of the step budget any step used.
     pub step_percent_max: u32,
-    /// The share of the second's budget used in the last second.
+    /// The share of the second's budget used in the last second: past
+    /// 100 while the scripts are slowed.
     pub second_percent: u32,
+    /// The steps in which the scripts were slowed, nothing of theirs
+    /// starting because their window held the second's budget (REQ-7744;
+    /// TODO-7859 item 6: shown, never stopped).
+    pub slowed_steps: u64,
 }
 
 /// A whole percentage of `limit` that `used` is, from 0 to 100 and no
@@ -1535,7 +1540,7 @@ impl Host {
         // share, in whole per cent; with no measure told, as in the page
         // runner, its limit is null (section 3.7, 3.5.11).
         let render_share = self.render_share.map_or((0, None), |share| (u64::from(share.used_percent), Some(u64::from(share.fair_percent))));
-        let entries: [(&str, u64, Option<u64>); 17] = [
+        let entries: [(&str, u64, Option<u64>); 18] = [
             ("scriptBytes", held.map_or(0, |held| count(held.script_bytes)), Some(count(MAX_SCRIPT_BYTES))),
             ("heapBytes", count(self.heap_bytes), Some(u64::from(QUICKJS_HEAP_BYTES.unsigned_abs()))),
             ("timers", held.map_or(0, |held| count(held.timers.len())), None),
@@ -1551,6 +1556,8 @@ impl Host {
             ("callbackPercentMax", u64::from(self.figures.callback_percent_max), Some(PERCENT)),
             ("stepPercentMax", u64::from(self.figures.step_percent_max), Some(PERCENT)),
             ("secondPercent", u64::from(self.figures.second_percent), Some(PERCENT)),
+            // A count, not a bound: slowing stops nothing (REQ-7744).
+            ("slowedSteps", self.figures.slowed_steps, None),
             ("batchBytes", count(self.batch_bytes()), Some(count(self.batch_limit))),
             ("hostBytes", count(self.state_bytes()), Some(count(self.state_limit))),
             ("failures", held.map_or(0, |held| u64::from(held.failures)), Some(u64::from(MAX_CONSECUTIVE_FAILURES))),

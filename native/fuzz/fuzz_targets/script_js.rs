@@ -19,11 +19,10 @@ use protocol::script::{ContextFlags, ContextId, ContextOpen, Event, EventKind, F
 /// The limits the inputs run under: the browser's shapes, a tenth to a
 /// twentieth of their lengths.
 const LIMITS: TimeLimits = TimeLimits {
-    start: Duration::from_millis(60),
+    runaway: Duration::from_millis(60),
     callback: Duration::from_millis(10),
     step: Duration::from_millis(12),
     second: Duration::from_millis(100),
-    close: Duration::from_millis(10),
 };
 /// How far past a limit a call may return before it is a fault.
 const MARGIN: Duration = Duration::from_millis(1500);
@@ -43,7 +42,7 @@ struct Prepared {
 /// every context's realm runs the whole prelude inside its start limit
 /// before any of its script (TODO-7386, DEC-7402). Under the fuzzer's
 /// instruments the first translation takes many seconds and one prelude
-/// far more than [`LIMITS`]' start: unwarmed, the first input passes the
+/// far more than [`LIMITS`]' runaway bound: unwarmed, the first input passes the
 /// fuzzer's timeout, and with the bare limit every input is stopped
 /// before its first statement, so that nothing of the script is reached.
 /// The engine is therefore warmed once, before any input, and the start
@@ -65,7 +64,7 @@ fn prepared() -> &'static Prepared {
             prelude = began.elapsed();
             container.close(ContextId::Page);
         }
-        Prepared { engine, limits: TimeLimits { start: LIMITS.start + prelude * 2, ..LIMITS }, margin: MARGIN + prelude }
+        Prepared { engine, limits: TimeLimits { runaway: LIMITS.runaway + prelude * 2, ..LIMITS }, margin: MARGIN + prelude }
     })
 }
 
@@ -107,7 +106,7 @@ fuzz_target!(init: { prepared(); }, |data: &[u8]| {
     }
     let began = Instant::now();
     let opened = container.open(open, data);
-    assert!(began.elapsed() <= limits.start + margin, "the top level took {:?}", began.elapsed());
+    assert!(began.elapsed() <= limits.runaway + margin, "the top level took {:?}", began.elapsed());
     let mut stopped = matches!(opened, Err(LinkError::Stopped(..)));
     for at in 0..STEPS {
         let events = vec![
@@ -125,7 +124,7 @@ fuzz_target!(init: { prepared(); }, |data: &[u8]| {
             ..Step::default()
         });
         // A step starts nothing past its budget, and no callback outlives its limit.
-        assert!(began.elapsed() <= limits.step + limits.callback + margin, "a step took {:?}", began.elapsed());
+        assert!(began.elapsed() <= limits.step + limits.runaway + margin, "a step took {:?}", began.elapsed());
         if stopped {
             assert!(batch.is_err() && container.costs().callbacks == callbacks, "a stopped container was entered again");
         }

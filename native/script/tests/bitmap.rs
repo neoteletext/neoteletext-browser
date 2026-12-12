@@ -19,7 +19,7 @@ use common::{Opens as _, assert_checks, container, limited, lines, opening, scri
 use neoteletext_core::charset::to_unicode;
 use neoteletext_core::config::PresentationLevel;
 use neoteletext_core::level1::{Glyph, Grid};
-use neoteletext_script::limits::{CALLBACK_TIME_LIMIT, MAX_HOST_STATE_BYTES, STEP_TIME_BUDGET, TICKS_PER_SECOND, TIME_CHECK_MARGIN};
+use neoteletext_script::limits::{MAX_HOST_STATE_BYTES, RUNAWAY_TIME_LIMIT, STEP_TIME_BUDGET, TICKS_PER_SECOND, TIME_CHECK_MARGIN};
 use neoteletext_script::teletext::limits::LOCAL_TRIPLETS;
 use protocol::script::batch::FIRST_SCRIPT_ROW;
 use protocol::script::{Batch, ContextId, FailReason, Level};
@@ -378,7 +378,7 @@ fn a_hostile_pages_arguments_are_refused_or_bounded() {
 /// script host runs with, no later than the margin and one present past
 /// it.
 #[test]
-fn a_callback_that_presents_for_ever_is_stopped_at_the_callback_limit() {
+fn a_callback_that_presents_for_ever_is_stopped_at_the_runaway_bound() {
     common::unless_starved(|| {
         // The longest one present may take past the limit's own margin: three
         // conversions (the bitmap's `PRESENT_ATTEMPTS`), measured at under
@@ -389,8 +389,8 @@ fn a_callback_that_presents_for_ever_is_stopped_at_the_callback_limit() {
         let (batch, took) = timed(|| container.step(&tick(1, 0)));
         let batch = batch.expect("the step in which the container stopped is answered");
         println!("a callback that presents for ever was stopped after {:?} ({:?} running)", took.wall, took.running);
-        assert!(took.wall >= CALLBACK_TIME_LIMIT, "stopped after {:?}, before its limit", took.wall);
-        assert!(took.running <= CALLBACK_TIME_LIMIT + TIME_CHECK_MARGIN + one_present, "ran {:?} under a limit of {CALLBACK_TIME_LIMIT:?}", took.running);
+        assert!(took.wall >= RUNAWAY_TIME_LIMIT, "stopped after {:?}, before its limit", took.wall);
+        assert!(took.running <= RUNAWAY_TIME_LIMIT + TIME_CHECK_MARGIN + one_present, "ran {:?} under a limit of {RUNAWAY_TIME_LIMIT:?}", took.running);
         assert_eq!(view(&batch).states.iter().map(|state| state.stopped).collect::<Vec<_>>(), vec![Some(FailReason::Time)]);
         assert_eq!(container.stop_reason(), Some(FailReason::Time));
         assert!(staged_triplets(&batch) <= LOCAL_TRIPLETS);

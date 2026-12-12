@@ -376,6 +376,52 @@ fn a_script_host_that_passes_a_rate_is_failed_and_its_batch_not_applied() {
     assert!(written(&mut fixture.out).1.is_empty(), "nothing more is asked");
 }
 
+/// REQ-7744 item 1: a script host whose batches pass the output rate
+/// (`MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`) is slowed, not failed. The batch
+/// the rate has no room for is held, its verdicts told at once; no step is
+/// asked while it waits, though a key comes and ticks pass; the page's log
+/// says the scripts are slowed; and a second of ticks after the batch that
+/// filled the rate it is applied, and steps are asked again. Before, the
+/// script host was failed for good.
+#[test]
+fn a_script_host_past_the_output_rate_is_slowed_and_its_batch_applied_when_there_is_room() {
+    let (mut fixture, _, _) = Fixture::started();
+    // A little over half a second's output each: two pass the rate.
+    let rows = limits::MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND / 2 / (1 + neoteletext_core::consts::COLUMNS) + 1;
+    let big = |sequence: u32| Batch { teletext_rows: Some(vec![TeletextRow { row: 1, codes: [b'Z'; 40] }; rows]), ..Batch::new(sequence) };
+    assert!(fixture.answer(big(0)).applied);
+    fixture.scripts.input(at(0x100), 1, &key('1', KeyAction::Press), &mut fixture.engine, &mut fixture.out).unwrap();
+    written(&mut fixture.out);
+    let outcome = fixture.answer(big(1));
+    let (reports, _) = written(&mut fixture.out);
+    assert!(!outcome.applied, "the batch the rate has no room for waits");
+    assert_eq!(fixture.scripts.stopped(), None, "{reports:?}");
+    assert!(reports.contains(&ScriptReport::Verdict { sequence: 1, cancelled: false, handled: false }), "{reports:?}");
+    assert!(
+        reports.iter().any(|report| matches!(report, ScriptReport::Log { text, .. } if text.starts_with("MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND"))),
+        "{reports:?}"
+    );
+    // A key comes and ticks pass while it waits: no step is asked.
+    fixture.scripts.input(at(0x100), 2, &key('1', KeyAction::Press), &mut fixture.engine, &mut fixture.out).unwrap();
+    let released_at = |fixture: &mut Fixture, tick: u32| {
+        fixture.engine.set_now_us(due_after(tick - 1));
+        let released = fixture.scripts.release_held(&mut fixture.engine, &mut fixture.out).unwrap();
+        fixture.scripts.wake(&mut fixture.engine, &mut fixture.out).unwrap();
+        released.is_some_and(|outcome| outcome.applied)
+    };
+    assert!(!released_at(&mut fixture, 30));
+    assert!(fixture.steps().is_empty(), "a step was asked while a batch waited");
+    // The first batch was counted at tick 0: a second of ticks later the
+    // rate has room again.
+    let room = u32::try_from(limits::SECOND_TICKS).unwrap();
+    assert!(!released_at(&mut fixture, room - 1));
+    assert!(fixture.steps().is_empty(), "a step was asked while a batch waited");
+    assert!(released_at(&mut fixture, room), "the held batch was not applied once the rate had room");
+    assert_eq!(fixture.scripts.stopped(), None);
+    let steps = fixture.steps();
+    assert!(!steps.is_empty(), "no step was asked after the held batch was applied");
+}
+
 /// Section 11.2: a batch nothing asked for, one with more verdicts than
 /// its step had events, and a message the reader refused each stop the
 /// scripts; and section 3.2 rule 5(b): so does a step not answered by
