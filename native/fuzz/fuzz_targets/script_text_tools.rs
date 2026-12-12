@@ -121,7 +121,13 @@ fn quoted(text: &str) -> String {
         match character {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            control if u32::from(control) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(control))),
+            control if u32::from(control) < 0x20 => {
+                // JSON's escape of a control character: \u00 and its two
+                // hexadecimal digits (RFC 8259 section 7).
+                let value = u32::from(control);
+                out.push_str("\\u00");
+                out.extend([value >> 4, value & 0xF].into_iter().filter_map(|digit| char::from_digit(digit, 16)));
+            }
             other => out.push(other),
         }
     }
