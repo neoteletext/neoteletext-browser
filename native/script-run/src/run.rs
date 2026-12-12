@@ -511,11 +511,10 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     let began = Instant::now();
     let subject = subject(options, blobs)?;
     let rendering = options.command == Command::Render;
-    let input = match find(blobs, INPUT) {
-        Some(bytes) => crate::input::parse(bytes).map_err(Failure::usage)?,
-        None if !options.keys.is_empty() => InputScript::of_keys(&options.keys).map_err(Failure::usage)?,
-        None => InputScript::default(),
-    };
+    // An input script is given to the scripts as it is written; the keys
+    // of `--keys` are given as the browser gives a viewer's keys, by what
+    // the manifests claim, once they are read.
+    let written_input = find(blobs, INPUT).map(crate::input::parse).transpose().map_err(Failure::usage)?;
     // The page file, in the decoder's engine, read by its readers.
     let mut screen = Screen::new(subject.place, &options.channel_url);
     if let Some((bytes, packets)) = &subject.page_file {
@@ -562,6 +561,14 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     };
     let page_manifest = read_manifest(page_script.as_ref(), "page")?;
     let channel_manifest = read_manifest(channel_script.as_ref(), "channel")?;
+    let input = match written_input {
+        Some(input) => input,
+        None if !options.keys.is_empty() => {
+            let manifests: Vec<&Manifest> = channel_manifest.iter().chain(page_manifest.iter()).collect();
+            InputScript::of_keys(&options.keys, &manifests).map_err(Failure::usage)?
+        }
+        None => InputScript::default(),
+    };
     // Section 3.1, as the decoder decides it: for a script attached to a
     // page file the manifest's renderer equals the page file's or is
     // absent; a JavaScript page draws on the renderer its manifest names.
