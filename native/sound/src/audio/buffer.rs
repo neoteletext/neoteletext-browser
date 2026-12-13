@@ -26,6 +26,14 @@ pub const LOCAL_DEVICE_LINGER_MILLISECONDS: u64 = 2_000;
 /// The rate the frame counts above are given at: at another device rate
 /// the number of frames nearest the same time is used (RULE-97).
 pub const REFERENCE_RATE_HZ: u32 = 48_000;
+/// Nanoseconds in a second.
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+// The instrument process's render thread is scheduled for the small
+// buffer's period on macOS and Windows (DEC-8106).
+const _: () = assert!(
+    protocol::instruments::RENDER_PERIOD_NANOSECONDS == LOCAL_DEVICE_FRAMES as u64 * NANOSECONDS_PER_SECOND / REFERENCE_RATE_HZ as u64,
+    "the render thread's period is the small device buffer's"
+);
 
 /// What the device offers for its buffer's size, in frames at its own rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

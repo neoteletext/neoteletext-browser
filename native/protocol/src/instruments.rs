@@ -43,6 +43,16 @@ use crate::{Fields, ProtocolError, write_frame};
 #[cfg(test)]
 mod tests;
 
+/// The period the instrument process's render thread asks the scheduler
+/// for on macOS and Windows (DEC-8106): the output device's buffer while a
+/// local sound plays, 256 frames at 48 kHz, 5.33 milliseconds (page-rules.md
+/// RULE-97, the sound helper's `LOCAL_DEVICE_FRAMES` at its
+/// `REFERENCE_RATE_HZ`, which it asserts this equals), as the requests
+/// for it come once a buffer.
+pub const RENDER_PERIOD: std::time::Duration = std::time::Duration::from_nanos(RENDER_PERIOD_NANOSECONDS);
+/// [`RENDER_PERIOD`] in nanoseconds: 256 frames at 48,000 a second.
+pub const RENDER_PERIOD_NANOSECONDS: u64 = 256 * 1_000_000_000 / 48_000;
+
 /// The most samples of one block (RULE-62: "blocks of 128 samples, 2.67
 /// milliseconds"): the mixer's `LOCAL_BLOCK_SAMPLES`, which the sound
 /// helper asserts this equals. A request asks for 1 to this many.

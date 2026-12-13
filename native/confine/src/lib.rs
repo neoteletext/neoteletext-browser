@@ -74,6 +74,27 @@ pub use linux::probe;
 pub use linux::scheduling;
 pub use machine::physical_memory;
 #[cfg(target_os = "macos")]
+pub use macos::realtime::own_time_constraint;
+
+/// Gives the calling thread, the instrument process's render thread,
+/// real-time precedence for a wake every `period`, where the platform lets
+/// a confined process give it to itself (DEC-8106): a time-constraint
+/// thread on macOS, the multimedia class scheduler's "Pro Audio" task on
+/// Windows. On Linux the broker gives it, as it starts the process.
+///
+/// # Errors
+/// When the system refuses.
+#[cfg(any(target_os = "macos", windows))]
+pub fn raise_render_thread(period: std::time::Duration) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    return macos::realtime::time_constraint(period);
+    #[cfg(windows)]
+    {
+        let _ = period;
+        windows::realtime::pro_audio()
+    }
+}
+#[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use macos::{probe, probe_command};
 pub use process::{Input, MemoryStop, Output, Process};

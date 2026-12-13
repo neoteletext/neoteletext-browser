@@ -32,7 +32,7 @@ mod readable;
 mod termination;
 mod time;
 #[cfg(target_os = "macos")]
-mod usage;
+pub(crate) mod usage;
 
 pub(crate) use channel::Channel;
 pub(crate) use connector::{ClientEnd, ConnectorEnd, Handed, Received};
