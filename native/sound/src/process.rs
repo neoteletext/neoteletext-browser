@@ -39,14 +39,16 @@ const MAX_LINKS: usize = protocol::MAX_TABS;
 struct Links {
     channel: Option<confine::broker::InstrumentsLinks>,
     held: BTreeMap<u32, Arc<audio::Link>>,
+    /// Each link's silent blocks are traced (TODO-8086).
+    trace: bool,
 }
 
 impl Links {
-    fn inherited() -> Self {
+    fn inherited(trace: bool) -> Self {
         let channel = confine::broker::InstrumentsLinks::inherited()
             .inspect_err(|error| eprintln!("neoteletext-sound: no instrument processes, so no local sounds: {error}"))
             .ok();
-        Self { channel, held: BTreeMap::new() }
+        Self { channel, held: BTreeMap::new(), trace }
     }
 
     /// The link the broker handed as `link`, taken from the channel the
@@ -63,6 +65,9 @@ impl Links {
         eprintln!("neoteletext-sound: the instrument process is confined (number {link}): {}", taken.report);
         let held = audio::Link::new(taken.requests, taken.replies, audio::Deadlines::SHIPPED);
         self.held.insert(link, Arc::clone(&held));
+        if self.trace {
+            trace_silences(link, Arc::downgrade(&held));
+        }
         Ok(held)
     }
 
@@ -76,6 +81,27 @@ impl Links {
     }
 }
 
+/// Says on standard error the blocks of instrument process `number` played
+/// as silence, each time they change, until its link is gone (TODO-8086: a
+/// late block is silence and counted, never a stop).
+fn trace_silences(number: u32, link: std::sync::Weak<audio::Link>) {
+    std::thread::spawn(move || {
+        let mut said = audio::Silences::default();
+        while let Some(link) = link.upgrade() {
+            let silences = link.silences();
+            drop(link);
+            if silences != said {
+                eprintln!(
+                    "neoteletext-sound: instrument process {number}: {} blocks late and silent, {} not asked while it owed two",
+                    silences.late, silences.held_back
+                );
+                said = silences;
+            }
+            std::thread::sleep(TRACE_EVERY);
+        }
+    });
+}
+
 /// Plays the voice operations the trusted core sends on standard input
 /// through the default output device, and tells it on standard output
 /// which channels sound, until it closes the pipe or says to stop.
@@ -83,9 +109,9 @@ impl Links {
 /// # Errors
 /// No output device, a malformed message, or a pipe that fails.
 pub fn run() -> Result<(), String> {
-    let mut links = Links::inherited();
-    let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
     let trace = std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some();
+    let mut links = Links::inherited(trace);
+    let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
     let (wakes, woken) = mpsc::channel();
     // The trusted core's messages, read on a thread of their own.
     let from_core = wakes.clone();

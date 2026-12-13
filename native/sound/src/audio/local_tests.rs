@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 
 use neoteletext_audio_mix::LOCAL_BLOCK_SAMPLES;
 use protocol::audio::{Audio, CHANNEL_DEVICE, LocalStart, MOST_SCHEDULED_BYTES, Sound, WatchSlot};
-use protocol::instruments::{Block, ChannelMasks, FromInstruments, Message, Render, TAP_CHANNELS, ToInstruments, read_to_instruments, write_from_instruments};
+use protocol::instruments::{
+    Block, ChannelMasks, FromInstruments, Message, PlacedBytes, Render, TAP_CHANNELS, TapBlock, ToInstruments, read_to_instruments, write_from_instruments,
+};
 use protocol::script::Refusal;
 use protocol::sound::{FromSound, RenderShare};
 
-use super::link::StepWaits;
+use super::link::{Asked, Gathered};
 use super::schedule::Entry;
-use super::{Deadlines, LOCAL_OVERRUN_BUFFERS, LOCAL_RENDER_SHARE_PERCENT, Link, MISSES_BEFORE_GIVING_UP, Mixers, TOLD_QUEUE, Told, apply, render};
+use super::{Deadlines, LOCAL_OVERRUN_BUFFERS, LOCAL_RENDER_SHARE_PERCENT, Link, Mixers, TOLD_QUEUE, Told, apply, render};
 
 /// The output device's rate, the instruments' own.
 const RATE: u32 = 48_000;
@@ -183,7 +185,10 @@ fn scripted(
                 }
                 ToInstruments::End { .. } => continue,
             };
-            if write_from_instruments(&mut replies_written, &reply).is_err() || replies_written.flush().is_err() {
+            // In one write, as the instrument process answers.
+            let mut frame = Vec::new();
+            write_from_instruments(&mut frame, &reply).unwrap();
+            if replies_written.write_all(&frame).is_err() {
                 return;
             }
         }
@@ -249,11 +254,11 @@ fn scheduled_bytes(mixers: &Mutex<Mixers>) -> usize {
 }
 
 /// RULE-62, RULE-64 (REQ-6535): a note on queued before a buffer is given
-/// to the instrument before that buffer's first block, for every family:
-/// no buffer is held ahead, and a message waits at most one block. The
+/// to the instrument with that buffer's second block, for every family:
+/// the first was asked a block ahead, at the buffer before (TODO-8086), no
+/// buffer is held ahead, and a message waits at most two blocks. The
 /// note's first sample is then the instrument's own to make: within the
-/// first block for the families that sound at once, and in the second for
-/// those whose voice begins at its next block (the positions are printed).
+/// second block for every family (the positions are printed).
 /// A position is counted from where the buffer's first frame comes out of
 /// the limiter, its look-ahead after the buffer's start (REQ-6933 item 3,
 /// DEC-6950 item 4): that delay is the limiter's, 1.5 milliseconds for
@@ -274,16 +279,15 @@ fn a_note_queued_before_a_buffer_sounds_within_its_first_blocks() {
         let first = sounded.iter().position(|&sample| sample != 0).map(|first| first.saturating_sub(delay));
         assert!(sounded[..delay].iter().all(|&sample| sample == 0), "{name}: nothing of the note is out before the limiter's delay");
         println!("local sound, {name}: the note's first sample is sample {first:?} of the buffer it was queued before, {delay} frames later at the device");
-        assert!(first.is_some_and(|first| first < 2 * LOCAL_BLOCK_SAMPLES), "{name}: the first sample of the note is at {first:?} of the buffer");
-        if first.is_some_and(|first| first >= LOCAL_BLOCK_SAMPLES) {
+        assert!(first.is_some_and(|first| first >= LOCAL_BLOCK_SAMPLES), "{name}: nothing of the note in the block asked before it, at {first:?}");
+        if first.is_none_or(|first| first >= 2 * LOCAL_BLOCK_SAMPLES) {
             late.push(name);
         }
     }
-    // Every family sounds within the first block: synth106 takes a struck
-    // key at its next tick since the engine's commit 69fe8abc (its first
-    // sample is now 57), where before it waited for its frame's turn and
-    // began at sample 128.
-    assert_eq!(late, [] as [&str; 0], "the families whose first sample is in the second block");
+    // Every family sounds within the second block, the first after the
+    // block asked ahead: synth106 takes a struck key at its next tick
+    // since the engine's commit 69fe8abc.
+    assert_eq!(late, [] as [&str; 0], "the families whose first sample is past the second block");
 }
 
 /// RULE-60, RULE-62 (REQ-6535): while a local sound plays the output
@@ -700,41 +704,261 @@ fn every_process_is_asked_before_any_block_is_waited_for() {
     }
 }
 
-/// The block deadline and its miss count (DEC-7888 item 3, DEC-7614): a
-/// block that does not come in its step's share of the budget is silence
-/// for its step and counts as a miss; one late block is passed over and
-/// the sound plays on, while a process late for
-/// `MISSES_BEFORE_GIVING_UP` blocks running is given up, its view's local
-/// sounds stopped and the view told once.
+/// `count` buffers of `frames`, each when the output device would ask for
+/// it, one buffer's time after the last, so that a block's deadline is the
+/// device's own.
+fn paced(mixers: &Mutex<Mixers>, count: usize, frames: usize) -> Vec<i16> {
+    let period = Duration::from_micros(u64::try_from(frames).unwrap().saturating_mul(1_000_000).checked_div(u64::from(RATE)).unwrap());
+    let began = Instant::now();
+    let mut heard = Vec::new();
+    for index in 1..=count {
+        heard.extend(buffer(mixers, frames));
+        let due = began.checked_add(period.saturating_mul(u32::try_from(index).unwrap())).unwrap();
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    }
+    heard
+}
+
+/// The blocks a scripted process answers at once before it is late: a
+/// strip's first steps, so that the lateness falls in its steady playing.
+const ANSWERED_FIRST: usize = 12;
+
+/// Mixers with one scripted device on [`VIEW`] answered after `delay(n)`,
+/// as [`level_answer`] says, its note held from the start; with
+/// `deadlines`. Its link, to look at.
+fn held_note(delay: impl FnMut(usize) -> Duration + Send + 'static, deadlines: Deadlines) -> (Mutex<Mixers>, Receiver<Told>, Arc<Link>) {
+    let (mut mixers, told) = unlinked();
+    let (requests, replies) = scripted(delay, level_answer());
+    let link = Link::new(requests, replies, deadlines);
+    mixers.attach(VIEW, Arc::clone(&link));
+    let mixers = Mutex::new(mixers);
+    start_device(&mixers, VIEW, 0);
+    note_at(&mixers, 0, 0);
+    (mixers, told, link)
+}
+
+/// The device's deadlines with no render budget: what is tested is the
+/// link's own lateness, not the budget's steps (DEC-7888 item 4), which a
+/// long stall also sets off.
+const NO_BUDGET: Deadlines = Deadlines { overrun_stops: false, ..Deadlines::SHIPPED };
+
+/// Whether the last sample of `samples` sounds, and some sample after the
+/// first heard was silent: the sound played on after a gap. The runs of
+/// sound and silence are printed, in buffers of [`BUFFER`].
+fn played_on_after_a_gap(samples: &[i16]) -> (bool, bool) {
+    let runs = samples
+        .chunk_by(|one, other| (*one == 0) == (*other == 0))
+        .map(|run| format!("{}{}", if run[0] == 0 { "-" } else { "+" }, run.len()))
+        .collect::<Vec<_>>();
+    println!("sound (+) and silence (-), in samples: {}", runs.join(" "));
+    let first = first_heard(samples).unwrap_or(samples.len());
+    (samples.last().is_some_and(|&sample| sample != 0), samples[first..].contains(&0))
+}
+
+/// TODO-8086: one block that comes far past its deadline (the instrument
+/// process held off its processor for 30 milliseconds, three device
+/// buffers) is silence with the blocks behind it, and the sound plays on
+/// once the process has caught up: the link holds and the view is told no
+/// stop. Fails on c32f6774, which gave the process up after eight blocks
+/// running did not come in their step's time, and the stall's eleven
+/// steps silenced the page for good.
 #[test]
-fn a_late_block_is_silence_and_a_process_always_late_is_given_up() {
-    // Past a step's share of the buffer's budget, but by less than a step,
-    // so a process late once has caught up by the next step.
-    let late = StepWaits::for_buffer(BUFFER, RATE).allowance() + Duration::from_micros(500);
-    let played = |late_blocks: usize| {
-        let (mut mixers, told) = unlinked();
-        let (requests, replies) = scripted(move |asked| if asked < late_blocks { late } else { Duration::ZERO }, level_answer());
-        let link = Link::new(requests, replies, Deadlines::SHIPPED);
-        mixers.attach(VIEW, Arc::clone(&link));
-        let mixers = Mutex::new(mixers);
-        start_device(&mixers, VIEW, 0);
-        note_at(&mixers, 0, 0);
-        // Device buffers of several steps, so that the misses reach their
-        // count before the render budget has stepped the view down to a
-        // stop (six buffers over).
-        let heard = buffers(&mixers, usize::try_from(MISSES_BEFORE_GIVING_UP).unwrap(), BUFFER);
-        let stopped = overruns(&mut mixers.lock().unwrap(), &told);
-        let open = mixers.lock().unwrap().locals_open();
-        (heard, stopped, link.failed(), open)
+fn one_late_block_is_silence_and_the_sound_plays_on() {
+    const STALL: Duration = Duration::from_millis(30);
+    let (mixers, told, link) = held_note(|asked| if asked == ANSWERED_FIRST { STALL } else { Duration::ZERO }, Deadlines::SHIPPED);
+    let heard = paced(&mixers, 12, BUFFER);
+    let (plays, gap) = played_on_after_a_gap(&heard);
+    println!("a block {STALL:?} late: {:?}", link.silences());
+    assert!(!link.failed(), "the link holds");
+    assert_eq!(overruns(&mut mixers.lock().unwrap(), &told), [], "no stop told");
+    assert_eq!(mixers.lock().unwrap().locals_open(), 1, "the local sound is open");
+    assert!(gap, "the late blocks were silence");
+    assert!(plays, "and the note plays on");
+}
+
+/// TODO-8086: a burst of late blocks, thirty running, each 12 milliseconds
+/// in coming, longer than a device buffer's deadline (a processor hog
+/// taking the instrument process's turns), never fails the link: each late
+/// block is silence and counted, a device whose request before last is
+/// unanswered is not asked again until it is, and once the burst is over
+/// the sound plays on. Fails on c32f6774, which gave the process up at the
+/// eighth late block running.
+#[test]
+fn a_burst_of_late_blocks_under_a_processor_hog_never_latches() {
+    const BURST: usize = 30;
+    const LATE_BY: Duration = Duration::from_millis(12);
+    let (mixers, told, link) = held_note(|asked| if (ANSWERED_FIRST..ANSWERED_FIRST + BURST).contains(&asked) { LATE_BY } else { Duration::ZERO }, NO_BUDGET);
+    let heard = paced(&mixers, 60, BUFFER);
+    let (plays, gap) = played_on_after_a_gap(&heard);
+    assert!(!link.failed(), "the link holds");
+    assert_eq!(overruns(&mut mixers.lock().unwrap(), &told), [], "no stop told");
+    assert!(gap && plays, "silence in the burst, and the note plays on after it");
+    let silences = link.silences();
+    println!("a burst of {BURST} blocks each {LATE_BY:?} late: {silences:?}");
+    assert!(silences.late > 0 && silences.held_back > 0, "late blocks counted, and a device owing two held back: {silences:?}");
+}
+
+/// TODO-8086: a block that comes after its deadline is passed over when it
+/// comes, stale, and the next block asked for is the one used, its own
+/// samples: the process catches up. The late one is counted once. Passes
+/// on c32f6774 too, whose reader thread held a block in its sequence's
+/// place, save for the count, which it did not keep.
+#[test]
+fn a_stale_block_is_passed_over_and_the_next_one_used() {
+    const STALE_BY: Duration = Duration::from_millis(50);
+    // Each block's samples are its sequence.
+    let numbered = |render: &Render| {
+        let mut block = Block::silent(render.sequence, render.samples);
+        block.samples.fill(i16::try_from(render.sequence).unwrap());
+        Some(block)
     };
-    let (heard, overruns, failed, open) = played(1);
-    assert!(!failed && overruns.is_empty() && open == 1, "late once: {overruns:?}");
-    assert!(*heard.last().unwrap() > 0, "and the note plays on");
-    let (heard, overruns, failed, open) = played(usize::MAX);
-    assert!(failed, "always late: given up");
-    assert_eq!(overruns, [FromSound::LocalOverrun { channel: VIEW, count: 1 }], "the view told once");
-    assert_eq!(open, 0, "its local sound stopped");
-    assert!(heard.iter().all(|&sample| sample == 0), "every late block was silence");
+    let (requests, replies) = scripted(|asked| if asked == 0 { STALE_BY } else { Duration::ZERO }, numbered);
+    let link = Link::new(requests, replies, Deadlines::SHIPPED);
+    let local = link.start(&local_start(FAMILIES[0].1, 0), Vec::new()).unwrap();
+    let mut out = [0_i16; LOCAL_BLOCK_SAMPLES];
+    let (mut meters, mut masks) = Default::default();
+    let ask = || match link.ask(local, None, false, LOCAL_BLOCK_SAMPLES, &PlacedBytes::new(), &TapBlock::NONE) {
+        Asked::Sent(sequence) => sequence,
+        other => panic!("{other:?}"),
+    };
+    let stale = ask();
+    let soon = Instant::now() + Duration::from_millis(5);
+    assert_eq!(link.gather(stale, soon, &mut out, &mut meters, &mut masks), Gathered::Late);
+    assert!(out.iter().all(|&sample| sample == 0), "a late block is silence");
+    let next = ask();
+    let patient = Instant::now() + Duration::from_secs(5);
+    assert_eq!(link.gather(next, patient, &mut out, &mut meters, &mut masks), Gathered::Came);
+    assert_eq!(out, [i16::try_from(next).unwrap(); LOCAL_BLOCK_SAMPLES], "the next block's own samples, not the stale one's");
+    assert!(!link.failed());
+    assert_eq!(link.silences().late, 1, "the late block counted once");
+}
+
+/// TODO-8086: what a working instrument process never sends still fails
+/// the link for good, at once: here, after its first blocks, each block
+/// answered as asked and followed by one of a sequence never asked for.
+/// The view is told its local sounds were stopped, once. Fails on
+/// c32f6774, whose reader held such a block in a place no gather took and
+/// played on.
+#[test]
+fn a_protocol_violation_still_fails_the_link() {
+    let (requests_read, requests) = std::io::pipe().unwrap();
+    let (replies, mut replies_written) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut requests_read = std::io::BufReader::new(requests_read);
+        let mut level = level_answer();
+        let mut answered = 0_usize;
+        while let Ok(Some(request)) = read_to_instruments(&mut requests_read) {
+            let mut frame = Vec::new();
+            match request {
+                ToInstruments::Start(start) => write_from_instruments(&mut frame, &FromInstruments::Started { local: start.local, made: true }).unwrap(),
+                ToInstruments::Render(render) => {
+                    let block = level(&render).unwrap();
+                    write_from_instruments(&mut frame, &FromInstruments::Block(block)).unwrap();
+                    answered = answered.saturating_add(1);
+                    if answered > ANSWERED_FIRST {
+                        let unasked = Block::silent(render.sequence.wrapping_add(1_000), render.samples);
+                        write_from_instruments(&mut frame, &FromInstruments::Block(unasked)).unwrap();
+                    }
+                }
+                ToInstruments::End { .. } => continue,
+            }
+            if replies_written.write_all(&frame).is_err() {
+                return;
+            }
+        }
+    });
+    let (mut mixers, told) = unlinked();
+    let link = Link::new(requests, replies, NO_BUDGET);
+    mixers.attach(VIEW, Arc::clone(&link));
+    let mixers = Mutex::new(mixers);
+    start_device(&mixers, VIEW, 0);
+    note_at(&mixers, 0, 0);
+    paced(&mixers, 12, BUFFER);
+    assert!(link.failed(), "failed at the first block never asked for");
+    assert_eq!(overruns(&mut mixers.lock().unwrap(), &told), [FromSound::LocalOverrun { channel: VIEW, count: 1 }], "told once");
+}
+
+/// TODO-8086: a process that answers nothing more is stuck: its link fails
+/// once it has owed an answer for `Deadlines::answer`, a second, and not
+/// before; meanwhile its device's blocks are silence and the thread waits
+/// for it no longer than each buffer's deadline. Fails on c32f6774, which
+/// failed the link eight blocks after the process stopped, 30
+/// milliseconds, taking a passing stall for a stuck process.
+#[test]
+fn a_stuck_process_fails_within_its_ceiling_and_not_before() {
+    /// Well within the ceiling of a second.
+    const BEFORE: usize = 50;
+    /// Past the ceiling, with a buffer's time to spare for a loaded
+    /// machine's late wake.
+    const AFTER: usize = 70;
+    let (_never_opened, waits) = sync_channel::<()>(1);
+    let (mixers, told, link) = held_note(
+        move |asked| {
+            if asked == ANSWERED_FIRST {
+                let _ = waits.recv();
+            }
+            Duration::ZERO
+        },
+        NO_BUDGET,
+    );
+    let began = Instant::now();
+    paced(&mixers, BEFORE, BUFFER);
+    assert!(!link.failed(), "not given up within {:?} of its stall", began.elapsed());
+    assert_eq!(overruns(&mut mixers.lock().unwrap(), &told), []);
+    paced(&mixers, AFTER, BUFFER);
+    assert!(link.failed(), "given up past its ceiling, {:?} after its stall", began.elapsed());
+    assert_eq!(overruns(&mut mixers.lock().unwrap(), &told), [FromSound::LocalOverrun { channel: VIEW, count: 1 }], "told once");
+}
+
+/// A scripted device as [`level_answer`] that also tells `seen` every
+/// message placed in each request: its local sound, where its block begins
+/// among that sound's samples, and the message's offset in the block and
+/// key, in the order placed.
+fn placed_seen(seen: SyncSender<(u32, usize, u8, u8)>) -> impl FnMut(&Render) -> Option<Block> + Send + 'static {
+    let mut level = level_answer();
+    let mut begins: BTreeMap<u32, usize> = BTreeMap::new();
+    move |render: &Render| {
+        let begin = begins.entry(render.local).or_default();
+        for placed in &render.placed {
+            if let Message::Channel([_, key, _]) = placed.message {
+                let _ = seen.try_send((render.local, *begin, placed.offset, key));
+            }
+        }
+        *begin = begin.saturating_add(render.samples);
+        level(render)
+    }
+}
+
+/// TODO-8086 (REQ-6535, gap M2): asking a block ahead moves no message
+/// against the blocks. A message sent with `at` goes in the request of the
+/// block that holds its sample, at its own offset: 10.1 and 13.7
+/// milliseconds after one at 10 are 5 and 178 samples after it among the
+/// sound's samples; two sent for "now" go together, in the order sent, at
+/// the first sample of the next block asked, before every later one.
+/// Passes on c32f6774 too: what it guards is unchanged.
+#[test]
+fn midi_timing_relative_to_blocks_is_unchanged() {
+    let (seen, placed) = sync_channel(64);
+    let (mut mixers, _told) = unlinked();
+    let (requests, replies) = scripted(|_| Duration::ZERO, placed_seen(seen));
+    mixers.attach(VIEW, Link::new(requests, replies, Deadlines::PATIENT));
+    let mixers = Mutex::new(mixers);
+    start_device(&mixers, VIEW, 0);
+    buffers(&mixers, 4, BUFFER);
+    apply(&mixers, VIEW, Audio::Anchor);
+    let key_at = |key: u8, at: u16| apply(&mixers, VIEW, Audio::LocalMidi { channel: VOICE, device: 0, at, status: NOTE_ON, data1: key, data2: 100 });
+    for (key, at) in [(1, 0), (2, 0), (10, 100), (11, 101), (12, 137)] {
+        assert_eq!(key_at(key, at), None);
+    }
+    buffers(&mixers, 10, BUFFER);
+    let placed: Vec<(u32, usize, u8, u8)> = placed.try_iter().collect();
+    let keys: Vec<u8> = placed.iter().map(|&(_, _, _, key)| key).collect();
+    assert_eq!(keys, [1, 2, 10, 11, 12], "in the order of their samples, the two for now first in the order sent");
+    let at = |key: u8| placed.iter().find(|placed| placed.3 == key).map(|&(_, begin, offset, _)| begin + usize::from(offset)).unwrap();
+    assert_eq!((placed[0].1, placed[0].2), (placed[1].1, placed[1].2), "the two for now in one block, at one offset");
+    assert_eq!(placed[0].2, 0, "at the block's first sample");
+    assert_eq!(at(11) - at(10), 5, "a tenth of a millisecond, 4.8 samples");
+    assert_eq!(at(12) - at(10), 178, "3.7 milliseconds");
 }
 
 /// The fill of a device buffer of [`BUFFER`] frames, in microseconds.
@@ -755,8 +979,10 @@ fn waited(mixers: &mut Mixers, view: u32, waited_us: u64) {
 /// `LOCAL_RENDER_SHARE` of the buffers for 2 buffers running, the view
 /// furthest over its fair share steps down, each step told with its
 /// device: (a) its costliest device's voices halved, its requests carrying
-/// the instrument's "most voices" halved (gap M6); (b) its devices asked a
-/// step ahead; (c) its newest device stopped. After a second under budget
+/// the instrument's "most voices" halved (gap M6); (b) its newest device
+/// stopped, then the next newest. Every view's devices are asked a step
+/// ahead already (TODO-8086), so the step between that once did so is
+/// gone. After a second under budget
 /// it returns to full, every device's voices given back, and is told.
 /// Fails on the code before it, which had no budget.
 #[test]
@@ -780,20 +1006,7 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
         }
     }
     let degraded = |device, what| vec![FromSound::LocalRefused { channel: VIEW, audio_channel: VOICE, device, what }];
-    assert_eq!(
-        steps,
-        [
-            vec![],
-            degraded(1, Refusal::Voices),
-            vec![],
-            degraded(1, Refusal::Ahead),
-            vec![],
-            degraded(2, Refusal::Stopped),
-            vec![],
-            degraded(1, Refusal::Stopped),
-        ]
-    );
-    assert!(mixers.channels.get(&VIEW).unwrap().locals.strips[usize::from(VOICE)].ahead, "asked a step ahead");
+    assert_eq!(steps, [vec![], degraded(1, Refusal::Voices), vec![], degraded(2, Refusal::Stopped), vec![], degraded(1, Refusal::Stopped), vec![], vec![],]);
     // A second under budget, less a buffer: not yet.
     let second = 1_000_000 / FILLS_US;
     for _ in 1..second {
@@ -805,7 +1018,6 @@ fn over_the_render_budget_a_view_steps_down_and_after_a_second_returns() {
     assert_eq!(stops_and_steps(&mut mixers, &told), degraded(1, Refusal::Restored));
     let locals = &mixers.channels.get(&VIEW).unwrap().locals;
     assert_eq!(locals.step, 0);
-    assert!(!locals.strips[usize::from(VOICE)].ahead);
     assert!(locals.strips.iter().flat_map(|strip| strip.devices.iter()).all(|device| !device.fewer_voices), "every device's voices given back");
 }
 
@@ -1032,9 +1244,10 @@ fn listening_instruments(heard: SyncSender<Heard>) -> (PipeWriter, PipeReader) {
     )
 }
 
-/// The requests of a strip's first step: a block, and the mixer's
-/// look-ahead past it.
-const FIRST_STEP_REQUESTS: usize = 2;
+/// The requests of a strip's first step: a block, the mixer's look-ahead
+/// past it, and the block asked ahead (TODO-8086), all before the mixer's
+/// first pull.
+const FIRST_STEP_REQUESTS: usize = 3;
 
 /// Plays a steady level on audio channel 0 and, on channel 2, an effect
 /// whose every block asks for the taps of channels 0, 1 and 3 and takes
@@ -1070,7 +1283,8 @@ fn play_under_an_effect(rate_hz: u32, take: u8) -> (Vec<Seen>, Vec<i16>) {
 
 /// TODO-7796 step 3 (effects.md section 2, the engine's DEC-7022 item 1):
 /// an effect's first step's requests carry no taps, the mixer having
-/// pulled nothing yet (its first request, and the look-ahead's); every
+/// pulled nothing yet (its first request, the look-ahead's and the block
+/// ahead's); every
 /// later one carries
 /// exactly the channels its last block asked for that lie below its own
 /// (channel 0 with its level, channel 1 silent), never its own or a higher

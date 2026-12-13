@@ -11,22 +11,30 @@
 //! channel's pulled voice, so the channel's gain, fade and ducking act on
 //! their sum and an effect above hears the channel as one source.
 //!
-//! **Rendering ahead of the pull, a step at a time.** At each 128-sample
-//! step of the mix, before the mixer runs, each strip is rendered as far as
-//! the mixer will pull it in that step and no further: every device's block
-//! is asked of its instrument process, then every block gathered (DEC-7888
-//! item 3), summed and held for the mixer's pulls. A strip's first step
-//! asks for the mixer's look-ahead besides, so its blocks fall a few
-//! samples off the steps' edges, and a message sent for "now" is heard
-//! that look-ahead later (REQ-6535: well within a block). An effect is
-//! given the taps of the channels below it from the step before. A view
-//! the render budget has stepped down is asked a step ahead, and gathered
-//! at the next step (DEC-7888 item 4 (b)).
+//! **Asked a block ahead, a step at a time** (TODO-8086). At each
+//! 128-sample step of the mix, before the mixer runs, each strip's devices'
+//! blocks asked at the step before are gathered, summed and held for the
+//! mixer's pulls, and the next block of each is asked for, to be gathered
+//! at the next step (`link.rs`): the instrument process renders while the
+//! mix plays, and a strip holds one block more than the step's pulls. A
+//! strip's first step asks and gathers what its pulls need at once, the
+//! mixer's look-ahead besides, so its blocks fall a few samples off the
+//! steps' edges, and then asks for the block ahead; a message sent for
+//! "now" is heard one block and that look-ahead later (REQ-6535). An effect
+//! is given the taps of the channels below it from the step before.
 //!
 //! **Placed messages.** Each message waits in the view's schedule
 //! (`schedule.rs`) until the block of its device that holds its sample is
 //! asked for, and goes with that request at its offset in the block, so
-//! the instrument process applies it at its own sample (gap M2).
+//! the instrument process applies it at its own sample (gap M2). One due
+//! before the block asked for, which a message for "now" always is, goes
+//! at the block's first sample: the lead delays it by the same block as
+//! every other and never reorders two.
+//!
+//! **A late block is silence.** A block that has not come by the buffer's
+//! deadline is silence and the strip keeps its time; a device whose
+//! request before last is still unanswered is not asked, its block silence
+//! too, and its messages wait for its next request (`link.rs`).
 //!
 //! The instruments are not here (DEC-7605, TODO-7590): everything given to
 //! one is untrusted, its bank images, its setup block and every message
@@ -50,7 +58,7 @@ use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH
 use protocol::audio::{CHANNEL_DEVICE, LocalStart, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::instruments::{ChannelMasks, MAX_BLOCK_SAMPLES, METER_PARTS, PartMeter, PlacedBytes, TAP_CHANNELS, TapBlock};
 
-use super::link::{Asked, Gathered, Link};
+use super::link::{Asked, Gathered, Link, REQUESTS_IN_FLIGHT};
 use super::resample::MIX_RATE_HZ;
 use super::schedule::{DEVICES, Entry, Schedule, Visit, What};
 
@@ -75,14 +83,15 @@ const LAST_OFFSET: u64 = BLOCK_SAMPLES - 1;
 /// block.
 const LOOKAHEAD: u64 = PULLED_LOOKAHEAD_SAMPLES as u64;
 /// The samples a strip holds for the mixer: a step's pull with the
-/// look-ahead, a block more for a view rendered ahead, and a block to
-/// spare.
+/// look-ahead, the block asked ahead, and a block to spare.
 const HELD_SAMPLES: usize = 4 * BLOCK;
 const _: () = assert!(HELD_SAMPLES >= BLOCK + PULLED_LOOKAHEAD_SAMPLES + BLOCK + BLOCK);
-/// The asks of one step: a strip just begun asks twice, its first pull
-/// reaching past one block by the look-ahead, and a strip behind (after a
-/// late or a busy request) a third time to catch up.
+/// The asks of one step: a strip just begun asks twice for its first pull,
+/// which reaches past one block by the look-ahead, gathering each at once,
+/// and a third time for the block ahead.
 pub(super) const ROUNDS: usize = 3;
+// The ahead block and the one before it, late, are what a device may owe.
+const _: () = assert!(REQUESTS_IN_FLIGHT == 2);
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u32 = 1_000;
 
@@ -112,6 +121,16 @@ enum Stage {
     Finished,
 }
 
+/// A device's block still to be gathered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outstanding {
+    /// Asked of the instrument process, by this sequence.
+    Asked(u32),
+    /// Not asked, while its request before last was unanswered or a start
+    /// held the pipe (TODO-8086): silence.
+    Silent,
+}
+
 /// One device: the instrument process's number for it, its next request
 /// in the making, and its last block.
 pub(super) struct Device {
@@ -138,10 +157,13 @@ pub(super) struct Device {
     placed: PlacedBytes,
     /// The taps its next request carries, from the step before.
     taps: TapBlock,
-    /// The sequence of its block asked for and not yet gathered, and that
-    /// block's samples.
-    outstanding: Option<u32>,
+    /// Its block asked for and not yet gathered, and that block's samples.
+    outstanding: Option<Outstanding>,
     asked: usize,
+    /// The sequence of its last request, and of the one before: it is not
+    /// asked again while that one is unanswered (TODO-8086).
+    last_sequence: Option<u32>,
+    previous_sequence: Option<u32>,
     /// Its last block.
     block: [i16; BLOCK],
     /// Each part's meter after its last block (RULE-31).
@@ -186,6 +208,8 @@ impl Device {
             taps: TapBlock::NONE,
             outstanding: None,
             asked: 0,
+            last_sequence: None,
+            previous_sequence: None,
             block: [0; BLOCK],
             meters: [PartMeter::default(); METER_PARTS],
             masks: ChannelMasks::default(),
@@ -236,13 +260,21 @@ impl Device {
     }
 
     /// Asks for its next block, of `samples`, with what is placed in it:
-    /// whether it was asked. On the audio thread.
+    /// whether it is to be gathered, asked or silence. On the audio thread.
     fn ask(&mut self, samples: usize) -> bool {
+        // Two requests owed at most: its messages wait for the next.
+        if self.previous_sequence.is_some_and(|previous| self.link.owes(previous)) {
+            self.link.held_back();
+            self.outstanding = Some(Outstanding::Silent);
+            self.asked = samples;
+            return true;
+        }
         #[cfg(feature = "timed-test")]
         let note_began = is_note_on(self.placed.as_bytes());
         match self.link.ask(self.local, self.release, self.fewer_voices, samples, &self.placed, &self.taps) {
             Asked::Sent(sequence) => {
-                self.outstanding = Some(sequence);
+                self.outstanding = Some(Outstanding::Asked(sequence));
+                self.previous_sequence = self.last_sequence.replace(sequence);
                 self.asked = samples;
                 self.placed.clear();
                 self.release = None;
@@ -252,8 +284,14 @@ impl Device {
                 }
                 true
             }
-            // Its messages wait for the next request.
-            Asked::Busy => false,
+            // A start holds the pipe: this block is silence and the strip
+            // keeps its time; its messages wait for the next request.
+            Asked::Busy => {
+                self.link.held_back();
+                self.outstanding = Some(Outstanding::Silent);
+                self.asked = samples;
+                true
+            }
             // Its instrument process is gone: nothing it asked holds, so
             // every channel it took is heard again.
             Asked::Lost => {
@@ -268,10 +306,16 @@ impl Device {
     /// Gathers the block it asked for, waiting until `deadline` at most,
     /// and adds it into `sum` through its fade. On the audio thread.
     fn gather(&mut self, deadline: Instant, sum: &mut [i32; BLOCK]) {
-        let Some(sequence) = self.outstanding.take() else { return };
+        let Some(outstanding) = self.outstanding.take() else { return };
         let started = Instant::now();
         let Some(block) = self.block.get_mut(..self.asked) else { return };
-        let gathered = self.link.gather(sequence, deadline, block, &mut self.meters, &mut self.masks);
+        let gathered = match outstanding {
+            Outstanding::Asked(sequence) => self.link.gather(sequence, deadline, block, &mut self.meters, &mut self.masks),
+            Outstanding::Silent => {
+                block.fill(0);
+                Gathered::Late
+            }
+        };
         self.waited_us = self.waited_us.saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
         if gathered == Gathered::Lost {
             self.masks = ChannelMasks::default();
@@ -367,9 +411,6 @@ pub(super) struct Strip {
     pulled: u64,
     /// The samples of the block its devices were last asked for.
     asking: usize,
-    /// Its devices' blocks are asked for a step ahead (DEC-7888 item 4
-    /// (b)).
-    pub(super) ahead: bool,
     /// The timed test's word (RULE-66): a device's first block of a note
     /// that is not silence is held, for the mixer to pull.
     #[cfg(feature = "timed-test")]
@@ -455,12 +496,11 @@ impl Strip {
         u8::try_from(due.saturating_sub(begins).min(LAST_OFFSET)).unwrap_or(0)
     }
 
-    /// The samples the strip is to have rendered for the step ending at
-    /// `step_end`: what the step's pulls need, and a step more for a strip
-    /// asked ahead.
+    /// The samples the strip is to have rendered or asked for in the step
+    /// ending at `step_end`: what the step's pulls need, and the block
+    /// ahead.
     fn target(&self, step_end: u64) -> Option<u64> {
-        let ahead = if self.ahead { BLOCK_SAMPLES } else { 0 };
-        Some(self.needed(step_end)?.saturating_add(ahead))
+        Some(self.needed(step_end)?.saturating_add(BLOCK_SAMPLES))
     }
 
     /// The samples the pulls of the step ending at `step_end` need: before
@@ -514,8 +554,8 @@ pub(super) struct Locals {
     /// device buffer (DEC-7888 item 1).
     pub(super) waited_us: u64,
     /// The render budget's step for this view (DEC-7888 item 4): 0 at
-    /// full, 1 the most voices halved, 2 rendered ahead, beyond that one
-    /// more device stopped for each.
+    /// full, 1 the most voices halved, beyond that one more device stopped
+    /// for each.
     pub(super) step: u8,
     /// The audio channel and device the view's first step was told of, for
     /// its restoring.
@@ -663,12 +703,13 @@ impl Locals {
         }
     }
 
-    /// Renders the view's ahead strips' blocks asked a step before: they
-    /// have had a step to come. On the audio thread.
-    pub(super) fn gather_ahead(&mut self, step_deadline: Instant) {
+    /// Gathers the blocks asked a step before, waiting for each no later
+    /// than its process's deadline: they have had a step to come. On the
+    /// audio thread.
+    pub(super) fn gather_ahead(&mut self, buffer_deadline: Instant) {
         let mut waited = 0;
-        for strip in self.strips.iter_mut().filter(|strip| strip.ahead && strip.outstanding()) {
-            waited = gather_strip(strip, Instant::now(), step_deadline).saturating_add(waited);
+        for strip in self.strips.iter_mut().filter(|strip| strip.outstanding()) {
+            waited = gather_strip(strip, Instant::now(), buffer_deadline).saturating_add(waited);
         }
         self.waited_us = self.waited_us.saturating_add(waited);
     }
@@ -694,20 +735,20 @@ impl Locals {
         asked
     }
 
-    /// Gathers the blocks asked for this step, waiting for each no later
-    /// than its process's deadline: `step_deadline`, where the step's
-    /// share of the render budget is spent, or the process's ceiling from
-    /// `asked_at` where no device waits (`Link::block_deadline`); and holds
-    /// them for the mixer. A strip asked ahead is left for the next step
-    /// unless this step's pulls need its block. On the audio thread.
-    pub(super) fn gather(&mut self, asked_at: Instant, step_deadline: Instant, now: u64) {
+    /// Gathers the blocks asked for this step that its pulls need, a
+    /// strip's first, waiting for each no later than its process's
+    /// deadline: `buffer_deadline`, where the device needs the buffer, or
+    /// the process's ceiling from `asked_at` where no device waits
+    /// (`Link::block_deadline`); and holds them for the mixer. The block
+    /// asked ahead is left for the next step. On the audio thread.
+    pub(super) fn gather(&mut self, asked_at: Instant, buffer_deadline: Instant, now: u64) {
         let step_end = now.saturating_add(BLOCK_SAMPLES);
         let mut waited = 0;
         for strip in &mut self.strips {
-            if !strip.outstanding() || (strip.ahead && strip.needed(step_end).is_some_and(|needed| strip.rendered >= needed)) {
+            if !strip.outstanding() || strip.needed(step_end).is_some_and(|needed| strip.rendered >= needed) {
                 continue;
             }
-            waited = gather_strip(strip, asked_at, step_deadline).saturating_add(waited);
+            waited = gather_strip(strip, asked_at, buffer_deadline).saturating_add(waited);
         }
         self.waited_us = self.waited_us.saturating_add(waited);
     }
@@ -891,14 +932,14 @@ fn place_one(strip: &mut Strip, entry: &Entry, exclusive: &[u8], now: u64, step_
 
 /// Gathers every block a strip's devices were asked for, sums them through
 /// their fades and holds the sum for the mixer: the microseconds waited.
-/// Each block is waited for until its link's deadline for a request made
-/// at `asked_at` in a step that ends its waits at `step_deadline`.
-fn gather_strip(strip: &mut Strip, asked_at: Instant, step_deadline: Instant) -> u64 {
+/// Each block is waited for until its link's deadline for a gather begun
+/// at `asked_at` in a buffer that ends its waits at `buffer_deadline`.
+fn gather_strip(strip: &mut Strip, asked_at: Instant, buffer_deadline: Instant) -> u64 {
     let mut sum = [0_i32; BLOCK];
     let mut waited = 0_u64;
     for device in strip.devices.iter_mut().filter(|device| device.outstanding.is_some()) {
         let before = device.waited_us;
-        let deadline = device.link.block_deadline(asked_at, step_deadline);
+        let deadline = device.link.block_deadline(asked_at, buffer_deadline);
         device.gather(deadline, &mut sum);
         waited = waited.saturating_add(device.waited_us.saturating_sub(before));
         #[cfg(feature = "timed-test")]
