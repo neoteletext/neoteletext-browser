@@ -40,7 +40,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::effects::{self, MOST_EFFECT_BYTES};
@@ -50,8 +50,8 @@ use neoteletext_audio_instruments::watch;
 use protocol::audio::{hold_bank, is_real_time};
 pub use protocol::instruments::MAX_INSTRUMENTS;
 use protocol::instruments::{
-    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, Message as Placed, PartMeter, Render, Start, TAP_CHANNELS, ToInstruments, read_to_instruments,
-    write_from_instruments,
+    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_FROM_INSTRUMENTS_FRAME, Message as Placed, PartMeter, Render, Start, TAP_CHANNELS,
+    ToInstruments, read_to_instruments, write_from_instruments,
 };
 /// The most one held instrument costs: itself, made in place over no
 /// memory of its own (19,984 bytes on x86-64 Linux, 6 December 2026), and
@@ -293,14 +293,19 @@ impl Instruments {
 
 /// Serves the sound helper's requests from `input`, answering on `output`
 /// each start and each block as soon as it is made, until the sound helper
-/// closes its end.
+/// closes its end. `output` is written unbuffered, each answer whole in one
+/// write: a block's frame is within the bytes a pipe writes whole
+/// (`MAX_FROM_INSTRUMENTS_FRAME`), so the sound helper's audio thread, which
+/// waits on the pipe itself, is woken once for a whole block, never for a
+/// part of one (TODO-8086; a line-buffered standard output split a block at
+/// each byte of value 10 it held, measured on oldvga, December 2026).
 ///
 /// # Errors
 /// A malformed request, or a pipe that fails.
-pub fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
+pub fn serve(input: impl Read, mut output: impl Write) -> Result<(), String> {
     let mut input = BufReader::new(input);
-    let mut output = BufWriter::new(output);
     let mut instruments = Instruments::default();
+    let mut frame = Vec::with_capacity(MAX_FROM_INSTRUMENTS_FRAME);
     loop {
         let request = match read_to_instruments(&mut input) {
             Ok(Some(request)) => request,
@@ -318,10 +323,12 @@ pub fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
                 continue;
             }
         };
-        // Each answer at once: the sound helper's audio thread waits for it.
-        write_from_instruments(&mut output, &answer)
-            .and_then(|()| output.flush().map_err(Into::into))
-            .map_err(|error| format!("cannot write to the sound helper: {error}"))?;
+        // Each answer at once, in one write: the sound helper's audio
+        // thread waits for it.
+        frame.clear();
+        write_from_instruments(&mut frame, &answer)
+            .map_err(|error| format!("cannot answer the sound helper: {error}"))
+            .and_then(|()| output.write_all(&frame).map_err(|error| format!("cannot write to the sound helper: {error}")))?;
     }
 }
 

@@ -207,6 +207,43 @@ fn a_block_out_of_its_bounds_is_refused() {
     assert!(read_from_instruments(&mut other.as_slice()).is_err(), "a start from the instrument process");
 }
 
+/// TODO-8086: the audio thread decodes the instrument process's answers in
+/// place, as they come. A frame not yet whole is awaited, not refused, at
+/// every length short of whole; two frames read together decode one after
+/// the other; and every bound the reader keeps, the decoder keeps, a frame
+/// too long refused from its header alone. A block's frame fits in the
+/// bytes a pipe writes whole. Fails on the code before it, which had no
+/// decoder in place (it does not compile there).
+#[test]
+fn an_answer_is_decoded_in_place_once_whole_and_held_to_its_bounds() {
+    let mut block = Block::silent(9, MAX_BLOCK_SAMPLES);
+    block.samples[0] = -3;
+    let started = FromInstruments::Started { local: 4, made: true };
+    let mut bytes = Vec::new();
+    write_from_instruments(&mut bytes, &FromInstruments::Block(block)).unwrap();
+    assert_eq!(bytes.len(), MAX_FROM_INSTRUMENTS_FRAME, "a whole block is the longest answer");
+    for short in 0..bytes.len() {
+        assert_eq!(decode_from_instruments(&bytes[..short]).unwrap(), None, "{short} bytes of a block's frame");
+    }
+    let block_length = bytes.len();
+    write_from_instruments(&mut bytes, &started).unwrap();
+    let (first, used) = decode_from_instruments(&bytes).unwrap().unwrap();
+    assert_eq!((first, used), (FromInstruments::Block(block), block_length));
+    let (second, rest) = decode_from_instruments(&bytes[used..]).unwrap().unwrap();
+    assert_eq!((second, used + rest), (started, bytes.len()));
+
+    let mut long = vec![KIND_BLOCK];
+    long.extend_from_slice(&u32::try_from(MAX_FROM_INSTRUMENTS + 1).unwrap().to_be_bytes());
+    assert!(matches!(decode_from_instruments(&long), Err(ProtocolError::TooLong(_))), "refused from its header");
+    let mut bad = Vec::new();
+    write_from_instruments(&mut bad, &FromInstruments::Block(Block::silent(1, 1))).unwrap();
+    let count_at = HEADER_BYTES + 4;
+    bad[count_at..count_at + 2].copy_from_slice(&0_u16.to_be_bytes());
+    assert!(decode_from_instruments(&bad).is_err(), "a block of no samples");
+    bad[0] = KIND_START;
+    assert!(decode_from_instruments(&bad).is_err(), "a start from the instrument process");
+}
+
 /// RULE-63's `LocalSystemExclusive` (N2): only one whole message, at most
 /// the largest family's bound after its 0xF0 (`MOST_MESSAGE_BYTES`, gap
 /// M7), crosses to the instrument process.
