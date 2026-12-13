@@ -432,6 +432,13 @@ impl Strip {
         self.devices.iter().any(|device| device.open())
     }
 
+    /// Whether any device of it is playing, begun and not ended: only then
+    /// is it rendered at every step, so that its samples keep pace with the
+    /// mix.
+    fn playing(&self) -> bool {
+        self.devices.iter().any(|device| device.live())
+    }
+
     /// The sample of the mix the end of the block it asks for in the step
     /// ending at `step_end` falls at: what is due before it is placed in
     /// that block, and only what is already past where it asks for none.
@@ -818,8 +825,13 @@ fn metered_device(strip: &Strip, device: u16) -> Option<&Device> {
 /// the block being asked for; `now` and `step_end` are the step's first
 /// mix sample and the one after its last.
 fn place_one(strip: &mut Strip, entry: &Entry, exclusive: &[u8], now: u64, step_end: u64) -> Visit {
-    // A strip with no samples yet takes effect in the mix's own step.
-    let limit = if strip.open() { strip.limit(step_end).unwrap_or(step_end) } else { step_end };
+    // A strip playing takes what falls due before the block it asks for
+    // ends. One with no device playing takes effect in the mix's own step:
+    // it has no samples yet, or only those of devices stopped, which
+    // ended where the mix stopped rendering it (the channel fell silent and
+    // the device ran on, or stopped and started again), so a begin due at
+    // the mix's sample now would wait behind them for ever.
+    let limit = if strip.playing() { strip.limit(step_end).unwrap_or(step_end) } else { step_end };
     if entry.due >= limit {
         return Visit::Keep;
     }
