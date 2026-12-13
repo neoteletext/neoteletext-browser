@@ -67,6 +67,7 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
         }
         Event::Sound(FromSound::CueHeard { channel, audio_channel, number }) => core.cue_heard(channel, audio_channel, number),
         Event::Sound(FromSound::Spent { channel, microseconds }) => core.sound_spent(channel, microseconds),
+        Event::Sound(FromSound::OutputThread { thread }) => core.raise_output_thread(thread),
         // The view's share of the audio thread's time goes to its decoder,
         // whose scripts' next step carries it (script-api.md section 3.7's
         // `renderShare`, DEC-7888).

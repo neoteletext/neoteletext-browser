@@ -168,6 +168,12 @@ impl Stream {
         self.control.set(Wanted::Paused);
         Ok(())
     }
+
+    /// None: no broker raises the thread on Windows (DEC-8106).
+    #[expect(clippy::unused_self, reason = "one signature on every platform: Linux's stream names its thread")]
+    pub const fn thread(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Drop for Stream {

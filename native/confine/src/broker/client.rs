@@ -174,6 +174,22 @@ impl Broker {
         Ok((decode_reply(kind, payload)?, pipes))
     }
 
+    /// Asks for real-time precedence for the thread the sound helper
+    /// numbered `helper` named as `thread`, its number in the helper's own
+    /// process namespace (DEC-8106). The broker checks that it is a thread
+    /// of that very helper.
+    ///
+    /// # Errors
+    /// When the broker refuses: no such helper, a thread not its own, or a
+    /// system on which the broker raises no thread.
+    pub fn raise_thread(&self, helper: u32, thread: u32) -> io::Result<()> {
+        match self.ask(&Request::RaiseThread { helper, thread })? {
+            (Reply::Done, _) => Ok(()),
+            (Reply::Failed(reason), _) => Err(io::Error::other(reason)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unexpected reply")),
+        }
+    }
+
     /// Starts `program` with `arguments`.
     ///
     /// # Errors

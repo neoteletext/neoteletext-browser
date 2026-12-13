@@ -37,6 +37,13 @@ const KIND_RENDER_SHARE: u8 = 12;
 /// The most samples the sound helper holds for every channel together,
 /// sized from the machine's memory (REQ-5524, DEC-7904 item 14).
 const KIND_TOTAL_HELD: u8 = 13;
+/// The sound helper's output thread, which the broker may give real-time
+/// precedence (DEC-8106).
+const KIND_OUTPUT_THREAD: u8 = 14;
+
+/// The highest thread number Linux gives: `PID_MAX_LIMIT`, 4,194,304 on a
+/// 64-bit kernel (`include/linux/threads.h`). A thread number is never 0.
+pub const MOST_THREAD_ID: u32 = 4_194_304;
 
 /// A whole percentage's ceiling.
 pub const MOST_PERCENT: u8 = 100;
@@ -215,6 +222,23 @@ pub enum FromSound {
         /// Its share, and its fair share.
         share: RenderShare,
     },
+    /// The thread that fills the output device was started, on Linux
+    /// (DEC-8106): its number in the sound helper's own process namespace,
+    /// 1 to [`MOST_THREAD_ID`], which the trusted core passes to the broker
+    /// for real-time precedence. The broker gives it only to a thread of
+    /// that very sound helper, whatever number is named.
+    OutputThread {
+        /// The thread's number, as `gettid(2)` gave it in the helper.
+        thread: u32,
+    },
+}
+
+/// A thread number the sound helper may name.
+fn check_thread(thread: u32) -> Result<(), ProtocolError> {
+    if thread == 0 || thread > MOST_THREAD_ID {
+        return Err(ProtocolError::BadValue("thread number"));
+    }
+    Ok(())
 }
 
 /// A refusal the sound helper may report: of a start or of the queue, on
@@ -341,6 +365,11 @@ pub fn write_from_sound(out: &mut dyn Write, message: &FromSound) -> Result<(), 
             share.push(&mut payload)?;
             KIND_RENDER_SHARE
         }
+        FromSound::OutputThread { thread } => {
+            check_thread(*thread)?;
+            payload.extend_from_slice(&thread.to_be_bytes());
+            KIND_OUTPUT_THREAD
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -373,6 +402,11 @@ pub fn read_from_sound(input: &mut dyn Read) -> Result<Option<FromSound>, Protoc
             FromSound::LocalRefused { channel, audio_channel, device, what }
         }
         KIND_RENDER_SHARE => FromSound::RenderShare { channel: fields.u32()?, share: RenderShare::read(&mut fields)? },
+        KIND_OUTPUT_THREAD => {
+            let thread = fields.u32()?;
+            check_thread(thread)?;
+            FromSound::OutputThread { thread }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -428,6 +462,26 @@ mod tests {
         let mut bytes = Vec::new();
         write_frame(&mut bytes, KIND_CLOSE, &[]).unwrap();
         assert!(read_from_sound(&mut bytes.as_slice()).is_err(), "the sound helper may not send what the core sends");
+    }
+
+    /// DEC-8106: the output thread's number round trips at both ends of its
+    /// bounds, and 0 or a number past Linux's highest is refused both
+    /// ways. Does not compile on the code before it, which had no such
+    /// report.
+    #[test]
+    fn an_output_thread_round_trips_and_out_of_bounds_is_refused() {
+        for thread in [1, MOST_THREAD_ID] {
+            let message = FromSound::OutputThread { thread };
+            let mut bytes = Vec::new();
+            write_from_sound(&mut bytes, &message).unwrap();
+            assert_eq!(read_from_sound(&mut bytes.as_slice()).unwrap(), Some(message));
+        }
+        for thread in [0, MOST_THREAD_ID + 1] {
+            assert!(write_from_sound(&mut Vec::new(), &FromSound::OutputThread { thread }).is_err());
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, KIND_OUTPUT_THREAD, &thread.to_be_bytes()).unwrap();
+            assert!(read_from_sound(&mut bytes.as_slice()).is_err(), "thread {thread}");
+        }
     }
 
     /// Script-api.md section 3.7's `renderShare` (DEC-7888): the sound

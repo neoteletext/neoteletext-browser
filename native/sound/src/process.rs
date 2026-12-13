@@ -167,6 +167,7 @@ pub fn run() -> Result<(), String> {
     }
     drop(wakes);
     let mut output = BufWriter::new(io::stdout().lock());
+    tell_output_thread(&speaker, &mut output)?;
     // The device's buffer (page-rules.md RULE-97): what it grants, and the
     // policy of when it is small.
     let (offered, rate_hz) = speaker.offered();
@@ -224,10 +225,18 @@ fn resize(speaker: &mut Speaker, output: &mut impl io::Write, change: audio::buf
         (Change::Small, Some(frames)) => Size::Frames(frames),
         (Change::Usual | Change::FallBack, _) => audio::buffer::usual(offered, rate_hz),
     };
-    match speaker.reopen(size) {
-        Err(error) => eprintln!("neoteletext-sound: the audio output's buffer: {error}"),
-        Ok(()) if trace => eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size()),
-        Ok(()) => {}
+    let thread_before = speaker.output_thread();
+    if let Err(error) = speaker.reopen(size) {
+        eprintln!("neoteletext-sound: the audio output's buffer: {error}");
+    } else {
+        if trace {
+            eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size());
+        }
+        // A stream opened again has a thread of its own; one left as it
+        // was keeps its thread, already named.
+        if speaker.output_thread() != thread_before {
+            tell_output_thread(speaker, output)?;
+        }
     }
     if change == Change::FallBack {
         let views = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views_with_locals();
@@ -313,6 +322,17 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
 }
 
 /// Writes one message to the trusted core, at once.
+/// Names the output device's thread to the trusted core, where the
+/// platform makes it the browser's own (Linux), so that the broker may give
+/// it real-time precedence (DEC-8106): each time a stream opens, as each has
+/// a thread of its own.
+fn tell_output_thread(speaker: &Speaker, output: &mut impl io::Write) -> Result<(), String> {
+    match speaker.output_thread() {
+        Some(thread) => tell(output, &FromSound::OutputThread { thread }),
+        None => Ok(()),
+    }
+}
+
 fn tell(output: &mut impl io::Write, message: &FromSound) -> Result<(), String> {
     write_from_sound(output, message).and_then(|()| output.flush().map_err(Into::into)).map_err(|error| format!("cannot write to the trusted core: {error}"))
 }

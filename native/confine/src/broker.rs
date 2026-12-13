@@ -29,6 +29,8 @@ mod client;
 pub mod connect;
 mod linked;
 mod local_files;
+#[cfg(target_os = "linux")]
+mod realtime;
 pub(crate) mod server;
 // A stand-in for tests of the trusted core (finding F-98), never shipped.
 #[cfg(all(unix, feature = "test-support"))]
@@ -130,6 +132,9 @@ const KIND_PROXY_AT: u8 = 28;
 /// sound helper alone; in the next numbers free.
 const KIND_INSTRUMENTS: u8 = 29;
 const KIND_LINKED: u8 = 30;
+/// Real-time precedence for a thread the sound helper names in its own
+/// process namespace (DEC-8106), answered with done or failed.
+const KIND_RAISE_THREAD: u8 = 31;
 /// The most bytes the broker saves for the core: a converted page, at
 /// most `protocol::picture::MAX_PICTURE_PAGE`, which the core asserts fits.
 pub const MAX_SAVE: usize = 256 * 1024;

@@ -16,12 +16,20 @@
 //! it (the scheduler's `PREEMPT_SHORT`) at the next scheduling point, at
 //! most a timer tick away. It needs no privilege and changes no share of
 //! the processor: the slice says how soon a thread runs, not how much.
+//!
+//! The broker, which alone is unconfined, gives the sound path's two
+//! threads real-time precedence (DEC-8106): the calls it makes on another
+//! process's thread, and the reading of `/proc` that makes sure the
+//! thread is that process's own, are here.
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
     reason = "file access: the confinement's own reading of this process's scheduling in /proc (DEC-7471 item 1)"
 )]
-#![expect(unsafe_code, reason = "sched_setattr, getpriority and getrusage, which neither the standard library nor libc's safe items offer")]
+#![expect(
+    unsafe_code,
+    reason = "sched_setattr, sched_setscheduler, getpriority, setpriority, prlimit64 and getrusage, which neither the standard library nor libc's safe items offer"
+)]
 
 use std::io;
 
@@ -108,10 +116,241 @@ pub fn thread_usage() -> Option<[u64; 4]> {
     Some([thread, ran, u64::try_from(usage.ru_nvcsw).ok()?, u64::try_from(usage.ru_nivcsw).ok()?])
 }
 
+/// The most threads of one helper the broker reads before it refuses to
+/// look further for a thread it was told of: the sound helper runs about
+/// a dozen (its loop, the core's reader, the device's thread, one reader
+/// per link), and a helper that made thousands to slow the broker down is
+/// refused rather than read (DEC-8106).
+pub const MOST_THREADS_READ: usize = 1_024;
+
+/// The one process `parent` started, as `/proc` lists each of its threads'
+/// children (`proc(5)`, `/proc/PID/task/TID/children`): the sound helper
+/// itself, of the waiter the broker started, which forks it into its own
+/// process namespace (`processes::own_processes`). Read while the broker
+/// holds `parent` unreaped, so `parent`'s number is its own; and the
+/// waiter reaps its child only to end itself, so a child it lists is
+/// still its own.
+///
+/// # Errors
+/// When `parent` has no child or more than one, or `/proc` cannot be read.
+pub(crate) fn only_child(parent: u32) -> io::Result<u32> {
+    let mut children = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{parent}/task"))?.take(MOST_THREADS_READ) {
+        let listed = std::fs::read_to_string(task?.path().join("children"))?;
+        for child in listed.split_whitespace() {
+            children.push(child.parse::<u32>().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a child's number"))?);
+        }
+    }
+    match children.as_slice() {
+        [child] => Ok(*child),
+        [] => Err(io::Error::new(io::ErrorKind::NotFound, format!("process {parent} has no child"))),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("process {parent} has {} children, not one", children.len()))),
+    }
+}
+
+/// The number, in the broker's own process namespace, of the thread of
+/// `process` that is `reported` in its own (the last number of its
+/// `NSpid` line in `/proc/PID/task/TID/status`, `proc(5)`), as the model
+/// of `sandboxing.md` section 18 finds it; none when no thread of `process`
+/// is so numbered, which is a thread of another process or none at all.
+/// A thread of a process with no process namespace of its own has one
+/// number in its `NSpid` line, the same in both.
+///
+/// # Errors
+/// When `process` has more than [`MOST_THREADS_READ`] threads, or `/proc`
+/// cannot be read.
+pub(crate) fn thread_of(process: u32, reported: u32) -> io::Result<Option<u32>> {
+    let mut read = 0_usize;
+    for task in std::fs::read_dir(format!("/proc/{process}/task"))? {
+        read = read.saturating_add(1);
+        if read > MOST_THREADS_READ {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("process {process} has more than {MOST_THREADS_READ} threads")));
+        }
+        let status = match std::fs::read_to_string(task?.path().join("status")) {
+            Ok(status) => status,
+            // A thread that ended while the folder was read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(numbers) = status.lines().find_map(|line| line.strip_prefix("NSpid:")) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a thread's status without its NSpid line"));
+        };
+        let numbers: Vec<u32> = numbers
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a thread's NSpid line"))?;
+        if let (Some(global), Some(own)) = (numbers.first(), numbers.last())
+            && *own == reported
+        {
+            return Ok(Some(*global));
+        }
+    }
+    Ok(None)
+}
+
+/// Bounds the time each real-time thread of `process` may run without
+/// blocking to `microseconds`, soft and hard alike (`RLIMIT_RTTIME`,
+/// `getrlimit(2)`): a thread past it is killed by the kernel. The broker
+/// sets it before any thread of `process` is given a real-time policy, and
+/// the helper, unprivileged, can lower it but never raise it.
+///
+/// # Errors
+/// When the kernel refuses.
+pub(crate) fn limit_realtime(process: u32, microseconds: u64) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(process).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let limit = libc::rlimit64 { rlim_cur: microseconds, rlim_max: microseconds };
+    // SAFETY: the new limit is a live rlimit64, and no old one is asked
+    // for.
+    if unsafe { libc::prlimit64(pid, libc::RLIMIT_RTTIME, &raw const limit, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The hard bound on the real-time running of `process`'s threads, in
+/// microseconds (`RLIMIT_RTTIME`); `RLIM_INFINITY` for none.
+///
+/// # Errors
+/// When the kernel refuses.
+#[cfg(test)]
+pub(crate) fn realtime_limit(process: u32) -> io::Result<u64> {
+    let pid = libc::pid_t::try_from(process).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut limit = libc::rlimit64 { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: no new limit is given, and the old one is written to a live
+    // rlimit64.
+    if unsafe { libc::prlimit64(pid, libc::RLIMIT_RTTIME, std::ptr::null(), &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(limit.rlim_max)
+}
+
+/// Gives `thread` the round-robin real-time policy at `priority`, which
+/// its children do not inherit (`SCHED_RESET_ON_FORK`, `sched(7)`): a
+/// thread the raised one starts runs as any other, and the flag, once set,
+/// cannot be taken off without `CAP_SYS_NICE`.
+///
+/// # Errors
+/// When the kernel refuses: the broker's `RLIMIT_RTPRIO` is below
+/// `priority` and it has no `CAP_SYS_NICE`.
+pub(crate) fn round_robin(thread: u32, priority: i32) -> io::Result<()> {
+    let tid = libc::pid_t::try_from(thread).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let parameter = libc::sched_param { sched_priority: priority };
+    // SAFETY: the parameter is a live sched_param.
+    if unsafe { libc::sched_setscheduler(tid, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &raw const parameter) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives `thread` the nice value `nice` (`setpriority(2)` with
+/// `PRIO_PROCESS` and a thread's number, which Linux applies to that
+/// thread alone).
+///
+/// # Errors
+/// When the kernel refuses: a nice value below the broker's own needs
+/// `RLIMIT_NICE` or `CAP_SYS_NICE`.
+pub(crate) fn renice(thread: u32, nice: i32) -> io::Result<()> {
+    let who = libc::id_t::from(thread);
+    // SAFETY: no pointer is passed.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, who, nice) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Makes `thread` ordinary again: the fair scheduler's policy and nice 0,
+/// which a thread's owner may always set for it, as each lowers it.
+///
+/// # Errors
+/// When the kernel refuses.
+pub(crate) fn ordinary(thread: u32) -> io::Result<()> {
+    let tid = libc::pid_t::try_from(thread).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let parameter = libc::sched_param { sched_priority: 0 };
+    // SAFETY: the parameter is a live sched_param.
+    if unsafe { libc::sched_setscheduler(tid, libc::SCHED_OTHER, &raw const parameter) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    renice(thread, 0)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test")]
 mod tests {
     use super::*;
+
+    /// The calling thread's number.
+    fn own_thread() -> u32 {
+        // SAFETY: gettid takes nothing and cannot fail.
+        u32::try_from(unsafe { libc::gettid() }).unwrap()
+    }
+
+    /// DEC-8106: a thread is found among its own process's threads, and a
+    /// number that is a thread of another process is not, though that
+    /// thread exists. Fails to compile on the code before it, which had
+    /// no such check.
+    #[test]
+    fn a_thread_is_found_only_in_its_own_process() {
+        let own = std::process::id();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            tell.send(own_thread()).unwrap();
+            let _ = ended.recv();
+        });
+        let thread = told.recv().unwrap();
+        assert_eq!(thread_of(own, thread).unwrap(), Some(thread), "a thread of this process, by its number");
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        assert_eq!(thread_of(own, other.id()).unwrap(), None, "another process's main thread is refused");
+        assert_eq!(thread_of(other.id(), thread).unwrap(), None, "and this process's thread is no thread of that one");
+        assert_eq!(thread_of(other.id(), other.id()).unwrap(), Some(other.id()), "a process's main thread is its own");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        end.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// DEC-8106: the one child of a process is found, and a process with
+    /// none or two is refused.
+    #[test]
+    fn only_a_single_child_is_taken() {
+        let mut one = std::process::Command::new("sh").args(["-c", "sleep 30 & wait"]).spawn().unwrap();
+        let mut two = std::process::Command::new("sh").args(["-c", "sleep 30 & sleep 30 & wait"]).spawn().unwrap();
+        let mut none = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        // The shells start their children: waited for, up to a second.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while (only_child(one.id()).is_err() || only_child(two.id()).is_ok()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let child = only_child(one.id()).unwrap();
+        assert_ne!(child, one.id());
+        assert!(only_child(two.id()).is_err(), "two children");
+        assert!(only_child(none.id()).is_err(), "none");
+        let sleeps = format!("{} {child}", std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", two.id())).unwrap());
+        for process in [&mut one, &mut two, &mut none] {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+        for sleep in sleeps.split_whitespace() {
+            let _ = std::process::Command::new("kill").arg(sleep).status();
+        }
+    }
+
+    /// DEC-8106: the bound on a process's real-time running is set on
+    /// another process of the user's, soft and hard, as the kernel
+    /// reports it (`/proc/PID/limits`, "Max realtime timeout").
+    #[test]
+    fn the_real_time_bound_is_set_on_another_process() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        assert_eq!(realtime_limit(other.id()).unwrap(), libc::RLIM_INFINITY, "none before");
+        limit_realtime(other.id(), 200_000).unwrap();
+        assert_eq!(realtime_limit(other.id()).unwrap(), 200_000);
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", other.id())).unwrap();
+        let line = limits.lines().find(|line| line.starts_with("Max realtime timeout")).unwrap();
+        assert_eq!(line.split_whitespace().skip(3).take(2).collect::<Vec<_>>(), ["200000", "200000"], "{line}");
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
 
     /// DEC-6753: an unprivileged thread is given the short slice, and a
     /// thread it starts inherits it (the kernel's `se.slice`, in

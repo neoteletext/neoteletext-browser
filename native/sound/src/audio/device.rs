@@ -70,6 +70,13 @@ impl Speaker {
         Ok(Self { mixers, peak, wakes: Some(wakes), told: Some(told), stream, playing: false, described, offered, size, trouble: tell, trouble_waiting })
     }
 
+    /// The output stream's thread, where the platform makes it the
+    /// browser's own and the broker may give it precedence (DEC-8106).
+    #[must_use]
+    pub fn output_thread(&self) -> Option<u32> {
+        self.stream.thread()
+    }
+
     /// The loop took the [`Told::DeviceTrouble`] waiting: the callbacks
     /// may send the next.
     pub fn trouble_taken(&self) {

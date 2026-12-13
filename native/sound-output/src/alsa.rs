@@ -54,6 +54,13 @@ const FORMAT_S16: c_int = 2;
 #[cfg(target_endian = "big")]
 const FORMAT_S16: c_int = 3;
 
+// The C library's own (glibc 2.30, `gettid(2)`): the calling thread's
+// number in its process namespace, which the sound helper tells the broker
+// so that the output's thread can be given precedence (DEC-8106).
+unsafe extern "C" {
+    fn gettid() -> c_int;
+}
+
 #[link(name = "asound")]
 unsafe extern "C" {
     fn snd_pcm_open(pcm: *mut *mut SndPcm, name: *const c_char, stream: c_int, mode: c_int) -> c_int;
@@ -281,6 +288,9 @@ fn describe_on(device: &CStr) -> Result<Described, Error> {
 pub struct Stream {
     control: Arc<Control>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The thread's number in the helper's process namespace, as it read
+    /// it itself before its first period.
+    thread_id: Option<u32>,
 }
 
 impl Stream {
@@ -336,11 +346,23 @@ impl Stream {
         let wait_ms = c_int::try_from(wait_ms).unwrap_or(c_int::MAX);
         let control = Arc::new(Control::new());
         let thread_control = Arc::clone(&control);
+        let (tell_id, told_id) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("sound output".into())
-            .spawn(move || write(&pcm, period, wait_ms, &thread_control, fill, trouble))
+            .spawn(move || {
+                let _ = tell_id.send(own_thread_id());
+                write(&pcm, period, wait_ms, &thread_control, fill, trouble);
+            })
             .map_err(|error| Error::new(format!("the output's thread: {error}")))?;
-        Ok(Self { control, thread: Some(thread) })
+        let thread_id = told_id.recv().ok().flatten();
+        Ok(Self { control, thread: Some(thread), thread_id })
+    }
+
+    /// The output thread's number in the helper's process namespace, which
+    /// the broker may give real-time precedence (DEC-8106).
+    #[must_use]
+    pub const fn thread(&self) -> Option<u32> {
+        self.thread_id
     }
 
     /// Starts the stream.
@@ -365,6 +387,12 @@ impl Drop for Stream {
             let _ = thread.join();
         }
     }
+}
+
+/// The calling thread's number in its process namespace.
+fn own_thread_id() -> Option<u32> {
+    // SAFETY: gettid takes nothing and cannot fail.
+    u32::try_from(unsafe { gettid() }).ok()
 }
 
 /// The stream's thread: while the owner wants it playing, waits for room
