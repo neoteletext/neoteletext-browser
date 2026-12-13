@@ -135,6 +135,7 @@ mod copied {
 
         /// Waits until something has come, or the pipe has ended, for
         /// `timeout` at most: whether it has.
+        #[expect(clippy::unnecessary_wraps, reason = "one signature on every platform: Unix's wait on the pipe can fail")]
         pub(in super::super) fn wait(&self, timeout: Duration) -> io::Result<bool> {
             let (lock, changed) = &*self.queue;
             let deadline = Instant::now().checked_add(timeout).unwrap_or_else(Instant::now);
@@ -151,16 +152,16 @@ mod copied {
 
         /// Reads what has come into `into`, without waiting: `None` when
         /// nothing has, `Some(0)` at the pipe's end.
+        #[expect(clippy::unnecessary_wraps, reason = "one signature on every platform: Unix's wait on the pipe can fail")]
         pub(in super::super) fn read_now(&self, into: &mut [u8]) -> io::Result<Option<usize>> {
             let (lock, changed) = &*self.queue;
             let mut queue = lock.lock().unwrap_or_else(PoisonError::into_inner);
             if queue.bytes.is_empty() {
                 return Ok(queue.ended.then_some(0));
             }
-            let mut read = 0_usize;
-            for (place, byte) in into.iter_mut().zip(queue.bytes.drain(..into.len().min(queue.bytes.len()))) {
+            let read = into.len().min(queue.bytes.len());
+            for (place, byte) in into.iter_mut().zip(queue.bytes.drain(..read)) {
                 *place = byte;
-                read = read.saturating_add(1);
             }
             drop(queue);
             changed.notify_all();
