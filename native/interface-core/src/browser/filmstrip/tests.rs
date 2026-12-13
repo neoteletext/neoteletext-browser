@@ -641,7 +641,7 @@ fn the_rested_picture_follows_the_slide_under_a_still_pointer() {
     assert_eq!(browser.filmstrip.hovered, Some(1), "the next picture has slid under the pointer");
 }
 
-/// REQ-6640 item 6 with REQ-6632: over the open filmstrip the one decision
+/// REQ-6640 item 6 with DEC-8059: over the open filmstrip the one decision
 /// of whose the wheel is says the filmstrip's, and below it the page
 /// area's again; the pointer shows no wheel indicator there.
 #[test]

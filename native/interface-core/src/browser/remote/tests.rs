@@ -197,7 +197,6 @@ fn the_remotes_keys_go_to_the_channel_as_the_keyboards() {
             cursor: None,
             round_trip_us: None,
             wheel: false,
-            asks: false,
             keys: true,
         },
         10_000,
@@ -272,7 +271,6 @@ fn the_remotes_keys_are_the_viewers_while_the_page_asks_for_no_keyboard() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: true,
         keys: false,
     };
     browser.set_typing(typing, 10_000);
@@ -371,7 +369,6 @@ fn the_remotes_keys_go_to_the_page_only_when_its_table_names_them() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: true,
         keys: true,
     };
     browser.set_typing(typing, 10_000);

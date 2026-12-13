@@ -24,8 +24,8 @@ impl Typing {
         let Some(state) = self.channels.get_mut(&channel) else { return (sends, false) };
         state.rules_told(told, open);
         state.give_focus_owed(channel, now_us, &mut sends);
-        // A table taken or ended changes whether the page asks for input
-        // and where it claims the wheel (REQ-6632).
+        // A table taken or ended changes what of the keyboard the page asks
+        // for and where it claims the wheel (RULE-51 item 4).
         if self.state() != before {
             self.tell_interface(&mut sends);
         }

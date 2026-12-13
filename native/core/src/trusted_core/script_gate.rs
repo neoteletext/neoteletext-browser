@@ -84,9 +84,13 @@ struct Held<'a> {
 
 impl Held<'_> {
     /// Whether the script is given any of the viewer's input: a key,
-    /// text or the pointer (section 4.6: "holds any key or the pointer").
+    /// text, the pointer or the wheel (section 4.6: "holds any key or the
+    /// pointer"; the wheel is the pointer's, and a wheel event carries the
+    /// pointer's place, section 4.2). A script that claims the wheel alone
+    /// holds input, so the interface sends it the wheel over the page's
+    /// picture (DEC-8059 item 2); before, it was never sent one.
     fn holds(&self) -> bool {
-        self.asks.text || !self.asks.keys.is_empty() || self.claims.pointer != PointerClaim::None
+        self.asks.text || !self.asks.keys.is_empty() || self.claims.pointer != PointerClaim::None || self.claims.wheel
     }
 }
 
@@ -127,9 +131,10 @@ impl Core {
         state.on = true;
         state.secure = self.session.all_tabs().find(|tab| tab.channel.id == key.channel).and_then(|tab| tab.address()).is_some_and(|address| address.encrypted);
         state.keys = held.asks.text || !held.asks.keys.is_empty();
-        // The wheel over the page is the script's only when it claims it.
+        // The wheel over the page's picture is the script's when it claims
+        // it, and otherwise nobody's: the browser steps only beside the
+        // picture (DEC-8059).
         state.wheel = held.claims.wheel;
-        state.asks = held.claims.wheel;
         state.asked = held.asks;
         state
     }

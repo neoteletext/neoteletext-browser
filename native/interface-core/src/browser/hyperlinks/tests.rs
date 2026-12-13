@@ -84,9 +84,9 @@ fn the_pointer_on_a_link_is_reported_once_per_link_with_its_shape() {
     move_to(&mut browser, centre(rect, 11, 5));
     assert_eq!(points(&mut browser), [Some(LinkCell { key, version: VERSION, column: 11, row: 5 })]);
     assert_eq!(browser.cursor(), Cursor::Hand);
-    // The wheel steps here too, and the link's hand comes before its
-    // indicator (REQ-6632 item 3).
-    assert!(browser.wheel_owner().indicator().is_some(), "{:?}", browser.wheel_owner());
+    // Over the picture the wheel never steps, so there is no indicator
+    // for the hand to come before (DEC-8059).
+    assert_eq!(browser.wheel_owner().indicator(), None, "{:?}", browser.wheel_owner());
     move_to(&mut browser, centre(rect, 12, 5));
     assert_eq!(points(&mut browser), [], "the same link");
     move_to(&mut browser, centre(rect, 3, 7));
@@ -94,8 +94,9 @@ fn the_pointer_on_a_link_is_reported_once_per_link_with_its_shape() {
     assert_eq!(browser.cursor(), Cursor::External, "a link that leaves");
     move_to(&mut browser, centre(rect, 30, 12));
     assert_eq!(points(&mut browser), [None]);
-    // Off the links, the wheel there steps the pages (REQ-6632).
-    assert!(matches!(browser.cursor(), Cursor::Wheel(_)), "{:?}", browser.cursor());
+    // Off the links, the arrow: the wheel steps only beside the picture
+    // (DEC-8059).
+    assert_eq!(browser.cursor(), Cursor::Arrow);
 }
 
 /// REQ-737 item 3: on the corrected page a link is found where it is drawn,
@@ -332,8 +333,8 @@ fn a_link_lights_under_the_pointer_and_a_control_only_while_keys_go() {
     assert_eq!(lits(&mut browser), [Some(Lit { key, area: link, pressed: false })]);
     move_to(&mut browser, centre(rect, 4, 20));
     assert_eq!(lits(&mut browser), [None], "a control while keys do not go");
-    // No hand: the wheel's shape, as it steps the pages there (REQ-6632).
-    assert!(matches!(browser.cursor(), Cursor::Wheel(_)), "{:?}", browser.cursor());
+    // No hand, and no wheel's shape over the picture (DEC-8059): the arrow.
+    assert_eq!(browser.cursor(), Cursor::Arrow);
 }
 
 /// DOC-1947: while keys go to the channel, a control shows the hand and
@@ -356,7 +357,6 @@ fn a_control_lights_and_shows_the_hand_while_keys_go() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: false,
         keys: true,
     };
     browser.set_typing(typing, OPEN);
@@ -402,7 +402,6 @@ fn a_contact_on_a_control_gives_it_the_pressed_look() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: false,
         keys: true,
     };
     browser.set_typing(typing, OPEN);
@@ -444,7 +443,6 @@ fn the_channel_is_told_as_the_pointer_enters_and_leaves_controls() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: false,
         keys: true,
     };
     browser.set_typing(typing, OPEN);
@@ -740,7 +738,6 @@ fn space_on_a_plain_drawing_presses_its_centre_for_the_rule_table() {
             cursor: None,
             round_trip_us: None,
             wheel: false,
-            asks: false,
             keys: true,
         },
         0,

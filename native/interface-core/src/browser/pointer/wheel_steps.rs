@@ -17,7 +17,7 @@ const CARRY_LIMIT: f64 = 2.0 * WHEEL_PER_PAGE;
 
 impl Browser {
     /// Every input of the decision of whose the wheel is, as it is now
-    /// (REQ-6632, `wheel_owner.rs`).
+    /// (DEC-8059, `wheel_owner.rs`).
     pub(in crate::browser) fn wheel_state(&self) -> WheelState {
         let point = self.pointer;
         let elsewhere = !self.wall.contains(point)
@@ -40,40 +40,20 @@ impl Browser {
             WheelPlace::Margin
         };
         let (up, down) = self.wheel_ways();
-        WheelState { place, modifier: self.browser_modifier_held(), asks: self.page_asks(), claimed: self.wheel_claimed(), ways: Ways { up, down } }
+        WheelState { place, claimed: self.wheel_claimed(), ways: Ways { up, down } }
     }
 
-    /// Whose the wheel is where the pointer is (REQ-6632).
+    /// Whose the wheel is where the pointer is (DEC-8059).
     pub(in crate::browser) fn wheel_owner(&self) -> WheelOwner {
         wheel_owner(self.wheel_state())
     }
 
-    /// Whether the browser's own modifier is held; without typing there
-    /// is none.
-    #[cfg_attr(not(feature = "interaction"), expect(clippy::unused_self, reason = "without typing there is no modifier to read"))]
-    fn browser_modifier_held(&self) -> bool {
-        #[cfg(feature = "interaction")]
-        return self.typing_modifier_held();
-        #[cfg(not(feature = "interaction"))]
-        false
-    }
-
-    /// Whether the open page's rule table claims the wheel at the pointer;
-    /// without typing no page takes the mouse.
+    /// Whether the open page claims the wheel at the pointer, by its
+    /// scripts or a `wheel` rule; without typing no page takes the mouse.
     #[cfg_attr(not(feature = "interaction"), expect(clippy::unused_self, reason = "without typing no page takes the mouse"))]
     fn wheel_claimed(&self) -> bool {
         #[cfg(feature = "interaction")]
         return self.page_claims_wheel();
-        #[cfg(not(feature = "interaction"))]
-        false
-    }
-
-    /// Whether the open page's rule table asks for input; without typing
-    /// no page takes the mouse.
-    #[cfg_attr(not(feature = "interaction"), expect(clippy::unused_self, reason = "without typing no page takes the mouse"))]
-    fn page_asks(&self) -> bool {
-        #[cfg(feature = "interaction")]
-        return self.page_asks_input();
         #[cfg(not(feature = "interaction"))]
         false
     }
@@ -93,8 +73,8 @@ impl Browser {
     }
 
     /// The wheel pointer, read from whose the wheel is: where the wheel
-    /// steps and there is somewhere to step to, beside the open page or
-    /// over it (REQ-6632, REQ-6356 items 1 and 4).
+    /// steps and there is somewhere to step to, which is beside the open
+    /// page and never over it (DEC-8059, REQ-6356 items 1 and 4).
     pub(super) fn wheel_cursor(&self) -> Option<WheelCursor> {
         let ways = self.wheel_owner().indicator()?;
         let ground = if self.ground_ink == WHITE { Ground::Dark } else { Ground::Light };

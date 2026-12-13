@@ -31,18 +31,7 @@ fn browser() -> Browser {
 }
 
 fn typing(cursor: Option<CursorView>) -> TypingView {
-    TypingView {
-        channel: KEY.channel,
-        page: KEY.page,
-        on: true,
-        secure: false,
-        refused: false,
-        cursor,
-        round_trip_us: None,
-        wheel: false,
-        asks: false,
-        keys: true,
-    }
+    TypingView { channel: KEY.channel, page: KEY.page, on: true, secure: false, refused: false, cursor, round_trip_us: None, wheel: false, keys: true }
 }
 
 fn intents(outputs: &[Output]) -> Vec<Intent> {
@@ -100,12 +89,12 @@ fn a_channel_that_starts_taking_input_takes_the_keys_from_a_list() {
     assert!(!browser.keys_elsewhere());
 }
 
-/// DEC-6447: over a shown page with sub-pages the wheel is the browser's,
-/// to step them, even over the page of a channel that takes input, unless
-/// the channel says it uses the wheel (`push.wheel`); then it is the
-/// channel's, as before.
+/// DEC-8059: over the picture of a page with sub-pages whose channel takes
+/// input the wheel is not the browser's to step them; it is the page's
+/// where the page claims it, and nobody's otherwise. On the code before
+/// DEC-8059 the browser stepped the sub-pages there (DEC-6447).
 #[test]
-fn the_wheel_over_a_page_with_sub_pages_steps_them_unless_its_channel_uses_the_wheel() {
+fn the_wheel_over_a_page_with_sub_pages_is_the_pages_only_where_it_claims_it() {
     let mut browser = browser();
     browser.set_typing(typing(None), 0);
     let row = browser.regions.rows[0].0;
@@ -113,11 +102,15 @@ fn the_wheel_over_a_page_with_sub_pages_steps_them_unless_its_channel_uses_the_w
     browser.set_subpage_count(KEY.channel, KEY.page, 3);
     let (_, page) = browser.wall.open().expect("the page is open");
     browser.draw(&mut Recorder::new(), 1440.0, 900.0, 10_000);
-    browser.take_outputs();
     browser.pointer_moved(f64::midpoint(page.x0, page.x1), f64::midpoint(page.y0, page.y1), 10_000);
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), None, "the browser's, to step the sub-pages");
+    // The move itself goes to the page, which takes the mouse.
+    browser.take_outputs();
+    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "nobody's: not the browser's to step");
+    assert!(intents(&browser.take_outputs()).is_empty(), "and not sent");
     browser.set_typing(TypingView { wheel: true, ..typing(None) }, 10_000);
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the channel's: it uses the wheel");
+    browser.take_outputs();
+    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the channel's: it claims the wheel");
+    assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { .. }]));
 }
 
 /// REQ-6640 items 6 and 9: while the filmstrip is open over a page whose
@@ -241,7 +234,7 @@ fn every_button_and_modifier_goes_over_the_page() {
     use neoteletext_input::event::{ALT, SHIFT};
     let mut browser = browser();
     let mut canvas = Recorder::new();
-    // A `wheel` rule claims the wheel here (RULE-51 item 4, REQ-6632).
+    // A `wheel` rule claims the wheel here (RULE-51 item 4, DEC-8059).
     browser.set_typing(TypingView { wheel: true, ..typing(None) }, 0);
     pointer_at(&mut browser, 10.5, 5.5);
     browser.take_outputs();
@@ -362,9 +355,9 @@ fn the_keys_going_elsewhere_leave_the_page_open() {
 }
 
 /// Decision 107 and DOC-1938: the pointer's moves over the page are the
-/// channel's, and the wheel is where a `wheel` rule claims it (RULE-51
-/// item 4, REQ-6632); beside the page, or with the browser's modifier,
-/// the wheel is the browser's.
+/// channel's, and the wheel is where the page claims it (RULE-51 item 4),
+/// with the browser's modifier held or not (DEC-8059); beside the page the
+/// wheel is the browser's.
 #[test]
 fn the_wheel_and_moves_go_over_the_page() {
     let mut browser = browser();
@@ -374,7 +367,8 @@ fn the_wheel_and_moves_go_over_the_page() {
     assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "no mode needed");
     assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { dx: 0, dy: 120, .. }]));
     browser.set_browser_modifier(true);
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), None, "the modifier keeps it the browser's");
+    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the modifier does not make it the browser's over the picture");
+    assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { dx: 0, dy: 120, .. }]));
     browser.set_browser_modifier(false);
     pointer_at(&mut browser, -2.0, 3.0);
     browser.take_outputs();
@@ -640,107 +634,212 @@ fn asked_subpage(browser: &mut Browser) -> Option<u16> {
     })
 }
 
-/// REQ-6632 items 1 and 2: over the picture of a page with sub-pages whose
-/// rule table claims no wheel there, the wheel steps the sub-pages and the
-/// pointer shows the wheel indicator, as it does beside the page. On the
-/// code before, the wheel stepped there but the pointer was the arrow.
-#[test]
-fn over_the_picture_where_no_rule_claims_the_wheel_it_steps_and_shows_the_indicator() {
+/// The ways a page can come to the wheel, as the trusted core tells the
+/// interface of each (DEC-8059's test matrix). The core's own part, a
+/// script's claims becoming this word, is tested in the core
+/// (`a_script_claiming_only_the_wheel_is_sent_it`).
+#[derive(Clone, Copy, Debug)]
+enum PageInput {
+    /// A page that takes no input at all.
+    Nothing,
+    /// A static page whose only use of the mouse is its links, the
+    /// browser's own.
+    Links,
+    /// A script page whose manifest claims the pointer, and the keys.
+    ScriptPointer,
+    /// A script page whose manifest claims the wheel and nothing else.
+    ScriptWheelOnly,
+    /// A rule-table page asking for input, with no `wheel` rule.
+    Table,
+    /// A rule-table page with a `wheel` rule whose rectangle is under the
+    /// pointer.
+    TableWheelRule,
+}
+
+impl PageInput {
+    const ALL: [Self; 6] = [Self::Nothing, Self::Links, Self::ScriptPointer, Self::ScriptWheelOnly, Self::Table, Self::TableWheelRule];
+
+    /// Every way, checked by a match the compiler holds whole: a new way
+    /// that is not added to `ALL`, and so to the matrix, fails to build
+    /// here or fails `the_matrix_has_every_way_a_page_comes_to_the_wheel`.
+    const fn index(self) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Links => 1,
+            Self::ScriptPointer => 2,
+            Self::ScriptWheelOnly => 3,
+            Self::Table => 4,
+            Self::TableWheelRule => 5,
+        }
+    }
+
+    /// The trusted core's word on typing for the page: keys go to it for
+    /// every page that takes input, and `wheel` where it claims the wheel.
+    fn told(self) -> TypingView {
+        let takes = |keys: bool, wheel: bool| TypingView { wheel, keys, ..typing(None) };
+        match self {
+            Self::Nothing | Self::Links => TypingView { on: false, ..takes(false, false) },
+            Self::ScriptPointer | Self::Table => takes(true, false),
+            Self::ScriptWheelOnly => takes(false, true),
+            Self::TableWheelRule => takes(true, true),
+        }
+    }
+
+    /// Whether the page claims the wheel over its picture.
+    const fn claims_wheel(self) -> bool {
+        match self {
+            Self::ScriptWheelOnly | Self::TableWheelRule => true,
+            Self::Nothing | Self::Links | Self::ScriptPointer | Self::Table => false,
+        }
+    }
+}
+
+/// The page of `KEY` with three sub-pages, the first shown, so that the
+/// wheel has somewhere to step, as `page` comes to the wheel.
+fn opened_as(page: PageInput) -> Browser {
     let mut browser = with_subpages(3);
-    pointer_at(&mut browser, 20.0, 12.0);
+    browser.set_typing(page.told(), 20_000);
+    #[cfg(feature = "links")]
+    if matches!(page, PageInput::Links) {
+        use crate::links::{LinkKind, LinkRun, PageLinks};
+        let link = LinkRun { row: 5, column: 10, length: 3, double: false, light: false, kind: LinkKind::Page };
+        browser.set_links(KEY, PageLinks { runs: alloc::vec![link], ..PageLinks::default() });
+    }
     browser.take_outputs();
-    assert_eq!(indicator(&browser), Some((false, true)), "the first of three: only down");
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), None, "not the page's");
-    assert!(browser.wheel_lines(1.0, 20_000));
-    assert_eq!(asked_subpage(&mut browser), Some(2), "the next sub-page");
-    // Beside the page, as before.
+    browser
+}
+
+/// The owner's rule (DEC-8059): over the open page's picture the browser
+/// never steps pages or sub-pages and never shows the wheel indicator,
+/// whatever the page, with the browser's modifier held or not; the wheel
+/// goes to the page only where it claims it, and otherwise nothing is
+/// sent. Off the link, and on it, where the hand comes first.
+fn over_the_picture(page: PageInput, modifier: bool) {
+    let mut browser = opened_as(page);
+    browser.set_browser_modifier(modifier);
+    let what = alloc::format!("{page:?}, modifier held {modifier}");
+    for (column, row) in [(20.0, 12.0), (11.5, 5.5)] {
+        pointer_at(&mut browser, column, row);
+        browser.take_outputs();
+        assert_eq!(indicator(&browser), None, "{what}: no indicator at {column},{row}: {:?}", browser.cursor());
+        assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "{what}: not the browser's at {column},{row}");
+        let sent = intents(&browser.take_outputs());
+        if page.claims_wheel() {
+            assert!(matches!(sent.as_slice(), [Intent::Wheel { dx: 0, dy: 120, .. }]), "{what}: the page claims it: {sent:?}");
+        } else {
+            assert!(sent.is_empty(), "{what}: nothing is sent: {sent:?}");
+        }
+        assert!(!browser.wheel_lines(1.0, 30_000), "{what}: a notch does not step");
+        assert!(!browser.scroll_by(3.0 * crate::wall::WHEEL_PER_PAGE, 31_000), "{what}: nor a trackpad's pixels");
+        assert_eq!(asked_subpage(&mut browser), None, "{what}: no sub-page asked for");
+    }
+}
+
+/// REQ-6349 and REQ-6356 (DEC-8059 item 3): beside the open page the wheel
+/// steps the sub-pages and the pointer is the indicator, whatever the
+/// page, the browser's modifier held or not.
+fn beside_the_picture(page: PageInput, modifier: bool) {
+    let mut browser = opened_as(page);
+    browser.set_browser_modifier(modifier);
+    let what = alloc::format!("{page:?}, modifier held {modifier}");
     pointer_at(&mut browser, -2.0, 12.0);
-    assert_eq!(indicator(&browser), Some((false, true)), "the margin too");
+    browser.take_outputs();
+    assert_eq!(indicator(&browser), Some((false, true)), "{what}: the first of three: only down");
+    assert_eq!(browser.terminal_wheel(0.0, 1.0), None, "{what}: the browser's");
+    assert!(intents(&browser.take_outputs()).is_empty(), "{what}: nothing goes to the page");
+    assert!(browser.wheel_lines(1.0, 30_000), "{what}");
+    assert_eq!(asked_subpage(&mut browser), Some(2), "{what}: the next sub-page");
 }
 
-/// REQ-6632 items 1, 2 and 4: inside a `wheel` rule's rectangle the wheel
-/// is the page's and the pointer is not the indicator; the shape follows
-/// the trusted core's word on the rectangles without the pointer moving.
-#[test]
-fn inside_a_wheel_rule_the_wheel_is_the_pages_and_the_indicator_goes() {
-    let mut browser = with_subpages(3);
-    pointer_at(&mut browser, 20.0, 12.0);
-    browser.take_outputs();
-    assert!(indicator(&browser).is_some(), "no rule claims it yet");
-    browser.set_typing(TypingView { wheel: true, ..typing(None) }, 20_000);
-    assert_eq!(indicator(&browser), None, "the rule's rectangle arrived: no indicator, the pointer still");
-    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow);
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the page's");
-    assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { dx: 0, dy: 120, .. }]));
-    // With the browser's modifier held the wheel is the browser's again.
-    browser.set_browser_modifier(true);
-    assert_eq!(indicator(&browser), Some((false, true)), "the modifier keeps it the browser's");
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), None);
-    browser.set_browser_modifier(false);
-    // The rule gone, with the pointer still, the indicator comes back.
-    browser.set_typing(typing(None), 21_000);
-    assert!(indicator(&browser).is_some());
+/// DEC-8059's test matrix: one test for each way a page can come to the
+/// wheel, with the browser's modifier held and not, over the picture and
+/// beside it. On c32f6774 the indicator showed and the wheel stepped over
+/// the picture of a page with no input, a page of links, a script page
+/// claiming the pointer and one claiming only the wheel, and with the
+/// modifier held over every page.
+macro_rules! matrix {
+    ($($over:ident, $beside:ident: $page:ident, $modifier:literal;)*) => {
+        $(
+            #[test]
+            fn $over() {
+                over_the_picture(PageInput::$page, $modifier);
+            }
+
+            #[test]
+            fn $beside() {
+                beside_the_picture(PageInput::$page, $modifier);
+            }
+        )*
+
+        /// Every way is in the matrix, unheld and held.
+        #[test]
+        fn the_matrix_has_every_way_a_page_comes_to_the_wheel() {
+            let mut cases = alloc::vec::Vec::new();
+            $( cases.push((PageInput::$page.index(), $modifier)); )*
+            for (place, page) in PageInput::ALL.into_iter().enumerate() {
+                assert_eq!(page.index(), place, "ALL in order, once each: {page:?}");
+                for modifier in [false, true] {
+                    assert!(cases.contains(&(page.index(), modifier)), "{page:?}, modifier held {modifier}");
+                }
+            }
+            assert_eq!(cases.len(), 2 * PageInput::ALL.len(), "no case twice");
+        }
+    };
 }
 
-/// REQ-6632 item 2 (DEC-6633 item 2): over the picture of a page whose
-/// rule table asks for input, though no `wheel` rule claims the wheel
-/// there, the wheel is the page's and the pointer is the ordinary arrow,
-/// as on the music player's instrument pages; the indicator comes back
-/// beside the page, and over the picture once the table asks for nothing.
-/// On the code before, the pointer was the wheel indicator over the whole
-/// picture and the wheel stepped the sub-pages there.
+matrix! {
+    wheel_over_a_page_with_no_input, wheel_beside_a_page_with_no_input: Nothing, false;
+    wheel_over_a_page_with_no_input_modifier_held, wheel_beside_a_page_with_no_input_modifier_held: Nothing, true;
+    wheel_over_a_page_of_links, wheel_beside_a_page_of_links: Links, false;
+    wheel_over_a_page_of_links_modifier_held, wheel_beside_a_page_of_links_modifier_held: Links, true;
+    wheel_over_a_script_claiming_the_pointer, wheel_beside_a_script_claiming_the_pointer: ScriptPointer, false;
+    wheel_over_a_script_claiming_the_pointer_modifier_held, wheel_beside_a_script_claiming_the_pointer_modifier_held: ScriptPointer, true;
+    wheel_over_a_script_claiming_only_the_wheel, wheel_beside_a_script_claiming_only_the_wheel: ScriptWheelOnly, false;
+    wheel_over_a_script_claiming_only_the_wheel_modifier_held, wheel_beside_a_script_claiming_only_the_wheel_modifier_held: ScriptWheelOnly, true;
+    wheel_over_a_table_without_a_wheel_rule, wheel_beside_a_table_without_a_wheel_rule: Table, false;
+    wheel_over_a_table_without_a_wheel_rule_modifier_held, wheel_beside_a_table_without_a_wheel_rule_modifier_held: Table, true;
+    wheel_over_a_table_with_a_wheel_rule, wheel_beside_a_table_with_a_wheel_rule: TableWheelRule, false;
+    wheel_over_a_table_with_a_wheel_rule_modifier_held, wheel_beside_a_table_with_a_wheel_rule_modifier_held: TableWheelRule, true;
+}
+
+/// DEC-8059 item 4, REQ-6356 item 4: the shape follows the trusted core's
+/// word without the pointer moving, and a claim arriving or going changes
+/// only whether the wheel is sent, never the indicator over the picture.
 #[test]
-fn over_the_picture_of_a_page_whose_table_asks_for_input_the_wheel_is_the_pages() {
-    let mut browser = with_subpages(3);
-    browser.set_typing(TypingView { asks: true, ..typing(None) }, 20_000);
+fn a_claim_coming_and_going_never_brings_the_indicator_over_the_picture() {
+    let mut browser = opened_as(PageInput::Nothing);
     pointer_at(&mut browser, 20.0, 12.0);
     browser.take_outputs();
-    assert_eq!(indicator(&browser), None, "the table asks for input: no indicator over the picture");
-    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow);
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the page's");
-    assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { dx: 0, dy: 120, .. }]), "sent to the trusted core");
-    assert!(!browser.wheel_lines(1.0, 21_000), "the browser does not step");
-    assert_eq!(asked_subpage(&mut browser), None, "no sub-page asked for");
-    // The browser's modifier keeps the wheel the browser's.
-    browser.set_browser_modifier(true);
-    assert_eq!(indicator(&browser), Some((false, true)));
-    browser.set_browser_modifier(false);
-    // Beside the page the wheel steps, as before.
+    for page in PageInput::ALL {
+        browser.set_typing(page.told(), 40_000);
+        assert_eq!(indicator(&browser), None, "{page:?}, the pointer still");
+    }
+    // The page comes to have sub-pages, the pointer still on the picture:
+    // still none; beside it, the arrows for them.
+    browser.set_subpage_count(KEY.channel, KEY.page, 5);
+    browser.set_page_controls(crate::controls::PageControls { channel: KEY.channel, page: Some(KEY.page), subpages: 5, chosen: Some(2), ..Default::default() });
+    assert_eq!(indicator(&browser), None);
     pointer_at(&mut browser, -2.0, 12.0);
-    assert_eq!(indicator(&browser), Some((false, true)), "the margin");
-    // The table gone, with the pointer still on the picture, the indicator
-    // shows there too.
-    pointer_at(&mut browser, 20.0, 12.0);
-    browser.set_typing(typing(None), 22_000);
-    assert_eq!(indicator(&browser), Some((false, true)), "a page asking for nothing");
+    assert_eq!(indicator(&browser), Some((true, true)), "both ways beside it");
 }
 
-/// REQ-6632 items 2 and 4: where there is nothing to step to the pointer
-/// is the arrow over the picture as beside it, and the indicator comes
-/// when the page comes to have sub-pages, the pointer still. Over a page
-/// of no sub-pages whose table claims no wheel the wheel steps the pages,
-/// as beside the page; on the code before it was sent to the trusted
-/// core, which dropped it.
+/// REQ-6356 item 1: where there is nothing to step to, the pointer is the
+/// arrow beside the page as over it; a page of no sub-pages, the only one
+/// of its channel, steps nothing either way.
 #[test]
-fn with_nothing_to_step_the_picture_is_as_the_margin() {
+fn with_nothing_to_step_the_margin_is_the_arrow() {
     let mut browser = with_subpages(1);
     pointer_at(&mut browser, 20.0, 12.0);
     browser.take_outputs();
-    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow, "one sub-page: nothing to step to");
+    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow, "over the picture");
     pointer_at(&mut browser, -2.0, 12.0);
-    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow, "and beside the page");
-    pointer_at(&mut browser, 20.0, 12.0);
-    browser.take_outputs();
-    browser.set_subpage_count(KEY.channel, KEY.page, 3);
-    browser.set_page_controls(crate::controls::PageControls { channel: KEY.channel, page: Some(KEY.page), subpages: 3, chosen: Some(0), ..Default::default() });
-    assert_eq!(indicator(&browser), Some((false, true)), "the page now has three, the pointer still");
-    // A page of no sub-pages, the only one of its channel.
+    assert_eq!(browser.cursor(), crate::browser::Cursor::Arrow, "one sub-page: nothing to step to");
     let mut plain = browser_with_typing();
     pointer_at(&mut plain, 20.0, 12.0);
     plain.take_outputs();
-    assert_eq!(plain.terminal_wheel(0.0, 1.0), None, "the browser's, as beside the page");
+    assert_eq!(plain.terminal_wheel(0.0, 1.0), Some(false), "over the picture, nobody's");
     assert!(intents(&plain.take_outputs()).is_empty(), "nothing goes to the page");
-    assert_eq!(plain.cursor(), crate::browser::Cursor::Arrow, "the only page: nothing to step to");
+    assert_eq!(plain.cursor(), crate::browser::Cursor::Arrow);
 }
 
 fn browser_with_typing() -> Browser {

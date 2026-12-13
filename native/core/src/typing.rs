@@ -369,10 +369,6 @@ impl Typing {
             // The wheel is the page's only where an enabled `wheel` rule
             // applies under the pointer (RULE-51 item 4).
             wheel: on && state.is_some_and(|state| state.gate.wheel_here()),
-            // The owner, 18 November 2026: "if events have not been
-            // requested by the server then that behaviour is true when also
-            // over the window" (DEC-6633 item 2).
-            asks: on && state.is_some_and(|state| state.gate.asks_input()),
             // A page whose table asks for no key and no text is sent none
             // (REQ-6523): its keyboard stays the browser's own viewer's.
             keys: on && state.is_some_and(|state| state.gate.asks_keyboard()),
@@ -718,7 +714,6 @@ impl Typing {
                 cursor: None,
                 round_trip_us: None,
                 wheel: false,
-                asks: false,
                 keys: false,
                 asked: protocol::rules::KeyAsks::default(),
             }));

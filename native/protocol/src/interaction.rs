@@ -128,7 +128,7 @@ pub struct CursorState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "on, secure, refused, wheel, asks and keys are independent facts about the channel's input, each its own flag on the wire, not states of one thing"
+    reason = "on, secure, refused, wheel and keys are independent facts about the channel's input, each its own flag on the wire, not states of one thing"
 )]
 pub struct Typing {
     /// The channel whose page is open.
@@ -147,15 +147,12 @@ pub struct Typing {
     /// The push connection's last round trip, WebSocket ping to pong, in
     /// microseconds (REQ-RCH-016), while keys go to the channel.
     pub round_trip_us: Option<u32>,
-    /// The channel uses the mouse wheel over its pages (`push.wheel`,
-    /// DEC-6447); otherwise, over a page with sub-pages, the wheel steps
-    /// them.
+    /// The open page claims the wheel where the pointer is, while keys go
+    /// to its channel: its scripts claim the wheel (script-api.md section
+    /// 4.3), or the pointer is inside the rectangle of a `wheel` rule of
+    /// its table (RULE-51 item 4). Over the picture the wheel is then the
+    /// page's, and otherwise nobody's (DEC-8059).
     pub wheel: bool,
-    /// The open page's rule table asks for input of some class (its
-    /// interest mask is not empty, RULE-52 item 1), while keys go to its
-    /// channel: the wheel over its picture is then the page's, not the
-    /// browser's to step (DEC-6633 item 2, REQ-6632).
-    pub asks: bool,
     /// The open page's rule table asks for the keyboard: its interest mask
     /// has the keys' class or the text's (RULE-52 item 1), while keys go to
     /// its channel. Otherwise nothing typed would leave for the page
