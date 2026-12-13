@@ -30,7 +30,7 @@ pub mod connect;
 mod linked;
 mod local_files;
 #[cfg(target_os = "linux")]
-mod realtime;
+pub(crate) mod realtime;
 pub(crate) mod server;
 // A stand-in for tests of the trusted core (finding F-98), never shipped.
 #[cfg(all(unix, feature = "test-support"))]

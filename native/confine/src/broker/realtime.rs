@@ -49,6 +49,27 @@ const _: () = assert!(PRIORITY < SOUND_SERVER_PRIORITY, "the browser's audio thr
 /// (`sandboxing.md` section 18).
 pub(crate) const NICE: i8 = -10;
 
+/// The nice value's limit that lets a thread reach [`NICE`] and no lower
+/// (`RLIMIT_NICE`, whose ceiling on the nice value is 20 minus the limit,
+/// `getrlimit(2)`): 30.
+const NICE_LIMIT: u64 = NICE_LIMIT_FOR_ZERO + NICE.unsigned_abs() as u64;
+/// `RLIMIT_NICE`'s value whose ceiling is nice 0.
+const NICE_LIMIT_FOR_ZERO: u64 = 20;
+const _: () = assert!(NICE < 0, "the last rung lowers the nice value");
+
+/// The most precedence a confined helper of `role` may give itself, as
+/// its `RLIMIT_RTPRIO` and `RLIMIT_NICE`, lowered by the helper itself as
+/// it confines itself (DEC-8106). Only the two threads of the sound path are
+/// ever raised, by the broker, and the kernel checks the target's own
+/// limits when it is asked, so the sound helper and the instrument process
+/// keep [`PRIORITY`] and [`NICE`] where the user has them; every other
+/// helper keeps none, so that a desktop granting its user real-time
+/// priority (an `audio` group's `limits.conf`) does not grant it to a
+/// decoder, a script host or a fetcher.
+pub(crate) fn precedence_ceilings(role: crate::Role) -> (u64, u64) {
+    if matches!(role, crate::Role::Sound | crate::Role::Instruments) { (u64::from(PRIORITY), NICE_LIMIT) } else { (0, 0) }
+}
+
 /// The longest a raised thread may run without blocking before the kernel
 /// kills it (`RLIMIT_RTTIME`, set soft and hard), in microseconds: the
 /// render budget's ladder (`sound/src/audio.rs`) steps down after

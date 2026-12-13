@@ -208,6 +208,41 @@ pub(crate) fn limit_realtime(process: u32, microseconds: u64) -> io::Result<()> 
     Ok(())
 }
 
+/// Lowers the calling process's own limits on precedence, soft and hard,
+/// to at most `priority` for a real-time policy (`RLIMIT_RTPRIO`), at most
+/// `nice_limit` for its nice value (`RLIMIT_NICE`, whose ceiling on the nice
+/// value is 20 minus the limit, `getrlimit(2)`) and at most `microseconds`
+/// of real-time running without blocking (`RLIMIT_RTTIME`): a desktop that
+/// grants its user real-time priority, as an `audio` group's
+/// `limits.conf` does, then grants a confined helper no more than its role
+/// needs (DEC-8106). A process may always lower its own limits; it may raise
+/// a hard one again only with `CAP_SYS_RESOURCE`.
+///
+/// # Errors
+/// When the kernel refuses.
+pub(crate) fn cap_own_precedence(priority: u64, nice_limit: u64, microseconds: u64) -> io::Result<()> {
+    cap_precedence(0, priority, nice_limit, microseconds)
+}
+
+/// [`cap_own_precedence`] for `process`, 0 being the caller.
+fn cap_precedence(process: libc::pid_t, priority: u64, nice_limit: u64, microseconds: u64) -> io::Result<()> {
+    for (resource, ceiling) in [(libc::RLIMIT_RTPRIO, priority), (libc::RLIMIT_NICE, nice_limit), (libc::RLIMIT_RTTIME, microseconds)] {
+        let mut limit = libc::rlimit64 { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: no new limit is given, and the old one is written to a
+        // live rlimit64.
+        if unsafe { libc::prlimit64(process, resource, std::ptr::null(), &raw mut limit) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let capped = libc::rlimit64 { rlim_cur: limit.rlim_cur.min(ceiling), rlim_max: limit.rlim_max.min(ceiling) };
+        // SAFETY: the new limit is a live rlimit64, and no old one is asked
+        // for.
+        if unsafe { libc::prlimit64(process, resource, &raw const capped, std::ptr::null_mut()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The hard bound on the real-time running of `process`'s threads, in
 /// microseconds (`RLIMIT_RTTIME`); `RLIM_INFINITY` for none.
 ///
@@ -334,6 +369,29 @@ mod tests {
         for sleep in sleeps.split_whitespace() {
             let _ = std::process::Command::new("kill").arg(sleep).status();
         }
+    }
+
+    /// DEC-8106: a process's limits on precedence are lowered to the
+    /// ceilings given and never raised, and a thread of it is then refused
+    /// a real-time policy above them: on a child process, as a helper
+    /// lowers its own (the test's own process keeps its limits).
+    #[test]
+    fn a_process_s_precedence_is_capped() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = libc::pid_t::try_from(other.id()).unwrap();
+        cap_precedence(pid, 8, 30, 200_000).unwrap();
+        for (resource, ceiling) in [(libc::RLIMIT_RTPRIO, 8), (libc::RLIMIT_NICE, 30), (libc::RLIMIT_RTTIME, 200_000)] {
+            let mut read = libc::rlimit64 { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: no new limit; the old one is written to a live
+            // rlimit64.
+            assert_eq!(unsafe { libc::prlimit64(pid, resource, std::ptr::null(), &raw mut read) }, 0);
+            assert!(read.rlim_max <= ceiling && read.rlim_cur <= ceiling, "resource {resource}: {} / {}", read.rlim_cur, read.rlim_max);
+        }
+        cap_precedence(pid, 0, 0, 0).unwrap();
+        assert!(cap_precedence(pid, 8, 30, 200_000).is_ok(), "a higher ceiling raises nothing");
+        assert!(round_robin(other.id(), 1).is_err(), "no real-time policy at all with a limit of 0");
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     /// DEC-8106: the bound on a process's real-time running is set on
