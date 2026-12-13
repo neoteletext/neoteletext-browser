@@ -99,6 +99,25 @@ pub(crate) fn session_addresses() -> Result<Vec<Address>, Error> {
     Ok(vec![Address::Path(path.into_os_string().into_encoded_bytes())])
 }
 
+/// The variable that names the system bus's addresses (D-Bus
+/// Specification, "Well-known Message Bus Instances").
+#[cfg(unix)]
+const SYSTEM_BUS_VARIABLE: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+
+/// The system bus's socket when the variable is not set (the same
+/// section: `unix:path=/var/run/dbus/system_bus_socket`).
+#[cfg(unix)]
+const SYSTEM_BUS_SOCKET: &[u8] = b"/var/run/dbus/system_bus_socket";
+
+/// The system bus's addresses: the variable's, or its well-known socket.
+#[cfg(unix)]
+pub(crate) fn system_addresses() -> Result<Vec<Address>, Error> {
+    match std::env::var_os(SYSTEM_BUS_VARIABLE) {
+        Some(text) => parse_addresses(&text.into_string().map_err(|_| Error::NoBus(String::from("the address is not text")))?),
+        None => Ok(vec![Address::Path(SYSTEM_BUS_SOCKET.to_vec())]),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test")]
 mod tests {

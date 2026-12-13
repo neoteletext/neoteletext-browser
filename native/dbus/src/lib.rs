@@ -7,7 +7,9 @@
 //! portal's `FileChooser` and `Settings`; the broker, for the Secret
 //! Service that keeps the viewer key file's sealing key; and the launcher
 //! and the broker, for the one notification that says X11 is not
-//! supported (DEC-7604).
+//! supported (DEC-7604); and the broker on the system bus, for
+//! RealtimeKit, which gives the sound path's threads real-time precedence
+//! when the kernel will not at the broker's own call (DEC-8106).
 //!
 //! Everything read from the bus is untrusted: a message is at most
 //! [`MAX_MESSAGE_BYTES`], a signature at most [`MAX_SIGNATURE_BYTES`] and
