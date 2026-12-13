@@ -83,6 +83,8 @@ pub use role::{
 pub use spawn::{Spawn, apply, spawn, start_beside_helpers};
 pub use time::{LocalTime, MAX_OFFSET, local_time, processor_time};
 #[cfg(unix)]
+pub use unix::wait_readable;
+#[cfg(unix)]
 pub use unix::{DESCRIPTORS_NEEDED, TERMINATION_SIGNALS, raise_descriptor_limit, termination_requests};
 #[cfg(unix)]
 pub use unix::{Opening, create_in, open_without_links, opened_path};

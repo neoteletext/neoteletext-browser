@@ -28,6 +28,7 @@ mod memory;
 mod memory_bound;
 mod opening;
 mod own_time;
+mod readable;
 mod termination;
 mod time;
 #[cfg(target_os = "macos")]
@@ -49,6 +50,7 @@ pub(crate) use memory::limit_memory;
 pub(crate) use memory_bound::Bounded;
 pub use opening::{Opening, create_in, open_without_links, opened_path};
 pub(crate) use own_time::processor_time;
+pub use readable::wait_readable;
 pub use termination::{TERMINATION_SIGNALS, termination_requests};
 pub(crate) use time::local_offset;
 #[cfg(target_os = "macos")]
