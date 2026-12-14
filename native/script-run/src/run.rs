@@ -106,6 +106,13 @@ const POINTER_FIXED_BYTES: usize = 4 * 4;
 /// Where in that payload the place within the thing begins: after the
 /// pointer's id and the buttons.
 const POINTER_LOCAL_AT: usize = 2 * 4;
+/// Where a wheel event's payload, as whole numbers, holds the pointer's x
+/// and y and its place within the thing (the decoder's payload,
+/// `decoder::scripts::events::wheel`: the pointer's id, x, y, local x,
+/// local y).
+const WHEEL_X: usize = 1;
+const WHEEL_Y: usize = 2;
+const WHEEL_LOCAL: core::ops::Range<usize> = 3..5;
 
 /// The names of the log's levels, 0 to 4, as `console` names them.
 const LEVEL_NAMES: [&str; 5] = ["debug", "log", "info", "warn", "error"];
@@ -332,7 +339,9 @@ fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>)
         // Each list is held to the bound its message has; more than a
         // step carries is dropped and counted, as a full queue's are.
         let fits = match item {
-            Item::Event(event) | Item::Pointer { event, .. } => (step.events.len() < MAX_STEP_EVENTS).then(|| step.events.push(event.clone())),
+            Item::Event(event) | Item::Pointer { event, .. } | Item::Wheel { event, .. } => {
+                (step.events.len() < MAX_STEP_EVENTS).then(|| step.events.push(event.clone()))
+            }
             // The pause is a step of its own, after this one.
             Item::Hide => Some(()),
             Item::Show => {
@@ -374,13 +383,16 @@ impl Running {
     /// whose line names no thing is given the things under it, topmost
     /// first, and its place within the thing hit (`localX`, `localY`),
     /// unless the line gives that place itself with `local=`.
-    fn picked(&self, item: &Item) -> Item {
-        let Item::Pointer { event, local_given } = item else { return item.clone() };
+    fn picked(&self, item: &Item) -> Option<Item> {
+        if let Item::Wheel { event, thing_given, local_given } = item {
+            return self.wheeled(event, *thing_given, *local_given);
+        }
+        let Item::Pointer { event, local_given } = item else { return Some(item.clone()) };
         let mut event = event.clone();
         let [first, x, y, thing] = event.numbers;
         let action = first & POINTER_ACTION_MASK;
         let placed = [PointerAction::DOWN, PointerAction::UP, PointerAction::MOVE].iter().any(|one| one.number() == action);
-        let Some(hit) = self.screen.hit(x, y).filter(|_| placed) else { return Item::Event(event) };
+        let Some(hit) = self.screen.hit(x, y).filter(|_| placed) else { return Some(Item::Event(event)) };
         if thing == 0
             && event.payload.len() <= POINTER_FIXED_BYTES
             && let Some((topmost, others)) = hit.things.split_first()
@@ -393,7 +405,30 @@ impl Running {
                 *to = from;
             }
         }
-        Item::Event(event)
+        Some(Item::Event(event))
+    }
+
+    /// A wheel line's event as the browser's decoder sends the viewer's
+    /// wheel (sections 4.2 and 4.3, `Engine::script_wheel_hit`): to the
+    /// thing under the pointer that the scripts made to take the wheel,
+    /// detectable or not, with the place within it unless the line gives
+    /// that with `local=`, and nowhere when no such thing is there. A
+    /// line that names its thing is given as written.
+    fn wheeled(&self, event: &Event, thing_given: bool, local_given: bool) -> Option<Item> {
+        let mut event = event.clone();
+        if thing_given {
+            return Some(Item::Event(event));
+        }
+        let mut ints: Vec<i32> = event.payload.as_chunks::<{ size_of::<i32>() }>().0.iter().map(|bytes| i32::from_be_bytes(*bytes)).collect();
+        let (Some(&x), Some(&y)) = (ints.get(WHEEL_X), ints.get(WHEEL_Y)) else { return Some(Item::Event(event)) };
+        let hit = self.screen.wheel_hit(x, y)?;
+        let [delta_x, delta_y, _, last] = event.numbers;
+        event.numbers = [delta_x, delta_y, hit.things.first().copied().unwrap_or(0), last];
+        if !local_given && let Some(local) = ints.get_mut(WHEEL_LOCAL) {
+            local.copy_from_slice(&[hit.local.0, hit.local.1]);
+            event.payload = ints.into_iter().flat_map(i32::to_be_bytes).collect();
+        }
+        Some(Item::Event(event))
     }
 
     /// The voice operations the decoder's engine gave since the last
@@ -655,7 +690,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
         }
         ticks_run = tick.saturating_add(1);
         running.screen.set_tick(tick);
-        let picked: Vec<Item> = input.at(tick).map(|item| running.picked(item)).collect();
+        let picked: Vec<Item> = input.at(tick).filter_map(|item| running.picked(item)).collect();
         let items: Vec<&Item> = picked.iter().collect();
         let shown_again = items.iter().any(|item| matches!(item, Item::Show));
         let mut closing = false;
