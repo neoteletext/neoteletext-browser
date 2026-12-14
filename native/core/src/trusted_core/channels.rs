@@ -88,6 +88,7 @@ impl Core {
             self.stop_fetcher(id);
             self.sleep.forget(id);
             self.console.forget(id);
+            self.forget_channel_file(id);
             self.invalid.remove(&id);
         }
         let open = |id: &u32| channels.iter().any(|(used, ..)| used == id);

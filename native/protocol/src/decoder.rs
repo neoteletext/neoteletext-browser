@@ -233,6 +233,15 @@ pub enum ToDecoder {
         /// The sub-code, or 3F7F.
         sub: u16,
     },
+    /// Make the source of `page` as this decoder draws it now, for the
+    /// developer console's Source tab (REQ-8161, REQ-8167 item 2): its
+    /// sub-page and its reveal are the decoder's own view of it.
+    Source {
+        /// The request, raised at each: the answer's parts carry it.
+        generation: u32,
+        /// The page.
+        page: u16,
+    },
     /// A part of the font the viewer chose for every picture of a language
     /// (renderer parity PAR-35), the bytes of its file as the trusted core
     /// read them, untrusted: the decoder puts the parts together, in order
@@ -520,6 +529,10 @@ pub enum FromDecoder {
     /// in order, before [`FromDecoder::SnapshotDrawn`]. Untrusted, and
     /// stored unread.
     SnapshotSource(Vec<u8>),
+    /// Part of the source of the page [`ToDecoder::Source`] asked for
+    /// (REQ-8167 item 3): untrusted lines, which the trusted core cleans,
+    /// bounds and relays without keeping.
+    Source(crate::source::SourcePart),
     /// The snapshot is a real page drawn successfully (REQ-6885 item 3).
     SnapshotDrawn {
         /// The page.
@@ -648,6 +661,7 @@ pub fn write_to_decoder(out: &mut dyn Write, message: &ToDecoder) -> Result<(), 
             payload.extend_from_slice(&sub.to_be_bytes());
             kinds::KIND_SNAPSHOT
         }
+        ToDecoder::Source { generation, page } => crate::source::push_request(&mut payload, *generation, *page).map(|()| kinds::KIND_SOURCE)?,
     };
     write_frame(out, kind, &payload)
 }
@@ -880,6 +894,10 @@ pub fn read_from_core(input: &mut dyn Read) -> Result<Option<ToDecoder>, Protoco
             snapshot::check_asked(page, sub)?;
             ToDecoder::Snapshot { page, sub }
         }
+        kinds::KIND_SOURCE => {
+            let generation = fields.u32()?;
+            ToDecoder::Source { generation, page: fields.channel_page()? }
+        }
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
@@ -1030,6 +1048,10 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromDecoder) -> Result<(), P
             snapshot::push_source(&mut payload, bytes)?;
             kinds::KIND_SNAPSHOT_SOURCE
         }
+        FromDecoder::Source(part) => {
+            crate::source::push_part(&mut payload, part)?;
+            kinds::KIND_SOURCE_PART
+        }
         FromDecoder::SnapshotDrawn { page, sub, image } => {
             snapshot::push_drawn(&mut payload, *page, *sub, image)?;
             kinds::KIND_SNAPSHOT_DRAWN
@@ -1095,10 +1117,8 @@ pub fn read_from_decoder(input: &mut dyn Read) -> Result<Option<FromDecoder>, Pr
             let fastext = crate::links::read_fastext(&mut fields)?;
             FromDecoder::Links { page, with_image, candidates, numbers, controls, fastext }
         }
-        KIND_SUBPAGES => {
-            let page = fields.channel_page()?;
-            FromDecoder::SubPages { page, step: crate::subpages::read_step(&mut fields)? }
-        }
+        // The page is read first: a struct's fields are evaluated in the order written.
+        KIND_SUBPAGES => FromDecoder::SubPages { page: fields.channel_page()?, step: crate::subpages::read_step(&mut fields)? },
         KIND_SUBPAGE_COUNT => {
             let page = fields.channel_page()?;
             FromDecoder::SubPageCount { page, count: crate::subpages::read_count(&mut fields)? }
@@ -1150,6 +1170,7 @@ pub fn read_from_decoder(input: &mut dyn Read) -> Result<Option<FromDecoder>, Pr
         }
         kinds::KIND_SNAPSHOT_SOURCE | kinds::KIND_SNAPSHOT_DRAWN | kinds::KIND_SNAPSHOT_REFUSED => return snapshot::read_from_decoder(kind, payload).map(Some),
         kinds::KIND_SCRIPT_REPORT => FromDecoder::Script(script::read_report(&mut fields)?),
+        kinds::KIND_SOURCE_PART => FromDecoder::Source(crate::source::read_part(&mut fields)?),
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;

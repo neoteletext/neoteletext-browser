@@ -115,3 +115,6 @@ pub(super) const KIND_FETCH_SOUND: u8 = 169;
 // sub-page shown from a page file already held (TODO-7850), in a number no
 // pipe used on 6 December 2026.
 pub(super) const KIND_FETCH_CHANNEL_FILE_SCRIPT: u8 = 167;
+// The channel file's lines for the developer console's Source tab
+// (DEC-8160, REQ-8166), in a number no pipe used on 14 December 2026.
+pub(super) const KIND_CHANNEL_FILE: u8 = 119;

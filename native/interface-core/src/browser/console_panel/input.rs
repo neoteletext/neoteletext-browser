@@ -100,6 +100,13 @@ impl Browser {
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few lines of wheel")]
         let lines = libm::ceil(distance.abs() / LINE) as usize;
+        if self.console.tab == Tab::Source {
+            // The source reads from the top, as the figures do.
+            let last = self.console.source.len().saturating_sub(self.console.source_rows);
+            self.console.source_first =
+                if distance > 0.0 { self.console.source_first.saturating_add(lines).min(last) } else { self.console.source_first.saturating_sub(lines) };
+            return true;
+        }
         if self.console.tab == Tab::Stats {
             // The figures read from the top, so the wheel moves the first in view.
             let last = self.console.stats.len().saturating_sub(self.console.stats_rows);

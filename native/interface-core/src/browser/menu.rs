@@ -34,6 +34,7 @@ enum Item {
     #[cfg(feature = "phone-keyboard")]
     Phone,
     Console,
+    Source,
     Remote,
     FullScreen,
     Picture,
@@ -59,6 +60,7 @@ impl Item {
         #[cfg(feature = "phone-keyboard")]
         Self::Phone,
         Self::Console,
+        Self::Source,
         Self::Remote,
         Self::FullScreen,
         Self::Picture,
@@ -95,6 +97,7 @@ impl Item {
             #[cfg(feature = "phone-keyboard")]
             Self::Phone => ("Phone keyboard", "", ""),
             Self::Console => ("Developer console", "Option+Cmd+I", "Ctrl+Shift+I"),
+            Self::Source => ("View page source", "Option+Cmd+U", "Ctrl+U"),
             Self::Remote => ("Remote control", "Shift+Cmd+R", "Ctrl+Shift+R"),
             // The page alone (decision 85), by the system's own key.
             Self::FullScreen => ("Full screen", "Ctrl+Cmd+F", "F11"),
@@ -178,6 +181,7 @@ impl Browser {
             #[cfg(feature = "phone-keyboard")]
             Item::Phone => self.toggle_phone_panel(),
             Item::Console => self.toggle_console(),
+            Item::Source => self.view_page_source(),
             Item::Remote => self.toggle_remote(self.remote_time()),
             Item::FullScreen => {
                 // The last frame's time: a menu's press is not given the clock.

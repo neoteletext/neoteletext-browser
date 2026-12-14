@@ -158,6 +158,8 @@ pub enum Incoming {
     LocalAccess(String),
     /// New entries for the developer console.
     Console(interface_core::console::ConsoleUpdate),
+    /// The open page's source, for the console's Source tab (REQ-8161).
+    Source(interface_core::console::SourceUpdate),
     /// What the recording of the open tab's traffic is doing (REQ-6406).
     Recording(interface_core::console::RecordingView),
     /// History, bookmarks and their panels (`history-and-bookmarks.md`).

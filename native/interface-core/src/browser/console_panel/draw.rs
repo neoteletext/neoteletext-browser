@@ -16,10 +16,10 @@ use crate::browser::Browser;
 use crate::browser::glyphs::{chevron, close_glyph, maximise_glyph};
 use crate::browser::widgets::field;
 use crate::canvas::Canvas;
-use crate::console::{ConsoleTab, Level};
+use crate::console::{ConsoleTab, Level, SourceKind};
 use crate::geometry::Rect;
 use crate::text::{border, centred, left_centred, outline};
-use crate::theme::{BUTTON, DIM, HEADING, MUTED, PANEL, ROW_STATUS, ROW_TITLE, RULE, SELECTED, WHITE};
+use crate::theme::{BUTTON, DIM, HEADING, MUTED, ORANGE, PANEL, ROW_STATUS, ROW_TITLE, RULE, SELECTED, WHITE};
 
 /// The Stats tab's column of what is counted: its longest label in the entries' face.
 const STAT_LABEL_WIDTH: f64 = 230.0;
@@ -37,6 +37,9 @@ impl Browser {
                 Tab::Entries(ConsoleTab::Pages) => "The pages the decoder holds",
                 Tab::Entries(ConsoleTab::Log) => "The browser's log: each process's errors, warnings and notices, and how it was confined",
                 Tab::Stats => "What this channel has sent and received since it opened: bytes, packets, sound, input events and pages",
+                Tab::Source => {
+                    "The open page's source: its rows with control codes named, its TTI and packets, its picture's commands, its scripts and the channel file"
+                }
             };
             tips.push((rect, words.into()));
         }
@@ -48,7 +51,7 @@ impl Browser {
             format!("Close the console; {} opens it again ({})", self.keys_named("the View menu", "the menu"), self.keys_named("Option+Cmd+I", "Ctrl+Shift+I"));
         tips.push((self.console.close, close));
         self.recording_tips(tips);
-        if self.console.tab != Tab::Stats {
+        if matches!(self.console.tab, Tab::Entries(_)) {
             tips.push((
                 self.console.pause,
                 if self.console.paused { "Scroll again, with what arrived meanwhile" } else { "Stop scrolling; what arrives waits" }.into(),
@@ -86,6 +89,7 @@ impl Browser {
             let label = match tab {
                 Tab::Entries(tab) => format!("{} {}", tab.label(), self.console.entries.get(tab.index()).map_or(0, VecDeque::len)),
                 Tab::Stats => "Stats".into(),
+                Tab::Source => "Source".into(),
             };
             centred(canvas, rect, &label, ROW_STATUS, WHITE);
             self.console.tabs.push((tab, rect));
@@ -174,6 +178,10 @@ impl Browser {
             self.draw_console_stats(canvas, list);
             return;
         }
+        if self.console.tab == Tab::Source {
+            self.draw_console_source(canvas, list);
+            return;
+        }
         let Some(entries) = self.console.shown() else { return };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a panel's lines")]
         let rows = libm::floor(list.height() / LINE).max(0.0) as usize;
@@ -226,6 +234,39 @@ impl Browser {
             let line = Rect::new(list.x0, top, list.x1, top + LINE);
             left_centred(canvas, line, 0.0, &stat.label, ENTRY, MUTED);
             left_centred(canvas, line, STAT_LABEL_WIDTH, &stat.value, ENTRY, WHITE);
+        }
+        canvas.pop_clip();
+    }
+
+    /// The Source tab (REQ-8161): the open page's source a line at a
+    /// time from the line the wheel has scrolled to, read from the top as
+    /// a file is, each line in its kind's colour, which no text of the
+    /// channel's can choose (`view-source-security.md` section 4.6).
+    fn draw_console_source<C: Canvas + ?Sized>(&mut self, canvas: &mut C, list: Rect) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a panel's lines")]
+        let rows = libm::floor(list.height() / LINE).max(0.0) as usize;
+        self.console.source_rows = rows;
+        let lines = &self.console.source;
+        self.console.source_first = self.console.source_first.min(lines.len().saturating_sub(rows));
+        let first = self.console.source_first;
+        #[allow(clippy::cast_precision_loss, reason = "a panel's lines")]
+        draw_scroll_bar(canvas, list, lines.len() as f64 * LINE, first as f64 * LINE, Surface::BROWSER);
+        let list = Rect::new(list.x0, list.y0, list.x1 - SCROLL_BAR_ROOM, list.y1);
+        canvas.push_clip(list);
+        if lines.is_empty() {
+            let words = if self.console.source_of.is_some() { "No source for this page" } else { "Waiting for the open page's source" };
+            left_centred(canvas, Rect::new(list.x0, list.y0, list.x1, list.y0 + LINE), 0.0, words, ENTRY, DIM);
+        }
+        for (row, line) in lines.iter().skip(first).take(rows).enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "a panel's lines")]
+            let top = list.y0 + row as f64 * LINE;
+            let rect = Rect::new(list.x0, top, list.x1, top + LINE);
+            let colour = match line.kind {
+                SourceKind::Heading => MUTED,
+                SourceKind::Note => ORANGE,
+                SourceKind::Text => WHITE,
+            };
+            left_centred(canvas, rect, 0.0, &line.text, ENTRY, colour);
         }
         canvas.pop_clip();
     }

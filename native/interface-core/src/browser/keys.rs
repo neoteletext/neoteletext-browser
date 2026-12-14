@@ -226,6 +226,9 @@ impl Browser {
             "r" if modifiers.shift => self.toggle_remote(now),
             "r" => self.outputs.push(Output::Reload),
             "i" if modifiers.alt || modifiers.shift => self.toggle_console(),
+            // View Page Source (REQ-8162): Command-U or Option-Command-U on
+            // macOS, Control-U or Control-Shift-U elsewhere.
+            "u" => self.view_page_source(),
             // History, bookmarks and private tabs (`history-and-bookmarks.md`
             // section 6): each platform's keys are taken everywhere.
             "y" | "h" => self.toggle_history(),

@@ -114,6 +114,7 @@ impl Core {
             self.load();
             self.typing_tick()?;
             self.send_console()?;
+            self.source_tick(now);
         }
         self.notice_tick()?;
         self.refresh_tick(now);

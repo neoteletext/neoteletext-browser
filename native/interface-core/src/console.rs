@@ -130,6 +130,70 @@ pub struct ConsoleUpdate {
     pub stats: Option<Vec<Stat>>,
 }
 
+/// The longest line of the Source tab, in bytes (REQ-8161, REQ-8167): an
+/// entry's bound, which holds a row's number and its forty cells each
+/// written as the longest marker (asserted where the markers are made),
+/// and a script's line up to 400 characters of four bytes; a longer line
+/// is cut, with a note.
+pub const MAX_SOURCE_LINE: usize = MAX_ENTRY;
+/// The most lines of the Source tab a message carries, as many as the
+/// console's entries (asserted against the payload by the protocol).
+pub const MAX_SOURCE_LINES_PER_MESSAGE: usize = 128;
+/// The most lines of one page's source (REQ-8167 item 3): a page's rows,
+/// TTI lines and packets need under a hundred, and the rest is for its
+/// picture's commands and its scripts' lines; past it the source is cut
+/// with a note. It bounds what the interface keeps.
+pub const MAX_SOURCE_LINES: usize = 65_536;
+/// The most bytes of one page's source, its lines' text together
+/// (REQ-8167 item 3): room for two scripts of the most a script may be
+/// (one MiB each, `protocol::script::MAX_SCRIPT_BYTES`, asserted there)
+/// with their line numbers, and the page. Past it the source is cut with a
+/// note.
+pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// What a line of the Source tab is, set where the line is made and never
+/// read from its text (`view-source-security.md` section 4.6): each is
+/// drawn in its own colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    /// A section's heading.
+    Heading,
+    /// The browser's own statement: that the source was cut, withheld or
+    /// not received.
+    Note,
+    /// The page's, its picture's, its scripts' or its channel file's text.
+    #[default]
+    Text,
+}
+
+impl SourceKind {
+    /// Every kind, in the order of its byte on the wire.
+    pub const ALL: [Self; 3] = [Self::Heading, Self::Note, Self::Text];
+}
+
+/// One line of the Source tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceLine {
+    /// What it is.
+    pub kind: SourceKind,
+    /// What it says, cleaned text of at most [`MAX_SOURCE_LINE`] bytes.
+    pub text: String,
+}
+
+/// Lines of the open page's source for the Source tab (REQ-8161).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceUpdate {
+    /// The channel.
+    pub channel: u32,
+    /// The page whose source it is.
+    pub page: u16,
+    /// The lines replace those shown, rather than follow them: the first
+    /// message of a source.
+    pub replace: bool,
+    /// The lines, in order.
+    pub lines: Vec<SourceLine>,
+}
+
 /// What a recording of the open tab's traffic is doing (REQ-6406).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecordingState {

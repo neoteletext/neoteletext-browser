@@ -162,6 +162,7 @@ fn is_strip_input(intent: &ToCore) -> bool {
         | ToCore::FramePhase(_)
         | ToCore::ReducedMotion(_)
         | ToCore::Console(_)
+        | ToCore::ViewSource(_)
         | ToCore::Recording(_)
         | ToCore::Suggest(_)
         | ToCore::TabList(_)

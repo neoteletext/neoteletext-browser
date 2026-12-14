@@ -51,6 +51,7 @@ mod timing;
 #[cfg(feature = "interaction")]
 mod typing;
 mod updates;
+mod view_source;
 mod viewer_state;
 #[cfg(feature = "interaction")]
 mod wall_fill;
@@ -235,6 +236,8 @@ struct Core {
     notice: Option<(String, std::time::Instant)>,
     /// The developer console's entries (requirement 19.9).
     console: Console,
+    /// The console's Source tab (DEC-8160, REQ-8167).
+    source: view_source::ViewSource,
     /// Each live channel's invalid packets and their report (REQ-1462).
     invalid: BTreeMap<u32, invalid_packets::InvalidReport>,
     events: Sender<Event>,
@@ -464,6 +467,7 @@ impl Core {
             notice: None,
             invalid: BTreeMap::new(),
             console: Console::default(),
+            source: view_source::ViewSource::default(),
             events,
             frames: frames::Frames::default(),
             regis: neoteletext::regis::PickRecords::default(),

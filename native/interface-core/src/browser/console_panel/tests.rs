@@ -435,3 +435,82 @@ fn the_stats_tab_scrolls_and_has_a_scroll_bar() {
     assert!(texts(&mut browser).iter().any(|text| text == "Only"), "fewer figures are shown from the first");
     assert_eq!(scroll_bars(&mut browser), [], "and need no bar");
 }
+
+fn source_line(kind: crate::console::SourceKind, text: &str) -> SourceLine {
+    SourceLine { kind, text: text.into() }
+}
+
+/// REQ-8162: Control-U, and Command-U or Option-Command-U on macOS, open
+/// the console on its Source tab and say it is shown; leaving the tab or
+/// closing the console says it is not; opening the console again on it
+/// says it is again.
+#[test]
+fn view_page_source_opens_the_console_on_its_source_tab() {
+    for modifiers in [
+        Modifiers { command: true, ..Modifiers::default() },
+        Modifiers { command: true, alt: true, ..Modifiers::default() },
+        Modifiers { command: true, shift: true, ..Modifiers::default() },
+    ] {
+        let mut browser = Browser::new(Frame { left_inset: 0.0, window_buttons: true });
+        browser.key(Key::Text("u"), modifiers, 0);
+        assert_eq!(browser.take_outputs(), [Output::Console(true), Output::ViewSource(true)], "{modifiers:?}");
+        assert!(browser.console_open() && browser.console.tab == Tab::Source);
+        // Again, with it open on the tab: nothing changes.
+        browser.key(Key::Text("u"), modifiers, 0);
+        assert_eq!(browser.take_outputs(), []);
+    }
+    let mut browser = open();
+    browser.key(Key::Text("u"), Modifiers { command: true, ..Modifiers::default() }, 0);
+    assert_eq!(browser.take_outputs(), [Output::ViewSource(true)], "the console was open on another tab");
+    texts(&mut browser);
+    let network = browser.console.tabs[0].1;
+    press(&mut browser, network);
+    assert_eq!(browser.take_outputs(), [Output::ViewSource(false)]);
+    let source = browser.console.tabs.iter().find(|(tab, _)| *tab == Tab::Source).unwrap().1;
+    press(&mut browser, source);
+    assert_eq!(browser.take_outputs(), [Output::ViewSource(true)]);
+    let close = browser.console.close;
+    press(&mut browser, close);
+    assert_eq!(browser.take_outputs(), [Output::Console(false), Output::ViewSource(false)]);
+    browser.key(Key::Text("i"), Modifiers { command: true, alt: true, ..Modifiers::default() }, 0);
+    assert_eq!(browser.take_outputs(), [Output::Console(true), Output::ViewSource(true)], "reopened on the Source tab");
+}
+
+/// REQ-8161: the Source tab shows the lines it is sent, each as the text
+/// it is in its kind's colour; a page's or channel's lines replace
+/// another's, and `replace` starts afresh; the tab holds no more than its
+/// bounds.
+#[test]
+fn the_source_tab_shows_its_lines_in_their_kinds_colours() {
+    use crate::console::SourceKind;
+    use crate::theme::{MUTED, ORANGE, WHITE};
+    let mut browser = open();
+    browser.key(Key::Text("u"), Modifiers { command: true, ..Modifiers::default() }, 0);
+    assert!(texts(&mut browser).contains(&"Waiting for the open page's source".into()));
+    let hostile = "01 [RED]<script>alert(1)</script>";
+    browser.source_update(SourceUpdate {
+        channel: 1,
+        page: 0x100,
+        replace: true,
+        lines: alloc::vec![
+            source_line(SourceKind::Heading, "Page 100, sub-page 0000"),
+            source_line(SourceKind::Note, "The page's text is withheld"),
+            source_line(SourceKind::Text, hostile),
+        ],
+    });
+    let mut canvas = Recorder::new();
+    browser.draw(&mut canvas, 1440.0, 900.0, 0);
+    assert_eq!(canvas.coloured_text("Page 100, sub-page 0000"), Some(MUTED));
+    assert_eq!(canvas.coloured_text("The page's text is withheld"), Some(ORANGE));
+    assert_eq!(canvas.coloured_text(hostile), Some(WHITE));
+    browser.source_update(SourceUpdate { channel: 1, page: 0x100, replace: false, lines: alloc::vec![source_line(SourceKind::Text, "more")] });
+    assert_eq!(browser.console.source.len(), 4, "added to the same page's");
+    browser.source_update(SourceUpdate { channel: 1, page: 0x101, replace: false, lines: alloc::vec![source_line(SourceKind::Text, "another page")] });
+    let shown = texts(&mut browser);
+    assert!(shown.contains(&"another page".into()) && !shown.contains(&hostile.into()), "another page's source replaces it");
+    browser.console_update(ConsoleUpdate { stats: None, channel: 2, replace: true, entries: Vec::new() });
+    assert!(browser.console.source.is_empty(), "another channel's console has none of it");
+    let many = (0..=MAX_SOURCE_LINES).map(|n| source_line(SourceKind::Text, &format!("{n}"))).collect();
+    browser.source_update(SourceUpdate { channel: 2, page: 0x100, replace: true, lines: many });
+    assert_eq!(browser.console.source.len(), MAX_SOURCE_LINES);
+}

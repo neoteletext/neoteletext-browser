@@ -274,6 +274,7 @@ pub const MENU_BAR: &[Menu] = &[
             browser(aspect_title(false), shift_command("a")),
             browser("Remote Control", shift_command("r")),
             browser("Developer Console", option_command(ShortcutKey::Text("i"))),
+            browser("View Page Source", option_command(ShortcutKey::Text("u"))),
         ],
         lists_windows: false,
     },

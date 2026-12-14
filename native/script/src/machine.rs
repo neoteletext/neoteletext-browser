@@ -1443,6 +1443,21 @@ mod tests {
         assert!(matches!(machine.delete_globals(ContextId::Page, &["NaN"], soon()), Err(Stop::Container(_))));
     }
 
+    /// REQ-8165: an error names the line the developer console's Source
+    /// tab numbers it: the third, whether the lines end in a line feed, a
+    /// carriage return and line feed, or a carriage return alone.
+    #[test]
+    fn an_error_names_the_line_the_source_tab_numbers() {
+        for ending in ["\n", "\r\n", "\r"] {
+            let mut machine = machine();
+            machine.adopt_context(ContextId::Page, 1, soon()).unwrap();
+            let source = ["let a = 1;", "let b = 2;", "throw new Error('third');"].join(ending);
+            let entry = machine.eval(ContextId::Page, source.as_bytes(), "page.js", true, soon()).unwrap();
+            let error = entry.error.unwrap_or_default();
+            assert!(error.contains("page.js:3:"), "{ending:?}: {error}");
+        }
+    }
+
     fn draws(engine: &Engine, seed: i64, from_snapshot: bool) -> String {
         let mut machine = Machine::new(engine, Host::new(), 0, None).unwrap();
         assert!(machine.has_spare(), "the build made no snapshot after the prelude");

@@ -51,6 +51,9 @@ mod side_table_tests;
 mod snapshot;
 #[cfg(test)]
 mod snapshot_tests;
+mod source;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod sprite_pixel_tests;
 mod storage;
@@ -225,6 +228,11 @@ pub struct Engine {
     /// script: its page, its sub-code, and the name its `JS` line or its
     /// `SCRIPT_REF` record gives, or none for a TTI page with no line.
     script_names: Vec<(u16, u16, Option<String>)>,
+    /// The sub-pages, by page and sub-code, whose latest version came in
+    /// a TTI page file rather than as packets: the developer console's
+    /// Source tab writes them as TTI lines too (REQ-8161 item 3). At most
+    /// as many as the store has room for.
+    tti_pages: BTreeSet<(u16, u16)>,
     /// What each teletext sub-page a script drew on showed before its
     /// first frame, as its page file gave it, until the page file comes
     /// again: a new page context starts on it (script-api.md section
@@ -385,6 +393,7 @@ impl Engine {
             started_pages: BTreeSet::new(),
             full_told: false,
             script_names: Vec::new(),
+            tti_pages: BTreeSet::new(),
             page_file_looks: BTreeMap::new(),
             sound_page: None,
             logs: Vec::new(),

@@ -54,6 +54,7 @@ pub mod manifest;
 pub mod rates;
 mod reports;
 pub mod sound;
+mod source;
 #[cfg(test)]
 mod tests;
 

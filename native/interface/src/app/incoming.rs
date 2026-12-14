@@ -47,6 +47,7 @@ impl App {
             }
             Incoming::LocalAccess(view) => self.view.browser.set_local_access(view),
             Incoming::Console(update) => self.view.browser.console_update(update),
+            Incoming::Source(update) => self.view.browser.source_update(update),
             Incoming::Recording(view) => self.view.browser.set_recording(view),
             #[cfg(feature = "interaction")]
             Incoming::InputTrace(line) => self.view.browser.set_input_trace(line),

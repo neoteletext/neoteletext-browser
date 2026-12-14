@@ -4,7 +4,6 @@
 
 #[cfg(feature = "links")]
 use neoteletext_web::agent::UserAgent;
-#[cfg(feature = "links")]
 use protocol::fetcher::FromFetcher;
 
 /// Randomness for the agent: each WebSocket frame's masking key, drawn
@@ -68,6 +67,45 @@ pub(crate) fn descriptor_links(agent: &UserAgent<'_, Random>) -> Option<FromFetc
     (!aliases.is_empty() || !services.is_empty()).then_some(FromFetcher::Links { aliases, services })
 }
 
+/// The lines a channel file has besides its aliases and linked services:
+/// its address, name, initial page, region, refresh interval, push
+/// address, channel script and page scripts.
+const CHANNEL_FILE_FIXED_LINES: usize = 8;
+// Every line of the most a channel file can say fits the message's bound.
+const _: () = assert!(
+    CHANNEL_FILE_FIXED_LINES + neoteletext_web::descriptor::MAX_ALIASES + neoteletext_web::consts::MAX_LINKED_SERVICES
+        <= protocol::source::MAX_CHANNEL_FILE_LINES
+);
+
+/// The open channel's `channel.ttx` as the engine's descriptor reader read
+/// it, one member a line, for the developer console's Source tab
+/// (REQ-8166): untrusted, for the trusted core to clean. None when the
+/// descriptor is not a channel's.
+pub(crate) fn channel_file_lines(descriptor: &neoteletext_web::descriptor::Descriptor) -> Option<FromFetcher> {
+    if !descriptor.is_channel() {
+        return None;
+    }
+    let or_none = |value: Option<String>| value.unwrap_or_else(|| "none".to_owned());
+    let scripts = descriptor.scripts();
+    let mut lines = vec![
+        format!("address {}", descriptor.address().as_str()),
+        format!("name {}", descriptor.name.as_str()),
+        format!("initial_page {:03X}", descriptor.initial_page.mpp()),
+        format!("region {}", or_none(descriptor.region.map(|region| region.to_string()))),
+        format!("refresh {}", or_none(descriptor.refresh_seconds.map(|seconds| format!("{seconds} seconds")))),
+        format!("push {}", or_none(descriptor.push().map(|push| push.as_str().to_owned()))),
+        format!("scripts.channel {}", or_none(scripts.channel.map(|name| name.as_str().to_owned()))),
+        format!("scripts.pages {} entries", scripts.pages),
+    ];
+    debug_assert_eq!(lines.len(), CHANNEL_FILE_FIXED_LINES);
+    lines.extend(descriptor.aliases().map(|alias| format!("alias {:03X} {}", alias.page.mpp(), descriptor.alias_target(alias))));
+    lines.extend(descriptor.services().map(|service| {
+        format!("linked_service {} \"{}\" {}", service.short_name.as_str(), service.display_name.as_str(), descriptor.service_address(service))
+    }));
+    lines.truncate(protocol::source::MAX_CHANNEL_FILE_LINES);
+    Some(FromFetcher::ChannelFile(lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +142,32 @@ mod tests {
         let named = neoteletext_web::user_agent::UserAgentString::new(&product).expect("a valid user agent");
         let family = neoteletext_web::user_agent::os_family().expect("a desktop names its family");
         assert_eq!(named.as_str(), format!("NeoTeletext/0.1 ({family})"));
+    }
+
+    /// REQ-8166: a channel file's lines hold each member the engine read,
+    /// one a line; a service's descriptor gives none.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic, reason = "a test")]
+    fn a_channel_file_is_given_as_its_members() {
+        use neoteletext_web::descriptor::Descriptor;
+        use neoteletext_web::url::Url;
+        let base = Url::parse("https://example.org/news/channel.ttx").unwrap();
+        let json = br#"{"name":"Harbour","initial_page":"101","region":2,"aliases":{"300":"https://weather.example/"},"scripts":{"channel":"channel.js","pages":{"101":"quiz.js"}}}"#;
+        let descriptor = Descriptor::parse_channel(json, &base).unwrap();
+        let Some(FromFetcher::ChannelFile(lines)) = channel_file_lines(&descriptor) else { panic!("no channel file lines") };
+        let expected = [
+            "address https://example.org/news/channel.ttx",
+            "name Harbour",
+            "initial_page 101",
+            "region 2",
+            "refresh none",
+            "push none",
+            "scripts.channel channel.js",
+            "scripts.pages 1 entries",
+            "alias 300 https://weather.example/",
+        ];
+        assert_eq!(lines, expected);
+        let service = Descriptor::parse(br#"{"name":"A","initial_page":"100","page_template":"/{mpp}.t42"}"#, &base).unwrap();
+        assert!(channel_file_lines(&service).is_none());
     }
 }

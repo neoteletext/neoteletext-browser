@@ -142,3 +142,8 @@ pub(super) const KIND_SNAPSHOT_REFUSED: u8 = 217;
 // trusted core's orders to a decoder, and the decoder's reports.
 pub(super) const KIND_SCRIPT_ORDER: u8 = 194;
 pub(super) const KIND_SCRIPT_REPORT: u8 = 195;
+// The developer console's Source tab (DEC-8160, REQ-8167), in numbers no
+// pipe used on 14 December 2026: the trusted core's request of a page's
+// source, and the decoder's part of it.
+pub(super) const KIND_SOURCE: u8 = 117;
+pub(super) const KIND_SOURCE_PART: u8 = 118;

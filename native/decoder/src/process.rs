@@ -440,6 +440,20 @@ pub fn run(store_pages: usize) -> Result<(), ProtocolError> {
                 script_outcome(&mut engine, &outcome, &mut drawing, &mut output)?;
                 continue;
             }
+            // The developer console's Source tab asks the open page's
+            // source (REQ-8161, REQ-8167): written now, as this decoder
+            // draws the page, in parts, the last marked.
+            ToDecoder::Source { generation, page } => {
+                let mut source = crate::view_source::SourceWriter::new();
+                if let Some(sub) = engine.page_source(page, &mut source) {
+                    scripts.write_source(protocol::rules::PageSub::new(page, sub), &mut source);
+                }
+                for part in source.into_parts(generation) {
+                    write_to_core(&mut output, &FromDecoder::Source(part))?;
+                }
+                output.flush()?;
+                continue;
+            }
             // A channel's decoder converts no picture: the trusted core
             // sends choices only to one started with `--picture`.
             ToDecoder::Picture(_) => return Err(ProtocolError::BadValue("a channel's decoder converts no picture")),
