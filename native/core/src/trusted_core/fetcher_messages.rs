@@ -127,6 +127,7 @@ impl Core {
             FromFetcher::InitialPage(page) => self.initial_page(channel, page)?,
             FromFetcher::Region(region) => self.tell(channel, ToDecoder::Region(region)),
             FromFetcher::ChannelName(name) => self.channel_named(channel, &name)?,
+            FromFetcher::ChannelFile(lines) => self.channel_file(channel, &lines),
             FromFetcher::Connecting(connecting) => self.connecting(channel, connecting)?,
             FromFetcher::SubPagesMissing { page, part } => {
                 let changed = self.channel_subpages(channel).and_then(|subpages| subpages.missing(page, part));

@@ -46,6 +46,7 @@ pub mod sample;
 pub mod scripts;
 pub mod snapshot;
 mod title;
+pub mod view_source;
 mod voice_sink;
 mod work_meter;
 

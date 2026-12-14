@@ -180,6 +180,9 @@ pub enum Output {
     InstallUpdate,
     /// The developer console opened or closed (requirement 19.8).
     Console(bool),
+    /// The console's Source tab shown or not: the trusted core asks the
+    /// open page's source only while it is (REQ-8161, REQ-8167).
+    ViewSource(bool),
     /// A request of the recording of the open tab's traffic (REQ-6406).
     Recording(crate::console::RecordingRequest),
     /// Mute the tab at this index, or unmute it.

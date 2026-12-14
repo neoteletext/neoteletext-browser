@@ -3,7 +3,8 @@
 //! of the overview, opened by Command-Option-I on macOS and Control-Shift-I
 //! elsewhere, with a tab each for the active channel's network exchanges,
 //! packets, pages and notices, and a Stats tab of what the active channel
-//! has sent and received. What it shows is the trusted core's cleaned text, drawn
+//! has sent and received, and a Source tab of the open page's source
+//! (section 3.3, REQ-8161). What it shows is the trusted core's cleaned text, drawn
 //! as text and never interpreted. It can pause, which stops it scrolling,
 //! and clear; its grabber makes it taller or shorter, and its minimise and
 //! maximise buttons fold it to its tab bar or give it all the room the
@@ -14,7 +15,7 @@ use alloc::vec::Vec;
 
 use crate::browser::{Browser, Output};
 use crate::canvas::Style;
-use crate::console::{ConsoleEntry, ConsoleTab, ConsoleUpdate, KEPT, Level, Stat};
+use crate::console::{ConsoleEntry, ConsoleTab, ConsoleUpdate, KEPT, Level, MAX_SOURCE_BYTES, MAX_SOURCE_LINES, SourceLine, SourceUpdate, Stat};
 use crate::editor::Editor;
 use crate::geometry::Rect;
 use crate::theme::{RED, WHITE, YELLOW};
@@ -67,6 +68,14 @@ pub(super) struct ConsoleUi {
     stats_first: usize,
     /// The figures the Stats tab had room for when it was last drawn.
     stats_rows: usize,
+    /// The Source tab's lines, as the trusted core sent them, of the page
+    /// `source_of` names (channel and page), and their bytes.
+    source: Vec<SourceLine>,
+    source_of: Option<(u32, u16)>,
+    source_bytes: usize,
+    /// The first of its lines in view, and the lines it had room for.
+    source_first: usize,
+    source_rows: usize,
     area: Rect,
     tabs: Vec<(Tab, Rect)>,
     pause: Rect,
@@ -108,6 +117,11 @@ impl Default for ConsoleUi {
             back: 0,
             stats_first: 0,
             stats_rows: 0,
+            source: Vec::new(),
+            source_of: None,
+            source_bytes: 0,
+            source_first: 0,
+            source_rows: 0,
             area: Rect::ZERO,
             tabs: Vec::new(),
             pause: Rect::ZERO,
@@ -156,11 +170,13 @@ const fn level_colour(level: Level) -> crate::theme::Colour {
     }
 }
 
-/// The tab shown: one of the trusted core's entries, or the figures.
+/// The tab shown: one of the trusted core's entries, the figures, or the
+/// open page's source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     Entries(ConsoleTab),
     Stats,
+    Source,
 }
 
 impl Default for Tab {
@@ -170,8 +186,14 @@ impl Default for Tab {
 }
 
 /// Every tab, in the order the console shows them.
-const TABS: [Tab; ConsoleTab::ALL.len() + 1] =
-    [Tab::Entries(ConsoleTab::ALL[0]), Tab::Entries(ConsoleTab::ALL[1]), Tab::Entries(ConsoleTab::ALL[2]), Tab::Entries(ConsoleTab::ALL[3]), Tab::Stats];
+const TABS: [Tab; ConsoleTab::ALL.len() + 2] = [
+    Tab::Entries(ConsoleTab::ALL[0]),
+    Tab::Entries(ConsoleTab::ALL[1]),
+    Tab::Entries(ConsoleTab::ALL[2]),
+    Tab::Entries(ConsoleTab::ALL[3]),
+    Tab::Stats,
+    Tab::Source,
+];
 
 impl ConsoleUi {
     pub(in crate::browser) const fn open(&self) -> bool {
@@ -199,7 +221,7 @@ impl ConsoleUi {
     }
 
     /// The entries of the tab shown, those the Log tab's levels and search
-    /// let through; none on the Stats tab.
+    /// let through; none on the Stats and Source tabs.
     fn shown(&self) -> Option<Vec<&ConsoleEntry>> {
         let Tab::Entries(tab) = self.tab else { return None };
         let entries = self.entries.get(tab.index())?;
@@ -234,6 +256,13 @@ impl Browser {
             console.stats.clear();
             console.back = 0;
         }
+        // Another channel's source is not this one's.
+        if console.source_of.is_some_and(|(channel, _)| Some(channel) != console.channel) {
+            console.source_of = None;
+            console.source.clear();
+            console.source_bytes = 0;
+            console.source_first = 0;
+        }
         if let Some(stats) = update.stats {
             console.stats = stats;
         }
@@ -248,6 +277,28 @@ impl Browser {
         }
     }
 
+    /// The open page's source, as the trusted core sent it for the
+    /// Source tab (REQ-8161): another page's, or `replace`, starts it
+    /// afresh; otherwise the lines are added, within the tab's bounds.
+    pub fn source_update(&mut self, update: SourceUpdate) {
+        let console = &mut self.console;
+        let of = Some((update.channel, update.page));
+        if update.replace || console.source_of != of {
+            console.source_of = of;
+            console.source.clear();
+            console.source_bytes = 0;
+            console.source_first = 0;
+        }
+        for line in update.lines {
+            let bytes = console.source_bytes.saturating_add(line.text.len());
+            if console.source.len() >= MAX_SOURCE_LINES || bytes > MAX_SOURCE_BYTES {
+                break;
+            }
+            console.source_bytes = bytes;
+            console.source.push(line);
+        }
+    }
+
     /// Whether the console is open.
     #[must_use]
     pub fn console_open(&self) -> bool {
@@ -259,11 +310,32 @@ impl Browser {
     pub(in crate::browser) fn toggle_console(&mut self) {
         self.console.open = !self.console.open;
         self.outputs.push(Output::Console(self.console.open));
+        // The source is asked only while its tab is shown (REQ-8167).
+        if self.console.tab == Tab::Source {
+            self.outputs.push(Output::ViewSource(self.console.open));
+        }
+    }
+
+    /// View Page Source (REQ-8162): the console opens, if it is closed, on
+    /// its Source tab.
+    pub(in crate::browser) fn view_page_source(&mut self) {
+        if !self.console.open {
+            self.console.open = true;
+            self.outputs.push(Output::Console(true));
+            if self.console.tab == Tab::Source {
+                self.outputs.push(Output::ViewSource(true));
+            }
+        }
+        self.choose_console_tab(Tab::Source);
     }
 
     fn choose_console_tab(&mut self, tab: Tab) {
+        let before = self.console.tab;
         self.console.tab = tab;
         self.console.back = 0;
+        if (before == Tab::Source) != (tab == Tab::Source) {
+            self.outputs.push(Output::ViewSource(tab == Tab::Source));
+        }
     }
 
     fn set_paused(&mut self, paused: bool) {

@@ -65,9 +65,16 @@ impl Core {
                     "the channel's decoder reported bookmarks, a converted picture or a snapshot, which it may not; ignored",
                 );
             }
-            FromDecoder::Arrived { page, title } => self.arrived(channel, page, &title)?,
+            FromDecoder::Arrived { page, title } => {
+                self.source_changed(channel, page);
+                self.arrived(channel, page, &title)?;
+            }
+            // The open page's source, asked for the console's Source tab
+            // (REQ-8167).
+            FromDecoder::Source(part) => self.source_part(channel, part)?,
             FromDecoder::PictureTitle { page, title } => self.picture_titled(channel, page, &title)?,
             FromDecoder::Updated { page } => {
+                self.source_changed(channel, page);
                 let at = self.now();
                 self.console.page(channel, false);
                 self.console.add(channel, ConsoleTab::Pages, at, &format!("page {page:03X} changed"));

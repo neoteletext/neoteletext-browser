@@ -403,6 +403,13 @@ pub enum FromFetcher {
     /// bytes: the tab's title (REQ-6641). None is sent for a channel with
     /// no `channel.ttx`, which gave no name.
     ChannelName(String),
+    /// The channel's `channel.ttx` as the engine's descriptor reader read
+    /// it, one member a line, for the developer console's Source tab
+    /// (REQ-8166): untrusted, not yet cleaned, at most
+    /// [`crate::source::MAX_CHANNEL_FILE_LINES`] lines of at most
+    /// [`crate::source::MAX_SOURCE_LINE`] bytes. Sent after each reading of
+    /// the descriptor; none for a channel with no `channel.ttx`.
+    ChannelFile(Vec<String>),
     /// The push WebSocket's round trip, from a ping to its pong (the
     /// engine's `Event::RoundTrip`, `RETURN-CHANNEL.md` REQ-RCH-016), while
     /// [`ToFetcher::MeasureRoundTrip`] is on. Untrusted: the strip shows
@@ -819,6 +826,10 @@ fn push_live_message(payload: &mut Vec<u8>, message: &FromFetcher) -> Result<u8,
             push_raw_text(payload, name, MAX_TAB_TITLE);
             KIND_CHANNEL_NAME
         }
+        FromFetcher::ChannelFile(lines) => {
+            crate::source::push_channel_file(payload, lines)?;
+            kinds::KIND_CHANNEL_FILE
+        }
         FromFetcher::Redirected(address) => {
             push_raw_text(payload, address, MAX_ADDRESS);
             KIND_REDIRECTED
@@ -863,6 +874,7 @@ fn read_live_message(kind: u8, fields: &mut Fields<'_>) -> Result<FromFetcher, P
         }
         KIND_REGION => FromFetcher::Region(crate::decoder::read_region(fields)?),
         KIND_CHANNEL_NAME => FromFetcher::ChannelName(raw_text(fields, MAX_TAB_TITLE, "name too long")?),
+        kinds::KIND_CHANNEL_FILE => FromFetcher::ChannelFile(crate::source::read_channel_file(fields)?),
         KIND_REDIRECTED => FromFetcher::Redirected(raw_text(fields, MAX_ADDRESS, "address too long")?),
         KIND_PAGE_REDIRECT => {
             let (page, sub) = (fields.u16()?, fields.u16()?);
@@ -1065,6 +1077,7 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromFetcher) -> Result<(), P
         | FromFetcher::InitialPage(_)
         | FromFetcher::Region(_)
         | FromFetcher::ChannelName(_)
+        | FromFetcher::ChannelFile(_)
         | FromFetcher::Redirected(_)
         | FromFetcher::PageRedirect { .. }
         | FromFetcher::ProgramRedirect(_)
@@ -1170,6 +1183,7 @@ pub fn read_from_fetcher(input: &mut dyn Read) -> Result<Option<FromFetcher>, Pr
         | KIND_INITIAL_PAGE
         | KIND_REGION
         | KIND_CHANNEL_NAME
+        | kinds::KIND_CHANNEL_FILE
         | KIND_REDIRECTED
         | KIND_PAGE_REDIRECT
         | KIND_PROGRAM_REDIRECT

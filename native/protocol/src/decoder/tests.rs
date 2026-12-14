@@ -534,3 +534,27 @@ fn a_render_share_past_a_whole_is_refused() {
     assert!(raw(&[past, 0]).is_err());
     assert!(raw(&[1, 2, 3]).is_err(), "runs on");
 }
+
+/// REQ-8167 items 2 and 3: the request of a page's source and a part of
+/// it round trip; a request for no display page is refused on both sides.
+#[test]
+fn source_messages_round_trip() {
+    use crate::source::{SourceKind, SourceLine, SourcePart};
+    let message = ToDecoder::Source { generation: 9, page: 0x1A0 };
+    let mut bytes = Vec::new();
+    write_to_decoder(&mut bytes, &message).unwrap();
+    assert_eq!(read_from_core(&mut bytes.as_slice()).unwrap().unwrap(), message);
+    assert!(write_to_decoder(&mut Vec::new(), &ToDecoder::Source { generation: 1, page: 0x0FF }).is_err());
+    let part = FromDecoder::Source(SourcePart {
+        generation: 9,
+        last: true,
+        lines: vec![
+            SourceLine { kind: SourceKind::Heading, text: "Rows".into() },
+            SourceLine { kind: SourceKind::Text, text: "01 [RED]Weather".into() },
+            SourceLine { kind: SourceKind::Note, text: "The source is cut here".into() },
+        ],
+    });
+    let mut bytes = Vec::new();
+    write_to_core(&mut bytes, &part).unwrap();
+    assert_eq!(read_from_decoder(&mut bytes.as_slice()).unwrap().unwrap(), part);
+}

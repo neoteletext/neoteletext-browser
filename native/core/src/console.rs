@@ -6,21 +6,14 @@
 //! shown as text and never interpreted.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fmt::Write as _;
 
-use neoteletext_core::consts::{DATA_BYTES, PACKET_BYTES};
-use neoteletext_core::packet::{Decoded, Packet, decode, decode_address};
+use neoteletext_core::consts::PACKET_BYTES;
+use neoteletext_core::packet::Packet;
 use protocol::clean;
 use protocol::console::{ConsoleEntry, ConsoleTab, ConsoleUpdate, KEPT, Level, MAX_ENTRIES, MAX_ENTRY, Stat};
 
 /// Microseconds in a millisecond, for an exchange's time.
 const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
-/// Where a packet's data bytes start: after its two address bytes.
-const DATA_START: usize = PACKET_BYTES - DATA_BYTES;
-/// Bytes outside printable ASCII show as this in a packet's text.
-const UNPRINTABLE: char = '.';
-/// A packet's bytes are seven bits and a parity bit (EN 300 706 section 8.2).
-const SEVEN_BITS: u8 = 0x7F;
 
 /// One channel's entries: each console tab's newest, with the number of
 /// each, in the order they came; and what the Stats tab counts.
@@ -397,35 +390,10 @@ pub fn exchange_text(method: &str, url: &str, status: u16, bytes: u64, elapsed_u
     format!("{method} {url} {status} {bytes} bytes {} ms", elapsed_us / MICROSECONDS_PER_MILLISECOND)
 }
 
-/// A packet as the Packets tab says it, read with the engine's decoder.
+/// A packet as the Packets tab says it: whether it was pushed or
+/// fetched, then as the Source tab says it too (`protocol::source`).
 fn packet_text(pushed: bool, bytes: [u8; PACKET_BYTES]) -> String {
-    let mut text = String::from(if pushed { "pushed" } else { "fetched" });
-    let packet = Packet { bytes };
-    match decode_address(&packet) {
-        Ok(address) => {
-            let _ = write!(text, " M{} R{:02}", address.magazine.number(), address.number);
-            if let Ok(Decoded::Header(header)) = decode(&packet) {
-                match header.page {
-                    Some(page) => {
-                        let _ = write!(text, " page {}{:X}{:X}", header.magazine.number(), page.tens(), page.units());
-                    }
-                    None => text.push_str(" page ?"),
-                }
-            }
-        }
-        Err(_) => text.push_str(" bad address"),
-    }
-    let data = bytes.get(DATA_START..).unwrap_or_default();
-    text.push_str("  ");
-    text.extend(data.iter().map(|&byte| {
-        let character = char::from(byte & SEVEN_BITS);
-        if character.is_ascii_graphic() || character == ' ' { character } else { UNPRINTABLE }
-    }));
-    text.push(' ');
-    for byte in data {
-        let _ = write!(text, " {byte:02X}");
-    }
-    text
+    format!("{} {}", if pushed { "pushed" } else { "fetched" }, protocol::source::packet_text(bytes))
 }
 
 #[cfg(test)]

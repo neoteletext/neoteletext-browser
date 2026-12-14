@@ -90,6 +90,14 @@ impl State {
     pub(super) fn view_of(&self, key: PageKey) -> View {
         self.view.filter(|view| self.open == Some(key) && view.page == key.page).unwrap_or(View { page: key.page, ..View::default() })
     }
+
+    /// Opens `key` drawn as `view`, for the tests of what follows the open
+    /// page.
+    #[cfg(test)]
+    pub(super) fn open_for_test(&mut self, key: PageKey, view: View) {
+        self.open = Some(key);
+        self.view = Some(view);
+    }
 }
 
 /// The sub-page after or before the one `view` shows, from what its

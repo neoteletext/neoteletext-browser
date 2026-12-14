@@ -1091,6 +1091,11 @@ fn service_ready(agent: &Agent<'_>, output: &CorePipe, page: u16, region: Option
     if let Some(name) = name {
         send(output, &FromFetcher::ChannelName(name))?;
     }
+    // The channel file as read, for the developer console's Source tab
+    // (REQ-8166).
+    if let Some(lines) = agent.descriptor().and_then(crate::agent::channel_file_lines) {
+        send(output, &lines)?;
+    }
     // The descriptor's links, for the trusted core to decide
     // (`hyperlinks.md` section 6.4).
     #[cfg(feature = "links")]

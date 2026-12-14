@@ -2,7 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test")]
 
 use super::*;
+use neoteletext_core::consts::DATA_BYTES;
 use neoteletext_core::ecc::hamming84_encode;
+
+/// Where a packet's data bytes start: after its two address bytes.
+const DATA_START: usize = PACKET_BYTES - DATA_BYTES;
 
 /// A packet of magazine 1, row `row`, its data `data`, as the engine
 /// writes one.

@@ -173,3 +173,8 @@ pub(crate) const TAB_PRIVATE: u8 = 2;
 /// The page's decoder costs more than half a core (REQ-6626).
 pub(crate) const TAB_COSTLY: u8 = 4;
 pub(crate) const TAB_FLAGS: u8 = TAB_MUTED | TAB_PRIVATE | TAB_COSTLY;
+// The developer console's Source tab (DEC-8160, REQ-8167), in numbers no
+// pipe used on 14 December 2026: the interface's word that the tab is
+// shown, and the trusted core's cleaned lines.
+pub(crate) const KIND_VIEW_SOURCE: u8 = 126;
+pub(crate) const KIND_SOURCE_UPDATE: u8 = 127;

@@ -17,6 +17,8 @@ fn every_kind_round_trips() {
         FromFetcher::Notice("Opened".into()),
         FromFetcher::ChannelName("NeoTeletext demo site".into()),
         FromFetcher::ChannelName(String::new()),
+        FromFetcher::ChannelFile(vec!["name: NeoTeletext demo site".into(), "alias: weather -> 400".into()]),
+        FromFetcher::ChannelFile(Vec::new()),
         FromFetcher::Denied { status: 404, place: "302/0002".into() },
         FromFetcher::Denied { status: 503, place: String::new() },
         FromFetcher::Redirected("https://b.example/teletext/".into()),

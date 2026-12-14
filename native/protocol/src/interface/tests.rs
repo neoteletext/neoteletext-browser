@@ -289,6 +289,12 @@ fn every_message_to_the_interface_round_trips() {
             replace: false,
             entries: vec![console::ConsoleEntry { tab: console::ConsoleTab::Log, level: console::Level::Warning, at_ms: 5, text: "x".into() }],
         }),
+        ToInterface::Source(crate::source::SourceUpdate {
+            channel: 2,
+            page: 0x100,
+            replace: true,
+            lines: vec![crate::source::SourceLine { kind: crate::source::SourceKind::Heading, text: "Rows".into() }],
+        }),
         ToInterface::Close,
     ] {
         let mut bytes = Vec::new();
@@ -352,6 +358,8 @@ fn every_intent_round_trips() {
         ToCore::InstallUpdate,
         ToCore::ChangeSetting(settings::SettingChange::Volume(40)),
         ToCore::Console(true),
+        ToCore::ViewSource(true),
+        ToCore::ViewSource(false),
         ToCore::Recording(console::RecordingRequest::Stop),
         ToCore::History(library::HistoryRequest::Clear(library::ClearRange::All)),
         ToCore::Bookmarks(library::BookmarkRequest::Undo),

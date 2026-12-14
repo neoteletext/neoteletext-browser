@@ -21,9 +21,22 @@ use neoteletext_core::types::{Instant, PageAddress, SubCode};
 use neoteletext_formats::Item;
 use neoteletext_formats::item::Reader;
 use neoteletext_formats::links::{Destination, KEYS_WITH_INDEX};
-use std::collections::BTreeMap;
-#[cfg(feature = "links")]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Notes in `tti_pages` the form each sub-page whose header is among
+/// `packets` came in: in a page file, when it is among `tti`, the
+/// sub-pages page files gave in the same call, else as packets (REQ-8161
+/// item 3). Held to `store_pages`, as many as the store has room for.
+fn note_forms(tti_pages: &mut BTreeSet<(u16, u16)>, store_pages: usize, tti: &BTreeSet<(u16, u16)>, packets: &[(Packet, PacketMeta)]) {
+    for (packet, _) in packets {
+        let Some(key) = header_key(packet) else { continue };
+        if !tti.contains(&key) {
+            tti_pages.remove(&key);
+        } else if tti_pages.len() < store_pages {
+            tti_pages.insert(key);
+        }
+    }
+}
 
 /// The most log lines held between two takes: a page carries at most the
 /// engine's `MAX_LOG_LINES_PER_PAGE`, and a feed a few pages; past this a
@@ -107,6 +120,7 @@ impl Engine {
             receiver_rows: &mut self.receiver_rows,
             // A fetched page file may name its script.
             named: Some(&mut self.script_names),
+            tti: BTreeSet::new(),
             unused: core::marker::PhantomData,
         };
         let logs = &mut self.logs;
@@ -117,6 +131,7 @@ impl Engine {
             Item::Log { line, page, .. } => keep_log(logs, &line, page),
             _ => {}
         });
+        note_forms(&mut self.tti_pages, self.store_pages, &pages.tti, &packets);
         self.drop_pushed(&mut packets);
         self.page_files_came(&packets);
         self.push_all(&packets);
@@ -154,6 +169,7 @@ impl Engine {
             // Page bytes of a push connection never name a script
             // (DEC-7282 item 10): the engine's one rule says which may.
             named: (!pushed || neoteletext_web::scripts::page_bytes_may_name_a_script(neoteletext_web::agent::Source::Push)).then_some(&mut self.script_names),
+            tti: BTreeSet::new(),
             unused: core::marker::PhantomData,
         };
         let reader = if packets { &mut self.pushed_packets } else { &mut self.pushed_pages };
@@ -166,6 +182,7 @@ impl Engine {
         };
         reader.feed(bytes, &mut take);
         reader.finish(&mut take);
+        note_forms(&mut self.tti_pages, self.store_pages, &pages.tti, &items);
         if pushed {
             // The sub-pages of this message and the links each held.
             #[cfg(feature = "links")]
@@ -434,6 +451,7 @@ impl Engine {
             input: &mut self.input,
             receiver_rows: &mut self.receiver_rows,
             named: Some(&mut self.script_names),
+            tti: BTreeSet::new(),
             unused: core::marker::PhantomData,
         };
         let logs = &mut self.logs;
@@ -443,6 +461,7 @@ impl Engine {
             Item::Log { line, page, .. } => keep_log(logs, &line, page),
             _ => {}
         });
+        note_forms(&mut self.tti_pages, self.store_pages, &pages.tti, &packets);
         self.drop_pushed(&mut packets);
         self.push_all(&released);
         self.push_all(&packets);
@@ -561,6 +580,9 @@ struct PageLines<'a> {
     /// Where the script each page file names is noted, or none when the
     /// bytes may name no script.
     named: Option<&'a mut Vec<(u16, u16, Option<String>)>>,
+    /// The sub-pages read from page files in this call, for
+    /// [`note_forms`].
+    tti: BTreeSet<(u16, u16)>,
     unused: core::marker::PhantomData<&'a ()>,
 }
 
@@ -570,6 +592,11 @@ impl PageLines<'_> {
         #[cfg(feature = "links")]
         self.lines.read(page);
         let key = (page.address.mpp(), page.subcode.value());
+        // No more than the store can hold: a sub-page past it is not
+        // stored to be shown as a page file's.
+        if self.tti.len() < protocol::decoder::MAX_STORE_PAGES {
+            self.tti.insert(key);
+        }
         // The page file's `JS` line, or that it has none (script-api.md
         // section 12.4): within a bound, past which a file of very many
         // pages names no more.

@@ -57,6 +57,7 @@ pub fn read_core(proxy: &EventLoopProxy<Incoming>) {
             Ok(Some(ToInterface::Update(view))) => Incoming::Update(view),
             Ok(Some(ToInterface::LocalAccess(view))) => Incoming::LocalAccess(view),
             Ok(Some(ToInterface::Console(update))) => Incoming::Console(update),
+            Ok(Some(ToInterface::Source(update))) => Incoming::Source(update),
             Ok(Some(ToInterface::Recording(view))) => Incoming::Recording(view),
             Ok(Some(ToInterface::History(view))) => Incoming::Library(Library::History(view)),
             Ok(Some(ToInterface::Known(view))) => Incoming::Library(Library::Known(view)),

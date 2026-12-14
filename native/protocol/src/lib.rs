@@ -53,6 +53,7 @@ pub mod script;
 pub mod settings;
 pub mod snapshot;
 pub mod sound;
+pub mod source;
 pub mod subpages;
 mod text;
 #[cfg(feature = "timed-test")]

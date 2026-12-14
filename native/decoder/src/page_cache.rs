@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::animation::frames::Held;
+use crate::animation::frames::{Held, Language};
 
 /// The most entries: the owner's "wall limit 128 tiles".
 pub const MAX_CACHED_PAGES: usize = 128;
@@ -450,6 +450,18 @@ impl PictureSources {
         self.order.remove(&last_use);
         self.order.insert(uses, key);
         Some((records, links))
+    }
+
+    /// The picture stream kept for `page`'s sub-page `sub`, for the
+    /// developer console's Source tab (REQ-8161 item 5): its language,
+    /// where in the stream its bytes begin, and the bytes. None without
+    /// the cache, which keeps nothing.
+    #[must_use]
+    pub fn stream(&self, page: u16, sub: u16) -> Option<(Language, u32, &[u8])> {
+        match self.sources.get(&(page, sub))?.stream.as_ref()? {
+            Held::Stream { language, offset, data, .. } => Some((*language, *offset, data.as_slice())),
+            _ => None,
+        }
     }
 
     /// The bytes kept.

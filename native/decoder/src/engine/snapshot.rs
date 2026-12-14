@@ -89,7 +89,7 @@ impl Engine {
         let view = View { page, subpage: Some(drawn), ..View::default() };
         self.set_view(view);
         let original = self.compose(page, &stored, view);
-        let blanked = blank_concealed(&stored, &original, |candidate| self.compose(page, candidate, view));
+        let blanked = blank_concealed(&stored, &original, false, |candidate| self.compose(page, candidate, view));
         let check = self.compose(page, &blanked, view);
         if render(&check, self.config()) != render(&original, self.config()) || !shows_nothing_hidden(&check, &original) {
             return Err(SnapshotRefusal::Rejected);
@@ -152,10 +152,15 @@ fn shows_nothing_hidden(blanked: &Grid, original: &Grid) -> bool {
 /// `stored` with every concealed character that no cell of `original`
 /// shows blanked: a Level 1 code under a concealed cell becomes a space,
 /// and a triplet whose character lands in such a cell writes a space.
-/// `compose` composes a candidate as the page is drawn.
-fn blank_concealed(stored: &StoredPage, original: &Grid, compose: impl Fn(&StoredPage) -> Grid) -> StoredPage {
+/// `compose` composes a candidate as the page is drawn. With `strict`,
+/// every concealed character is blanked, whatever other cells show: the
+/// developer console's Source tab lists a page's characters cell by cell,
+/// where a concealed word whose letters the page shows elsewhere would
+/// otherwise be read whole (`view-source-security.md` finding V2,
+/// REQ-8164; TODO-8171 asks the same of the snapshot).
+pub(super) fn blank_concealed(stored: &StoredPage, original: &Grid, strict: bool, compose: impl Fn(&StoredPage) -> Grid) -> StoredPage {
     let shown = shown_glyphs(original);
-    let hidden = |glyph: Glyph| !glyph.is_blank() && !shown.contains(&glyph);
+    let hidden = |glyph: Glyph| !glyph.is_blank() && (strict || !shown.contains(&glyph));
     let mut blanked = *stored;
     // The enhancement triplets first, each tried alone against the page as
     // it stands: a space in its place shows which cells it writes.
@@ -214,7 +219,7 @@ fn level1_glyphs(stored: &StoredPage, compose: &impl Fn(&StoredPage) -> Grid) ->
 
 /// A space, which has odd parity as it is (0x20 has one bit set), in
 /// `row` and `column`, marked as passing parity.
-fn set_space(page: &mut StoredPage, row: usize, column: usize) {
+pub(super) fn set_space(page: &mut StoredPage, row: usize, column: usize) {
     if let Some(byte) = page.cells.get_mut(row).and_then(|codes| codes.get_mut(column)) {
         *byte = SPACE;
     }
@@ -227,7 +232,7 @@ fn set_space(page: &mut StoredPage, row: usize, column: usize) {
 /// engine's decision E.8), its control bits, its X/26 packets and its
 /// X/27/0 links. TODO-6913 asks the engine for this as a function of its
 /// own, which `neottx convert` has privately.
-fn page_file(page: &StoredPage) -> PageFile {
+pub(super) fn page_file(page: &StoredPage) -> PageFile {
     let mut file = PageFile { address: page.key.address, subcode: page.key.subcode, ..PageFile::default() };
     file.set_control(page.control);
     for row in 0..STORED_ROWS {

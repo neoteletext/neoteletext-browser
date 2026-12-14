@@ -202,6 +202,9 @@ pub enum ToInterface {
     LocalAccess(String),
     /// New entries for the developer console (requirement 19.9).
     Console(console::ConsoleUpdate),
+    /// Lines of the open page's source for the console's Source tab
+    /// (REQ-8161, REQ-8167 item 4), cleaned by the trusted core.
+    Source(crate::source::SourceUpdate),
     /// What the recording of the open tab's traffic is doing (REQ-6406).
     Recording(console::RecordingView),
     /// The history panel's rows (requirement 20.4).
@@ -419,6 +422,10 @@ pub enum ToCore {
     InstallUpdate,
     /// The developer console opened or closed (requirement 19.8).
     Console(bool),
+    /// The console's Source tab is shown, or no longer is (REQ-8167 item
+    /// 1): the trusted core then asks the active channel's decoder for the
+    /// open page's source, or stops.
+    ViewSource(bool),
     /// A request of the recording of the open tab's traffic (REQ-6406).
     Recording(console::RecordingRequest),
     /// Strip input: yes to the strip's question of this number.
