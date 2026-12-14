@@ -12,6 +12,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use neoteletext_script::host::budget::LOCAL_ENHANCEMENT_TRIPLETS;
 use neoteletext_script::host::{Host, Payload, Reply};
 use neoteletext_script::ops::Op;
 use neoteletext_script::teletext::limits::LOCAL_TRIPLETS;
@@ -103,10 +104,13 @@ fn number_after(json: &str, key: &str) -> Option<usize> {
     json.split(key).nth(1)?.split(|character: char| !character.is_ascii_digit()).find(|digits| !digits.is_empty())?.parse().ok()
 }
 
-/// The running count, from the budget report.
+/// The running count, from the budget report. The entry is found by the
+/// host's own name for it, so a renamed entry cannot leave this target
+/// looking for one the report no longer has.
 fn counted(host: &mut Host) -> usize {
     let Reply::Text(json) = host.call(PAGE, Op::BUDGET.number(), &[], Payload::None) else { panic!("no budget report") };
-    number_after(&json, "\"triplets\":{\"used\":").unwrap_or_else(|| panic!("no triplets in {json}"))
+    let name = LOCAL_ENHANCEMENT_TRIPLETS.name;
+    number_after(&json, &format!("\"{name}\":{{\"used\":")).unwrap_or_else(|| panic!("no {name} in {json}"))
 }
 
 /// The full layout's length, from `enhancement.cost()`.
