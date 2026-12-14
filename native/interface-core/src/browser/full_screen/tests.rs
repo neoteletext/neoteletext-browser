@@ -493,7 +493,11 @@ fn in_full_screen_the_wheel_steps_only_in_the_margin_beside_the_page() {
         set_aspect(&mut browser, corrected);
         let image = draw(&mut browser, 1_000).pages[0].1;
         assert!(image.x0 > 0.0 && image.x1 < WIDTH, "corrected {corrected}: a margin each side: {image:?}");
-        for modifier in [false, true] {
+        // The browser's own modifier exists only with typing compiled in
+        // (`interaction`); without it there is nothing to hold.
+        let modifiers: &[bool] = if cfg!(feature = "interaction") { &[false, true] } else { &[false] };
+        for &modifier in modifiers {
+            #[cfg(feature = "interaction")]
             browser.set_browser_modifier(modifier);
             let what = format!("corrected {corrected}, modifier held {modifier}");
             browser.pointer_moved(middle(image).x, middle(image).y, 1_000);
