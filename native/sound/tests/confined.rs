@@ -68,11 +68,12 @@ fn a_tone_plays_through_the_confined_sound_helper() {
 }
 
 /// The helper's next report of the channels sounding, past the time it
-/// reports spending on each (REQ-6626 item 1 b), which comes between.
+/// reports spending on each (REQ-6626 item 1 b), which comes between, and
+/// past its output thread's number (DEC-8106), which comes first on Linux.
 fn next_sounding(output: &mut impl std::io::BufRead) -> Option<FromSound> {
     loop {
         match read_from_sound(output).unwrap() {
-            Some(FromSound::Spent { .. }) => {}
+            Some(FromSound::Spent { .. } | FromSound::OutputThread { .. }) => {}
             other => return other,
         }
     }

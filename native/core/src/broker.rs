@@ -222,6 +222,7 @@ pub(crate) fn broker() -> Result<(), String> {
         declared: Arc::new(declared),
         connections: &|program, arguments, udp_port| connections(program, arguments, udp_port, local_access.as_ref()),
         script_image: &script_image,
+        realtime_kit: &realtime_kit,
     };
     let exit = confine::broker::serve(core, &programs, &handlers).map_err(|error| format!("cannot wait for the trusted core: {error}"))?;
     if exit.success { Ok(()) } else { Err(format!("the trusted core ended abnormally ({exit})")) }
@@ -756,6 +757,48 @@ fn tell_desktop(heading: &str, text: &str) {
     if let Err(error) = dbus::notify_critical(confine::display::APPLICATION, confine::display::DESKTOP_ENTRY, heading, text) {
         eprintln!("neoteletext: the desktop could not be told that X11 is not supported: {error}");
     }
+}
+
+/// RealtimeKit's bus name, object and interface
+/// (`org.freedesktop.RealtimeKit1.xml`, rtkit 0.13).
+#[cfg(target_os = "linux")]
+const REALTIME_KIT: &str = "org.freedesktop.RealtimeKit1";
+#[cfg(target_os = "linux")]
+const REALTIME_KIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
+
+/// The longest the broker waits for RealtimeKit's answer: it asks polkit,
+/// which answers a call that asks no person within milliseconds, and the
+/// broker serves nothing else meanwhile, so a service that hangs costs the
+/// core a second's wait at most, once, and the thread falls back to its
+/// nice value.
+#[cfg(target_os = "linux")]
+const REALTIME_KIT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Asks RealtimeKit, on the system bus, to give thread `thread` of process
+/// `process` (both as the broker's process namespace numbers them) the
+/// round-robin real-time policy at `priority` (`MakeThreadRealtimeWithPID`;
+/// DEC-8106), as PipeWire and PulseAudio ask for their own threads. It
+/// grants a process of the user's in an active local session, up to its
+/// own ceilings, and only once the process's `RLIMIT_RTTIME` is set within
+/// them, which the broker has done.
+#[cfg(target_os = "linux")]
+fn realtime_kit(process: u32, thread: u32, priority: u32) -> Result<(), String> {
+    let mut bus = dbus::Connection::system().map_err(|error| format!("no system bus: {error}"))?;
+    let call = dbus::Message::method_call(
+        REALTIME_KIT,
+        REALTIME_KIT_PATH,
+        REALTIME_KIT,
+        "MakeThreadRealtimeWithPID",
+        vec![dbus::Value::Uint64(u64::from(process)), dbus::Value::Uint64(u64::from(thread)), dbus::Value::Uint32(priority)],
+    );
+    bus.call_within(call, REALTIME_KIT_WAIT).map(|_| ()).map_err(|error| error.to_string())
+}
+
+/// Elsewhere the threads raise themselves (DEC-8106), and the broker never
+/// asks.
+#[cfg(not(target_os = "linux"))]
+fn realtime_kit(_process: u32, _thread: u32, _priority: u32) -> Result<(), String> {
+    Err(String::from("RealtimeKit is a Linux desktop's service"))
 }
 
 fn tell_launcher_started() {

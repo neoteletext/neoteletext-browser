@@ -490,6 +490,15 @@ impl Stream {
         // SAFETY: as above.
         checked(unsafe { AudioOutputUnitStop(self.unit.0) }, "stopping the output")
     }
+
+    /// None: the render callback runs on Core Audio's own input and output
+    /// thread, which the audio hardware layer makes a time-constraint
+    /// thread for its device's cycle; the browser sets no policy of its own
+    /// over it (DEC-8106).
+    #[expect(clippy::unused_self, reason = "one signature on every platform: Linux's stream names its thread")]
+    pub const fn thread(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Drop for Stream {

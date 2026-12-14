@@ -78,7 +78,16 @@ pub struct Handlers<'a> {
     /// snapshot after the prelude, made the first time it is asked for and
     /// kept; none where none can be made, and script hosts then copy it.
     pub script_image: &'a (dyn Fn() -> Option<&'a SharedImage> + 'a),
+    /// Asks RealtimeKit to raise a thread of the sound path, when the
+    /// kernel refuses the broker (DEC-8106).
+    pub realtime_kit: &'a RealtimeKit,
 }
+
+/// What asks the desktop's RealtimeKit (`org.freedesktop.RealtimeKit1`,
+/// `MakeThreadRealtimeWithPID`) to give a thread real-time precedence: the
+/// process's and the thread's numbers in the broker's process namespace,
+/// and the priority (DEC-8106). Asked on Linux alone.
+pub type RealtimeKit = dyn Fn(u32, u32, u32) -> Result<(), String>;
 
 /// What gives a helper its connector's grant.
 pub type Granting<'a> = dyn Fn(Program, &[String], Option<u16>) -> Result<Grant, String> + 'a;
@@ -118,6 +127,11 @@ struct Helpers {
     /// sound helper's number: ended and waited for with it, as they
     /// cannot serve another.
     partners: BTreeMap<u32, BTreeSet<u32>>,
+    /// The thread given real-time precedence for each sound helper, by its
+    /// number: one at a time, the one before made ordinary when the next
+    /// is raised (DEC-8106).
+    #[cfg(target_os = "linux")]
+    raised: BTreeMap<u32, super::realtime::RaisedThread>,
 }
 
 impl Helpers {
@@ -134,6 +148,8 @@ impl Helpers {
     /// counts it.
     fn end_partners(&mut self, id: u32) {
         self.sound_channels.remove(&id);
+        #[cfg(target_os = "linux")]
+        self.raised.remove(&id);
         for partner in self.partners.remove(&id).unwrap_or_default() {
             if let Some(mut process) = self.alive.remove(&partner) {
                 let _ = process.kill();
@@ -157,7 +173,14 @@ pub const INSTRUMENTS_PROGRAM: &str = "neoteletext-instruments";
 /// # Errors
 /// When the core cannot be waited for.
 pub fn serve(mut core: Core, programs: &Path, handlers: &Handlers<'_>) -> io::Result<Exit> {
-    let mut helpers = Helpers { alive: BTreeMap::new(), next: 1, sound_channels: BTreeMap::new(), partners: BTreeMap::new() };
+    let mut helpers = Helpers {
+        alive: BTreeMap::new(),
+        next: 1,
+        sound_channels: BTreeMap::new(),
+        partners: BTreeMap::new(),
+        #[cfg(target_os = "linux")]
+        raised: BTreeMap::new(),
+    };
     while let Ok((kind, payload)) = core.channel.read_frame(MAX_REQUEST) {
         let request = match decode_request(kind, &payload) {
             Ok(request) => request,
@@ -187,6 +210,7 @@ fn answer(core: &mut Core, helpers: &mut Helpers, programs: &Path, handlers: &Ha
             return answer_spawn(core, helpers, programs, handlers, program, udp_port, &arguments);
         }
         Request::Instruments(sound) => return answer_instruments(core, helpers, programs, handlers, sound),
+        Request::RaiseThread { helper, thread } => raise_thread(helpers, handlers, helper, thread),
         Request::Kill(id) => {
             if let Some(helper) = helpers.alive.get_mut(&id) {
                 let _ = helper.kill();
@@ -323,12 +347,48 @@ fn answer_instruments(core: &mut Core, helpers: &mut Helpers, programs: &Path, h
     let path = programs.join(format!("{INSTRUMENTS_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
     match start_instruments(&path, &(handlers.environment)(Role::Instruments), channel, sound_process, id) {
         Ok(process) => {
+            // Its one thread renders, and is given real-time precedence
+            // before it reads its first request (DEC-8106); refused, it
+            // still runs, and the refusal was said.
+            #[cfg(target_os = "linux")]
+            if let Err(reason) = super::realtime::raise_instruments(process.id(), handlers.realtime_kit) {
+                eprintln!("neoteletext: the instrument process's render thread was not raised: {reason}");
+            }
             let report = process.report.to_string();
             helpers.alive.insert(id, process);
             helpers.partners.entry(sound).or_default().insert(id);
             core.channel.write(&encode_reply(&Reply::Linked { id, report })?)
         }
         Err(error) => refuse(core, format!("cannot start an instrument process: {error}")),
+    }
+}
+
+/// Gives real-time precedence to the thread `thread` of the sound helper
+/// numbered `helper`, as the sound helper numbers it in its own process
+/// namespace (DEC-8106): only a thread of that very helper, and only one
+/// of its threads at a time.
+fn raise_thread(helpers: &mut Helpers, handlers: &Handlers<'_>, helper: u32, thread: u32) -> Reply {
+    if !helpers.sound_channels.contains_key(&helper) {
+        return Reply::Failed(String::from("no such sound helper"));
+    }
+    let Some(process) = helpers.alive.get(&helper) else {
+        return Reply::Failed(String::from("no such sound helper"));
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let before = helpers.raised.get(&helper).copied();
+        match super::realtime::raise_sound_output(process.id(), thread, before, handlers.realtime_kit) {
+            Ok(raised) => {
+                helpers.raised.insert(helper, raised);
+                Reply::Done
+            }
+            Err(reason) => Reply::Failed(reason),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (process, handlers, thread);
+        Reply::Failed(String::from("the broker raises a helper's thread on Linux alone; elsewhere the output's thread raises itself"))
     }
 }
 

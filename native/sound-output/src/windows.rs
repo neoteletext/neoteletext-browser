@@ -25,7 +25,10 @@ use windows::Win32::Media::Audio::{
     IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    AVRT_PRIORITY_CRITICAL, AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, GetCurrentThread,
+    SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+};
 
 use crate::control::{Control, Follower, Wanted};
 use crate::{CHANNELS, Described, Error, Fill, Granted, Size, Trouble};
@@ -168,6 +171,13 @@ impl Stream {
         self.control.set(Wanted::Paused);
         Ok(())
     }
+
+    /// None: the thread joins the multimedia class scheduler itself, and
+    /// no broker raises it (DEC-8106).
+    #[expect(clippy::unused_self, reason = "one signature on every platform: Linux's stream names its thread")]
+    pub const fn thread(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Drop for Stream {
@@ -302,6 +312,7 @@ impl Opened {
     /// The thread's loop: follows the owner; playing, fills the room at
     /// each of the engine's events.
     fn run(self, control: &Control, mut fill: Fill, mut trouble: Trouble) {
+        let _precedence = Precedence::take();
         let mut follower = Follower::new();
         let mut running = false;
         loop {
@@ -346,6 +357,76 @@ impl Opened {
         if running {
             // SAFETY: the client is this thread's.
             let _ = unsafe { self.client.Stop() };
+        }
+    }
+}
+
+/// The multimedia class scheduler's task for audio a user plays and
+/// records with the least delay (the registry's `Multimedia\SystemProfile\
+/// Tasks\Pro Audio` under `Windows NT\CurrentVersion`), the one
+/// `sandboxing.md` section 18 names (DEC-8106).
+const TASK: windows::core::PCWSTR = windows::core::w!("Pro Audio");
+
+/// Whether the output thread's precedence was said on standard error, so
+/// that a stream opened again says nothing more.
+static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The output thread's precedence while it lives (DEC-8106): the multimedia
+/// class scheduler's "Pro Audio" task at its critical priority
+/// (`sandboxing.md` section 18), which raises the
+/// thread into the real-time band for as long as it plays and keeps a
+/// share of each processor for everything else (the scheduler's
+/// `SystemResponsiveness`, 20 per cent by default); or, where the
+/// scheduler refuses it, the highest priority of the normal class, which
+/// needs no privilege. Said once on standard error either way.
+struct Precedence(Option<HANDLE>);
+
+impl Precedence {
+    /// Joins the task, or raises the thread's priority.
+    fn take() -> Self {
+        let mut index = 0_u32;
+        // SAFETY: the task's name is a constant wide string ending in a
+        // NUL, and the index is a live u32 the call writes.
+        let joined = unsafe { AvSetMmThreadCharacteristicsW(TASK, &raw mut index) };
+        let (handle, said) = match joined {
+            Ok(handle) => {
+                // SAFETY: the handle is the one the scheduler just gave this
+                // thread.
+                let critical = unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL) };
+                let priority = match critical {
+                    Ok(()) => String::from("at its critical priority"),
+                    Err(error) => format!("at its own priority (the critical one was refused: {error})"),
+                };
+                (Some(handle), format!("the output thread joined the multimedia class scheduler's Pro Audio task, {priority}"))
+            }
+            Err(error) => {
+                // SAFETY: the pseudo-handle of the calling thread needs no
+                // closing, and the priority is one of the documented levels.
+                let raised = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+                match raised {
+                    Ok(()) => {
+                        (None, format!("the multimedia class scheduler refused the output thread ({error}): it runs at the time-critical priority instead"))
+                    }
+                    Err(also) => (
+                        None,
+                        format!("the output thread has no precedence: the multimedia class scheduler refused it ({error}), and so did its priority ({also})"),
+                    ),
+                }
+            }
+        };
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("neoteletext-sound: {said}");
+        }
+        Self(handle)
+    }
+}
+
+impl Drop for Precedence {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            // SAFETY: the handle is the one the scheduler gave this thread,
+            // given back once.
+            let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
         }
     }
 }

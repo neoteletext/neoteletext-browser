@@ -25,6 +25,7 @@ use std::process::Command;
 use crate::{Report, Role, Spawn};
 
 pub mod probe;
+pub mod realtime;
 
 /// The profile's parameters: `sandbox-exec -D NAME=value` for each, named
 /// in the profile as `(param "NAME")`. A path goes here, never into the

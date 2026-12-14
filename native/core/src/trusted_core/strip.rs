@@ -19,6 +19,9 @@ use super::Core;
 const NOTICE_TIME: Duration = Duration::from_secs(10);
 /// What the strip says while a live channel opens its connection.
 const CONNECTING: &str = "Connecting to the channel";
+/// What the strip says when a page's own sounds were stopped because they
+/// could not be rendered in time (TODO-8086 step 4).
+pub(super) const LOCAL_SOUNDS_STOPPED: &str = "This page's sound was stopped: it could not be played in time";
 
 impl Core {
     /// The strip as the session has it, with the notice while it lasts.
@@ -169,6 +172,24 @@ impl Core {
             tab.channel.helper_broke = Some(text);
         }
         self.say(String::from(text))
+    }
+
+    /// A view's local sounds were stopped (RULE-62's stop, or its
+    /// instrument process given up, DEC-7614 as TODO-8086 revises it): the
+    /// viewer is told in the strip when the view's tab is in front, rather
+    /// than left with a page gone silent with no word why, and in the
+    /// channel's Log in any case. A count of 0 is the small device buffer
+    /// given up, the sounds playing on (RULE-97), and says nothing here.
+    pub(super) fn local_sounds_stopped(&mut self, channel: u32, count: u16) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        if self.active_channel() == Some(channel) {
+            self.say_in(Some(channel), String::from(LOCAL_SOUNDS_STOPPED))
+        } else {
+            self.log(Level::Warning, Some(channel), LOCAL_SOUNDS_STOPPED);
+            Ok(())
+        }
     }
 
     /// Says `text` in the strip for a while, and in the log.

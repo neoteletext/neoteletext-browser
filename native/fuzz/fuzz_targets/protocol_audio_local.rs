@@ -15,7 +15,7 @@ use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_E
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
 use protocol::script::Refusal;
-use protocol::sound::{FromSound, MOST_PERCENT, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
+use protocol::sound::{FromSound, MOST_PERCENT, MOST_THREAD_ID, ToSound, read_from_sound, read_to_sound, write_from_sound, write_to_sound};
 
 /// The audio channels of a view.
 const CHANNELS: u8 = 4;
@@ -109,6 +109,7 @@ fuzz_target!(|data: &[u8]| {
             FromSound::CueHeard { audio_channel, number, .. } => assert!(*audio_channel < CHANNELS && *number <= MAX_CUE),
             FromSound::LocalRefused { audio_channel, what, .. } => assert!(*audio_channel < CHANNELS && *what != Refusal::Budget),
             FromSound::RenderShare { share, .. } => assert!(share.used_percent <= MOST_PERCENT && share.fair_percent <= MOST_PERCENT),
+            FromSound::OutputThread { thread } => assert!((1..=MOST_THREAD_ID).contains(thread)),
             _ => {}
         }
         let mut written = Vec::new();

@@ -39,14 +39,16 @@ const MAX_LINKS: usize = protocol::MAX_TABS;
 struct Links {
     channel: Option<confine::broker::InstrumentsLinks>,
     held: BTreeMap<u32, Arc<audio::Link>>,
+    /// Each link's silent blocks are traced (TODO-8086).
+    trace: bool,
 }
 
 impl Links {
-    fn inherited() -> Self {
+    fn inherited(trace: bool) -> Self {
         let channel = confine::broker::InstrumentsLinks::inherited()
             .inspect_err(|error| eprintln!("neoteletext-sound: no instrument processes, so no local sounds: {error}"))
             .ok();
-        Self { channel, held: BTreeMap::new() }
+        Self { channel, held: BTreeMap::new(), trace }
     }
 
     /// The link the broker handed as `link`, taken from the channel the
@@ -63,6 +65,9 @@ impl Links {
         eprintln!("neoteletext-sound: the instrument process is confined (number {link}): {}", taken.report);
         let held = audio::Link::new(taken.requests, taken.replies, audio::Deadlines::SHIPPED);
         self.held.insert(link, Arc::clone(&held));
+        if self.trace {
+            trace_silences(link, Arc::downgrade(&held));
+        }
         Ok(held)
     }
 
@@ -76,6 +81,27 @@ impl Links {
     }
 }
 
+/// Says on standard error the blocks of instrument process `number` played
+/// as silence, each time they change, until its link is gone (TODO-8086: a
+/// late block is silence and counted, never a stop).
+fn trace_silences(number: u32, link: std::sync::Weak<audio::Link>) {
+    std::thread::spawn(move || {
+        let mut said = audio::Silences::default();
+        while let Some(link) = link.upgrade() {
+            let silences = link.silences();
+            drop(link);
+            if silences != said {
+                eprintln!(
+                    "neoteletext-sound: instrument process {number}: {} blocks late and silent, {} not asked while it owed two",
+                    silences.late, silences.held_back
+                );
+                said = silences;
+            }
+            std::thread::sleep(TRACE_EVERY);
+        }
+    });
+}
+
 /// Plays the voice operations the trusted core sends on standard input
 /// through the default output device, and tells it on standard output
 /// which channels sound, until it closes the pipe or says to stop.
@@ -83,9 +109,9 @@ impl Links {
 /// # Errors
 /// No output device, a malformed message, or a pipe that fails.
 pub fn run() -> Result<(), String> {
-    let mut links = Links::inherited();
-    let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
     let trace = std::env::var_os("NEOTELETEXT_AUDIO_TRACE").is_some();
+    let mut links = Links::inherited(trace);
+    let mut speaker = Speaker::open().map_err(|reason| format!("no sound: {reason}"))?;
     let (wakes, woken) = mpsc::channel();
     // The trusted core's messages, read on a thread of their own.
     let from_core = wakes.clone();
@@ -141,6 +167,7 @@ pub fn run() -> Result<(), String> {
     }
     drop(wakes);
     let mut output = BufWriter::new(io::stdout().lock());
+    tell_output_thread(&speaker, &mut output)?;
     // The device's buffer (page-rules.md RULE-97): what it grants, and the
     // policy of when it is small.
     let (offered, rate_hz) = speaker.offered();
@@ -198,10 +225,18 @@ fn resize(speaker: &mut Speaker, output: &mut impl io::Write, change: audio::buf
         (Change::Small, Some(frames)) => Size::Frames(frames),
         (Change::Usual | Change::FallBack, _) => audio::buffer::usual(offered, rate_hz),
     };
-    match speaker.reopen(size) {
-        Err(error) => eprintln!("neoteletext-sound: the audio output's buffer: {error}"),
-        Ok(()) if trace => eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size()),
-        Ok(()) => {}
+    let thread_before = speaker.output_thread();
+    if let Err(error) = speaker.reopen(size) {
+        eprintln!("neoteletext-sound: the audio output's buffer: {error}");
+    } else {
+        if trace {
+            eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size());
+        }
+        // A stream opened again has a thread of its own; one left as it
+        // was keeps its thread, already named.
+        if speaker.output_thread() != thread_before {
+            tell_output_thread(speaker, output)?;
+        }
     }
     if change == Change::FallBack {
         let views = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views_with_locals();
@@ -287,6 +322,17 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
 }
 
 /// Writes one message to the trusted core, at once.
+/// Names the output device's thread to the trusted core, where the
+/// platform makes it the browser's own (Linux), so that the broker may give
+/// it real-time precedence (DEC-8106): each time a stream opens, as each has
+/// a thread of its own.
+fn tell_output_thread(speaker: &Speaker, output: &mut impl io::Write) -> Result<(), String> {
+    match speaker.output_thread() {
+        Some(thread) => tell(output, &FromSound::OutputThread { thread }),
+        None => Ok(()),
+    }
+}
+
 fn tell(output: &mut impl io::Write, message: &FromSound) -> Result<(), String> {
     write_from_sound(output, message).and_then(|()| output.flush().map_err(Into::into)).map_err(|error| format!("cannot write to the trusted core: {error}"))
 }

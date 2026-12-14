@@ -4,43 +4,78 @@
 //! helper, which holds the sound server's socket, never reads a bank
 //! image, a setup block or a MIDI message itself: it hands them on,
 //! bounded and unread, and takes back only fixed-format blocks of samples
-//! and meters (`protocol::instruments`), each checked as it is read.
+//! and meters (`protocol::instruments`), each checked as it is decoded.
 //!
-//! RULE-62's latency is kept (REQ-6535, as DEC-7888 amends it): a block
-//! is asked for in the step it is played in, except for a view the render
-//! budget has stepped down, whose blocks are asked for a step ahead. At
-//! each 128-sample step the audio thread asks for every device's block,
-//! with the messages due in it, of every instrument process, before it
-//! waits for any ([`Link::ask`], then [`Link::gather`]; DEC-7888 item 3):
-//! the processes, one per channel identity, render on their own cores at
-//! once, and the thread waits for the slowest, not the sum. The request is
-//! encoded into a buffer on the stack and the answer comes through a
-//! bounded channel from the link's reader thread, so the audio thread
-//! neither allocates nor frees. An answer that comes while another is
-//! awaited is held for its own gather.
+//! **Asked a block ahead, read when played** (TODO-8086, the pattern of a
+//! web browser's audio output: its audio thread takes the buffer asked for
+//! at its last callback and at once asks for the next). At each 128-sample
+//! step the audio thread gathers the block of each device it asked for at
+//! the step before, then asks for the next, with the messages due in it
+//! (`local.rs`): the instrument process renders a block while the mix
+//! plays the one before, rather than while the audio thread waits. A
+//! message is placed in the block that holds its sample at its own offset,
+//! so the lead delays every message by the same block, 2.67 milliseconds
+//! (REQ-6535), and never reorders two. A strip's first blocks, which no
+//! step before asked for, are asked and gathered in their own step. Every
+//! device of every instrument process is asked before any block is waited
+//! for (DEC-7888 item 3), so the processes, one per channel identity,
+//! render on their own cores at once.
 //!
-//! The instrument process is untrusted: a block that does not come in its
-//! step's time is silence, and after [`MISSES_BEFORE_GIVING_UP`] running,
-//! or any message out of its bounds, or the end of its pipe, the link has
-//! failed for good. Every local sound is then silent, its views are told
-//! their local sounds were stopped (RULE-62's overrun report), and no
-//! request is written again, so a stalled or hostile instrument process
-//! costs the audio thread at most each step's share of the render budget
-//! ([`StepWaits`]) for a few steps.
+//! **Waiting on the pipe itself.** No thread stands between the audio
+//! thread and the instrument process: the audio thread waits until the
+//! reply pipe is readable (`confine::wait_readable`, to the microsecond),
+//! reads what has come without blocking and decodes it in place
+//! (`protocol::instruments::decode_from_instruments`), so it neither
+//! allocates nor frees, and no other thread's turn on a processor comes
+//! between a block's arrival and its use. The instrument process writes
+//! each answer in one write, within the bytes a pipe writes whole, so one
+//! wake is one whole answer. A block's request is written to a pipe as
+//! before: one request is a few dozen bytes. The reader of the trusted
+//! core reads the same pipe for a start's answer, under the same lock,
+//! which either thread holds only to read what is there, never to wait.
+//! On Windows an anonymous pipe cannot be waited on with a time limit, so
+//! a thread copies its bytes as they come and the audio thread waits on
+//! those (`replies.rs`); everything after the bytes is the same.
+//!
+//! **Until the device needs the samples, and no longer.** Every wait of a
+//! device buffer ends at one deadline, [`buffer_deadline`]: the buffer's
+//! start, plus [`LOCAL_RENDER_SHARE_PERCENT`] of the buffer's own time, the
+//! time left before the device needs the samples with the rest kept for
+//! mixing and the limiter (DEC-7888 items 1 and 3). The samples stay in a
+//! pipe: shared memory would need a mapping made and handed over by the
+//! broker on three systems, and a block is 317 bytes, one copy.
+//!
+//! **A late block is silence, never a stop.** A block that has not come by
+//! its deadline is silence, and counted ([`Link::silences`], in the audio
+//! trace); when it comes it is passed over by its sequence, stale, and the
+//! process catches up with the next. A device whose request before last is
+//! still unanswered is not asked again until it is, its block silence too,
+//! so a process that falls behind holds at most two requests of each
+//! device and the pipe never fills with requests it will never answer in
+//! time. The link fails for good only on what a working process never
+//! does: a message out of its bounds, a block it was not asked for or out
+//! of order, an answer to no start, the end of its pipe, or no answer at
+//! all for [`Deadlines::answer`], a process stuck. Every local sound is
+//! then silent, its views are told their local sounds were stopped
+//! (RULE-62's overrun report, which the trusted strip shows), and no
+//! request is written again.
 
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError, Weak};
+use std::fs::File;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use protocol::audio::LocalStart;
 use protocol::instruments::{
-    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_INSTRUMENTS, MAX_RENDER_BYTES, METER_PARTS, PartMeter, PlacedBytes, RenderHead, Start,
-    TAP_CHANNELS, TapBlock, ToInstruments, encode_render, read_from_instruments, write_to_instruments,
+    Block, ChannelMasks, FromInstruments, MAX_BLOCK_SAMPLES, MAX_FROM_INSTRUMENTS_FRAME, MAX_INSTRUMENTS, MAX_RENDER_BYTES, METER_PARTS, PartMeter,
+    PlacedBytes, RenderHead, Start, TAP_CHANNELS, TapBlock, ToInstruments, decode_from_instruments, encode_render, write_to_instruments,
 };
 
-use super::resample::MIX_RATE_HZ;
+use replies::Replies;
+pub use replies::ReplyEnd;
+
+mod replies;
 
 // The link's block is the mixer's pulled block (RULE-62), and a whole
 // block of taps, which the mixer keeps (the engine's DEC-7022 item 1);
@@ -53,140 +88,122 @@ const _: () = assert!(TAP_CHANNELS + 1 == neoteletext_audio_mix::VOICES);
 
 /// Microseconds in a second.
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
-/// The share of each step's time the audio thread may spend waiting on
-/// local sounds, in per cent (DEC-7888 item 1, `LOCAL_RENDER_SHARE`,
-/// script-api.md section 3.5.2): the rest is left for mixing, the limiter
-/// and scheduling jitter. Starred in the specification until the mixer's
-/// own cost per view is measured.
+/// The share of each device buffer's time the audio thread may spend
+/// waiting on local sounds, in per cent (DEC-7888 item 1,
+/// `LOCAL_RENDER_SHARE`, script-api.md section 3.5.2): the rest is left for
+/// mixing, the limiter and scheduling jitter. Starred in the specification
+/// until the mixer's own cost per view is measured.
 pub const LOCAL_RENDER_SHARE_PERCENT: u64 = 70;
 /// Per cent of a whole.
 const PERCENT: u64 = 100;
-/// The samples of the mix one step renders: a pulled block.
-const STEP_SAMPLES: u64 = MAX_BLOCK_SAMPLES as u64;
 /// How long the reader of the trusted core waits for an instrument to be
 /// made: on that thread alone, never the audio thread's. Making one and
 /// reading its banks and setup block takes well under a millisecond; a
 /// second covers a loaded machine, while an instrument process that
 /// takes longer holds up the trusted core's next operations by no more.
 const START_DEADLINE: Duration = Duration::from_secs(1);
-/// Blocks running that did not come in their step's time, after which the
-/// link has failed (DEC-7614): eight steps, 21 milliseconds, two usual
-/// device buffers. A process that misses that many steps running is not
-/// held up by a passing hiccup of the machine but stalled or hostile, and
-/// until it fails each step it costs the audio thread its wait (the
-/// step's share of the budget, `StepWaits`), so eight bounds what it can
-/// take from every other tab to eight steps' share of the budget. Its own value since
-/// TODO-7757 step 3, no longer RULE-62's count of buffers.
-pub const MISSES_BEFORE_GIVING_UP: u32 = 8;
-/// Blocks the reader thread may hold for the audio thread: one for each
-/// device of the process asked at once, and as many again for blocks that
-/// came after their step's time and wait to be passed over.
-const BLOCKS_WAITING: usize = 2 * MAX_INSTRUMENTS;
-/// Answers to a start the reader thread may hold: starts are made one at a
-/// time, and a start that is not answered in its time fails the link.
-const STARTS_WAITING: usize = 1;
+/// How long a process may owe an answer before it is taken for stuck and
+/// its link fails (TODO-8086). A working process answers a block in about
+/// a millisecond on oldvga, the slowest machine measured (the TB-303's
+/// greatest, 1,017 microseconds, December 2026), and a fair scheduler
+/// gives a runnable process its turn within a few of its slices however
+/// loaded the machine (oldvga's 4-thread hog delayed the instrument
+/// process by single milliseconds): a second owed is hundreds of times
+/// either, the same second the trusted core gives an instrument to be
+/// made, while a page silent for a second has already been heard to stop.
+const ANSWER_CEILING: Duration = START_DEADLINE;
+/// How long [`Deadlines::OFFLINE`] waits for a block or a start before
+/// taking the instrument for hung: far past the slowest block measured,
+/// 3.5 million instructions (DEC-7888), on any machine that runs the
+/// browser.
+const OFFLINE_CEILING: Duration = Duration::from_secs(60);
+/// The requests of one device the process may owe at once: the block asked
+/// a step ahead, and the one before it, if it came late. A device whose
+/// request before last is unanswered is not asked again (`local.rs`).
+pub(super) const REQUESTS_IN_FLIGHT: usize = 2;
+/// The blocks held for their gathers, each in the place its sequence
+/// gives it: every request the process may owe, so no two owed share a
+/// place.
+const HELD_BLOCKS: usize = REQUESTS_IN_FLIGHT * MAX_INSTRUMENTS;
+/// The answers read at once: one step's of the page with the most devices
+/// measured, orbital defence's nine (regisdemo page 541), with room.
+const READ_FRAMES: usize = 16;
+/// The bytes read at once.
+const READ_BYTES: usize = READ_FRAMES * MAX_FROM_INSTRUMENTS_FRAME;
 
 /// How long the link waits for its answers, and whether a buffer's own
 /// time is a deadline too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deadlines {
     /// For one block, on the audio thread. `None` where a device waits
-    /// for each buffer: the wait ends when the step's share of the render
-    /// budget of the buffer being filled is spent (DEC-7888 item 3), so a
-    /// small buffer and a large one both keep the thread within
-    /// `LOCAL_RENDER_SHARE` (TODO-7757 step 9). `Some` where no device
-    /// waits: as long as this from the request, a ceiling against an
-    /// instrument that has hung, not a budget.
+    /// for each buffer: the wait ends at the buffer's deadline
+    /// ([`buffer_deadline`]), the time left before the device needs the
+    /// samples. `Some` where no device waits: as long as this from the
+    /// request, a ceiling against an instrument that has hung, not a
+    /// budget.
     pub block: Option<Duration>,
     /// For an instrument to be made.
     pub start: Duration,
+    /// For any answer owed, after which the process is stuck and its link
+    /// fails.
+    pub answer: Duration,
     /// Whether a view whose local sounds take longer to render than the
     /// buffers they fill, for [`LOCAL_OVERRUN_BUFFERS`] running, is
     /// stopped (RULE-62): only where a device waits for each buffer
     /// (DEC-7681). Where none does, rendering slowly costs no one a
     /// buffer, and stopping the sounds would make what is rendered depend
     /// on the machine's load.
+    ///
+    /// [`LOCAL_OVERRUN_BUFFERS`]: super::LOCAL_OVERRUN_BUFFERS
     pub overrun_stops: bool,
 }
 
 impl Deadlines {
-    /// The browser's: a block waited for as long as its step's share of
-    /// the render budget, a second for a start, and a view that overruns
-    /// its buffers stopped.
-    pub const SHIPPED: Self = Self { block: None, start: START_DEADLINE, overrun_stops: true };
+    /// The browser's: a block waited for until the buffer's deadline, a
+    /// second for a start or any answer, and a view that overruns its
+    /// buffers stopped.
+    pub const SHIPPED: Self = Self { block: None, start: START_DEADLINE, answer: ANSWER_CEILING, overrun_stops: true };
     /// For rendering that no device waits for (`neoteletext-script-run`'s
     /// file) and for tests on a loaded machine: a block may take as long
     /// as a start, and a view is never stopped for overrunning, so a slow
     /// build never turns a note into silence.
-    pub const PATIENT: Self = Self { block: Some(START_DEADLINE), start: START_DEADLINE, overrun_stops: false };
+    pub const PATIENT: Self = Self { block: Some(START_DEADLINE), start: START_DEADLINE, answer: ANSWER_CEILING, overrun_stops: false };
     /// For sound rendered offline (`neoteletext-script-run render`,
     /// script-api.md section 3.5.11): no device waits, so a block is
     /// waited for as long as it takes to render, whatever the machine's
     /// load, and a view is never stopped. The wait is a ceiling against an
     /// instrument that has hung, not a budget.
-    pub const OFFLINE: Self = Self { block: Some(OFFLINE_CEILING), start: OFFLINE_CEILING, overrun_stops: false };
+    pub const OFFLINE: Self = Self { block: Some(OFFLINE_CEILING), start: OFFLINE_CEILING, answer: OFFLINE_CEILING, overrun_stops: false };
 }
 
-/// What the audio thread may still wait on local sounds in the device
-/// buffer it is filling, shared among the buffer's steps as they come
-/// (DEC-7888 item 3: "the wait for the gathered blocks ends when the
-/// step's share of the budget is spent"). The budget is
-/// [`LOCAL_RENDER_SHARE_PERCENT`] of the buffer's own time, so it follows
-/// the buffer RULE-97's policy has the device open with: 3,733
-/// microseconds over the two steps of the small buffer of 256 frames,
-/// 14,933 over the eight of 1,024. Each step may wait for what is left of
-/// it, shared over the steps left, so a step that waited less leaves the
-/// rest to those after it, and the waits of a whole buffer, however many
-/// steps and rounds it takes, never pass its budget. The densest family
-/// renders its block in 16.4 per cent of a step on oldvga, the slowest
-/// machine measured (DEC-7888's table), well within a step's share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct StepWaits {
-    /// What is left of the buffer's budget.
-    left: Duration,
-    /// The steps of the mix the buffer has yet to render, as its length
-    /// gives them.
-    steps_left: u32,
+/// When the waits on local sounds of a device buffer of `frames` at
+/// `rate_hz`, begun at `began`, end (DEC-7888 item 3, TODO-8086): when
+/// [`LOCAL_RENDER_SHARE_PERCENT`] of the buffer's own time has passed. The
+/// device asks for a buffer while the one before plays, so the samples
+/// are needed within one buffer's time of the ask; the share left after
+/// the deadline is for mixing and the limiter. It follows the buffer
+/// RULE-97's policy has the device open with: 3,733 microseconds for the
+/// small buffer of 256 frames at 48 kHz, 14,933 for 1,024. A buffer
+/// rendered in pieces (`SCRATCH_FRAMES`) has a deadline for each, which
+/// together are the buffer's.
+#[must_use]
+pub(super) fn buffer_deadline(began: Instant, frames: usize, rate_hz: u32) -> Instant {
+    let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+    let rate_hz = u64::from(rate_hz.max(1));
+    let share_us =
+        frames.saturating_mul(MICROSECONDS_PER_SECOND).saturating_mul(LOCAL_RENDER_SHARE_PERCENT).checked_div(rate_hz.saturating_mul(PERCENT)).unwrap_or(0);
+    began.checked_add(Duration::from_micros(share_us)).unwrap_or(began)
 }
 
-impl StepWaits {
-    /// The budget of a device buffer of `frames` at `rate_hz`, over the
-    /// steps of the mix it takes, rounded up so no step is given another's
-    /// share. A buffer rendered in pieces (`SCRATCH_FRAMES`) has a budget
-    /// for each, which together are the buffer's.
-    #[must_use]
-    pub(super) fn for_buffer(frames: usize, rate_hz: u32) -> Self {
-        let frames = u64::try_from(frames).unwrap_or(u64::MAX);
-        let rate_hz = u64::from(rate_hz.max(1));
-        let budget_us =
-            frames.saturating_mul(MICROSECONDS_PER_SECOND).saturating_mul(LOCAL_RENDER_SHARE_PERCENT).checked_div(rate_hz.saturating_mul(PERCENT)).unwrap_or(0);
-        let mixed = frames.saturating_mul(u64::from(MIX_RATE_HZ)).div_ceil(rate_hz);
-        let steps = mixed.div_ceil(STEP_SAMPLES);
-        Self { left: Duration::from_micros(budget_us), steps_left: u32::try_from(steps).unwrap_or(u32::MAX) }
-    }
-
-    /// How long the next step may wait for its blocks: what is left of the
-    /// budget shared over the steps left, or all of it for a step past
-    /// those the buffer's length gave (the mix's blocks fall across
-    /// buffers, so one buffer may take one step more).
-    #[must_use]
-    pub(super) fn allowance(&self) -> Duration {
-        self.left.checked_div(self.steps_left.max(1)).unwrap_or(Duration::ZERO)
-    }
-
-    /// A step's local sounds took `waited`: the steps after it share what
-    /// is left.
-    pub(super) fn spent(&mut self, waited: Duration) {
-        self.left = self.left.saturating_sub(waited);
-        self.steps_left = self.steps_left.saturating_sub(1);
-    }
+/// The blocks a link played as silence (TODO-8086), each counted once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Silences {
+    /// Blocks that had not come by their deadline.
+    pub late: u64,
+    /// Blocks not asked for, while the device's request before last was
+    /// unanswered or a start held the pipe.
+    pub held_back: u64,
 }
-
-/// How long [`Deadlines::OFFLINE`] waits for a block or a start before
-/// taking the instrument for hung: far past the slowest block measured,
-/// 3.5 million instructions (DEC-7888), on any machine that runs the
-/// browser.
-const OFFLINE_CEILING: Duration = Duration::from_secs(60);
 
 /// The sound helper's end of the link.
 pub struct Link {
@@ -194,36 +211,60 @@ pub struct Link {
     /// and ends with it held, the audio thread a block's request, without
     /// ever waiting for it (`try_lock`).
     requests: Mutex<Box<dyn Write + Send>>,
-    /// The answers to starts, held by a start while it waits, so starts
-    /// are made one at a time.
-    started: Mutex<Receiver<(u32, bool)>>,
-    /// The blocks, taken on the audio thread alone.
-    blocks: Mutex<Gather>,
+    /// The answers' pipe, waited on without a lock.
+    replies: Replies,
+    /// What was read of it: held by either reader only while it reads
+    /// what has come, never while it waits.
+    reading: Mutex<Reading>,
+    /// Starts are made one at a time.
+    starting: Mutex<()>,
     /// The link failed for good.
     failed: AtomicBool,
     /// The number the next local sound is given.
     next_local: AtomicU32,
-    /// The number the next block's request is given.
-    next_sequence: AtomicU32,
-    /// Blocks running that did not come in their time.
-    misses: AtomicU32,
+    /// The sequence of the last block asked for, 0 before any.
+    asked: AtomicU32,
+    /// The sequence of the last block that came, 0 before any: the process
+    /// answers in the order asked.
+    answered: AtomicU32,
+    /// Microseconds from `epoch` to when the process last answered, or
+    /// was asked with nothing owed: it is stuck once it owes an answer
+    /// longer than [`Deadlines::answer`] after it.
+    progress_us: AtomicU64,
+    epoch: Instant,
+    /// Blocks played as silence, as [`Silences`] counts them.
+    late: AtomicU64,
+    held_back: AtomicU64,
     deadlines: Deadlines,
 }
 
-/// The blocks as they come, and those that came while another was
-/// awaited, each held in the place its sequence gives it until it is
-/// gathered or another takes its place.
-struct Gather {
-    blocks: Receiver<Block>,
+/// The bytes read from the answers' pipe and not yet decoded, the blocks
+/// decoded and not yet gathered, and the answer to the start awaited.
+struct Reading {
+    bytes: Box<[u8; READ_BYTES]>,
+    length: usize,
     held: Box<[Option<Block>]>,
+    /// The local sound whose start awaits its answer.
+    starting: Option<u32>,
+    /// That answer, once read: whether its instrument was made.
+    started: Option<bool>,
 }
 
-impl Gather {
+impl Reading {
     /// The place of the block of `sequence` among the held.
     fn place(&mut self, sequence: u32) -> Option<&mut Option<Block>> {
         let length = u32::try_from(self.held.len()).ok()?;
         self.held.get_mut(usize::try_from(sequence.checked_rem(length)?).ok()?)
     }
+}
+
+/// Whether sequence `later` comes after `earlier`: sequences count up and
+/// wrap, so the one ahead is the one less than half the sequences ahead.
+const fn after(later: u32, earlier: u32) -> bool {
+    /// Half the sequences.
+    const HALF: u32 = u32::MAX / 2;
+    let ahead = later.wrapping_sub(earlier);
+    ahead != 0 && ahead <= HALF
 }
 
 /// What became of a block's request.
@@ -244,7 +285,7 @@ pub(super) enum Asked {
 pub(super) enum Gathered {
     /// The block came.
     Came,
-    /// It did not come in its time: silence, and one more miss.
+    /// It did not come by its deadline: silence.
     Late,
     /// The link has failed.
     Lost,
@@ -252,25 +293,30 @@ pub(super) enum Gathered {
 
 impl Link {
     /// The link over the instrument process's two pipes: `requests` its
-    /// standard input, `replies` its standard output, read on a thread of
-    /// the link's own.
+    /// standard input, `replies` its standard output.
     #[must_use]
-    pub fn new(requests: impl Write + Send + 'static, replies: impl Read + Send + 'static, deadlines: Deadlines) -> Arc<Self> {
-        let (started_sender, started) = sync_channel(STARTS_WAITING);
-        let (blocks_sender, blocks) = sync_channel(BLOCKS_WAITING);
-        let link = Arc::new(Self {
+    pub fn new(requests: impl Write + Send + 'static, replies: impl Into<ReplyEnd>, deadlines: Deadlines) -> Arc<Self> {
+        Arc::new(Self {
             requests: Mutex::new(Box::new(requests)),
-            started: Mutex::new(started),
-            blocks: Mutex::new(Gather { blocks, held: vec![None; BLOCKS_WAITING].into_boxed_slice() }),
+            replies: Replies::new(File::from(replies.into())),
+            reading: Mutex::new(Reading {
+                bytes: Box::new([0; READ_BYTES]),
+                length: 0,
+                held: vec![None; HELD_BLOCKS].into_boxed_slice(),
+                starting: None,
+                started: None,
+            }),
+            starting: Mutex::new(()),
             failed: AtomicBool::new(false),
             next_local: AtomicU32::new(1),
-            next_sequence: AtomicU32::new(1),
-            misses: AtomicU32::new(0),
+            asked: AtomicU32::new(0),
+            answered: AtomicU32::new(0),
+            progress_us: AtomicU64::new(0),
+            epoch: Instant::now(),
+            late: AtomicU64::new(0),
+            held_back: AtomicU64::new(0),
             deadlines,
-        });
-        let watched = Arc::downgrade(&link);
-        std::thread::spawn(move || read_replies(replies, &started_sender, &blocks_sender, &watched));
-        link
+        })
     }
 
     /// Whether a view whose local sounds overrun their buffers is stopped
@@ -281,15 +327,15 @@ impl Link {
         self.deadlines.overrun_stops
     }
 
-    /// When a step's gather stops waiting for this process's block asked
-    /// at `asked_at`: at `step_deadline`, where the step's share of the
-    /// render budget is spent ([`StepWaits`]), or where no device waits,
-    /// the link's ceiling after the request.
+    /// When a gather stops waiting for this process's block, gathered at
+    /// `gathered_at` in a buffer whose waits end at `buffer_deadline`: at
+    /// that deadline, or where no device waits, the link's ceiling after
+    /// the gather began.
     #[must_use]
-    pub(super) fn block_deadline(&self, asked_at: Instant, step_deadline: Instant) -> Instant {
+    pub(super) fn block_deadline(&self, gathered_at: Instant, buffer_deadline: Instant) -> Instant {
         match self.deadlines.block {
-            None => step_deadline,
-            Some(ceiling) => asked_at.checked_add(ceiling).unwrap_or(asked_at),
+            None => buffer_deadline,
+            Some(ceiling) => gathered_at.checked_add(ceiling).unwrap_or(gathered_at),
         }
     }
 
@@ -299,9 +345,32 @@ impl Link {
         self.failed.load(Ordering::Relaxed)
     }
 
+    /// The blocks played as silence so far, for the audio trace.
+    #[must_use]
+    pub fn silences(&self) -> Silences {
+        Silences { late: self.late.load(Ordering::Relaxed), held_back: self.held_back.load(Ordering::Relaxed) }
+    }
+
     fn fail(&self, why: &str) {
         if !self.failed.swap(true, Ordering::Relaxed) {
             eprintln!("neoteletext-sound: the instrument process failed ({why}): local sounds are silent");
+        }
+    }
+
+    /// Microseconds since the link was made.
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    /// Fails the link if the process has owed an answer longer than
+    /// [`Deadlines::answer`]: stuck, not slow.
+    fn check_stuck(&self) {
+        if self.asked.load(Ordering::Relaxed) == self.answered.load(Ordering::Relaxed) {
+            return;
+        }
+        let owed_us = self.now_us().saturating_sub(self.progress_us.load(Ordering::Relaxed));
+        if u128::from(owed_us) > self.deadlines.answer.as_micros() {
+            self.fail("it answered nothing for as long as an answer may take");
         }
     }
 
@@ -315,8 +384,13 @@ impl Link {
         if self.failed() {
             return None;
         }
-        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one_at_a_time = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         let local = self.next_local.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+            reading.starting = Some(local);
+            reading.started = None;
+        }
         let message = ToInstruments::Start(Start {
             local,
             family: start.family,
@@ -336,17 +410,55 @@ impl Link {
         }
         let deadline = Instant::now().checked_add(self.deadlines.start)?;
         loop {
-            match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok((answered, made)) if answered == local => return made.then_some(local),
-                // An answer to an earlier start: none is awaited but this.
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    self.fail("no instrument made in time");
+            {
+                let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(why) = self.read_come(&mut reading) {
+                    drop(reading);
+                    self.fail(&why);
                     return None;
                 }
-                Err(RecvTimeoutError::Disconnected) => return None,
+                if let Some(made) = reading.started.take() {
+                    return made.then_some(local);
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.fail("no instrument made in time");
+                return None;
+            }
+            if let Err(error) = self.replies.wait(left) {
+                self.fail(&error.to_string());
+                return None;
+            }
+            if self.failed() {
+                return None;
             }
         }
+    }
+
+    /// Whether the process still owes the block asked for as `sequence`,
+    /// once what it has written is read: a device that owes its request
+    /// before last is not asked again until it is answered, or the process
+    /// is found stuck. On the audio thread: no wait.
+    #[must_use]
+    pub(super) fn owes(&self, sequence: u32) -> bool {
+        let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = self.read_come(&mut reading);
+        drop(reading);
+        if let Err(why) = read {
+            self.fail(&why);
+            return false;
+        }
+        let owed = after(sequence, self.answered.load(Ordering::Relaxed));
+        if owed {
+            self.check_stuck();
+        }
+        owed
+    }
+
+    /// A block played as silence without being asked for.
+    pub(super) fn held_back(&self) {
+        self.held_back.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Asks for the next block of local sound `local`, `samples` long, with
@@ -359,18 +471,27 @@ impl Link {
         if self.failed() {
             return Asked::Lost;
         }
-        let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let mut requests = match self.requests.try_lock() {
+            Ok(requests) => requests,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Asked::Busy,
+        };
+        // Sequences are given with the pipe held, so they go out in order.
+        let last = self.asked.load(Ordering::Relaxed);
+        let sequence = last.wrapping_add(1);
         let mut request = [0_u8; MAX_RENDER_BYTES];
         let Ok(length) = encode_render(&mut request, RenderHead { local, sequence, release, fewer_voices, samples }, placed, taps) else {
             // Only a block out of the mixer's bounds: every message was
             // checked as it was placed.
             return Asked::Busy;
         };
-        let mut requests = match self.requests.try_lock() {
-            Ok(requests) => requests,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Asked::Busy,
-        };
+        // The clock of an owed answer starts with the first request owed.
+        if last == self.answered.load(Ordering::Relaxed) {
+            self.progress_us.store(self.now_us(), Ordering::Relaxed);
+        }
+        // Before the write: its answer may be read on another thread at
+        // once, and must not be taken for one never asked.
+        self.asked.store(sequence, Ordering::Relaxed);
         let written = requests.write_all(request.get(..length).unwrap_or_default()).and_then(|()| requests.flush());
         drop(requests);
         if written.is_err() {
@@ -382,9 +503,9 @@ impl Link {
 
     /// Takes the block asked for as `sequence` into `out`, which is as long
     /// as the block asked for, and keeps each part's meter after it in
-    /// `meters` and the sound's channel masks in `masks`; waiting until
-    /// `deadline` at most. A block that does not come by then is silence
-    /// and one more miss. On the audio thread: no allocation.
+    /// `meters` and the sound's channel masks in `masks`; waiting on the
+    /// pipe until `deadline` at most. A block that has not come by then is
+    /// silence, and counted. On the audio thread: no allocation.
     pub(super) fn gather(
         &self,
         sequence: u32,
@@ -394,47 +515,103 @@ impl Link {
         masks: &mut ChannelMasks,
     ) -> Gathered {
         out.fill(0);
-        if self.failed() {
-            return Gathered::Lost;
+        loop {
+            if self.failed() {
+                return Gathered::Lost;
+            }
+            {
+                let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(why) = self.read_come(&mut reading) {
+                    drop(reading);
+                    self.fail(&why);
+                    return Gathered::Lost;
+                }
+                let came = reading.place(sequence).and_then(|place| place.take_if(|block| block.sequence == sequence));
+                drop(reading);
+                if let Some(block) = came {
+                    if block.count != out.len() {
+                        self.fail("a block of the wrong length");
+                        return Gathered::Lost;
+                    }
+                    out.copy_from_slice(block.samples());
+                    *meters = block.meters;
+                    *masks = block.masks;
+                    return Gathered::Came;
+                }
+            }
+            // Answered and not held: it was passed over and will not come.
+            let owed = after(sequence, self.answered.load(Ordering::Relaxed));
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !owed || left.is_zero() {
+                self.late.fetch_add(1, Ordering::Relaxed);
+                self.check_stuck();
+                return Gathered::Late;
+            }
+            if let Err(error) = self.replies.wait(left) {
+                self.fail(&error.to_string());
+                return Gathered::Lost;
+            }
         }
-        let mut gather = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut came = gather.place(sequence).and_then(|place| place.take_if(|block| block.sequence == sequence));
-        while came.is_none() {
-            match gather.blocks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(block) if block.sequence == sequence => came = Some(block),
-                // Another device's, asked in the same step and gathered
-                // later; or one that came after its time, which the next
-                // block in its place passes over.
-                Ok(block) => {
-                    if let Some(place) = gather.place(block.sequence) {
+    }
+
+    /// Reads what the process has written, without waiting, and decodes
+    /// every whole answer in it: a block held in its place for its gather,
+    /// passing over the stale one there; a start's answer for its start.
+    /// An error, the link's failure, for anything a working process never
+    /// sends. Nothing is allocated but on an error.
+    fn read_come(&self, reading: &mut Reading) -> Result<(), String> {
+        loop {
+            let length = reading.length;
+            // Never empty: every whole answer is decoded as it is read, and
+            // what is left is less than one.
+            let Some(free) = reading.bytes.get_mut(length..).filter(|free| !free.is_empty()) else { return Err(String::from("an answer past its bound")) };
+            let read = match self.replies.read_now(free) {
+                Ok(None) => return Ok(()),
+                Ok(Some(0)) => return Err(String::from("its pipe closed")),
+                Ok(Some(read)) => read,
+                Err(error) => return Err(error.to_string()),
+            };
+            reading.length = length.saturating_add(read);
+            self.decode(reading)?;
+        }
+    }
+
+    /// Decodes every whole answer read, keeping the part of one still to
+    /// come.
+    fn decode(&self, reading: &mut Reading) -> Result<(), String> {
+        let mut used = 0_usize;
+        loop {
+            let come = reading.bytes.get(used..reading.length).unwrap_or_default();
+            let Some((answer, length)) = decode_from_instruments(come).map_err(|error| format!("a bad message: {error}"))? else { break };
+            used = used.saturating_add(length);
+            match answer {
+                FromInstruments::Block(block) => {
+                    let (answered, asked) = (self.answered.load(Ordering::Relaxed), self.asked.load(Ordering::Relaxed));
+                    // In the order asked, each once, none never asked.
+                    if !after(block.sequence, answered) || after(block.sequence, asked) {
+                        return Err(format!("a block it was not asked for, or out of order (sequence {})", block.sequence));
+                    }
+                    self.answered.store(block.sequence, Ordering::Relaxed);
+                    self.progress_us.store(self.now_us(), Ordering::Relaxed);
+                    let sequence = block.sequence;
+                    if let Some(place) = reading.place(sequence) {
                         *place = Some(block);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    drop(gather);
-                    if self.misses.fetch_add(1, Ordering::Relaxed) >= MISSES_BEFORE_GIVING_UP.saturating_sub(1) {
-                        self.fail("its blocks stopped coming in time");
+                FromInstruments::Started { local, made } => {
+                    if reading.starting != Some(local) {
+                        return Err(String::from("an answer to no start"));
                     }
-                    return Gathered::Late;
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    drop(gather);
-                    self.fail("its pipe closed");
-                    return Gathered::Lost;
+                    reading.starting = None;
+                    reading.started = Some(made);
+                    self.progress_us.store(self.now_us(), Ordering::Relaxed);
                 }
             }
         }
-        drop(gather);
-        let Some(block) = came else { return Gathered::Late };
-        if block.count != out.len() {
-            self.fail("a block of the wrong length");
-            return Gathered::Lost;
-        }
-        out.copy_from_slice(block.samples());
-        *meters = block.meters;
-        *masks = block.masks;
-        self.misses.store(0, Ordering::Relaxed);
-        Gathered::Came
+        let length = reading.length;
+        reading.bytes.copy_within(used..length, 0);
+        reading.length = length.saturating_sub(used);
+        Ok(())
     }
 
     /// The local sound ended: its instrument is forgotten. Never on the
@@ -451,70 +628,35 @@ impl Link {
     }
 }
 
-/// The link's reader: every answer of the instrument process, read and
-/// checked (`read_from_instruments`), handed to whoever waits for it,
-/// until its pipe ends or it breaks a bound, when the link has failed.
-fn read_replies(replies: impl Read, started: &SyncSender<(u32, bool)>, blocks: &SyncSender<Block>, link: &Weak<Link>) {
-    let mut replies = std::io::BufReader::new(replies);
-    let why = loop {
-        match read_from_instruments(&mut replies) {
-            // A full channel holds answers no one waits for: this one is
-            // dropped, and its waiter, if any, times out.
-            Ok(Some(FromInstruments::Started { local, made })) => {
-                let _ = started.try_send((local, made));
-            }
-            Ok(Some(FromInstruments::Block(block))) => {
-                let _ = blocks.try_send(block);
-            }
-            Ok(None) => break String::from("its pipe closed"),
-            Err(error) => break format!("a bad message: {error}"),
-        }
-    };
-    if let Some(link) = link.upgrade() {
-        link.fail(&why);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// TODO-7757 step 9 (DEC-7888 item 3): a step's wait for its blocks
-    /// follows the device buffer being filled. With the small buffer of
-    /// 256 frames each of its two steps may wait half of that buffer's
-    /// share, and with 1,024 frames an eighth of that one's; what a step
-    /// waits is taken from those after it, and a whole buffer's waits never
-    /// pass its share, one step more than its length gives included. Fails
-    /// on the code before it, whose wait was a fixed 1,866 microseconds a
-    /// gather, however many steps and rounds the buffer took (it does not
-    /// compile there: the budget is new).
+    /// TODO-8086 (DEC-7888 item 3): every wait of a device buffer ends at
+    /// one deadline, `LOCAL_RENDER_SHARE` of the buffer's own time after it
+    /// began, the time left before the device needs its samples with the
+    /// rest for mixing: 3,733 microseconds for the small buffer of 256
+    /// frames at 48 kHz, 14,933 for 1,024, and the same time at another
+    /// rate. Fails on the code before it, whose waits were each step's
+    /// share of that time (it does not compile there).
     #[test]
-    fn a_steps_wait_follows_the_buffer_in_use() {
-        const RATE_HZ: u32 = 48_000;
-        let share = |frames: u64| Duration::from_micros(frames * MICROSECONDS_PER_SECOND * LOCAL_RENDER_SHARE_PERCENT / (u64::from(RATE_HZ) * PERCENT));
-        assert_eq!(share(256), Duration::from_micros(3_733), "70 per cent of 5.33 milliseconds");
-        let mut small = StepWaits::for_buffer(256, RATE_HZ);
-        let mut large = StepWaits::for_buffer(1_024, RATE_HZ);
-        assert_eq!(small.allowance(), share(256) / 2, "two steps of 128");
-        assert_eq!(large.allowance(), share(1_024) / 8, "eight steps of 128");
+    fn a_buffers_waits_end_at_its_deadline() {
+        let began = Instant::now();
+        let deadline = |frames, rate_hz| buffer_deadline(began, frames, rate_hz).duration_since(began);
+        assert_eq!(deadline(256, 48_000), Duration::from_micros(3_733), "70 per cent of 5.33 milliseconds");
+        assert_eq!(deadline(1_024, 48_000), Duration::from_micros(14_933), "70 per cent of 21.33 milliseconds");
+        assert_eq!(deadline(441, 44_100), Duration::from_millis(7), "70 per cent of 10 milliseconds");
+        assert_eq!(deadline(0, 0), Duration::ZERO, "no buffer, no wait");
+    }
 
-        let first = Duration::from_micros(3_000);
-        small.spent(first);
-        large.spent(first);
-        assert_eq!(small.allowance(), share(256).checked_sub(first).unwrap(), "the small buffer's last step has only what is left of its share");
-        assert_eq!(large.allowance(), share(1_024).checked_sub(first).unwrap() / 7, "the large buffer's seven steps share what is left of theirs");
-
-        for (frames, rate_hz) in [(256, RATE_HZ), (1_024, RATE_HZ), (480, RATE_HZ), (441, 44_100), (4_096, 192_000)] {
-            let mut waits = StepWaits::for_buffer(frames, rate_hz);
-            let budget = waits.left;
-            let mut waited = Duration::ZERO;
-            for _ in 0..=waits.steps_left {
-                let allowance = waits.allowance();
-                waited += allowance;
-                waits.spent(allowance);
-            }
-            assert!(waited <= budget, "{frames} frames at {rate_hz} Hz: {waited:?} waited of {budget:?}");
-        }
-        assert_eq!(StepWaits::for_buffer(441, 44_100).steps_left, 4, "10 milliseconds at 44.1 kHz is 480 samples of the mix, four steps");
+    /// Sequences wrap: the one after is the one less than half the
+    /// sequences ahead, and none is after itself.
+    #[test]
+    fn a_sequence_is_after_another_across_the_wrap() {
+        assert!(after(2, 1));
+        assert!(after(0, u32::MAX), "across the wrap");
+        assert!(!after(1, 1));
+        assert!(!after(1, 2));
+        assert!(!after(u32::MAX, 0));
     }
 }

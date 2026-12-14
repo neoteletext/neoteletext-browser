@@ -89,7 +89,7 @@ use protocol::sound::{FromSound, MOST_PERCENT, RenderShare};
 
 use held::Held;
 use limiter::Limiter;
-use link::StepWaits;
+use link::buffer_deadline;
 use local::{Device, Locals, ROUNDS, VOICES};
 use names::{Name, Names};
 use resample::{BLOCK_SAMPLES, MIX_RATE_HZ, Resampler};
@@ -117,7 +117,7 @@ mod schedule_tests;
 mod tests;
 
 pub use device::{Speaker, render};
-pub use link::{Deadlines, LOCAL_RENDER_SHARE_PERCENT, Link, MISSES_BEFORE_GIVING_UP};
+pub use link::{Deadlines, LOCAL_RENDER_SHARE_PERCENT, Link, ReplyEnd, Silences};
 pub use local::LOCAL_OVERRUN_BUFFERS;
 
 /// The room of the queue from the audio thread to the helper's loop
@@ -189,8 +189,7 @@ pub enum Told {
     DeviceTrouble,
     /// The render budget stepped one of the view's devices down
     /// (DEC-7888 item 4, script-api.md section 3.5.10's `degraded`): told
-    /// as event 25 with reason [`Refusal::Voices`], [`Refusal::Ahead`] or
-    /// [`Refusal::Stopped`]. A view's return to full waits in the mixers
+    /// as event 25 with reason [`Refusal::Voices`] or [`Refusal::Stopped`]. A view's return to full waits in the mixers
     /// with its other reports.
     Degraded {
         /// The view's channel.
@@ -753,9 +752,10 @@ impl Mixers {
             }
             sounding = true;
         }
-        // The waits on local sounds this buffer may take, shared among its
-        // steps (DEC-7888 item 3, TODO-7757 step 9).
-        let mut waits = StepWaits::for_buffer(out.len(), self.rate_hz);
+        // When this buffer's waits on local sounds end: the time left
+        // before the device needs it, less mixing's (DEC-7888 item 3,
+        // TODO-8086).
+        let deadline = buffer_deadline(Instant::now(), out.len(), self.rate_hz);
         let mut cue_heard = false;
         let Self { resampler, channels, mixed, .. } = self;
         // Nothing plays or is about to, and the lock is held, so nothing
@@ -770,7 +770,7 @@ impl Mixers {
             #[cfg(feature = "timed-test")]
             let (mut first, note_at) = (resampler.next_block(), &mut self.note_at);
             resampler.fill(out, &mut |block| {
-                mix_block(channels, &mut waits, &mut cue_heard, *mixed, block);
+                mix_block(channels, deadline, &mut cue_heard, *mixed, block);
                 *mixed = mixed.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
                 #[cfg(feature = "timed-test")]
                 {
@@ -860,9 +860,6 @@ impl Mixers {
             for held in self.channels.values_mut().filter(|held| held.locals.step != 0) {
                 held.locals.step = 0;
                 held.locals.fewer_voices(None);
-                for strip in &mut held.locals.strips {
-                    strip.ahead = false;
-                }
                 held.pending.restored = Some(held.locals.stepped);
                 self.waiting.reports = true;
             }
@@ -890,15 +887,10 @@ impl Mixers {
                 locals.fewer_voices(Some((voice, device)));
                 (voice, device, Refusal::Voices)
             }),
-            // (b) Its devices asked a step ahead, 2.67 milliseconds later
-            // (REQ-6535 as DEC-7888 amends it).
-            1 => {
-                for strip in &mut locals.strips {
-                    strip.ahead = true;
-                }
-                locals.costliest().map(|(voice, device)| (voice, device, Refusal::Ahead))
-            }
-            // (c) Its newest device stopped, its notes released.
+            // (b) Its newest device stopped, its notes released. Every
+            // view's devices are asked a step ahead already (TODO-8086), so
+            // the step that once did so is gone, and `Refusal::Ahead` is
+            // never told.
             _ => locals.newest().map(|(voice, device)| {
                 locals.stop_device(voice, device);
                 (voice, device, Refusal::Stopped)
@@ -992,17 +984,15 @@ fn fair_percent(views: usize) -> u8 {
 }
 
 /// The view's devices rendered ahead of this block's pulls (`local.rs`):
-/// the blocks asked a step ahead gathered, then every block the step needs
-/// asked of every instrument process before any is waited for, then
-/// gathered (DEC-7888 item 3). Every wait of the step, in every round,
-/// ends when its share of the buffer's budget, `waits`, is spent, and
-/// what the step took is taken from the steps after it. `now` is the
-/// mix's sample the block begins at. On the audio thread.
-fn render_locals(channels: &mut BTreeMap<u32, Channel>, waits: &mut StepWaits, now: u64) {
-    let began = Instant::now();
-    let step_deadline = began.checked_add(waits.allowance()).unwrap_or(began);
+/// the blocks asked a step before gathered, then the next block of every
+/// device asked of every instrument process, and a strip's first blocks,
+/// which its pulls need now, gathered after every process was asked
+/// (DEC-7888 item 3). Every wait ends at `deadline`, where the device needs
+/// the buffer (TODO-8086). `now` is the mix's sample the block begins at.
+/// On the audio thread.
+fn render_locals(channels: &mut BTreeMap<u32, Channel>, deadline: Instant, now: u64) {
     for channel in channels.values_mut().filter(|channel| channel.busy() && channel.locals.any()) {
-        channel.locals.gather_ahead(step_deadline);
+        channel.locals.gather_ahead(deadline);
     }
     for _ in 0..ROUNDS {
         let mut asked = false;
@@ -1015,10 +1005,9 @@ fn render_locals(channels: &mut BTreeMap<u32, Channel>, waits: &mut StepWaits, n
         }
         let asked_at = Instant::now();
         for channel in channels.values_mut().filter(|channel| channel.busy()) {
-            channel.locals.gather(asked_at, step_deadline, now);
+            channel.locals.gather(asked_at, deadline, now);
         }
     }
-    waits.spent(began.elapsed());
 }
 
 /// Applies an entry falling due in the mix at its sample: a start, stop
@@ -1054,9 +1043,9 @@ fn apply_due(mixer: &mut Mixer, locals: &mut Locals, entry: &Entry) {
 /// the block holds are marked heard (RULE-109), with `cue_heard` set. On
 /// the audio thread: it never allocates or waits, beyond a local sound's
 /// wait for its block.
-fn mix_block(channels: &mut BTreeMap<u32, Channel>, waits: &mut StepWaits, cue_heard: &mut bool, now: u64, block: &mut [i32]) {
+fn mix_block(channels: &mut BTreeMap<u32, Channel>, deadline: Instant, cue_heard: &mut bool, now: u64, block: &mut [i32]) {
     block.fill(0);
-    render_locals(channels, waits, now);
+    render_locals(channels, deadline, now);
     let mut part = [0_i32; BLOCK_SAMPLES];
     let Some(part) = part.get_mut(..block.len()) else { return };
     let length = part.len();

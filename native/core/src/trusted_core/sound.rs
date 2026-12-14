@@ -33,6 +33,28 @@ impl Core {
         }
     }
 
+    /// The sound helper started its output device's thread, `thread` in
+    /// its own process namespace (DEC-8106): the broker is asked to give it
+    /// real-time precedence, on a thread of its own (`sandboxing.md`
+    /// section 18), so that this loop never waits on the
+    /// desktop's RealtimeKit. While one request is out, another is
+    /// dropped: a sound helper that named threads without end could
+    /// otherwise start a thread here for each.
+    pub(super) fn raise_output_thread(&self, thread: u32) {
+        let (Ok(broker), Some(helper)) = (self.broker(), self.sound.as_ref().and_then(|(helper, _)| helper.number())) else { return };
+        if self.raising.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let broker = std::sync::Arc::clone(broker);
+        let raising = std::sync::Arc::clone(&self.raising);
+        std::thread::spawn(move || {
+            if let Err(error) = broker.raise_thread(helper, thread) {
+                eprintln!("neoteletext: the sound output's thread was not raised: {error}");
+            }
+            raising.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+
     /// Whether any view's sound reaches the viewer (page-rules.md RULE-27,
     /// DEC-7143): the sound helper runs, which it does only while it has
     /// an output device, and the setting Sound is on with a volume above 0.

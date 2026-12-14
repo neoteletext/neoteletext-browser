@@ -6,8 +6,9 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 # Words written as words in documentation, not code: the product's name,
 # and the key European layouts print on their right Alt (clippy's defaults
-# kept with ".."), and the script engine's name.
-doc-valid-idents = ["NeoTeletext", "AltGr", "ReGIS", "QuickJS", ".."]
+# kept with ".."), the script engine's name, and the Linux desktop's
+# service for real-time threads and its two sound servers.
+doc-valid-idents = ["NeoTeletext", "AltGr", "ReGIS", "QuickJS", "RealtimeKit", "PipeWire", "PulseAudio", ".."]
 # Every direct way to open, create, read, write, list, rename, link, copy,
 # look at or delete a file or folder is refused, outside the named sites
 # each allowed by an `#[expect]` with its reason (DEC-7471 item 1,

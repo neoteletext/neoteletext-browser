@@ -330,6 +330,10 @@ struct Core {
     /// The sound helper's instrument processes, one for each channel
     /// identity whose views play local sounds (DEC-7773 item 2).
     instruments: instruments::InstrumentProcesses,
+    /// Whether the broker is being asked to raise the sound helper's output
+    /// thread (DEC-8106): one request at a time, so a sound helper that
+    /// names threads without end starts no thread here for each.
+    raising: Arc<std::sync::atomic::AtomicBool>,
     /// History, and the panels of history and bookmarks
     /// (`history-and-bookmarks.md`).
     library: library::Library,
@@ -507,6 +511,7 @@ impl Core {
             to_interface,
             sound: None,
             instruments: instruments::InstrumentProcesses::default(),
+            raising: Arc::default(),
             library: library::Library::default(),
             window_moved: None,
             targeted: crate::session::FIRST_WINDOW,

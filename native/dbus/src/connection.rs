@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use crate::address::session_addresses;
+use crate::address::{session_addresses, system_addresses};
 use crate::message::{FIXED_HEADER_BYTES, NO_REPLY_EXPECTED, frame_length};
 use crate::value::wipe_bytes;
 use crate::{Address, Error, Kind, Message, Value};
@@ -82,8 +82,24 @@ impl Connection {
     /// [`Error::NoBus`] when no address is known, or the last address's
     /// failure.
     pub fn session() -> Result<Self, Error> {
+        Self::first_of(session_addresses()?)
+    }
+
+    /// A connection to the system bus, at the first of its addresses that
+    /// answers: for the broker's call to RealtimeKit, the desktop's service
+    /// that gives a thread real-time precedence (DEC-8106).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoBus`] when no address is known, or the last address's
+    /// failure.
+    pub fn system() -> Result<Self, Error> {
+        Self::first_of(system_addresses()?)
+    }
+
+    fn first_of(addresses: Vec<Address>) -> Result<Self, Error> {
         let mut last = Error::NoBus(String::from("no address of a local socket"));
-        for address in session_addresses()? {
+        for address in addresses {
             match Self::connect(&address) {
                 Ok(connection) => return Ok(connection),
                 Err(error) => last = error,
@@ -199,8 +215,18 @@ impl Connection {
     /// [`Error::Remote`] for an error reply, and the socket's or the
     /// message's failure.
     pub fn call(&mut self, call: Message) -> Result<Vec<Value>, Error> {
+        self.call_within(call, CALL_TIMEOUT)
+    }
+
+    /// As [`Connection::call`], waiting at most `within` for the reply: for
+    /// a call whose caller cannot wait as long as [`CALL_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Connection::call`], and [`Error::Timeout`] past `within`.
+    pub fn call_within(&mut self, call: Message, within: Duration) -> Result<Vec<Value>, Error> {
         let serial = self.send(call)?;
-        let deadline = Instant::now().checked_add(CALL_TIMEOUT);
+        let deadline = Instant::now().checked_add(within);
         loop {
             let mut message = self.receive(deadline)?;
             match message.kind {

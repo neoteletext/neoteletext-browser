@@ -70,6 +70,7 @@ pub(crate) mod instance;
 mod job;
 mod machine_memory;
 mod process;
+pub mod realtime;
 mod time;
 
 pub(crate) use channel::Channel;

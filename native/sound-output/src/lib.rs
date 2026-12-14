@@ -170,6 +170,17 @@ impl Output {
         self.stream.play()
     }
 
+    /// The number of the thread that fills the stream, where the platform
+    /// makes it the browser's own and the broker gives it precedence:
+    /// Linux's, its number in the helper's process namespace (DEC-8106).
+    /// None on macOS, whose render callback runs on Core Audio's own
+    /// real-time thread, and on Windows, whose thread joins the multimedia
+    /// class scheduler itself.
+    #[must_use]
+    pub fn thread(&self) -> Option<u32> {
+        self.stream.thread()
+    }
+
     /// Stops the stream, or keeps it stopped.
     ///
     /// # Errors

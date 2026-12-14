@@ -61,9 +61,13 @@ pub(super) fn handle(core: &mut Core, event: Event) -> Result<bool, String> {
         Event::PhoneEnded(generation, reason) => core.phone_ended(generation, reason)?,
         Event::Sound(FromSound::Sounding(channels)) => core.sounding(&channels)?,
         Event::Sound(FromSound::Metered { channel, values }) => core.metered(channel, values),
-        Event::Sound(FromSound::LocalOverrun { channel, count }) => core.local_overrun(channel, count)?,
+        Event::Sound(FromSound::LocalOverrun { channel, count }) => {
+            core.local_sounds_stopped(channel, count)?;
+            core.local_overrun(channel, count)?;
+        }
         Event::Sound(FromSound::CueHeard { channel, audio_channel, number }) => core.cue_heard(channel, audio_channel, number),
         Event::Sound(FromSound::Spent { channel, microseconds }) => core.sound_spent(channel, microseconds),
+        Event::Sound(FromSound::OutputThread { thread }) => core.raise_output_thread(thread),
         // The view's share of the audio thread's time goes to its decoder,
         // whose scripts' next step carries it (script-api.md section 3.7's
         // `renderShare`, DEC-7888).
@@ -487,6 +491,38 @@ mod tests {
         test.core.session.open("https://three.example/teletext/").unwrap();
         test.core.session.active = test.core.session.tabs.len() - 1;
         assert_eq!(test.core.strip().notice, "", "a tab opened after, which the helper never served");
+    }
+
+    /// TODO-8086 step 4: a page whose local sounds were stopped, for
+    /// overrunning their time or because its instrument process was given
+    /// up, says so in the strip while its tab is in front, and in its
+    /// channel's Log; the small device buffer given up (count 0) says
+    /// nothing, and another tab's stop does not take the strip of the tab
+    /// in front. Fails on c32f6774, where the stop was told only to a
+    /// page's rule table, so the viewer heard the page go silent with no
+    /// word why.
+    #[test]
+    fn a_page_whose_sound_was_stopped_says_so_in_the_strip() {
+        use super::super::strip::LOCAL_SOUNDS_STOPPED;
+        use super::super::test_support::Test;
+        let mut test = Test::new("local-sounds-stopped");
+        let behind = test.tab("https://one.example/teletext/", false);
+        let front = test.tab("https://two.example/teletext/", false);
+        test.core.session.active = test.core.session.tabs.len() - 1;
+        let stop = |test: &mut Test, channel, count| handle(&mut test.core, Event::Sound(FromSound::LocalOverrun { channel, count })).unwrap();
+        stop(&mut test, front, 0);
+        assert_eq!(test.core.strip().notice, "", "the small buffer given up says nothing");
+        stop(&mut test, behind, 1);
+        assert_eq!(test.core.strip().notice, "", "another tab's stop does not take the strip");
+        stop(&mut test, front, 1);
+        assert_eq!(test.core.strip().notice, LOCAL_SOUNDS_STOPPED, "the tab in front says so");
+        // The console opened afresh, so that each channel's whole Log is
+        // sent.
+        let logged = |test: &mut Test, channel| {
+            test.core.console.set_open(true);
+            test.core.console.updates(Some(channel)).iter().flat_map(|update| update.entries.clone()).any(|entry| entry.text.contains(LOCAL_SOUNDS_STOPPED))
+        };
+        assert!(logged(&mut test, front) && logged(&mut test, behind), "and each in its channel's Log");
     }
 
     /// Finding F-12: a helper is heard once it says it is confined, its

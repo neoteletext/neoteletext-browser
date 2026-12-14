@@ -22,7 +22,12 @@
     clippy::unimplemented
 )]
 
+use std::fs::File;
 use std::io;
+#[cfg(unix)]
+use std::os::fd::AsFd as _;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -34,7 +39,30 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match instruments::serve(io::stdin().lock(), io::stdout().lock()) {
+    // Standard output unbuffered, so each answer goes in one write
+    // (`instruments::serve`): the standard library's is line-buffered.
+    // Its one thread renders, once a device buffer: given real-time
+    // precedence here where a confined process may give it to itself, and
+    // by the broker on Linux (DEC-8106). Refused, it still renders.
+    #[cfg(any(target_os = "macos", windows))]
+    match confine::raise_render_thread(protocol::instruments::RENDER_PERIOD) {
+        Ok(given) => eprintln!("neoteletext-instruments: the render thread runs as {given}"),
+        Err(error) => eprintln!(
+            "neoteletext-instruments: the render thread has no precedence over other programs, and local sounds may break up on a busy machine: {error}"
+        ),
+    }
+    #[cfg(unix)]
+    let output = io::stdout().as_fd().try_clone_to_owned();
+    #[cfg(windows)]
+    let output = io::stdout().as_handle().try_clone_to_owned();
+    let output = match output {
+        Ok(output) => File::from(output),
+        Err(error) => {
+            eprintln!("neoteletext-instruments: no standard output: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match instruments::serve(io::stdin().lock(), output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("neoteletext-instruments: {error}");

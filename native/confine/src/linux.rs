@@ -55,6 +55,11 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
         crate::unix::limit_memory(bytes).map_err(|error| format!("cannot limit its memory: {error}"))?;
         report.layers.push(String::from("memory limit"));
     }
+    // Before anything is read: no more precedence than its role needs,
+    // whatever the user's own limits grant (DEC-8106).
+    let (priority, nice_limit) = crate::broker::realtime::precedence_ceilings(role);
+    scheduling::cap_own_precedence(priority, nice_limit, crate::broker::realtime::REALTIME_BOUND_US)
+        .map_err(|error| format!("cannot bound its precedence: {error}"))?;
     namespace::no_new_privileges().map_err(|error| format!("cannot refuse new privileges: {error}"))?;
     // Every helper: the network processes use the sockets the broker hands
     // them, which live in the broker's namespace (DEC-7502).

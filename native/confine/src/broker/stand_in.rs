@@ -336,6 +336,7 @@ impl Server {
             Request::ReadPicture(_) | Request::Save { .. } => Reply::Failed(String::from("a test has no pictures")),
             Request::ReadFont(_) => Reply::Failed(String::from("a test has no fonts")),
             Request::Instruments(_) => Reply::Failed(String::from("a test starts no instrument process")),
+            Request::RaiseThread { .. } => Reply::Failed(String::from("a test raises no thread")),
             // A test's reader is asked for the script as the file of its
             // name beside the page file: the real broker's rules for it
             // are the browser's own (`core/src/source.rs`).

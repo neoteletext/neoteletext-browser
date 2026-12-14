@@ -40,7 +40,7 @@ pub(crate) fn processor_time_us(pid: u32) -> io::Result<u64> {
     deprecated,
     reason = "libc marks its mach bindings deprecated in favour of the mach2 crate; the browser takes no crate for one call the C library it links already has"
 )]
-fn time_base() -> io::Result<(u32, u32)> {
+pub(crate) fn time_base() -> io::Result<(u32, u32)> {
     let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
     // SAFETY: the time base is written to a live local.
     if unsafe { libc::mach_timebase_info(&raw mut base) } != 0 || base.denom == 0 {

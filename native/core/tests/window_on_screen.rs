@@ -155,6 +155,7 @@ fn the_interface_s_window_reaches_the_screen() {
             declared: Arc::new(|_| {}),
             connections: &|_, _, _| Err(String::from("this test connects nothing")),
             script_image: &|| None,
+            realtime_kit: &|_, _, _| Err(String::from("a test asks no RealtimeKit")),
         };
         serve(core, &programs, &handlers)
     });

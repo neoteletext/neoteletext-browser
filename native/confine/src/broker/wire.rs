@@ -9,9 +9,9 @@ use std::net::SocketAddr;
 
 use super::{
     ChooseKind, HEADER_BYTES, KIND_CHOOSE, KIND_DONE, KIND_EXITED, KIND_FAILED, KIND_HEALTHY, KIND_INSTRUMENTS, KIND_KEY, KIND_KILL, KIND_LINKED,
-    KIND_LOCAL_TIME, KIND_LOOK_UP_PROXY, KIND_OPEN_WEB, KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_PROXY_AT, KIND_READ, KIND_READ_FONT,
-    KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE, KIND_SOURCE, KIND_SPAWN, KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE, KIND_VIEWER_KEYS_KEY,
-    KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE, MAX_TEXT, Program, SEALING_KEY_BYTES,
+    KIND_LOCAL_TIME, KIND_LOOK_UP_PROXY, KIND_OPEN_WEB, KIND_OPENINGS, KIND_PIPE, KIND_PROCESSOR_TIME, KIND_PROXY_AT, KIND_RAISE_THREAD, KIND_READ,
+    KIND_READ_FONT, KIND_READ_PICTURE, KIND_READ_SCRIPT, KIND_SAVE, KIND_SOURCE, KIND_SPAWN, KIND_SPAWNED, KIND_SPENT, KIND_TIME, KIND_UPDATE_STATE,
+    KIND_VIEWER_KEYS_KEY, KIND_WAIT, MAX_ARGUMENTS, MAX_REPLY, MAX_SAVE, MAX_TEXT, Program, SEALING_KEY_BYTES,
 };
 use crate::LocalTime;
 
@@ -163,6 +163,17 @@ pub enum Request {
     /// answered with [`Reply::Linked`], its number, by which the core
     /// routes views to it and ends it.
     Instruments(u32),
+    /// Give real-time precedence to the thread the sound helper the core
+    /// knows by number `helper` named as `thread`, its number in the
+    /// helper's own process namespace (DEC-8106): the sound output's
+    /// thread. The broker gives it only to a thread of that very helper,
+    /// and to one thread of it at a time; answered with done or failed.
+    RaiseThread {
+        /// The sound helper's number.
+        helper: u32,
+        /// The thread's number in the helper's process namespace.
+        thread: u32,
+    },
 }
 
 /// The broker's answer.
@@ -325,6 +336,11 @@ pub fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
             payload.extend_from_slice(&sound.to_be_bytes());
             KIND_INSTRUMENTS
         }
+        Request::RaiseThread { helper, thread } => {
+            payload.extend_from_slice(&helper.to_be_bytes());
+            payload.extend_from_slice(&thread.to_be_bytes());
+            KIND_RAISE_THREAD
+        }
         Request::Read(path) => {
             push_text(&mut payload, path)?;
             KIND_READ
@@ -403,6 +419,7 @@ pub fn decode_request(kind: u8, payload: &[u8]) -> io::Result<Request> {
         KIND_WAIT => Request::Wait(fields.u32()?),
         KIND_PROCESSOR_TIME => Request::ProcessorTime(fields.u32()?),
         KIND_INSTRUMENTS => Request::Instruments(fields.u32()?),
+        KIND_RAISE_THREAD => Request::RaiseThread { helper: fields.u32()?, thread: fields.u32()? },
         KIND_READ => Request::Read(fields.text()?),
         KIND_OPEN_WEB => Request::OpenWeb(fields.text()?),
         KIND_LOCAL_TIME => Request::LocalTime,
@@ -577,6 +594,7 @@ mod tests {
             Request::Wait(9),
             Request::ProcessorTime(u32::MAX),
             Request::Instruments(4),
+            Request::RaiseThread { helper: 3, thread: u32::MAX },
             Request::Read("/tmp/x.t42".into()),
             Request::OpenWeb("https://a.example/".into()),
             Request::LocalTime,

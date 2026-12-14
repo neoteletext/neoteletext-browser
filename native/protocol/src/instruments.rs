@@ -43,6 +43,16 @@ use crate::{Fields, ProtocolError, write_frame};
 #[cfg(test)]
 mod tests;
 
+/// The period the instrument process's render thread asks the scheduler
+/// for on macOS and Windows (DEC-8106): the output device's buffer while a
+/// local sound plays, 256 frames at 48 kHz, 5.33 milliseconds (page-rules.md
+/// RULE-97, the sound helper's `LOCAL_DEVICE_FRAMES` at its
+/// `REFERENCE_RATE_HZ`, which it asserts this equals), as the requests
+/// for it come once a buffer.
+pub const RENDER_PERIOD: std::time::Duration = std::time::Duration::from_nanos(RENDER_PERIOD_NANOSECONDS);
+/// [`RENDER_PERIOD`] in nanoseconds: 256 frames at 48,000 a second.
+pub const RENDER_PERIOD_NANOSECONDS: u64 = 256 * 1_000_000_000 / 48_000;
+
 /// The most samples of one block (RULE-62: "blocks of 128 samples, 2.67
 /// milliseconds"): the mixer's `LOCAL_BLOCK_SAMPLES`, which the sound
 /// helper asserts this equals. A request asks for 1 to this many.
@@ -133,6 +143,20 @@ const MAX_BLOCK_PAYLOAD: usize = 4 + 2 + MAX_BLOCK_SAMPLES * SAMPLE_BYTES + METE
 /// The most bytes the instrument process may write in one message: a
 /// block, which is longer than a start's answer.
 const MAX_FROM_INSTRUMENTS: usize = MAX_BLOCK_PAYLOAD;
+/// The most bytes of one message from the instrument process, framed: a
+/// block's frame, which the instrument process writes whole in one write
+/// and the sound helper's audio thread decodes in place
+/// ([`decode_from_instruments`]).
+pub const MAX_FROM_INSTRUMENTS_FRAME: usize = HEADER_BYTES + MAX_FROM_INSTRUMENTS;
+/// The bytes a pipe writes whole, never interleaved with another write nor
+/// split for a reader, on every system: POSIX's least `PIPE_BUF`
+/// (`_POSIX_PIPE_BUF`, IEEE Std 1003.1, `<limits.h>`), which is macOS's own;
+/// Linux's is 4,096.
+const POSIX_PIPE_BUF: usize = 512;
+// A block's frame goes in one write that a reader sees whole (`write(2)`:
+// "Write requests of {PIPE_BUF} bytes or less shall not be interleaved"),
+// so the sound helper waits for a whole answer with one readiness wait.
+const _: () = assert!(MAX_FROM_INSTRUMENTS_FRAME <= POSIX_PIPE_BUF);
 /// The most bytes of one render request, framed: the size of the buffer
 /// the audio thread encodes it into.
 pub const MAX_RENDER_BYTES: usize = HEADER_BYTES + MAX_RENDER_PAYLOAD;
@@ -327,7 +351,7 @@ impl Block {
 /// From the instrument process to the sound helper: nothing but these two.
 #[allow(
     clippy::large_enum_variant,
-    reason = "a block crosses to the sound helper's audio thread by value through a bounded channel; boxed, the audio thread would free it, and it neither allocates nor frees (REQ-6535)"
+    reason = "a block is decoded on the sound helper's audio thread by value; boxed, the audio thread would allocate and free it, and it does neither (REQ-6535)"
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromInstruments {
@@ -718,7 +742,32 @@ pub fn write_from_instruments(out: &mut dyn Write, message: &FromInstruments) ->
 /// On input errors and any malformed or out-of-bounds message.
 pub fn read_from_instruments(input: &mut dyn Read) -> Result<Option<FromInstruments>, ProtocolError> {
     let Some((kind, payload)) = read_bounded(input, MAX_FROM_INSTRUMENTS)? else { return Ok(None) };
-    let mut fields = Fields::new(&payload);
+    decode_from_payload(kind, &payload).map(Some)
+}
+
+/// Decodes the message at the front of `bytes`, read from the instrument
+/// process, which is untrusted, in place: the message and the bytes its
+/// frame took, or `None` while its frame is not yet whole. Nothing is
+/// allocated, so the audio thread decodes its blocks itself (TODO-8086).
+///
+/// # Errors
+/// On a frame longer than any message from the instrument process, before
+/// the rest of it is awaited, and on any malformed or out-of-bounds
+/// message, as [`read_from_instruments`].
+pub fn decode_from_instruments(bytes: &[u8]) -> Result<Option<(FromInstruments, usize)>, ProtocolError> {
+    let Some((&kind, rest)) = bytes.split_first() else { return Ok(None) };
+    let Some(length) = rest.first_chunk::<{ HEADER_BYTES - 1 }>() else { return Ok(None) };
+    let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|_| ProtocolError::TooLong(usize::MAX))?;
+    if length > MAX_FROM_INSTRUMENTS {
+        return Err(ProtocolError::TooLong(length));
+    }
+    let Some(payload) = bytes.get(HEADER_BYTES..HEADER_BYTES.saturating_add(length)) else { return Ok(None) };
+    Ok(Some((decode_from_payload(kind, payload)?, HEADER_BYTES.saturating_add(length))))
+}
+
+/// One message from the instrument process, from its kind and payload.
+fn decode_from_payload(kind: u8, payload: &[u8]) -> Result<FromInstruments, ProtocolError> {
+    let mut fields = Fields::new(payload);
     let message = match kind {
         KIND_STARTED => FromInstruments::Started { local: fields.u32()?, made: fields.flag("made")? },
         KIND_BLOCK => {
@@ -748,7 +797,7 @@ pub fn read_from_instruments(input: &mut dyn Read) -> Result<Option<FromInstrume
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;
-    Ok(Some(message))
+    Ok(message)
 }
 
 /// One frame whose payload is at most `max` bytes, held to it before
