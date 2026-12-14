@@ -16,7 +16,10 @@ use super::{MAX_REGIS_PAGES, RegisPages};
 
 /// The stream that spends a whole `WORK_CAP` in 233 bytes: doubling
 /// macrographs of shaded vectors, the ReGIS input of Appendix B.1 in
-/// TODO-7599, measured there at 15,999,950 units and 94 milliseconds.
+/// TODO-7599, measured there at 15,999,950 units and 94 milliseconds. At
+/// the renderer's 49a3de0, whose units are weighed in time (DEC-8220),
+/// it spends 49,999,980 of the 50,000,000 units in 19.9 milliseconds
+/// (release build on foundintelquiet4060, 15 December 2026).
 fn dear_stream() -> String {
     let mut stream = String::from("W(S1[,479])@:AP[0,0]V[799,0]V[0,0]@;");
     for (outer, inner) in ('B'..='P').zip('A'..='O') {

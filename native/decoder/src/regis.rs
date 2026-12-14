@@ -57,11 +57,17 @@ const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
 
 /// The seconds in which the rebuild meter earns back one whole terminal's
 /// allowance, `WORK_CAP` (security review of 3 December 2026, P11-1;
-/// chosen without the owner, TODO-7599): about 47 milliseconds of a
-/// core's time a second at the 94 milliseconds a `WORK_CAP` was measured
-/// to cost (release build, 3 December 2026), well inside the renderer's
-/// own repaint budget of two whole repaints a second (its
-/// `REPAINT_WORK_PER_SECOND`).
+/// chosen without the owner, TODO-7599): about 25 milliseconds of a
+/// core's time a second. Since the renderer weighs every kind of drawing
+/// by its time (its DEC-8220 and TODO-8205, renderer commit 49a3de0), a
+/// `WORK_CAP` is about 50 milliseconds of oldvga's time, at most about
+/// 54 for the dearest kind of drawing (the renderer's `WORK_CAP`
+/// documentation); the stream of `work_tests::dear_stream` spends a whole
+/// one in 19.9 milliseconds on foundintelquiet4060 (release build, 15
+/// December 2026; 120 milliseconds at the renderer's c651172). That is
+/// well inside the renderer's own repaint budget of two whole repaints a
+/// second (its `REPAINT_WORK_PER_SECOND`, about 30 % of one of oldvga's
+/// cores).
 const REBUILD_REFILL_SECONDS: u64 = 2;
 /// What the rebuild meter holds at most: one whole allowance for each
 /// sub-page kept, so that a channel opening its pictures pays nothing
