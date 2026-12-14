@@ -102,6 +102,11 @@ impl Fixture {
     /// The channel's and page 100's scripts given, page 100 shown, and
     /// the script host ready: what was written for it, and reported.
     fn started() -> (Self, Vec<ScriptReport>, Vec<ToScriptHost>) {
+        Self::started_with(PAGE)
+    }
+
+    /// As [`Fixture::started`], with page 100's script `page`.
+    fn started_with(page: &[u8]) -> (Self, Vec<ScriptReport>, Vec<ToScriptHost>) {
         let mut fixture = Self::new();
         fixture.order(ScriptOrder::Channel(ChannelFacts {
             channel_url: "https://example.test/harbour/".into(),
@@ -109,7 +114,7 @@ impl Fixture {
             ..ChannelFacts::default()
         }));
         fixture.order(source(ContextId::Channel, 0x100, "channel.js", CHANNEL));
-        fixture.order(source(ContextId::Page, 0x100, "100.js", PAGE));
+        fixture.order(source(ContextId::Page, 0x100, "100.js", page));
         fixture.show(Some(0x100));
         fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
         let (reports, link) = written(&mut fixture.out);
@@ -989,6 +994,77 @@ fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_it
     fixture.at_tick(60);
     let later = fixture.steps();
     assert!(later.iter().all(|step| step.cycle_ended.is_empty() && step.faults.is_empty()), "{later:?}");
+}
+
+/// Section 4.3 (TODO-8212): "A thing takes part in pointer events only
+/// when its `detectable` attribute is set, and in wheel events only when
+/// its `wheel` attribute is set." A sprite that takes the wheel and is
+/// not detectable, laid over a control of the page, as the component
+/// library lays one over a list: the wheel over it is the sprite's, with
+/// the cell within it; the pointer's coming and going there is the
+/// control's; and off the sprite the wheel is sent nowhere.
+#[test]
+fn a_wheel_sprite_that_is_not_detectable_takes_the_wheel_and_leaves_the_pointer_to_the_control_under_it() {
+    use neoteletext_core::consts::{MODE_CONTROL, ROW_ADDRESS_BASE, TERMINATION_LOCAL_DATA_END};
+    use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource, TripletFunction};
+    use protocol::script::batch::{FrameRef, Sprite, Triplet, Watch};
+    const WHEEL_PAGE: &[u8] = b"/*! nt {\"api\":1,\"pointer\":\"press\",\"wheel\":true} */";
+    let (mut fixture, _, _) = Fixture::started_with(WHEEL_PAGE);
+    // A control of three cells at row 7, column 10 (the engine's control
+    // triplet, column mode 00101: its address the first column, its data
+    // the width), and over it sprite 1, three cells by two, not
+    // detectable, which the watch list names to take the wheel.
+    let ours = |function: TripletFunction| {
+        let triplet = function.to_triplet();
+        Triplet { address: triplet.address, mode: triplet.mode, data: triplet.data }
+    };
+    let body = vec![
+        ours(TripletFunction::SetActivePosition { address: ROW_ADDRESS_BASE + 7, column: 0 }),
+        Triplet { address: 10, mode: MODE_CONTROL, data: 3 },
+        ours(TripletFunction::Termination { kind: TERMINATION_LOCAL_DATA_END }),
+    ];
+    let frame = FrameRef { source: ObjectSource::Public, kind: ObjectKind::Passive, number: ObjectNumber(0) };
+    let sprite = Sprite { number: 1, shown: true, detectable: false, layer: 2, order: 0, column: 10, row: 7, width: 3, height: 2, frames: vec![frame] };
+    fixture.answer(Batch {
+        teletext_enhancement: Some(body),
+        sprites: Some(vec![sprite]),
+        watch: Some(Watch { painted: None, tracked: None, wheel: Some(vec![1]) }),
+        ..Batch::new(0)
+    });
+    written(&mut fixture.out);
+    let control_handle = protocol::script::teletext::control_handle(7, 10).unwrap();
+    // The events of the steps the order brought, each step answered, as
+    // the script host answers, so that the next order is stepped too.
+    let heard = |fixture: &mut Fixture, order: ScriptOrder| -> Vec<Event> {
+        fixture.order(order);
+        let steps = fixture.steps();
+        for step in &steps {
+            fixture.answer(Batch { verdicts: Some(vec![Verdict::default(); step.events.len()]), ..Batch::new(step.sequence) });
+            written(&mut fixture.out);
+        }
+        steps.into_iter().flat_map(|step| step.events).collect()
+    };
+
+    // The pointer presses on the cell at row 7, column 11: it came onto
+    // the control, and the press is the control's, the sprite unseen.
+    let events = heard(&mut fixture, pointer_at(40, PointerAction::Press, 11, 7));
+    assert_eq!(
+        events.iter().map(|event| (event.kind, event.numbers[0] & 15, event.numbers[3])).collect::<Vec<_>>(),
+        vec![(EventKind::Pointer, events::POINTER_ENTER, control_handle), (EventKind::Pointer, events::POINTER_DOWN, control_handle)],
+        "{events:?}"
+    );
+
+    // The wheel there is the sprite's, with the cell within it.
+    let events = heard(&mut fixture, ScriptOrder::Wheel { sequence: 41, x: 11 * 12 + 1, y: 7 * 20 + 1, delta_x: 0, delta_y: 120 });
+    let local: Vec<i32> = events[0].payload.chunks(4).skip(3).take(2).map(|word| i32::from_be_bytes(word.try_into().unwrap())).collect();
+    assert_eq!((events.len(), events[0].kind, events[0].numbers, local), (1, EventKind::Wheel, [0, 120, 1, 0], vec![1, 0]), "{events:?}");
+
+    // Off the sprite and the control, the pointer leaves the control,
+    // and the wheel is sent nowhere.
+    let events = heard(&mut fixture, pointer_at(42, PointerAction::Press, 30, 3));
+    assert_eq!((events[0].numbers[0] & 15, events[0].numbers[3]), (events::POINTER_LEAVE, control_handle), "{events:?}");
+    let events = heard(&mut fixture, ScriptOrder::Wheel { sequence: 43, x: 30 * 12 + 1, y: 3 * 20 + 1, delta_x: 0, delta_y: 120 });
+    assert_eq!(events, vec![], "no wheel event off a thing that takes it");
 }
 
 /// Section 3.5 (TODO-7379 item 3): a context is told the sounds the

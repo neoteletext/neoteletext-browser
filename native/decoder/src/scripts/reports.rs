@@ -276,10 +276,10 @@ impl Reports {
         Told { cycle_ended: core::mem::take(&mut self.cycle_ended), bounds, sound: core::mem::take(&mut self.sound), faults: core::mem::take(&mut self.faults) }
     }
 
-    /// The thing of `things`, topmost first, that takes the wheel, if
-    /// one does (section 4.2: "Outside a thing created with `wheel: true`
-    /// the wheel is the viewer's and no event is sent").
-    pub(super) fn wheel_thing(&self, things: &[i32]) -> Option<i32> {
-        things.iter().copied().find(|thing| self.wheel.contains(thing))
+    /// The things that take the wheel, by handle, as the script host
+    /// last named them (section 4.2: "Outside a thing whose `wheel`
+    /// attribute is set the wheel is the viewer's and no event is sent").
+    pub(super) fn wheel_things(&self) -> &[i32] {
+        &self.wheel
     }
 }

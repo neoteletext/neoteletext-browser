@@ -424,12 +424,13 @@ impl Scripts {
             }
             ScriptOrder::Wheel { sequence, x, y, delta_x, delta_y } => {
                 // Only over a thing a script made to take the wheel
-                // (section 4.2; the batch's watch list): anywhere else no
-                // event is sent.
-                let hit = self.target(engine).map(|at| engine.script_hit(at, x, y)).unwrap_or_default();
-                let thing = self.reports.wheel_thing(&hit.things);
-                let claimed = self.claimed(|manifest| manifest.wheel) && thing.is_some();
-                let event = events::wheel((delta_x, delta_y), thing.unwrap_or(0), &hit);
+                // (sections 4.2 and 4.3; the batch's watch list), detectable
+                // or not: anywhere else no event is sent.
+                let hit = self.target(engine).and_then(|at| engine.script_wheel_hit(at, x, y, self.reports.wheel_things()));
+                let claimed = self.claimed(|manifest| manifest.wheel) && hit.is_some();
+                let hit = hit.unwrap_or_default();
+                let thing = hit.things.first().copied().unwrap_or(0);
+                let event = events::wheel((delta_x, delta_y), thing, &hit);
                 let _ = sequence;
                 self.enqueue(claimed, event, None, false, out)?;
             }

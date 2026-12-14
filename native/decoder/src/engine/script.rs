@@ -631,22 +631,32 @@ impl Engine {
             }
             Renderer::Teletext => {
                 let (column, row) = cell_at(x, y);
-                // The detectable sprites whose rectangle holds the cell,
-                // topmost first: the last drawn of the placements, which
-                // are in drawing order (section 4.4; ANIM-8, ANIM-13).
-                let inside = |placement: &&neoteletext_core::sprites::Placement| {
-                    let (left, top) = (placement.column, placement.row);
-                    let (across, down) = (i16::from(column).saturating_sub(left), i16::from(row).saturating_sub(top));
-                    placement.detectable && (0..i16::from(placement.width)).contains(&across) && (0..i16::from(placement.height)).contains(&down)
-                };
-                let placements = self.animation.teletext.get(at.page, at.sub).map(crate::animation::teletext::SubPage::placements).unwrap_or_default();
-                let mut things: Vec<i32> = placements.as_slice().iter().rev().filter(inside).map(|placement| i32::from(placement.number)).collect();
+                // Section 4.3: only a detectable sprite takes part in
+                // pointer events.
+                let mut things = self.teletext_sprites_at(at, (column, row), true);
                 let controls = self.stored(at.page, Some(at.sub)).map_or(neoteletext_core::controls::Controls::NONE, neoteletext_core::controls::controls);
                 let hit = controls.list.as_slice().iter().find(|control| control.contains(row, column));
                 things.extend(hit.and_then(|control| protocol::script::teletext::control_handle(control.row, control.column)));
                 things
             }
         }
+    }
+
+    /// The sprites of the open teletext page whose rectangle holds the
+    /// cell at `column`, `row`, by their numbers, topmost first: the last
+    /// drawn of the placements, which are in drawing order (section 4.4;
+    /// ANIM-8, ANIM-13). With `detectable_only`, those that are
+    /// detectable alone, as pointer events take; without it every one,
+    /// as the wheel takes a sprite by its `wheel` attribute alone
+    /// (section 4.3).
+    pub(super) fn teletext_sprites_at(&self, at: ScriptPage, (column, row): (u8, u8), detectable_only: bool) -> Vec<i32> {
+        let inside = |placement: &&neoteletext_core::sprites::Placement| {
+            let (left, top) = (placement.column, placement.row);
+            let (across, down) = (i16::from(column).saturating_sub(left), i16::from(row).saturating_sub(top));
+            (placement.detectable || !detectable_only) && (0..i16::from(placement.width)).contains(&across) && (0..i16::from(placement.height)).contains(&down)
+        };
+        let placements = self.animation.teletext.get(at.page, at.sub).map(crate::animation::teletext::SubPage::placements).unwrap_or_default();
+        placements.as_slice().iter().rev().filter(inside).map(|placement| i32::from(placement.number)).collect()
     }
 }
 
