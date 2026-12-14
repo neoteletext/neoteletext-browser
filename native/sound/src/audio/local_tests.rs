@@ -318,6 +318,53 @@ fn a_local_sound_keeps_the_device_running_and_shows_only_when_heard() {
     assert!(mixers.sounding().is_empty());
 }
 
+/// RULE-60, RULE-62: a local sound started on an audio channel whose last
+/// local sound was stopped sounds, however far the mix ran on after the
+/// stop, and so does every one after it. As the musicplayer channel's
+/// pages 101 (synth106), 102 (synth7) and 101 again do in one tab: each
+/// page's sound is stopped as the page is left, the output device plays
+/// out the stop and runs on a little before it stops, and starts again
+/// for the next page's sound, first at the small buffer of 256 frames,
+/// then at 480. Fails on the code
+/// before it, where the second start's begin waited behind the samples the
+/// strip had rendered for the first, which no longer advance, so it never
+/// began, every later note was dropped and the device never stopped.
+#[test]
+fn a_local_sound_started_after_a_stopped_one_sounds() {
+    /// The small device buffer (RULE-97), the first page's.
+    const SMALL: usize = 256;
+    /// Buffers the device plays at most after a stop before nothing
+    /// sounds: the fade, the resampler's and the limiter's tails.
+    const MOST_TAIL_BUFFERS: usize = 100;
+    /// Buffers rendered while the note is held: 80 milliseconds at 480.
+    const HELD_BUFFERS: usize = 8;
+    /// Buffers the mix runs on after the view's sound has stopped.
+    const RUN_ON_BUFFERS: usize = 4;
+    let (mixers, _told) = mixers();
+    let pages = [("page 101, synth106", 14, SMALL), ("page 102, synth7", 13, BUFFER), ("page 101 again, synth106", 14, BUFFER)];
+    for (generation, (page, family, frames)) in (1..).zip(pages) {
+        // Each page's local sound is a sound of its own, as the trusted
+        // core numbers them.
+        let start = LocalStart { sound: Sound { handle: SOUND.handle, generation }, ..local_start(family, 0) };
+        assert_eq!(apply(&mixers, VIEW, Audio::Local { channel: VOICE, device: 0, at: 0, start }), None, "{page}: started");
+        midi(&mixers, NOTE_ON, MIDDLE_C, 100);
+        let held = buffers(&mixers, HELD_BUFFERS, frames);
+        assert!(held.iter().any(|&sample| sample != 0), "{page}: the note sounds");
+        midi(&mixers, NOTE_OFF, MIDDLE_C, 64);
+        apply(&mixers, VIEW, Audio::Stop { channel: VOICE, fade_ms: 5, at: 0 });
+        let mut tail = 0;
+        while mixers.lock().unwrap().device_wanted() && tail < MOST_TAIL_BUFFERS {
+            buffer(&mixers, frames);
+            tail += 1;
+        }
+        assert!(!mixers.lock().unwrap().device_wanted(), "{page}: stopped, the device may stop");
+        // The mix runs on a little with nothing of the view in it: the
+        // device's callbacks already under way when the helper pauses it,
+        // or another tab's sound keeping it running.
+        buffers(&mixers, RUN_ON_BUFFERS, frames);
+    }
+}
+
 /// RULE-32, RULE-33 item 3, RULE-65 (REQ-6535, DEC-6573): what a view's
 /// watch list reads is reported once half a tick of frames was rendered,
 /// so that a device buffer of 10 milliseconds is reported at its end, in the
