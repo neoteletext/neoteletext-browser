@@ -87,6 +87,33 @@ Each of the first four tabs keeps its newest 1 000 entries a channel. The panel 
 
 Everything shown is the channel's own data, shown as text, never interpreted.
 
+### 3.3 The Source tab
+
+DEC-8160 adopted it on 14 December 2026, with requirements 19.8.1 to 19.8.7 (REQ-8161 to REQ-8167); its security analysis is `view-source-security.md`. A sixth tab, **Source**, shows the open page of the active tab as its source. **View Page Source** opens the console on it: Control-U (Control-Shift-U also works) away from macOS, Option-Command-U on macOS (Command-U also works), the menu bar's View menu and the browser menu's own list (REQ-8162). The tab reads from the top, as a file does, and the wheel scrolls it. Each line is drawn in its kind's colour, which the browser sets where the line is made and no text of the channel's can choose: headings grey, the browser's own notes orange, the channel's text white.
+
+What it shows, in order:
+1. **The page.** Its number and sub-page, whether it arrived as a TTI page file or as packets, and whether concealed text is shown.
+2. **Rows**, one a line: the row's number, then its 40 cells, each spacing attribute as a named marker (`[RED]`, `[MOSAIC YELLOW]`, `[DOUBLE HEIGHT]`, `[CONCEAL]`, `[HOLD]` …, found by the engine's constants, REQ-8163) and every other cell as the character the page area draws there. Row 0's first eight columns, the header's address and control bits, are blank; a row the page area does not show (row 25, or a row under a row of double height) is marked "(not displayed)".
+3. **TTI**, for a page that came in a page file: the lines the engine's TTI writer writes for it.
+4. **Packets**, as the engine encodes the page, each as the Packets tab shows one: magazine, row, a header's page number, the data bytes as text and in hexadecimal.
+5. **Picture**, for a page with a ReGIS or NAPLPS picture: the stream kept for drawing it again, a ReGIS command or macrograph definition a line, as the ReGIS renderer's reader finds them; a NAPLPS instruction (its code's column and row, `opcode 2/4`, and its bytes) or run of text a line, as the NAPLPS renderer's validator reads them.
+6. **Scripts**: the channel's script and the page's, each with where it came from (`channel.ttx`'s channel script, `channel.ttx`'s page scripts, or the page file's own `JS` or `SCRIPT_REF` line), its address, its size, and its text read-only with its lines numbered as the script host numbers them, so that a line the Log tab's error names is the line numbered so here (REQ-8165). A script named for the page that has not arrived is noted.
+7. **The channel file**: `channel.ttx` as the engine's descriptor reader read it, a member a line (REQ-8166).
+
+**Concealed text** is shown only while the viewer has revealed the page: the decoder's own view of the page is the reference (REQ-8164). Otherwise every form, the rows, the TTI and the packets, is made from a copy of the sub-page with every concealed character blanked and every row the page area does not show emptied, checked again before it is used; a page whose copy fails the check gives none of the three, and says its text was withheld. A script's text is shown whole: the rule protects what a page marks concealed, not a program's data.
+
+**Characters a reader could not see** (a control, a bidirectional override, a zero-width space) are written as visible escapes, `\x1B` and `\u{202E}`, and a backslash doubled, so that what is there shows where it is; a tab is spaces to the next multiple of four columns.
+
+**How it travels.** While the tab is shown, the interface tells the trusted core so (`ViewSource`). The trusted core asks the decoder of the active tab's channel for the open page's source (`ToDecoder::Source`, with a generation it raises at each request), at most once a second, again when the page arrives or changes, and again when another page or view is opened; one request is in flight at a time, and an answer not come in five seconds is given up. The decoder writes the source then, from what it holds, in parts of at most 128 lines (`FromDecoder::Source`), the last marked. The trusted core takes only the parts of the generation it asked for, cleans each line, counts lines and bytes, cuts the source at 65 536 lines or 4 MiB with a note, adds the channel file's lines it holds from the fetcher (`FromFetcher::ChannelFile`, at most 64 lines), and sends the interface the lines (`ToInterface::Source`), replacing the tab's on the first part. It keeps nothing of a source.
+
+#### What building changed
+
+Built on 14 December 2026 (DEC-8160's build decision records these):
+1. **No inline scripts.** The proposal listed a script's origin as the channel file, the page file's own line, or inline. The browser has no inline scripts: a page file names a script by `JS` or `SCRIPT_REF`, and `channel.ttx` names the channel's script and a table of page scripts, so those three are the origins shown.
+2. **Line numbers follow QuickJS.** QuickJS ends a script's line at a line feed, a carriage return and line feed together, or a carriage return alone, so the Source tab does too; the proposal said line feeds alone. A test runs a script in the script host that throws on its third line, with each ending, and checks the error names line 3.
+3. **Picture lines are bounded as they are made.** A run of picture bytes with no command in it is broken every 512 bytes, so that no line is built longer than a line may be, then cut.
+4. **The fuzz target checks the bounds;** the concealment rule is checked by the decoder's unit tests, which compose the page.
+
 ## 4. Proxies
 
 ### 4.1 What is supported
@@ -120,6 +147,11 @@ A proxy that refuses, answers with anything but success, or does not answer with
 | `ChangeSetting` | Interface (strip input) | Trusted core | One change, checked again by the trusted core |
 | `Home` | Interface (strip input) | Trusted core | Open the home address |
 | `Console(open)` | Interface | Trusted core | Start or stop sending the console |
+| `ViewSource(shown)` | Interface | Trusted core | The Source tab shown or not (section 3.3) |
+| `Source { generation, page }` | Trusted core | Decoder | Make the open page's source now |
+| `Source(part)` | Decoder | Trusted core | Part of the source, untrusted lines |
+| `ChannelFile(lines)` | Fetcher | Trusted core | `channel.ttx` as read, untrusted lines |
+| `Source(update)` | Trusted core | Interface | The source's lines, cleaned text |
 | `ConsoleEntries` | Trusted core | Interface | A tab's new entries, cleaned text |
 | `Exchange`, `PushEvent` | Fetcher | Trusted core | One exchange or push event, bounded |
 
