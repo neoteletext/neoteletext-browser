@@ -32,21 +32,21 @@ enum Pressed {
 }
 
 /// The trusted core's typing state for `key`'s page, its table asking for
-/// input of some class (`asks`) and for the keyboard (`keys`).
-fn told(key: PageKey, asks: bool, keys: bool) -> TypingView {
-    TypingView { channel: key.channel, page: key.page, on: true, secure: false, refused: false, cursor: None, round_trip_us: None, wheel: false, asks, keys }
+/// the keyboard (`keys`) or not.
+fn told(key: PageKey, keys: bool) -> TypingView {
+    TypingView { channel: key.channel, page: key.page, on: true, secure: false, refused: false, cursor: None, round_trip_us: None, wheel: false, keys }
 }
 
 /// A browser with the first page of a channel of many pages open, its
 /// controls (all five Fastext links) as the trusted core sent them, and
-/// the trusted core saying keys go to its channel, with `asks` and `keys`.
-fn viewer(asks: bool, keys: bool) -> (Browser, PageKey) {
+/// the trusted core saying keys go to its channel, with `keys`.
+fn viewer(keys: bool) -> (Browser, PageKey) {
     let (mut browser, _) = crate::browser::fixture::browser();
     let (key, _) = browser.wall().shown().next().expect("a page on the wall");
     browser.wall_mut().zoom(key, 0);
     browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, NOW);
     browser.set_page_controls(PageControls { channel: key.channel, page: Some(key.page), subpages: 1, fastext: [true; 5], ..PageControls::default() });
-    browser.set_typing(told(key, asks, keys), NOW);
+    browser.set_typing(told(key, keys), NOW);
     // A table that asks for the keyboard asks, here, for every key and for
     // text; a test of a table naming some keys says which after.
     browser.set_asked_keys(if keys { AskedKeys::everything() } else { AskedKeys::default() });
@@ -144,7 +144,7 @@ fn the_viewer_has_the_keyboard(browser: &mut Browser, key: PageKey, what: &str) 
 /// code before, every key went to the channel, which dropped it.
 #[test]
 fn a_page_with_no_table_leaves_the_keyboard_to_the_viewer() {
-    let (mut browser, key) = viewer(false, false);
+    let (mut browser, key) = viewer(false);
     let mut canvas = Recorder::new();
     browser.draw_typing_badge(&mut canvas, Rect::new(0.0, 0.0, 900.0, 40.0));
     let said: String = canvas.texts.iter().map(|(_, text)| text.as_str()).collect();
@@ -153,16 +153,16 @@ fn a_page_with_no_table_leaves_the_keyboard_to_the_viewer() {
 }
 
 /// REQ-7037: a table that asks only for pointer presses, moves or the
-/// wheel (`asks` true, `keys` false) leaves the keyboard to the viewer as a
-/// page with no table does, and the wheel over its picture stays the
-/// page's (REQ-6632).
+/// wheel (`keys` false) leaves the keyboard to the viewer as a page with no
+/// table does; over its picture the wheel is nobody's where no `wheel`
+/// rule claims it, and the pointer is not the wheel indicator (DEC-8059).
 #[test]
 fn a_table_asking_only_for_the_pointer_leaves_the_keyboard_to_the_viewer() {
-    let (mut browser, key) = viewer(true, false);
+    let (mut browser, key) = viewer(false);
     pointer_at(&mut browser, 20.0, 12.0);
     browser.take_outputs();
-    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the wheel over the picture is the page's");
-    assert!(matches!(intents(&browser.take_outputs()).as_slice(), [Intent::Wheel { .. }]));
+    assert_eq!(browser.terminal_wheel(0.0, 1.0), Some(false), "the wheel over the picture is not the browser's");
+    assert!(intents(&browser.take_outputs()).is_empty(), "and no rule claims it here");
     assert_eq!(browser.cursor(), Cursor::Arrow, "and no wheel indicator");
     the_viewer_has_the_keyboard(&mut browser, key, "a pointer table");
 }
@@ -173,7 +173,7 @@ fn a_table_asking_only_for_the_pointer_leaves_the_keyboard_to_the_viewer() {
 /// and the digits select no page.
 #[test]
 fn a_table_asking_for_the_keyboard_takes_every_key() {
-    let (mut browser, key) = viewer(true, true);
+    let (mut browser, key) = viewer(true);
     assert_eq!(browser.keyboard_target(), Some(key));
     assert!(browser.composes_for_channel());
     for (text, _) in VIEWER_KEYS {
@@ -214,7 +214,7 @@ fn a_table_asking_for_the_keyboard_takes_every_key() {
 /// the ones it did not name.
 #[test]
 fn a_table_asking_for_some_keys_is_given_those_and_no_other() {
-    let (mut browser, key) = viewer(true, true);
+    let (mut browser, key) = viewer(true);
     let named = |key: KeyNamed| AskedKey { key, ..AskedKey::EVERY_KEY };
     browser.set_asked_keys(AskedKeys {
         text: false,
@@ -235,33 +235,26 @@ fn a_table_asking_for_some_keys_is_given_those_and_no_other() {
     assert!(!browser.composes_for_channel(), "nor a composition");
 }
 
-/// REQ-7037, REQ-6632: whether the table asks for the keyboard changes
+/// REQ-7037, DEC-8059: whether the table asks for the keyboard changes
 /// neither whose the wheel is over the picture nor the pointer's shape:
-/// with the same `asks`, `keys` false and true answer alike.
+/// `keys` false and true answer alike, the wheel nobody's there and no
+/// indicator.
 #[test]
 fn the_keyboard_changes_neither_the_wheels_owner_nor_its_indicator() {
-    for asks in [false, true] {
-        let answers: Vec<(Option<bool>, Cursor, usize)> = [false, true]
-            .into_iter()
-            .map(|keys| {
-                let (mut browser, _) = viewer(asks, keys);
-                pointer_at(&mut browser, 20.0, 12.0);
-                browser.take_outputs();
-                let cursor = browser.cursor();
-                let owner = browser.terminal_wheel(0.0, 1.0);
-                let wheels = intents(&browser.take_outputs()).iter().filter(|intent| matches!(intent, Intent::Wheel { .. })).count();
-                (owner, cursor, wheels)
-            })
-            .collect();
-        assert_eq!(answers[0], answers[1], "asks {asks}: keys false and true");
-        let (owner, cursor, _) = answers[0];
-        if asks {
-            assert_eq!((owner, cursor), (Some(false), Cursor::Arrow), "the page's wheel");
-        } else {
-            assert_eq!(owner, None, "the browser's wheel");
-            assert!(matches!(cursor, Cursor::Wheel(_)), "the indicator: {cursor:?}");
-        }
-    }
+    let answers: Vec<(Option<bool>, Cursor, usize)> = [false, true]
+        .into_iter()
+        .map(|keys| {
+            let (mut browser, _) = viewer(keys);
+            pointer_at(&mut browser, 20.0, 12.0);
+            browser.take_outputs();
+            let cursor = browser.cursor();
+            let owner = browser.terminal_wheel(0.0, 1.0);
+            let wheels = intents(&browser.take_outputs()).iter().filter(|intent| matches!(intent, Intent::Wheel { .. })).count();
+            (owner, cursor, wheels)
+        })
+        .collect();
+    assert_eq!(answers[0], answers[1], "keys false and true");
+    assert_eq!(answers[0], (Some(false), Cursor::Arrow, 0), "nobody's wheel, no indicator, nothing sent");
 }
 
 /// REQ-7037, REQ-2944, REQ-6390: the strip's popovers and panels and the
@@ -271,7 +264,7 @@ fn the_keyboard_changes_neither_the_wheels_owner_nor_its_indicator() {
 #[test]
 fn the_strip_panels_and_the_browsers_chords_win_in_both_states() {
     for keys in [false, true] {
-        let (mut browser, key) = viewer(true, keys);
+        let (mut browser, key) = viewer(keys);
         browser.set_star(crate::library::StarView { open: true, ..crate::library::StarView::default() });
         assert_eq!((browser.typing_target(), browser.keyboard_target()), (None, None), "keys {keys}: the star's popover");
         browser.set_star(crate::library::StarView::default());
@@ -309,7 +302,7 @@ fn asked(key: KeyNamed) -> AskedKey {
 
 /// The page open, its table naming `keys` and asking for text or not.
 fn asking(text: bool, keys: Vec<AskedKey>) -> (Browser, PageKey) {
-    let (mut browser, key) = viewer(true, true);
+    let (mut browser, key) = viewer(true);
     browser.set_asked_keys(AskedKeys { text, keys });
     (browser, key)
 }
@@ -454,15 +447,15 @@ fn the_held_keys_are_forgotten_when_typing_goes_off_or_another_page_opens() {
     let a = KeyCode::Character('a');
     let (mut browser, key) = asking(false, only_unshifted.clone());
     browser.terminal_key(Action::Press, a, 0, Some("a"), None);
-    browser.set_typing(TypingView { on: false, ..told(key, true, true) }, NOW);
-    browser.set_typing(told(key, true, true), NOW);
+    browser.set_typing(TypingView { on: false, ..told(key, true) }, NOW);
+    browser.set_typing(told(key, true), NOW);
     assert_eq!(browser.key_target(Action::Release, a, SHIFT, None, None), None, "typing went off");
 
     let (mut browser, key) = asking(false, only_unshifted);
     browser.terminal_key(Action::Press, a, 0, Some("a"), None);
-    browser.set_typing(told(key, true, true), NOW);
+    browser.set_typing(told(key, true), NOW);
     assert_eq!(browser.key_target(Action::Release, a, SHIFT, None, None), Some(key), "the same page told again keeps it");
-    browser.set_typing(told(PageKey { page: key.page + 1, ..key }, true, true), NOW);
+    browser.set_typing(told(PageKey { page: key.page + 1, ..key }, true), NOW);
     assert_eq!(browser.key_target(Action::Release, a, SHIFT, None, None), None, "another page");
 }
 

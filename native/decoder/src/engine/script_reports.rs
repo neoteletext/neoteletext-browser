@@ -140,4 +140,36 @@ impl Engine {
             }
         }
     }
+
+    /// The thing under the pointer at the pixel `x`, `y` of the open
+    /// page's picture that takes the wheel, of `wheel`, the handles the
+    /// script host named to take it (the batch's watch list), with where
+    /// the pointer is within it; none where no such thing is, and there
+    /// the wheel is the viewer's and no event is sent (section 4.2).
+    /// A thing takes part in wheel events by its `wheel` attribute alone
+    /// (section 4.3), so on a teletext page a sprite that takes the wheel
+    /// is found whether or not it is detectable: one that is not stays
+    /// out of the pointer's picking (`script_pick`), so the controls
+    /// under it keep the pointer.
+    #[must_use]
+    pub fn script_wheel_hit(&self, at: ScriptPage, x: u16, y: u16, wheel: &[i32]) -> Option<ScriptHit> {
+        if wheel.is_empty() {
+            return None;
+        }
+        match at.renderer {
+            Renderer::Teletext => {
+                let (column, row) = cell_at(x, y);
+                let thing = self.teletext_sprites_at(at, (column, row), false).into_iter().find(|thing| wheel.contains(thing))?;
+                let place = (i32::from(column), i32::from(row));
+                // The cell within the sprite, from where it stands now.
+                let origin = self.script_thing(at, thing).map_or(place, |state| (i32::from(state.x), i32::from(state.y)));
+                Some(ScriptHit { things: vec![thing], at: place, local: (place.0.saturating_sub(origin.0), place.1.saturating_sub(origin.1)) })
+            }
+            Renderer::Regis | Renderer::Naplps => {
+                let hit = self.script_hit(at, x, y);
+                let thing = hit.things.iter().copied().find(|thing| wheel.contains(thing))?;
+                Some(ScriptHit { things: vec![thing], ..hit })
+            }
+        }
+    }
 }

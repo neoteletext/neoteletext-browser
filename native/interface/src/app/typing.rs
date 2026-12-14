@@ -107,7 +107,6 @@ impl App {
             cursor,
             round_trip_us: typing.round_trip_us,
             wheel: typing.wheel,
-            asks: typing.asks,
             keys: typing.keys,
         };
         self.view.browser.set_typing(view, now);

@@ -152,7 +152,7 @@ impl Browser {
 
     /// A mouse wheel turned by `lines`, as the platform reports a wheel
     /// that moves in notches (towards the user positive). Where the wheel
-    /// steps (REQ-6632) each notch is one sub-page or page
+    /// steps (DEC-8059) each notch is one sub-page or page
     /// (`wheel_notch`); elsewhere it scrolls by lines.
     pub fn wheel_lines(&mut self, lines: f64, now: u64) -> bool {
         match self.wheel_owner() {
@@ -160,7 +160,7 @@ impl Browser {
             // (REQ-6640 item 6).
             WheelOwner::Filmstrip => self.filmstrip_wheel_lines(lines, now),
             WheelOwner::Steps(_) => self.wheel_notch(lines, now),
-            WheelOwner::Page | WheelOwner::Scroll => return self.scroll_by(lines * LINE_HEIGHT, now),
+            WheelOwner::Page | WheelOwner::Still | WheelOwner::Scroll => return self.scroll_by(lines * LINE_HEIGHT, now),
         }
         true
     }
@@ -260,7 +260,8 @@ impl Browser {
     }
 
     /// Scrolls whatever is under the pointer, or steps where the wheel
-    /// steps (REQ-6632); the page's own wheel is not the browser's to use.
+    /// steps (DEC-8059); over the open page's picture the wheel is never
+    /// the browser's to use.
     pub fn scroll_by(&mut self, distance: f64, now: u64) -> bool {
         match self.wheel_owner() {
             WheelOwner::Filmstrip => {
@@ -271,7 +272,7 @@ impl Browser {
                 self.wheel_pages(distance, now);
                 return true;
             }
-            WheelOwner::Page => return false,
+            WheelOwner::Page | WheelOwner::Still => return false,
             WheelOwner::Scroll => {}
         }
         if self.tips_scroll(distance) {
@@ -339,11 +340,11 @@ mod tests {
         browser.pointer_moved(f64::midpoint(field.x0, field.x1), f64::midpoint(field.y0, field.y1), 0);
         assert_eq!(browser.cursor(), Cursor::Arrow);
         // On a zoomed page a click is on its cells, not a zoom: no hand,
-        // and since no rule claims the wheel there it steps the pages, so
-        // the pointer is the wheel's (REQ-6632).
+        // and the wheel never steps over the picture, so no indicator
+        // (DEC-8059).
         press_at(&mut browser, &mut canvas, rect);
         browser.draw(&mut canvas, WIDTH, HEIGHT, 1_000);
-        assert!(matches!(browser.cursor(), Cursor::Wheel(_)), "{:?}", browser.cursor());
+        assert_eq!(browser.cursor(), Cursor::Arrow);
     }
 
     #[test]

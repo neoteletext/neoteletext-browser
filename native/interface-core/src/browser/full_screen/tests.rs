@@ -322,7 +322,6 @@ fn the_keys_badge_is_drawn_whole_beside_the_page_at_full_screen_sizes() {
                 cursor: None,
                 round_trip_us: Some(3_250),
                 wheel: false,
-                asks: false,
                 keys: true,
             };
             browser.set_typing(typing, 0);
@@ -366,18 +365,8 @@ fn the_notice_says_hold_escape_only_while_the_keyboard_is_the_pages() {
     for keys in [false, true] {
         let mut browser = in_full_screen();
         let key = browser.wall().zoomed().expect("a page open");
-        let typing = TypingView {
-            channel: key.channel,
-            page: key.page,
-            on: true,
-            secure: false,
-            refused: false,
-            cursor: None,
-            round_trip_us: None,
-            wheel: false,
-            asks: true,
-            keys,
-        };
+        let typing =
+            TypingView { channel: key.channel, page: key.page, on: true, secure: false, refused: false, cursor: None, round_trip_us: None, wheel: false, keys };
         browser.set_typing(typing, 0);
         // REQ-7037: a table that asks for the keyboard here asks for every
         // key, Escape among them.
@@ -480,7 +469,6 @@ fn the_notice_says_hold_escape_exactly_when_the_table_names_escape() {
             cursor: None,
             round_trip_us: None,
             wheel: false,
-            asks: true,
             keys: true,
         };
         browser.set_typing(typing, 0);
@@ -489,5 +477,32 @@ fn the_notice_says_hold_escape_exactly_when_the_table_names_escape() {
         let said = |wanted: [&str; 2]| texts.iter().any(|(_, text)| wanted.contains(&text.as_str()));
         assert_eq!(said([TYPING_NOTICE, SHORT_TYPING_NOTICE]), hold, "{what}: hold Escape: {texts:?}");
         assert_eq!(said([NOTICE, SHORT_NOTICE]), !hold, "{what}: plain Escape: {texts:?}");
+    }
+}
+
+/// DEC-8059 item 1 and 3 in full screen: the margin left beside the page
+/// is where the wheel steps and the indicator shows; over the page it never
+/// does, with the browser's modifier held or not. At the fixture's 1440 by
+/// 900 the page leaves a margin either side, with the aspect correction
+/// off and on. On c32f6774 the wheel stepped over the page too.
+#[test]
+fn in_full_screen_the_wheel_steps_only_in_the_margin_beside_the_page() {
+    use crate::browser::pointer::wheel_owner::WheelOwner;
+    for corrected in [false, true] {
+        let mut browser = in_full_screen();
+        set_aspect(&mut browser, corrected);
+        let image = draw(&mut browser, 1_000).pages[0].1;
+        assert!(image.x0 > 0.0 && image.x1 < WIDTH, "corrected {corrected}: a margin each side: {image:?}");
+        for modifier in [false, true] {
+            browser.set_browser_modifier(modifier);
+            let what = format!("corrected {corrected}, modifier held {modifier}");
+            browser.pointer_moved(middle(image).x, middle(image).y, 1_000);
+            assert!(!matches!(browser.wheel_owner(), WheelOwner::Steps(_)), "{what}: over the page: {:?}", browser.wheel_owner());
+            assert!(!matches!(browser.cursor(), crate::browser::Cursor::Wheel(_)), "{what}: no indicator over the page");
+            for x in [image.x0 / 2.0, f64::midpoint(image.x1, WIDTH)] {
+                browser.pointer_moved(x, middle(image).y, 1_000);
+                assert!(matches!(browser.wheel_owner(), WheelOwner::Steps(_)), "{what}: the margin at {x} steps: {:?}", browser.wheel_owner());
+            }
+        }
     }
 }

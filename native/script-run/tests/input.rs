@@ -41,7 +41,9 @@ const INPUT: &str = "\
 6 pointer move 13 8
 6 pointer up 13 8 type=pen secondary
 7 pointer cancel 0 0
-8 wheel 30 -390 at=12,7 local=2,3
+# a wheel line that names its thing is sent as written; one that names none
+# is picked as the decoder picks the viewer's wheel (the test below)
+8 wheel 30 -390 thing=0 at=12,7 local=2,3
 9 focus
 9 blur
 10 navigate link https://channel.test/101
@@ -94,6 +96,26 @@ fn every_kind_of_line_is_the_event_the_specification_names() {
     }
     // The verdicts: a keydown no handler cancelled was heard and let through.
     assert!(log(&made).iter().any(|line| line == "000001 runner note verdicts hh"), "{:#?}", log(&made));
+}
+
+/// Sections 4.2 and 4.3 (TODO-8212): a wheel line that names no thing
+/// is sent as the browser's decoder sends the viewer's wheel: to the
+/// sprite under the pointer that takes the wheel, which need not be
+/// detectable, with the cell within it; and off it, nowhere.
+#[test]
+fn a_wheel_line_goes_to_the_thing_that_takes_the_wheel_and_nowhere_else() {
+    const LIST: &str = r#"
+const tt = nt.teletext;
+tt.defineObject("nothing", tt.block(1, 1).definition("passive"));
+tt.sprite("list", { frames: ["nothing"], row: 5, column: 10, rows: 4, columns: 20, wheel: true });
+nt.addEventListener("wheel", (event) => console.log("wheel", event.x, event.y, event.localX, event.localY, event.deltaY));
+"#;
+    let page = format!("{CLAIMS}{LIST}");
+    let made =
+        run(&Given { arguments: &["--ticks", "6"], page: Some(&page), input: Some("2 wheel 0 120 at=12,6\n3 wheel 0 240 at=2,2\n"), ..Given::default() });
+    assert_eq!(status(&made), Status::Matched, "{}", message(&made));
+    let heard: Vec<String> = log(&made).into_iter().filter(|line| line.contains(" page log wheel ")).collect();
+    assert_eq!(heard, ["000002 page log wheel 12 6 2 1 1"], "over the sprite, and not off it");
 }
 
 /// The reader: what it refuses, each with its line.

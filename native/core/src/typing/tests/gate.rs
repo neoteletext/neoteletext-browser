@@ -308,7 +308,7 @@ fn a_page_the_selection_leaves_is_closed_for_its_table_at_once() {
         let left = leave(&mut typing);
         assert_eq!(left.iter().filter(|send| **send == closed).count(), 1, "{how}: the decoder is told no page is the open page: {left:?}");
         assert_eq!(typing.rules_open(PAGE.channel), None, "{how}");
-        assert_eq!(told_input(&left), Some((false, false)), "{how}: the interface hears that the page left asks for nothing: {left:?}");
+        assert_eq!(told_input(&left), Some(false), "{how}: the interface hears that the page left asks for nothing: {left:?}");
         assert_eq!(went(&typing.input_intent(&key('a'), 3 * MS)), (0, 0), "{how}: nothing more is given for the page left");
         let closing = typing.report(PAGE.channel, &report(Reported::Fired), 3 * MS);
         assert_eq!(rule_events(&closing), [(0, 0, "fired".to_owned())], "{how}: its close rule's report still goes, in the final tick");
@@ -321,7 +321,7 @@ fn a_page_the_selection_leaves_is_closed_for_its_table_at_once() {
         assert!(drawn.contains(&Send::RulesPage { channel: PAGE.channel, page: Some(next_open) }), "{how}: {drawn:?}");
         let (taken, open) = typing.rules_told(PAGE.channel, &RulesOpen { page: next_open, ..send_all() }, 5 * MS);
         assert!(open, "{how}: the new page's table is taken");
-        assert_eq!(told_input(&taken), Some((true, true)), "{how}: {taken:?}");
+        assert_eq!(told_input(&taken), Some(true), "{how}: {taken:?}");
     }
 
     // Another sub-page of the page open is the same page: nothing closes.
@@ -351,7 +351,7 @@ fn a_table_taken_before_the_welcome_is_said_again_at_the_sessions_start() {
     assert!(drawn.contains(&Send::RulesPage { channel: PAGE.channel, page: Some(OPEN) }), "the page is open for its table before the welcome: {drawn:?}");
     let (early, open) = typing.rules_told(PAGE.channel, &send_all(), MS);
     assert!(!open, "the gate refuses a table said before the welcome");
-    assert_ne!(told_input(&early), Some((true, true)), "{early:?}");
+    assert_ne!(told_input(&early), Some(true), "{early:?}");
     assert_eq!(went(&typing.input_intent(&key('a'), 2 * MS)), (0, 0), "nothing goes before the welcome");
 
     let started = typing.control(PAGE.channel, &welcome(SELECT_CAP), 3 * MS);
@@ -362,7 +362,7 @@ fn a_table_taken_before_the_welcome_is_said_again_at_the_sessions_start() {
     typing.rules_told(PAGE.channel, &RulesOpen { generation: 0, interest: 0, wheel: Vec::new(), keys: Vec::new(), ..send_all() }, 3 * MS);
     let (taken, open) = typing.rules_told(PAGE.channel, &send_all(), 3 * MS);
     assert!(open, "the table is taken once the session is welcomed");
-    assert_eq!(told_input(&taken), Some((true, true)), "{taken:?}");
+    assert_eq!(told_input(&taken), Some(true), "{taken:?}");
     assert_eq!(went(&typing.input_intent(&key('a'), 4 * MS)), (0, 1), "the key is given to the table, which reports it");
 
     // A page not yet open for its table at the welcome gets no pause.
@@ -422,80 +422,69 @@ fn the_wheel_is_the_pages_only_inside_a_wheel_rule() {
     assert_eq!(wheels(&typing.input_intent(&wheel(10, 5), MS)), 0);
 }
 
-/// The `asks` and `keys` the interface was last told among `sends`.
-fn told_input(sends: &[Send]) -> Option<(bool, bool)> {
-    sends.iter().rev().find_map(|send| if let Send::Interface(state) = send { Some((state.asks, state.keys)) } else { None })
+/// The `keys` the interface was last told among `sends`.
+fn told_input(sends: &[Send]) -> Option<bool> {
+    sends.iter().rev().find_map(|send| if let Send::Interface(state) = send { Some(state.keys) } else { None })
 }
 
-/// REQ-6632 item 2 (DEC-6633 item 2): the interface is told whether the
-/// open page's table asks for input, as its table is taken and as it ends,
-/// so that over the picture of such a page the wheel is the page's and the
-/// pointer the ordinary arrow; a table that asks for nothing, or no table,
-/// leaves the wheel the browser's to step. On the code before, the
-/// interface was told nothing of it.
-///
-/// REQ-7037: it is told too whether the table asks for the keyboard,
-/// `keys`: true exactly while its interest holds the keys' class or the
-/// text's (RULE-52 item 1), from the same mask as `asks`; told again when a
-/// new table of the page asks otherwise, though `asks` is unchanged; false
-/// once the table ends, while a page left closes it, for a table of another
-/// sub-code, and when the connection goes. Before REQ-7037 the interface
-/// had no such word and gave every key to the page.
+/// REQ-7037: the interface is told whether the open page's table asks for
+/// the keyboard, `keys`: true exactly while its interest holds the keys'
+/// class or the text's (RULE-52 item 1); told again when a new table of
+/// the page asks otherwise; false once the table ends, while a page left
+/// closes it, for a table of another sub-code, and when the connection
+/// goes. Before REQ-7037 the interface had no such word and gave every key
+/// to the page. Whether a table asks for input of any other class is not
+/// told: since DEC-8059 nothing of the wheel's depends on it.
 #[test]
-fn the_interface_hears_whether_the_open_pages_table_asks_for_input() {
-    let told = |sends: &[Send]| sends.iter().find_map(|send| if let Send::Interface(state) = send { Some(state.asks) } else { None });
-    let mut typing = untold();
-    let (taken, open) = typing.rules_told(PAGE.channel, &asks(INTEREST_KEYS | INTEREST_POINTER_BUTTONS), 0);
-    assert!(open);
-    assert_eq!(told(&taken), Some(true), "a table asking for keys and presses: {taken:?}");
-    let (ended, _) = typing.rules_told(PAGE.channel, &RulesOpen { generation: 0, ..asks(0) }, MS);
-    assert_eq!(told(&ended), Some(false), "the table ended: {ended:?}");
+fn the_interface_hears_whether_the_open_pages_table_asks_for_the_keyboard() {
     let mut typing = untold();
     let (nothing, _) = typing.rules_told(PAGE.channel, &RulesOpen { watch: Vec::new(), ..asks(0) }, 0);
-    assert_ne!(told(&nothing), Some(true), "a table asking for no input: {nothing:?}");
+    assert_ne!(told_input(&nothing), Some(true), "a table asking for no input: {nothing:?}");
     assert_eq!(typing.state().map(|state| state.keys), Some(false), "nor for the keyboard");
-    // REQ-7037: `keys`, from the same mask, says whether the table asks
-    // for the keyboard (see the doc comment above).
     let generation = |generation: u16, interest: u8| RulesOpen { generation, ..asks(interest) };
     for (interest, expected) in [
-        (INTEREST_KEYS, (true, true)),
-        (INTEREST_TEXT, (true, true)),
-        (INTEREST_KEYS | INTEREST_POINTER_BUTTONS, (true, true)),
-        (INTEREST_POINTER_BUTTONS, (true, false)),
-        (INTEREST_MOVES, (true, false)),
-        (INTEREST_WHEEL | INTEREST_MOVES, (true, false)),
-        (neoteletext_rules::table::INTEREST_FOCUS, (true, false)),
+        (INTEREST_KEYS, true),
+        (INTEREST_TEXT, true),
+        (INTEREST_KEYS | INTEREST_POINTER_BUTTONS, true),
+        (INTEREST_POINTER_BUTTONS, false),
+        (INTEREST_MOVES, false),
+        (INTEREST_WHEEL | INTEREST_MOVES, false),
+        (neoteletext_rules::table::INTEREST_FOCUS, false),
     ] {
         let mut typing = untold();
         let (taken, open) = typing.rules_told(PAGE.channel, &asks(interest), 0);
         assert!(open);
-        assert_eq!(told_input(&taken), Some(expected), "interest {interest:#08b}: {taken:?}");
+        assert_eq!(typing.state().map(|state| state.keys), Some(expected), "interest {interest:#08b}: {taken:?}");
+        if expected {
+            assert_eq!(told_input(&taken), Some(true), "interest {interest:#08b}: told: {taken:?}");
+        }
     }
     // A new table of the same page: re-sent when only `keys` changes.
     let mut typing = untold();
     typing.rules_told(PAGE.channel, &asks(INTEREST_POINTER_BUTTONS), 0);
     let (texts, _) = typing.rules_told(PAGE.channel, &generation(2, INTEREST_POINTER_BUTTONS | INTEREST_TEXT), MS);
-    assert_eq!(told_input(&texts), Some((true, true)), "a table that now asks for text: {texts:?}");
+    assert_eq!(told_input(&texts), Some(true), "a table that now asks for text: {texts:?}");
     let (pointer, _) = typing.rules_told(PAGE.channel, &generation(3, INTEREST_POINTER_BUTTONS), 2 * MS);
-    assert_eq!(told_input(&pointer), Some((true, false)), "and back to the pointer alone: {pointer:?}");
+    assert_eq!(told_input(&pointer), Some(false), "and back to the pointer alone: {pointer:?}");
     let (ended, _) = typing.rules_told(PAGE.channel, &generation(0, 0), 3 * MS);
-    assert_eq!(told_input(&ended), Some((false, false)), "the table ended: {ended:?}");
+    assert_ne!(told_input(&ended), Some(true), "the table ended: {ended:?}");
+    assert_eq!(typing.state().map(|state| state.keys), Some(false), "the table ended");
     // Another sub-code on screen closes the table of the one left
     // (RULE-112): while it is closing it asks for nothing.
     let mut typing = untold();
     typing.rules_told(PAGE.channel, &asks(INTEREST_KEYS), 0);
     let other = typing.drawn(PAGE, 1);
-    assert_eq!(told_input(&other), Some((false, false)), "another sub-code on screen: {other:?}");
+    assert_eq!(told_input(&other), Some(false), "another sub-code on screen: {other:?}");
     // A table for a sub-code that is not on screen is not taken.
     let (not_open, open) = typing.rules_told(PAGE.channel, &RulesOpen { page: protocol::rules::PageSub::new(PAGE.page, 3), ..asks(INTEREST_KEYS) }, MS);
     assert!(!open);
-    assert_ne!(told_input(&not_open), Some((true, true)), "{not_open:?}");
+    assert_ne!(told_input(&not_open), Some(true), "{not_open:?}");
     assert_eq!(typing.state().map(|state| state.keys), Some(false), "a table for sub-code 3");
     // The page left: its table closes and keys go to it no more.
     let mut typing = untold();
     typing.rules_told(PAGE.channel, &asks(INTEREST_KEYS), 0);
     let left = typing.opened(Some(PAGE.channel), Some(PageKey { page: 0x201, ..PAGE }), MS);
-    assert_eq!(told_input(&left), Some((false, false)), "another page opened: {left:?}");
+    assert_eq!(told_input(&left), Some(false), "another page opened: {left:?}");
     // The connection gone: `on` is false, and so is `keys`.
     let mut typing = untold();
     typing.rules_told(PAGE.channel, &asks(INTEREST_KEYS), 0);
@@ -516,7 +505,7 @@ fn the_interface_hears_whether_the_open_pages_table_asks_for_input() {
 fn a_table_naming_one_key_is_given_every_key() {
     let mut typing = untold();
     let (taken, _) = typing.rules_told(PAGE.channel, &asks(INTEREST_KEYS), 0);
-    assert_eq!(told_input(&taken), Some((true, true)));
+    assert_eq!(told_input(&taken), Some(true));
     for (index, character) in ['a', 'r', '1'].into_iter().enumerate() {
         let sends = typing.input_intent(&key(character), (u64::try_from(index).unwrap() + 1) * 20 * MS);
         assert!(matches!(sends.as_slice(), [Send::Decoder { input: RuleInput::Key { .. }, .. }]), "{character} is the table's: {sends:?}");
@@ -607,7 +596,11 @@ mod asked_keys {
             let mut typing = untold();
             let (taken, open) = typing.rules_told(PAGE.channel, &table(1, interest, named()), 0);
             assert!(open);
-            assert_eq!(told(&taken), Some(expected.clone()), "interest {interest:#010b}: {taken:?}");
+            // A table asking for no key and no text leaves the state as it
+            // was, so the interface is told nothing (DEC-8059 removed the
+            // word that it asks for other input).
+            let changed = expected != KeyAsks::default();
+            assert_eq!(told(&taken), changed.then(|| expected.clone()), "interest {interest:#010b}: {taken:?}");
             assert_eq!(typing.state().map(|state| state.asked), Some(expected), "interest {interest:#010b}");
         }
     }

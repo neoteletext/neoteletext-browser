@@ -20,7 +20,7 @@
 //! key whose name is no word can be given: the space bar, whose W3C UI
 //! Events key value is one space, is `\s` (TODO-7415).
 //! | `pointer ACTION X Y [button=N] [buttons=N] [type=mouse\|touch\|pen] [id=N] [secondary] [thing=H] [local=X,Y] [under=H,H,...]` | `pointerdown`, `pointerup`, `pointermove`, `pointerenter`, `pointerleave`, `pointercancel` for the actions `down`, `up`, `move`, `enter`, `leave`, `cancel` |
-//! | `wheel DX DY [thing=H] [at=X,Y] [local=X,Y]` | `wheel`: the amounts in 1/120ths of a wheel step, as the browser sends them (`WHEEL_UNITS_PER_LINE`), so that a smooth device's fractions are given; the pointer at X,Y of the renderer's coordinates, and at the local X,Y of the thing |
+//! | `wheel DX DY [thing=H] [at=X,Y] [local=X,Y]` | `wheel`: the amounts in 1/120ths of a wheel step, as the browser sends them (`WHEEL_UNITS_PER_LINE`), so that a smooth device's fractions are given; the pointer at X,Y of the renderer's coordinates, and at the local X,Y of the thing. A line that names no thing is sent as the decoder sends the viewer's wheel: to the thing at X,Y that the scripts made to take the wheel, detectable or not, with the place within it, and not at all where there is none (sections 4.2 and 4.3); `thing=H` gives the thing as written |
 //! | `focus`, `blur` | `focus`, `blur` |
 //! | `hide`, `show` | `visibilitychange`: the tab hidden (the step is the last before the pause), or shown again |
 //! | `navigate CAUSE DESTINATION` | `navigate`; the cause is `script`, `link`, `key` or `browser` |
@@ -77,6 +77,19 @@ pub enum Item {
     Pointer {
         /// The event as the line gives it.
         event: Event,
+        /// Whether the line gave `local=`.
+        local_given: bool,
+    },
+    /// A wheel event, which the runner completes as the decoder does
+    /// when the line names no thing: given to the thing under it that
+    /// takes the wheel, with its place within it unless the line gives
+    /// that with `local=`, and dropped where no such thing is (sections
+    /// 4.2 and 4.3).
+    Wheel {
+        /// The event as the line gives it.
+        event: Event,
+        /// Whether the line gave `thing=`.
+        thing_given: bool,
         /// Whether the line gave `local=`.
         local_given: bool,
     },
@@ -245,27 +258,30 @@ fn handles(list: &str) -> Result<Vec<i32>, String> {
     list.split(',').map(|word| whole(word, "the handle")).collect()
 }
 
-/// A wheel line's event.
-fn wheel(words: &[&str]) -> Result<Event, String> {
+/// A wheel line's item.
+fn wheel(words: &[&str]) -> Result<Item, String> {
     let [delta_x, delta_y, options @ ..] = words else { return Err("a wheel line is `wheel DX DY [thing=H] [at=X,Y] [local=X,Y]`".into()) };
-    let (mut thing, mut at, mut local) = (0, (0, 0), (0, 0));
+    let (mut thing, mut at, mut local) = (None, (0, 0), None);
     for option in options {
         match option.split_once('=') {
-            Some(("thing", value)) => thing = whole(value, "the thing's handle")?,
+            Some(("thing", value)) => thing = Some(whole(value, "the thing's handle")?),
             Some(("at", value)) => at = pair(value, "`at=` takes X,Y")?,
-            Some(("local", value)) => local = pair(value, "`local=` takes X,Y")?,
+            Some(("local", value)) => local = Some(pair(value, "`local=` takes X,Y")?),
             _ => return Err(format!("`{option}` is not an option of a wheel line: thing=H, at=X,Y or local=X,Y")),
         }
     }
+    let (thing_given, local_given) = (thing.is_some(), local.is_some());
+    let (thing, local) = (thing.unwrap_or(0), local.unwrap_or((0, 0)));
     // The decoder's payload (section 4.2: a wheel event carries the
     // pointer's fields): the mouse's pointer id, its place, its place
     // within the thing.
     let ints = [decoder::scripts::events::POINTER_ID, at.0, at.1, local.0, local.1];
-    Ok(Event {
+    let event = Event {
         kind: EventKind::Wheel,
         numbers: [whole(delta_x, "the wheel's x")?, whole(delta_y, "the wheel's y")?, thing, 0],
         payload: ints.into_iter().flat_map(i32::to_be_bytes).collect(),
-    })
+    };
+    Ok(Item::Wheel { event, thing_given, local_given })
 }
 
 /// Reads `X,Y` of a line's option.
@@ -358,7 +374,7 @@ fn items(kind: &str, rest: &str) -> Result<Vec<Item>, String> {
             event(text_event(EventKind::Text, [0; 4], &text))
         }
         "pointer" => Ok(vec![pointer(&words)?]),
-        "wheel" => event(wheel(&words)?),
+        "wheel" => Ok(vec![wheel(&words)?]),
         "focus" => none(Item::Event(plain(EventKind::Focus))),
         "blur" => none(Item::Event(plain(EventKind::Blur))),
         "hide" => none(Item::Hide),

@@ -117,14 +117,13 @@ fn typing_round_trips_and_a_bad_cursor_is_refused() {
         cursor: Some(CursorState { row: 5, column: 6, flags: cursor::BLOCK }),
         round_trip_us: Some(12_345),
         wheel: true,
-        asks: true,
         keys: true,
         asked: crate::rules::KeyAsks::default(),
     };
     let mut payload = Vec::new();
     push_typing(&mut payload, &typing).unwrap();
     assert_eq!(read_typing(&mut Fields::new(&payload)).unwrap(), typing);
-    let refused = Typing { on: false, refused: true, cursor: None, asks: false, keys: false, ..typing.clone() };
+    let refused = Typing { on: false, refused: true, cursor: None, keys: false, ..typing.clone() };
     let mut payload = Vec::new();
     push_typing(&mut payload, &refused).unwrap();
     assert_eq!(read_typing(&mut Fields::new(&payload)).unwrap(), refused);
@@ -136,11 +135,13 @@ fn typing_round_trips_and_a_bad_cursor_is_refused() {
 }
 
 /// REQ-7037: whether the open page's table asks for the keyboard is flag
-/// bit 128 of the typing flags byte, alone, and round-trips by itself; with
-/// every bit of the byte now a fact, a byte of every flag reads, each true.
-/// On the code before, bit 128 was refused as no flag.
+/// bit 128 of the typing flags byte, alone, and round-trips by itself; a
+/// byte of every flag reads, each true. Bit 64, which told whether the
+/// page's table asked for input until DEC-8059, is no flag and is refused.
 #[test]
-fn the_keyboard_flag_is_bit_128_and_every_flags_byte_reads() {
+fn the_keyboard_flag_is_bit_128_and_every_known_flags_byte_reads() {
+    /// The bit no fact has since DEC-8059.
+    const FORMER_ASKS_BIT: u8 = 64;
     /// Where the flags byte is: after the channel's four bytes and the page's two.
     const FLAGS_AT: usize = 6;
     const KEYS_BIT: u8 = 128;
@@ -153,7 +154,6 @@ fn the_keyboard_flag_is_bit_128_and_every_flags_byte_reads() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: false,
         keys: false,
         asked: crate::rules::KeyAsks::default(),
     };
@@ -171,14 +171,15 @@ fn the_keyboard_flag_is_bit_128_and_every_flags_byte_reads() {
         cursor: Some(CursorState { row: 5, column: 6, flags: cursor::BLOCK }),
         round_trip_us: Some(7),
         wheel: true,
-        asks: true,
         keys: true,
         ..bare
     };
     let mut payload = Vec::new();
     push_typing(&mut payload, &every).unwrap();
-    assert_eq!(payload[FLAGS_AT], u8::MAX, "every flag");
+    assert_eq!(payload[FLAGS_AT], !FORMER_ASKS_BIT, "every flag");
     assert_eq!(read_typing(&mut Fields::new(&payload)).unwrap(), every);
+    payload[FLAGS_AT] |= FORMER_ASKS_BIT;
+    assert!(read_typing(&mut Fields::new(&payload)).is_err(), "bit 64 is no flag");
 }
 
 /// REQ-INT-133 (REQ-1381): the fetcher takes whole items of the stream, at
@@ -296,7 +297,6 @@ fn the_keys_asked_ride_on_the_typing_message_and_only_with_the_keyboard() {
         cursor: None,
         round_trip_us: None,
         wheel: false,
-        asks: true,
         keys: true,
         asked: KeyAsks { text: true, keys: keys.clone() },
     };

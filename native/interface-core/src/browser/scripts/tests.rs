@@ -44,18 +44,7 @@ fn browser() -> Browser {
 
 /// The trusted core's typing state for a page whose keys are the page's.
 fn typing() -> TypingView {
-    TypingView {
-        channel: KEY.channel,
-        page: KEY.page,
-        on: true,
-        secure: true,
-        refused: false,
-        cursor: None,
-        round_trip_us: None,
-        wheel: false,
-        asks: false,
-        keys: true,
-    }
+    TypingView { channel: KEY.channel, page: KEY.page, on: true, secure: true, refused: false, cursor: None, round_trip_us: None, wheel: false, keys: true }
 }
 
 fn view(run: ScriptRun, holds: bool, text: bool) -> ScriptView {

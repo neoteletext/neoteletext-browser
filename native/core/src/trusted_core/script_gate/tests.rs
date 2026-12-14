@@ -195,7 +195,7 @@ fn a_manifests_keys_become_the_pages_asks_and_never_a_key_of_the_browsers() {
     let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
     assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: true }));
     let typing = sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None }).unwrap();
-    assert!(typing.on && typing.keys && typing.secure && !typing.wheel && !typing.asks, "{typing:?}");
+    assert!(typing.on && typing.keys && typing.secure && !typing.wheel, "{typing:?}");
     let character =
         |character: char| KeyAsk { key: Some(Key::of(KeyKind::Character, u32::from(character))), mods_mask: BROWSER_CHORD_MODIFIERS, mods_value: 0 };
     let functional = |name: &str| KeyAsk { key: Some(Key::of(KeyKind::Named, code(name).unwrap())), mods_mask: BROWSER_CHORD_MODIFIERS | ALT, mods_value: 0 };
@@ -461,6 +461,37 @@ fn a_script_page_is_given_the_text_pointer_and_wheel_it_claims() {
         .filter_map(|message| if let ToDecoder::Script(ScriptOrder::Pointer(pointer)) = message { Some(pointer.action) } else { None })
         .collect();
     assert_eq!(actions, [PointerAction::Move, PointerAction::Gone]);
+}
+
+/// DEC-8059 item 2 (script-api.md sections 4.2 and 4.3): a script whose
+/// manifest claims the wheel and nothing else holds the viewer's input, so
+/// the interface is told that keys go to the page and that the page claims
+/// the wheel, sends it the wheel over the picture, and the decoder is given
+/// it; a script that claims the pointer but not the wheel is told no claim.
+/// On c32f6774 a wheel-only claim held nothing: the interface was told
+/// keys did not go to the page, sent it no wheel, and over its picture
+/// stepped the pages instead.
+#[test]
+fn a_script_claiming_only_the_wheel_is_sent_it() {
+    let mut viewer = Viewer::new();
+    let told = |sent: &[ToInterface]| sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None });
+    viewer.claims(&[], false, PointerClaim::None, true);
+    let sent = viewer.interface();
+    let typing = told(&sent).unwrap_or_else(|| panic!("the interface is told: {sent:?}"));
+    assert!(typing.on && typing.wheel && !typing.keys, "keys go to the page, which claims the wheel and no key: {typing:?}");
+    let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
+    assert!(view.is_some_and(|view| view.holds && !view.text), "the strip says the page holds input: {view:?}");
+    viewer.given();
+    viewer.input(Intent::Wheel { dx: 0, dy: 120, at: point(100, 120) });
+    let given = viewer.given();
+    assert!(
+        matches!(given.as_slice(), [ToDecoder::Script(ScriptOrder::Wheel { x: 100, y: 120, delta_x: 0, delta_y: 120, .. })]),
+        "the wheel is given: {given:?}"
+    );
+    // The pointer claimed and the wheel not: no claim of the wheel.
+    viewer.claims(&[], false, PointerClaim::Press, false);
+    let typing = told(&viewer.interface()).unwrap();
+    assert!(typing.on && !typing.wheel, "{typing:?}");
 }
 
 /// Section 4.4 ("Touch is delivered as pointer events with `pointerType:

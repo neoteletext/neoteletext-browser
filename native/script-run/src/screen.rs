@@ -108,6 +108,9 @@ pub struct Screen {
     /// What each context's manifest declared of sound: the channel's,
     /// then the page's.
     declared: [Declared; 2],
+    /// The things the scripts made to take the wheel, by handle, as the
+    /// last batch's watch list that named them said (section 4.2).
+    wheel: Vec<i32>,
 }
 
 impl Screen {
@@ -129,6 +132,7 @@ impl Screen {
             keeper: Keeper::default(),
             service: SoundService::new(channel_url),
             declared: [Declared::default(), Declared::default()],
+            wheel: Vec::new(),
         }
     }
 
@@ -302,6 +306,11 @@ impl Screen {
             if let Some(painted) = batch.watch.as_ref().and_then(|watch| watch.painted.as_ref()) {
                 self.engine.script_watch(at, painted);
             }
+            // As the decoder keeps it (`decoder::scripts::reports`), at
+            // most the bound a batch's watch section carries.
+            if let Some(wheel) = batch.watch.as_ref().and_then(|watch| watch.wheel.as_ref()) {
+                self.wheel = wheel.iter().copied().take(protocol::script::batch::MAX_WHEEL_THINGS).collect();
+            }
         }
         // The decoder's own order (`decoder::scripts`): the keeper takes
         // the loads, releases and stream operations first, then the engine
@@ -336,12 +345,28 @@ impl Screen {
     /// None off the picture.
     #[must_use]
     pub fn hit(&self, x: i32, y: i32) -> Option<ScriptHit> {
-        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else { return None };
-        // The decoder picks by the picture's pixel; a cell is picked at
-        // its top left.
-        let pixel = |cell: u16, size: usize| u16::try_from(usize::from(cell).saturating_mul(size)).unwrap_or(u16::MAX);
-        let (x, y) = if self.renderer == Renderer::Teletext { (pixel(x, CELL_WIDTH), pixel(y, CELL_HEIGHT)) } else { (x, y) };
+        let (x, y) = self.pixel(x, y)?;
         Some(self.engine.script_hit(self.at(), x, y))
+    }
+
+    /// The thing at `x`, `y` in the renderer's own units that the
+    /// scripts made to take the wheel, with the place within it, as the
+    /// decoder finds it for the browser's wheel
+    /// (`Engine::script_wheel_hit`). None off the picture and where no
+    /// such thing is.
+    #[must_use]
+    pub fn wheel_hit(&self, x: i32, y: i32) -> Option<ScriptHit> {
+        let (x, y) = self.pixel(x, y)?;
+        self.engine.script_wheel_hit(self.at(), x, y, &self.wheel)
+    }
+
+    /// The picture's pixel the decoder picks at for `x`, `y` in the
+    /// renderer's own units: a teletext cell's top left, else the pixel
+    /// or dot itself. None off the picture.
+    fn pixel(&self, x: i32, y: i32) -> Option<(u16, u16)> {
+        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else { return None };
+        let pixel = |cell: u16, size: usize| u16::try_from(usize::from(cell).saturating_mul(size)).unwrap_or(u16::MAX);
+        Some(if self.renderer == Renderer::Teletext { (pixel(x, CELL_WIDTH), pixel(y, CELL_HEIGHT)) } else { (x, y) })
     }
 
     /// The voice operations the page's own records and the scripts'

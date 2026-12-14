@@ -333,7 +333,6 @@ mod tests {
                 cursor: None,
                 round_trip_us: None,
                 wheel: false,
-                asks: false,
                 keys: true,
             },
             0,

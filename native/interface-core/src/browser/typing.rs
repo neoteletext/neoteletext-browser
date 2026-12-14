@@ -65,7 +65,7 @@ pub struct CursorView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "on, secure, refused, wheel, asks and keys are independent facts the trusted core reports (protocol::interaction::Typing), not states of one thing"
+    reason = "on, secure, refused, wheel and keys are independent facts the trusted core reports (protocol::interaction::Typing), not states of one thing"
 )]
 pub struct TypingView {
     /// The channel.
@@ -83,13 +83,12 @@ pub struct TypingView {
     /// The push connection's last round trip, in microseconds
     /// (REQ-RCH-016).
     pub round_trip_us: Option<u32>,
-    /// The channel uses the mouse wheel over its pages (`push.wheel`,
-    /// DEC-6447); otherwise, over a page with sub-pages, the wheel steps
-    /// them.
+    /// The open page claims the wheel where the pointer is: its scripts
+    /// claim the wheel (script-api.md section 4.3), or the pointer is
+    /// inside a `wheel` rule's rectangle (RULE-51 item 4). Over the
+    /// picture the wheel is then the page's, and otherwise nobody's: the
+    /// browser steps only beside the picture (DEC-8059).
     pub wheel: bool,
-    /// The open page's rule table asks for input of some class: the wheel
-    /// over its picture is then the page's (DEC-6633 item 2, REQ-6632).
-    pub asks: bool,
     /// The open page's rule table asks for the keyboard, keys or text
     /// (RULE-52 item 1): the keys it names are then the page's
     /// ([`AskedKeys`], REQ-7037). Otherwise nothing typed would leave for
@@ -551,13 +550,16 @@ impl Browser {
         }
     }
 
-    /// The wheel, in lines, over the open page: the channel's where its
-    /// rule table claims it (DOC-1938, RULE-51 item 4), as the one
-    /// decision of whose the wheel is says (REQ-6632); `None` when it is
-    /// the browser's, to step or to scroll.
+    /// The wheel, in lines, over the open page: the page's where it claims
+    /// it (DOC-1938, RULE-51 item 4, script-api.md section 4.3), as the one
+    /// decision of whose the wheel is says (DEC-8059); `Some(false)` over
+    /// the rest of the picture, where it is nobody's and does nothing;
+    /// `None` when it is the browser's, to step or to scroll.
     pub fn terminal_wheel(&mut self, across: f64, down: f64) -> Option<bool> {
-        if self.wheel_owner() != WheelOwner::Page {
-            return None;
+        match self.wheel_owner() {
+            WheelOwner::Page => {}
+            WheelOwner::Still => return Some(false),
+            WheelOwner::Steps(_) | WheelOwner::Scroll | WheelOwner::Filmstrip => return None,
         }
         let target = self.mouse_target()?;
         let at = self.pointer_on_page()?;
@@ -570,29 +572,13 @@ impl Browser {
         Some(false)
     }
 
-    /// Whether the browser's own modifier is held, which keeps the wheel
-    /// the browser's (REQ-4112).
-    pub(in crate::browser) const fn typing_modifier_held(&self) -> bool {
-        self.typing.browser_modifier
-    }
-
-    /// Whether the open page's rule table claims the wheel at the pointer:
-    /// the page takes the mouse, the pointer is on its picture, and the
-    /// trusted core last said the pointer is inside a `wheel` rule's
-    /// rectangle (RULE-51 item 4, DEC-6573 item 8).
+    /// Whether the open page claims the wheel at the pointer: the page
+    /// takes the mouse, the pointer is on its picture, and the trusted core
+    /// last said its scripts claim the wheel or the pointer is inside a
+    /// `wheel` rule's rectangle (script-api.md section 4.3; RULE-51 item 4,
+    /// DEC-6573 item 8).
     pub(in crate::browser) fn page_claims_wheel(&self) -> bool {
         self.mouse_target().is_some() && self.typing.typing.is_some_and(|typing| typing.wheel) && self.pointer_on_page().is_some()
-    }
-
-    /// Whether the open page's rule table asks for input, so that the
-    /// wheel over its picture is the page's and not the browser's to step:
-    /// the page takes the mouse, the pointer is on its picture, and the
-    /// trusted core last said its table's interest mask is not empty
-    /// (RULE-52 item 1; the owner, 18 November 2026: "if events have not
-    /// been requested by the server then that behaviour is true when also
-    /// over the window", DEC-6633 item 2).
-    pub(in crate::browser) fn page_asks_input(&self) -> bool {
-        self.mouse_target().is_some() && self.typing.typing.is_some_and(|typing| typing.asks) && self.pointer_on_page().is_some()
     }
 
     /// While a cursor shows, the window draws again at its blink.
