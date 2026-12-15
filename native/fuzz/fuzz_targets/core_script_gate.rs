@@ -116,7 +116,7 @@ fn is_action(awaited: Awaited) -> bool {
     let escape = neoteletext_input::keys::code("Escape").map(KeyCode::Functional);
     match awaited {
         Awaited::Key { code, .. } => Some(code) != escape,
-        Awaited::Release => true,
+        Awaited::Release | Awaited::Reveal => true,
         Awaited::Press => false,
     }
 }
@@ -125,7 +125,8 @@ fuzz_target!(|data: &[u8]| {
     let mut input = Bytes(data);
     let asks = asks_of(input.byte());
     let pointer = [PointerClaim::None, PointerClaim::Press, PointerClaim::Move][usize::from(input.byte() % 3)];
-    let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer, wheel: input.byte() & 1 != 0 };
+    let claims = input.byte();
+    let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer, wheel: claims & 1 != 0, reveal: claims & 2 != 0 };
     let began = Instant::now();
     let mut now = began;
     let mut gate = Gate::default();

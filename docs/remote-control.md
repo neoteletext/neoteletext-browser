@@ -31,11 +31,11 @@ From the top:
 5. **The arrows and OK**: up, OK and down in a row, as the keyboard's Up, Enter and Down (REQ-1373); the sub-page steps below are left and right.
 6. **Fastext**: the four coloured keys in a row, red, green, yellow, cyan, and Index below them. Each is lit only while the open page's key leads somewhere with row 24 shown (requirement 22.2); a dim key does nothing.
 7. **Sub-pages**: the sub-page before, the count ("2/4", or the count and a turning mark while the latest shows), and the next; lit only on a page with more than one.
-8. **Reveal, Hold and Mix**: each lit while on, dim while off, and dim altogether while no page is open.
+8. **Reveal, Hold and Mix**: each lit while on, dim while off, and dim altogether while no page is open. On a page drawn as a picture, Reveal and Mix are dim, as they do nothing there (renderer parity PAR-32); Reveal is live but never lit when the page's program claims it (DEC-8267), since what the program revealed is the program's.
 
 Every button has its tip (requirement 12.12), naming it, what it does and its key.
 
-**While keys go to a channel** (REQ-1373), the digits, the four coloured keys, the arrows (the sub-page steps being left and right), OK and page up and down go to the channel instead, each as KEY with the keyboard's same key, a press then a release, so a page that takes input hears the remote as it hears the keyboard. Index, Reveal, Hold, Mix, the sub-page count and the title row stay the browser's.
+**While keys go to a channel** (REQ-1373), the digits, the four coloured keys, the arrows (the sub-page steps being left and right), OK and page up and down go to the channel instead, each as KEY with the keyboard's same key, a press then a release, so a page that takes input hears the remote as it hears the keyboard. Index, Reveal, Hold, Mix, the sub-page count and the title row stay the browser's; Reveal, like `?`, goes to a page's program that claims the key `Reveal` (DEC-8267).
 
 ## 4. Keys
 

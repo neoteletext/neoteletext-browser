@@ -46,11 +46,12 @@ pub struct KeyDefault {
     pub typed: Option<char>,
 }
 
-/// Only a program that runs holds anything, and one given text holds.
+/// Only a program that runs holds anything, and one given text or the
+/// Reveal control holds.
 fn check_view(view: &ScriptView) -> Result<(), ProtocolError> {
     let holds_rightly = !view.holds || view.run == ScriptRun::Running;
-    let text_rightly = !view.text || view.holds;
-    if holds_rightly && text_rightly { Ok(()) } else { Err(ProtocolError::BadValue("script view")) }
+    let given_rightly = !(view.text || view.reveal) || view.holds;
+    if holds_rightly && given_rightly { Ok(()) } else { Err(ProtocolError::BadValue("script view")) }
 }
 
 pub(crate) fn push_view(payload: &mut Vec<u8>, view: &ScriptView) -> Result<(), ProtocolError> {
@@ -61,7 +62,7 @@ pub(crate) fn push_view(payload: &mut Vec<u8>, view: &ScriptView) -> Result<(), 
         ScriptRun::Running => RUN_RUNNING,
         ScriptRun::Stopped => RUN_STOPPED,
     };
-    payload.extend_from_slice(&[run, u8::from(view.holds), u8::from(view.text)]);
+    payload.extend_from_slice(&[run, u8::from(view.holds), u8::from(view.text), u8::from(view.reveal)]);
     Ok(())
 }
 
@@ -73,7 +74,14 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<ScriptView, ProtocolE
         RUN_STOPPED => ScriptRun::Stopped,
         _ => return Err(ProtocolError::BadValue("script view")),
     };
-    let view = ScriptView { channel: key.channel, page: key.page, run, holds: fields.flag("script holds")?, text: fields.flag("script text")? };
+    let view = ScriptView {
+        channel: key.channel,
+        page: key.page,
+        run,
+        holds: fields.flag("script holds")?,
+        text: fields.flag("script text")?,
+        reveal: fields.flag("script reveal")?,
+    };
     check_view(&view)?;
     Ok(view)
 }
@@ -127,10 +135,11 @@ mod tests {
     #[test]
     fn the_script_messages_round_trip() {
         let views = [
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: false, text: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: true },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: false, text: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: false, text: false, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: false, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: true, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: false, text: false, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: false, reveal: true },
         ];
         for view in views {
             let mut wire = Vec::new();
@@ -156,15 +165,20 @@ mod tests {
     #[test]
     fn a_script_view_that_cannot_be_is_refused() {
         for view in [
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: true, text: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: true, text: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: true },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: true, text: false, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: true, text: false, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: true, reveal: false },
+            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: false, reveal: true },
         ] {
             assert!(write_to_interface(&mut Vec::new(), &ToInterface::Script(view)).is_err(), "{view:?}");
         }
         let mut wire = Vec::new();
-        write_to_interface(&mut wire, &ToInterface::Script(ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: false })).unwrap();
-        let run = wire.len() - 3;
+        write_to_interface(
+            &mut wire,
+            &ToInterface::Script(ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: false, reveal: false }),
+        )
+        .unwrap();
+        let run = wire.len() - 4;
         wire[run] = RUN_STOPPED;
         assert!(read_from_core(&mut wire.as_slice()).is_err());
         let unnamed = KeyDefault { key: KEY, code: KeyCode::Functional(u32::MAX - 1), typed: None };

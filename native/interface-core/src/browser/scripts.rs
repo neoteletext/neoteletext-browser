@@ -158,6 +158,11 @@ pub struct ScriptView {
     pub holds: bool,
     /// It is given typed text.
     pub text: bool,
+    /// It is given the viewer's Reveal control, as the key "Reveal": its
+    /// manifest claims it (sections 4.2 and 4.6; DEC-8267), so Reveal asks
+    /// for the control on a picture page too, where it is otherwise
+    /// nothing (renderer parity PAR-32).
+    pub reveal: bool,
 }
 
 /// What the browser keeps of the open page's program.
@@ -244,6 +249,12 @@ impl Browser {
     /// script's and held to what a script may be given.
     pub(super) fn script_runs(&self) -> bool {
         self.script_view().is_some_and(|view| view.run == ScriptRun::Running)
+    }
+
+    /// Whether the open page's program runs and is given the viewer's
+    /// Reveal control (DEC-8267).
+    pub(super) fn script_claims_reveal(&self) -> bool {
+        self.script_view().is_some_and(|view| view.run == ScriptRun::Running && view.reveal)
     }
 
     /// Whether a key that the open page asks for is kept from it all the

@@ -12,10 +12,12 @@ use std::sync::mpsc;
 
 use confine::broker::stand_in::StandIn;
 use interface_core::browser::scripts::BROWSER_CHORD_MODIFIERS;
+use interface_core::controls::PageControl;
 use neoteletext_input::event::{ALT, CONTROL, SHIFT, SUPER};
 use neoteletext_input::keys::code;
 use protocol::ToCore;
 use protocol::decoder::script::ScriptReport;
+use protocol::interaction::script::KeyDefault;
 use protocol::rules::{Key, KeyAsk, KeyKind};
 use protocol::script::relay::{DecoderInput, DecoderOutput, read_decoder_input, read_decoder_output};
 use protocol::script::{FromScriptHost, ToScriptHost, write_to_host};
@@ -193,7 +195,7 @@ fn a_manifests_keys_become_the_pages_asks_and_never_a_key_of_the_browsers() {
     viewer.claims(&["a", "1", "ArrowLeft", "Escape", "F11", "BrowserBack", "Control", "NoSuchKey", "ab", "a"], true, PointerClaim::None, false);
     let sent = viewer.interface();
     let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
-    assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: true }));
+    assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: true, reveal: false }));
     let typing = sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None }).unwrap();
     assert!(typing.on && typing.keys && typing.secure && !typing.wheel, "{typing:?}");
     let character =
@@ -207,6 +209,71 @@ fn a_manifests_keys_become_the_pages_asks_and_never_a_key_of_the_browsers() {
     let every: Vec<String> = interface_core::browser::scripts::NEVER_CLAIMABLE_KEYS.iter().map(|name| (*name).to_owned()).collect();
     let all = ScriptClaims { keys: every, ..ScriptClaims::none(open_page()) };
     assert_eq!(keys::asks_of(&all).0.keys, vec![], "none of them is ever asked for");
+}
+
+/// The decoder's reveal the trusted core asked for since last looked at,
+/// each as the view it told: `Some(true)` revealed, `Some(false)` hidden.
+fn reveals_told(viewer: &mut Viewer) -> Vec<bool> {
+    viewer.decoder().into_iter().filter_map(|message| if let ToDecoder::View(view) = message { Some(view.reveal) } else { None }).collect()
+}
+
+/// The number of the Reveal control's order the decoder was given since
+/// last asked, when it was given one.
+fn reveal_given(viewer: &mut Viewer) -> Option<u32> {
+    viewer.given().into_iter().find_map(|message| if let ToDecoder::Script(ScriptOrder::Reveal { sequence }) = message { Some(sequence) } else { None })
+}
+
+/// DEC-8267 item 1 and sections 4.2 and 4.6 (TODO-8268): on a teletext
+/// page whose manifest claims "Reveal", the viewer's Reveal control goes
+/// to its scripts first, as the order the decoder makes the key "Reveal"
+/// from, and the decoder's reveal follows only when no handler cancelled
+/// it. The name claims no key of the keyboard, is not logged as one no
+/// script is given, and the interface is told the program holds it.
+#[test]
+fn a_claimed_reveal_on_a_teletext_page_goes_to_the_script_and_reveals_unless_cancelled() {
+    let mut viewer = Viewer::new();
+    viewer.claims(&["Reveal"], false, PointerClaim::None, false);
+    let view = viewer.interface().into_iter().find_map(|message| if let ToInterface::Script(view) = message { Some(view) } else { None });
+    assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: false, reveal: true }));
+    let claims = viewer.core.script_claims(viewer.channel()).unwrap();
+    assert_eq!(keys::asks_of(claims), (KeyAsks { text: false, keys: vec![] }, vec![]), "no key of the keyboard, and nothing ignored");
+    viewer.given();
+
+    viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
+    let sequence = reveal_given(&mut viewer).expect("the Reveal control is the script's");
+    assert_eq!(reveals_told(&mut viewer), [], "the reveal waits for the script's answer");
+    viewer.report(ScriptReport::Verdict { sequence, cancelled: false, handled: true });
+    assert_eq!(reveals_told(&mut viewer), [true], "let through: the decoder reveals");
+
+    viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
+    let sequence = reveal_given(&mut viewer).expect("given again");
+    viewer.report(ScriptReport::Verdict { sequence, cancelled: true, handled: true });
+    assert_eq!(reveals_told(&mut viewer), [], "cancelled: the page stays revealed");
+    assert_eq!(viewer.defaults(), [], "no key's default goes to the interface for it");
+}
+
+/// DEC-8267 items 1 and 2 (TODO-8268): on a page drawn as a picture whose
+/// manifest claims "Reveal", the control reaches the script and has no
+/// default of its own; on a picture page whose manifest does not claim
+/// it, it is not the script's and does what it did before.
+#[test]
+fn a_claimed_reveal_on_a_picture_page_goes_to_the_script_alone() {
+    use protocol::regis::{PictureLanguage, RegisPick};
+    for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+        let mut viewer = Viewer::new();
+        viewer.core.regis.hold(viewer.key, 0, 1, language, Some(RegisPick::default()));
+        viewer.claims(&["Reveal"], false, PointerClaim::None, false);
+        viewer.given();
+        viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
+        let sequence = reveal_given(&mut viewer).expect("the Reveal control is the script's");
+        viewer.report(ScriptReport::Verdict { sequence, cancelled: false, handled: true });
+        assert_eq!(reveals_told(&mut viewer), [], "{language:?}: a picture has no reveal of its own");
+
+        viewer.claims(&["a"], false, PointerClaim::None, false);
+        viewer.given();
+        viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
+        assert_eq!(reveal_given(&mut viewer), None, "{language:?}: not claimed, not the script's");
+    }
 }
 
 /// Section 4.6: the trusted core decides again what the interface
@@ -348,7 +415,7 @@ fn a_stopped_scripts_keys_take_their_defaults_at_once() {
         sent.iter().filter_map(|message| if let ToInterface::KeyDefault(default) = message { Some(default.code) } else { None }).collect();
     assert_eq!(defaults, [KeyCode::Character('1'), KeyCode::Character('2')]);
     let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
-    assert_eq!(view, Some(ScriptView { channel, page: PAGE, run: ScriptRun::Stopped, holds: false, text: false }));
+    assert_eq!(view, Some(ScriptView { channel, page: PAGE, run: ScriptRun::Stopped, holds: false, text: false, reveal: false }));
     let typing = sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None }).unwrap();
     assert!(!typing.on && !typing.keys && typing.asked == KeyAsks::default(), "every key is the viewer's again: {typing:?}");
     // The defaults come before the word that the keys are the viewer's.

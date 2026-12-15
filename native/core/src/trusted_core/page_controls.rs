@@ -761,6 +761,12 @@ impl Core {
             return self.send_controls();
         }
         let Some(key) = self.controls.open else { return Ok(()) };
+        // Reveal on a page whose scripts claim it is theirs first, and its
+        // default waits for their answer (DEC-8267).
+        #[cfg(feature = "interaction")]
+        if control == PageControl::Reveal && self.script_reveal(key)? {
+            return Ok(());
+        }
         let mut view = self.controls.view_of(key);
         match control {
             #[cfg(feature = "links")]
@@ -806,6 +812,25 @@ impl Core {
             }
             PageControl::SubPageOf { .. } => return Ok(()),
         }
+        self.controls.view = Some(view);
+        self.tell(key.channel, ToDecoder::View(view));
+        self.send_controls()
+    }
+
+    /// The default of the Reveal control the scripts of `key` were given
+    /// and did not cancel (DEC-8267 item 1): on a teletext page the
+    /// decoder's reveal, as with no program; on a page drawn as a picture
+    /// nothing, since the program's drawing is not teletext's concealed
+    /// text (renderer parity PAR-32). Taken only while `key` is still the
+    /// open page, so that what the viewer asked on a page never acts on
+    /// another.
+    #[cfg(feature = "interaction")]
+    pub(super) fn reveal_default(&mut self, key: PageKey) -> Result<(), String> {
+        if self.controls.open != Some(key) || self.regis.has(key) {
+            return Ok(());
+        }
+        let mut view = self.controls.view_of(key);
+        view.reveal = !view.reveal;
         self.controls.view = Some(view);
         self.tell(key.channel, ToDecoder::View(view));
         self.send_controls()

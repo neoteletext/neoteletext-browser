@@ -42,6 +42,7 @@ const ORDER_TAB_SHOWN: u8 = 9;
 const ORDER_SOUND: u8 = 10;
 const ORDER_PAGE_QUERY: u8 = 11;
 const ORDER_NETWORK_ANSWERED: u8 = 12;
+const ORDER_REVEAL: u8 = 13;
 
 // The forms of [`ScriptReport`].
 const REPORT_CLAIMS: u8 = 1;
@@ -198,6 +199,15 @@ pub enum ScriptOrder {
     /// contexts next (DEC-7939). The answer follows the same pipe ahead
     /// of the step, so the step finds it.
     NetworkAnswered,
+    /// The viewer asked for the Reveal control on the open page, whose
+    /// scripts' manifests claim [`crate::script::REVEAL_KEY`] (sections
+    /// 4.2 and 4.6; DEC-8267): the scripts hear a `keydown` and a `keyup`
+    /// of that key, and the `keydown` is answered as a key's is.
+    Reveal {
+        /// The trusted core's number for the `keydown`, which a verdict
+        /// names.
+        sequence: u32,
+    },
 }
 
 /// The most pointers followed at once on a script's page (section 4.4,
@@ -588,6 +598,10 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             push_bytes(payload, query.as_bytes())?;
         }
         ScriptOrder::NetworkAnswered => payload.push(ORDER_NETWORK_ANSWERED),
+        ScriptOrder::Reveal { sequence } => {
+            payload.push(ORDER_REVEAL);
+            payload.extend_from_slice(&sequence.to_be_bytes());
+        }
     }
     Ok(())
 }
@@ -641,6 +655,7 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
             ScriptOrder::PageQuery(query)
         }
         ORDER_NETWORK_ANSWERED => ScriptOrder::NetworkAnswered,
+        ORDER_REVEAL => ScriptOrder::Reveal { sequence: fields.u32()? },
         _ => return Err(ProtocolError::BadValue("script order")),
     })
 }
@@ -807,6 +822,7 @@ mod tests {
             ScriptOrder::PageQuery("language=ru".into()),
             ScriptOrder::PageQuery(String::new()),
             ScriptOrder::NetworkAnswered,
+            ScriptOrder::Reveal { sequence: 12 },
         ]
     }
 

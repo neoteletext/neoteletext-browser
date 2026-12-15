@@ -38,8 +38,8 @@ use protocol::rules::{KeyAction, PageSub, PointerAction, RuleInput};
 use protocol::script::link::{Asked, HostLink, Received, Stopped};
 use protocol::script::relay::Silence;
 use protocol::script::{
-    Batch, ContextFlags, ContextId, ContextOpen, Event, EventKind, FailReason, FromScriptHost, Level, MAX_EVENT_PAYLOAD_BYTES, MAX_SCRIPT_BYTES, Renderer,
-    Step, StepFlags,
+    Batch, ContextFlags, ContextId, ContextOpen, Event, EventKind, FailReason, FromScriptHost, Level, MAX_EVENT_PAYLOAD_BYTES, MAX_SCRIPT_BYTES, REVEAL_KEY,
+    Renderer, Step, StepFlags,
 };
 
 use crate::Engine;
@@ -462,6 +462,16 @@ impl Scripts {
             // is owed, as for any report, at the next tick it may run
             // (DEC-7939).
             ScriptOrder::NetworkAnswered => self.owed |= self.running(),
+            // The viewer's Reveal control (sections 4.2 and 4.6; DEC-8267):
+            // a `keydown` and its `keyup` of the key "Reveal", for a page
+            // whose manifests claim it; the `keydown` is answered as a
+            // key's is, and is answered at once as not cancelled when no
+            // manifest claims it.
+            ScriptOrder::Reveal { sequence } => {
+                let claimed = self.claimed(|manifest| manifest.keys.iter().any(|key| key == REVEAL_KEY));
+                self.enqueue(claimed, events::key(KeyAction::Press, 0, REVEAL_KEY), Some(sequence), false, out)?;
+                self.enqueue(claimed, events::key(KeyAction::Release, 0, REVEAL_KEY), None, false, out)?;
+            }
         }
         self.settle(engine, out)
     }

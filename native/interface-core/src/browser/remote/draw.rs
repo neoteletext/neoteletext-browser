@@ -84,7 +84,8 @@ impl Browser {
         y = draw_arrow_keys(canvas, &mut buttons, line(y));
         y = draw_fastext_keys(canvas, &mut buttons, &controls, open, line(y));
         y = draw_subpage_row(canvas, &mut buttons, &controls, open, line(y));
-        draw_toggles(canvas, &mut buttons, &controls, open, line(y));
+        let toggles = [PageControl::Reveal, PageControl::Hold, PageControl::Mix].map(|control| (control, self.control_applies(control)));
+        draw_toggles(canvas, &mut buttons, &controls, (open, self.open_page_is_picture(), toggles), line(y));
         self.remote.buttons = buttons;
     }
 
@@ -273,19 +274,31 @@ fn draw_subpage_row<C: Canvas + ?Sized>(canvas: &mut C, buttons: &mut Vec<(Butto
     y + SMALL_KEY_HEIGHT + GAP
 }
 
-/// Reveal, hold and mix: lit while on.
-fn draw_toggles<C: Canvas + ?Sized>(canvas: &mut C, buttons: &mut Vec<(Button, Rect)>, controls: &PageControls, open: bool, line: Rect) {
+/// Reveal, hold and mix, each with whether it does anything on the open
+/// page: lit while on. On a picture page reveal and mix do nothing and are
+/// drawn so (renderer parity PAR-32), except reveal when the page's
+/// program claims it, which is drawn as a plain button with no on or off
+/// state, since the trusted core cannot know what the program revealed
+/// (DEC-8267 item 3).
+fn draw_toggles<C: Canvas + ?Sized>(
+    canvas: &mut C,
+    buttons: &mut Vec<(Button, Rect)>,
+    controls: &PageControls,
+    (open, picture, applies): (bool, bool, [(PageControl, bool); 3]),
+    line: Rect,
+) {
     let (left, right, y) = (line.x0, line.x1, line.y0);
     let third = (right - left - GAP * 2.0) / 3.0;
-    for (index, (words, on, control)) in
-        [("Reveal", controls.reveal, PageControl::Reveal), ("Hold", controls.hold, PageControl::Hold), ("Mix", controls.mix, PageControl::Mix)]
-            .into_iter()
-            .enumerate()
-    {
+    for (index, (control, live)) in applies.into_iter().enumerate() {
+        let (words, on) = match control {
+            PageControl::Reveal => ("Reveal", controls.reveal && !picture),
+            PageControl::Mix => ("Mix", controls.mix && !picture),
+            _ => ("Hold", controls.hold),
+        };
         #[allow(clippy::cast_precision_loss, reason = "three keys")]
         let x = left + index as f64 * (third + GAP);
         let rect = Rect::new(x, y, x + third, y + SMALL_KEY_HEIGHT);
-        key(canvas, rect, words, ROW_STATUS, open && on, open);
+        key(canvas, rect, words, ROW_STATUS, open && on, open && live);
         buttons.push((Button::Control(control), rect));
     }
 }

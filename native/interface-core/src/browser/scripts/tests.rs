@@ -48,7 +48,7 @@ fn typing() -> TypingView {
 }
 
 fn view(run: ScriptRun, holds: bool, text: bool) -> ScriptView {
-    ScriptView { channel: KEY.channel, page: KEY.page, run, holds, text }
+    ScriptView { channel: KEY.channel, page: KEY.page, run, holds, text, reveal: false }
 }
 
 /// A browser whose open page's program runs and is given every key the

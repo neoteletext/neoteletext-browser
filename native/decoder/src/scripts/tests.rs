@@ -348,6 +348,40 @@ fn a_claimed_key_takes_its_verdict_and_every_other_keeps_its_default() {
     assert_eq!((reports, link.len()), (vec![ScriptReport::Verdict { sequence: 15, cancelled: false, handled: false }], 0));
 }
 
+/// Sections 4.2 and 4.6 (DEC-8267, TODO-8268): the viewer's Reveal
+/// control reaches a page whose manifest claims "Reveal" as a `keydown`
+/// and a `keyup` of that key, the `keydown` answered by the batch's
+/// verdict; on a page whose manifests do not claim it, it is answered at
+/// once as not cancelled and never reaches the script host.
+#[test]
+fn the_reveal_control_reaches_a_script_that_claims_it_as_the_key_reveal() {
+    let (mut fixture, _, _) = Fixture::started();
+    fixture.answer(Batch::new(0));
+    written(&mut fixture.out);
+    fixture.order(ScriptOrder::Reveal { sequence: 21 });
+    let (reports, link) = written(&mut fixture.out);
+    assert_eq!(reports, vec![ScriptReport::Verdict { sequence: 21, cancelled: false, handled: false }]);
+    assert!(link.is_empty(), "an unclaimed Reveal is not sent");
+
+    // Page 300 has no page file: a JavaScript page, drawn in ReGIS.
+    let mut fixture = Fixture::new();
+    fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+    fixture.order(source(ContextId::Page, 0x300, "300.js", b"/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"Reveal\"]} */"));
+    fixture.show(Some(0x300));
+    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+    written(&mut fixture.out);
+    fixture.answer(Batch::new(0));
+    written(&mut fixture.out);
+    fixture.order(ScriptOrder::Reveal { sequence: 22 });
+    let (reports, link) = written(&mut fixture.out);
+    assert!(reports.is_empty(), "the verdict waits for the script");
+    let [ToScriptHost::Step(step)] = link.as_slice() else { panic!("one step: {link:?}") };
+    let events: Vec<(EventKind, i32, &[u8])> = step.events.iter().map(|event| (event.kind, event.numbers[0], event.payload.as_slice())).collect();
+    assert_eq!(events, vec![(EventKind::KeyDown, 0, &b"Reveal"[..]), (EventKind::KeyUp, 0, &b"Reveal"[..])]);
+    fixture.answer(Batch { verdicts: Some(vec![Verdict { cancelled: true, handled: true }, Verdict::default()]), ..Batch::new(1) });
+    assert_eq!(written(&mut fixture.out).0, vec![ScriptReport::Verdict { sequence: 22, cancelled: true, handled: true }]);
+}
+
 /// Section 10.5 (TODO-7293 step 5): the decoder's rates are the
 /// authoritative ones. A script host whose batches pass one is failed:
 /// the batch that passed it is not applied, the trusted core is told to

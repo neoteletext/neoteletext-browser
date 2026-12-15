@@ -391,3 +391,61 @@ fn the_remotes_keys_go_to_the_page_only_when_its_table_names_them() {
     assert!(browser.remote_press(middle(rect_of(&browser, Button::Control(green))), 10_000));
     assert_eq!(browser.take_outputs(), [Output::PageControl(green)], "the green link, and nothing to the channel");
 }
+
+/// DEC-8267 items 1 to 3 and renderer parity PAR-32 (TODO-8268): on a
+/// page drawn as a picture, Reveal and mix do nothing, from the keyboard
+/// or the remote, and the remote draws them so; once the page's program
+/// claims Reveal, the keyboard's "?" and the remote's button ask for it,
+/// and the remote draws Reveal as a plain button, never lit, since what
+/// the program revealed is the program's. Mix still does nothing. Before,
+/// Reveal asked for nothing on a picture page whatever its program
+/// claimed, and the remote drew it as on a teletext page.
+#[cfg(feature = "interaction")]
+#[test]
+fn reveal_on_a_picture_page_is_the_programs_when_it_claims_it() {
+    use crate::browser::scripts::{ScriptRun, ScriptView};
+    use crate::canvas::{PageKey, PictureLanguage};
+    use crate::channel::{Channel, PageInfo, Status};
+    use crate::controls::PageControls;
+    use crate::theme::{DIM, WHITE};
+    const KEY: PageKey = PageKey { channel: 4, page: 0x100 };
+    const NOW: u64 = 10_000;
+    for language in [PictureLanguage::Regis, PictureLanguage::Naplps] {
+        let mut browser = Browser::new(Frame { left_inset: 0.0, window_buttons: false });
+        let mut channel = Channel::empty();
+        channel.channel = KEY.channel;
+        channel.pages[0] = Some(PageInfo { title: "Quiz".into(), status: Status::Loaded, subpages: 0 });
+        browser.set_channel(channel);
+        browser.set_remote(RemotePlace { mode: RemoteMode::Docked, x: 0, y: 0 });
+        browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, 0);
+        browser.wall.zoom(KEY, 0);
+        // The trusted core says Reveal is on, as it may have been left by
+        // the page's teletext before: a picture page never shows it lit.
+        browser.set_page_controls(PageControls { channel: KEY.channel, page: Some(KEY.page), subpages: 1, reveal: true, ..PageControls::default() });
+        browser.set_regis(KEY, 0, 1, language);
+        browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, NOW);
+        browser.take_outputs();
+        let asked = |browser: &mut Browser| -> Vec<Output> {
+            browser.key(Key::Text("?"), Modifiers::default(), NOW);
+            browser.key(Key::Text("m"), Modifiers::default(), NOW);
+            for control in [PageControl::Reveal, PageControl::Mix] {
+                browser.remote_press(middle(rect_of(browser, Button::Control(control))), NOW);
+            }
+            browser.take_outputs().into_iter().filter(|output| matches!(output, Output::PageControl(_))).collect()
+        };
+        let drawn = |browser: &mut Browser| {
+            let mut canvas = Recorder::new();
+            browser.draw(&mut canvas, WIDTH, HEIGHT, NOW);
+            let reveal = rect_of(browser, Button::Control(PageControl::Reveal));
+            let lit = canvas.fills.iter().any(|(rect, colour)| *rect == reveal && *colour == crate::theme::SELECTED);
+            (canvas.coloured_text("Reveal"), canvas.coloured_text("Mix"), lit)
+        };
+        assert_eq!(asked(&mut browser), [], "{language:?}: no program claims Reveal");
+        assert_eq!(drawn(&mut browser), (Some(DIM), Some(DIM), false), "{language:?}");
+
+        let view = ScriptView { channel: KEY.channel, page: KEY.page, run: ScriptRun::Running, holds: true, text: false, reveal: true };
+        browser.set_script_view(view, NOW);
+        assert_eq!(asked(&mut browser), [Output::PageControl(PageControl::Reveal), Output::PageControl(PageControl::Reveal)], "{language:?}");
+        assert_eq!(drawn(&mut browser), (Some(WHITE), Some(DIM), false), "{language:?}: live, never lit");
+    }
+}

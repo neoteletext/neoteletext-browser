@@ -90,6 +90,13 @@ pub const MAX_ZONE_MINUTES: i16 = 24 * 60 - 1;
 pub const MAX_KEY_ASKS: usize = crate::rules::MAX_KEY_ASKS;
 /// The longest key name, in bytes.
 pub const MAX_KEY_NAME_BYTES: usize = 32;
+/// The key value the viewer's Reveal control is given to a script as, when
+/// a manifest claims it by this name (script-api.md sections 4.2 and 4.6;
+/// DEC-8267): the keyboard's "?" and the remote's Reveal button are a
+/// page control of the trusted core, not a key of the keyboard, and the
+/// W3C UI Events key values have none for it.
+pub const REVEAL_KEY: &str = "Reveal";
+const _: () = assert!(REVEAL_KEY.len() <= MAX_KEY_NAME_BYTES);
 /// The most sound handles a context is given: every sound number.
 pub const MAX_SOUND_HANDLES: usize = 255;
 /// The most events one step carries: a tick's events, and the release of

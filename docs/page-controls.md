@@ -21,7 +21,7 @@ A teletext set's remote has four coloured keys, an Index key, Reveal, Hold, Mix 
 
 ## 3. Reveal, hold and mix
 
-- **Reveal** shows concealed text (REQ-L1-010): quiz answers, punchlines. `?`, as the engine's viewer, toggles it on the open page. It is per page and lapses when another page is opened, as on a set.
+- **Reveal** shows concealed text (REQ-L1-010): quiz answers, punchlines. `?`, as the engine's viewer, toggles it on the open page. It is per page and lapses when another page is opened, as on a set. On a page drawn as a picture it does nothing (renderer parity PAR-32), unless the page's program claims the key `Reveal` (DEC-8267): the control, from `?` or the remote, then goes to the program as that key, and reveals whatever the program concealed; on a teletext page whose program claims it, the decoder's reveal follows unless the program cancelled the key (neoteletext-common's `docs/script-api.md` sections 4.2 and 4.6).
 - **Hold** stops the open page changing: a new version, or the next sub-page of a rotating page, is not shown until hold is let go (REQ-NAV-006). `H`. Decided to come with the others: a rotating page cannot be read otherwise, and the engine has it.
 - **Mix** draws the cells' backgrounds transparent, as text over the picture (REQ-L1-020). `m`. Decided to come too, since the engine has it and subtitle and newsflash pages are made for it; with no picture behind, the window's own background shows through.
 

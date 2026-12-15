@@ -25,17 +25,41 @@ impl Browser {
         self.page_controls.controls
     }
 
-    /// Asks for `control` on the open page. Reveal and mix are of teletext
-    /// alone (DEC-6638 item 6): on a page drawn as a picture their keys and
-    /// the remote's buttons do nothing (renderer parity PAR-32), since what
-    /// they would change, the concealed text and the cells' backgrounds of
-    /// the teletext page beneath, is not what is shown.
+    /// Asks for `control` on the open page, unless it does nothing there.
     pub(super) fn ask_control(&mut self, control: PageControl) {
-        let teletext_only = matches!(control, PageControl::Reveal | PageControl::Mix);
-        if teletext_only && self.wall.zoomed().is_some_and(|key| self.picture_language(key).is_some()) {
-            return;
+        if self.control_applies(control) {
+            self.outputs.push(Output::PageControl(control));
         }
-        self.outputs.push(Output::PageControl(control));
+    }
+
+    /// Whether the open page's program is given the Reveal control
+    /// (DEC-8267); a build without typing runs no program.
+    #[cfg_attr(not(feature = "interaction"), expect(clippy::unused_self, reason = "without typing no page runs a program"))]
+    fn picture_program_claims_reveal(&self) -> bool {
+        #[cfg(feature = "interaction")]
+        return self.script_claims_reveal();
+        #[cfg(not(feature = "interaction"))]
+        false
+    }
+
+    /// Whether the open page is drawn as a picture.
+    pub(super) fn open_page_is_picture(&self) -> bool {
+        self.wall.zoomed().is_some_and(|key| self.picture_language(key).is_some())
+    }
+
+    /// Whether `control` does anything on the open page. Reveal and mix are
+    /// of teletext alone (DEC-6638 item 6): on a page drawn as a picture
+    /// their keys and the remote's buttons do nothing (renderer parity
+    /// PAR-32), since what they would change, the concealed text and the
+    /// cells' backgrounds of the teletext page beneath, is not what is
+    /// shown; but a picture page whose program claims Reveal is given the
+    /// control, which then reveals what the program concealed (DEC-8267).
+    pub(super) fn control_applies(&self, control: PageControl) -> bool {
+        match control {
+            PageControl::Reveal => !self.open_page_is_picture() || self.picture_program_claims_reveal(),
+            PageControl::Mix => !self.open_page_is_picture(),
+            _ => true,
+        }
     }
 
     /// Whether the controls are those of the page open now.
