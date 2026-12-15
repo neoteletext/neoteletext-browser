@@ -422,21 +422,47 @@ fn a_keys_repeat_and_release_follow_its_press_after_the_modifiers_change() {
     assert!(matches!(sent.as_slice(), [Intent::Key { action: Action::Press, .. }, Intent::Key { action: Action::Release, .. }]), "{sent:?}");
 }
 
-/// REQ-7037 item 3: the interface follows at most `MAX_HELD_KEYS` keys
-/// (sixteen) given to the page and still down; the seventeenth's release
-/// under a changed modifier is not followed.
+/// REQ-7037 item 3, TODO-8315: the repeat and the release of a key whose
+/// press the page was not given go nowhere, though the page's table names
+/// the key: Enter pressed in the address field and released once the new
+/// address's channel had opened went to the page of the channel left.
+/// Input never crosses from the strip, or from one channel, to a page.
 #[test]
-fn the_seventeenth_held_key_is_not_followed() {
+fn a_release_whose_press_went_elsewhere_is_not_the_pages() {
+    let enter = KeyCode::Functional(code("Enter").unwrap());
+    let (mut browser, key) = asking(false, alloc::vec![AskedKey { key: KeyNamed::Named(code("Enter").unwrap()), mods_mask: 0, mods_value: 0 }]);
+    assert_eq!(browser.key_target(Action::Press, enter, 0, None, None), Some(key), "the table names Enter");
+    assert_eq!(browser.key_target(Action::Repeat, enter, 0, None, None), None, "a repeat of a press it was not given");
+    assert_eq!(browser.key_target(Action::Release, enter, 0, None, None), None, "a release of a press it was not given");
+    browser.terminal_key(Action::Repeat, enter, 0, None, None);
+    browser.terminal_key(Action::Release, enter, 0, None, None);
+    assert_eq!(intents(&browser.take_outputs()), [] as [Intent; 0], "nothing reaches the channel");
+    browser.terminal_key(Action::Press, enter, 0, None, None);
+    browser.terminal_key(Action::Release, enter, 0, None, None);
+    let sent = intents(&browser.take_outputs());
+    assert!(matches!(sent.as_slice(), [Intent::Key { action: Action::Press, .. }, Intent::Key { action: Action::Release, .. }]), "{sent:?}");
+}
+
+/// REQ-7037 item 3, TODO-8315: the interface follows at most
+/// `MAX_HELD_KEYS` keys (sixteen) given to the page and still down, so a
+/// seventeenth press, which could not be followed to its release, is not
+/// the page's; once one comes up another may go down.
+#[test]
+fn the_seventeenth_held_key_is_not_the_pages() {
     use neoteletext_input::held::MAX_HELD_KEYS;
     let (mut browser, key) = asking(false, alloc::vec![AskedKey { key: KeyNamed::Any, mods_mask: SHIFT, mods_value: 0 }]);
     let keys: Vec<KeyCode> = ('a'..='z').take(MAX_HELD_KEYS + 1).map(KeyCode::Character).collect();
     assert_eq!(keys.len(), 17, "MAX_HELD_KEYS is sixteen");
-    for &down in &keys {
+    let (seventeenth, sixteen) = keys.split_last().unwrap();
+    for &down in sixteen {
         browser.terminal_key(Action::Press, down, 0, None, None);
     }
-    assert_eq!(intents(&browser.take_outputs()).len(), keys.len(), "every press is the page's");
+    assert_eq!(intents(&browser.take_outputs()).len(), MAX_HELD_KEYS, "every press of sixteen is the page's");
     assert_eq!(browser.key_target(Action::Release, keys[MAX_HELD_KEYS - 1], SHIFT, None, None), Some(key), "the sixteenth is followed");
-    assert_eq!(browser.key_target(Action::Release, keys[MAX_HELD_KEYS], SHIFT, None, None), None, "the seventeenth is not");
+    assert_eq!(browser.key_target(Action::Press, *seventeenth, 0, None, None), None, "the seventeenth press is not the page's");
+    assert_eq!(browser.key_target(Action::Press, keys[0], 0, None, None), Some(key), "a key already down pressed again still is");
+    browser.terminal_key(Action::Release, keys[0], 0, None, None);
+    assert_eq!(browser.key_target(Action::Press, *seventeenth, 0, None, None), Some(key), "one came up: room again");
 }
 
 /// REQ-7037 item 3: the held keys are forgotten when typing goes off and
