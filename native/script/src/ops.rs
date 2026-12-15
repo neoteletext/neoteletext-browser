@@ -789,7 +789,7 @@ pub fn prelude_of(parts: Parts) -> String {
     // The bounds the prelude itself needs: to round delays to ticks, to
     // cut a log line before it is sent, and to give the standard's errors
     // where a standard names one.
-    let bounds: [(&str, i64); 19] = [
+    let bounds: [(&str, i64); 20] = [
         ("TICKS_PER_SECOND", i64::try_from(limits::TICKS_PER_SECOND).unwrap_or(i64::MAX)),
         ("MAX_TIMER_TICKS", i64::from(limits::MAX_TIMER_TICKS)),
         ("MAX_LOG_CHARS", i64::try_from(limits::MAX_LOG_CHARS).unwrap_or(i64::MAX)),
@@ -809,6 +809,7 @@ pub fn prelude_of(parts: Parts) -> String {
         ("MOST_NOTE_LENGTH_MS", i64::try_from(limits::MOST_NOTE_LENGTH_MS).unwrap_or(i64::MAX)),
         ("synth6581_REGISTERS", i64::try_from(neoteletext_audio_instruments::synth6581::interface::REGISTERS).unwrap_or(i64::MAX)),
         ("WHEEL_UNITS_PER_LINE", i64::from(protocol::script::WHEEL_UNITS_PER_LINE)),
+        ("STREAM_RATE_UNIT", i64::from(protocol::script::sound::STREAM_RATE_UNIT)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
     out.push_str(include_str!("prelude.js"));

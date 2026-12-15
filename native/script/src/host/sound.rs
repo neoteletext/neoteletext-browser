@@ -32,8 +32,8 @@ use neoteletext_core::types::SoundName;
 use neoteletext_rules::table::{CLASS_BEND, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
 use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget, is_metered};
 use protocol::script::sound::{
-    LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_PAUSED,
-    StreamControl, StreamState,
+    LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, MAX_STREAM_RATE, MIN_STREAM_RATE, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES,
+    SCRIPT_STREAM_HANDLE, STREAM_PAUSED, StreamControl, StreamState,
 };
 use protocol::script::{ContextId, Refusal, SoundReport};
 
@@ -1023,7 +1023,7 @@ impl Host {
                 Planned::one(SoundOperation::Release { load })
             }
             Op::STREAM_OPEN => {
-                let [channel, from, gain, flags] = ints.exactly()?;
+                let [channel, from, gain, flags, rate] = ints.exactly()?;
                 let name = name.ok_or_else(|| type_error("a stream names a stream file"))?;
                 if !self.context(context).is_some_and(|held| held.open.flags.stream) {
                     return Err(type_error("the manifest does not claim stream"));
@@ -1038,8 +1038,9 @@ impl Host {
                     .ok_or_else(|| range("MAX_STREAM_SECONDS", "a stream starts within its length"))?;
                 let gain = within(gain, 0, MAX_GAIN, "MAX_GAIN", "a gain")?;
                 let flags = u8::try_from(flags).ok().filter(|flags| flags & !STREAM_PAUSED == 0).ok_or_else(|| type_error("a stream's flags are paused 1"))?;
+                let rate = stream_rate(rate)?;
                 let stream = self.last_stream.wrapping_add(1).max(1);
-                let mut planned = Planned::one(SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, name });
+                let mut planned = Planned::one(SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, rate, name });
                 planned.reply = Reply::Int(i32::from(stream));
                 planned
             }
@@ -1050,13 +1051,14 @@ impl Host {
                     .filter(|stream| self.stream == Some((context, *stream)))
                     .ok_or_else(|| Reply::Error(String::from("InvalidStateError: the stream is not open")))?;
                 let control =
-                    u8::try_from(control).ok().and_then(|code| StreamControl::of(code).ok()).ok_or_else(|| type_error("a stream's control is 1 to 5"))?;
+                    u8::try_from(control).ok().and_then(|code| StreamControl::of(code).ok()).ok_or_else(|| type_error("a stream's control is 1 to 6"))?;
                 let value = match control {
                     StreamControl::Seek => u32::try_from(value)
                         .ok()
                         .filter(|value| *value <= MAX_STREAM_MILLISECONDS)
                         .ok_or_else(|| range("MAX_STREAM_SECONDS", "a place within the stream"))?,
                     StreamControl::Gain => u32::from(within(value, 0, MAX_GAIN, "MAX_GAIN", "a gain")?),
+                    StreamControl::Rate => u32::from(stream_rate(value)?),
                     StreamControl::Play | StreamControl::Pause | StreamControl::Stop => 0,
                 };
                 Planned::one(SoundOperation::StreamControl { stream, control, value })
@@ -1258,4 +1260,17 @@ impl Host {
             self.sound_step = self.sound_step.saturating_add(1);
         }
     }
+}
+
+/// A stream's playback rate in hundredths, refused past either bound by
+/// that bound's name (section 3.5.9; DEC-8300 item 5): the prelude has
+/// rounded it to a whole hundredth already.
+fn stream_rate(value: i32) -> Result<u16, Reply> {
+    if value < i32::from(MIN_STREAM_RATE) {
+        return Err(range("MIN_STREAM_RATE", &format!("a stream plays at {MIN_STREAM_RATE} hundredths of its speed or more, not {value}")));
+    }
+    u16::try_from(value)
+        .ok()
+        .filter(|rate| *rate <= MAX_STREAM_RATE)
+        .ok_or_else(|| range("MAX_STREAM_RATE", &format!("a stream plays at {MAX_STREAM_RATE} hundredths of its speed or less, not {value}")))
 }

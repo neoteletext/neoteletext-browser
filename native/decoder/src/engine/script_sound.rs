@@ -205,6 +205,13 @@ impl Engine {
         }
     }
 
+    /// The script's stream plays at `rate` hundredths of its speed, its
+    /// pitch kept, from the samples decoded next (section 3.5.9; DEC-8300
+    /// item 5).
+    pub fn script_stream_rate(&mut self, rate: u16) {
+        self.heard.set_stream_rate(rate);
+    }
+
     /// The stream's live sound of generation `generation` ends after block
     /// `last`.
     pub fn script_stream_end(&mut self, generation: u16, last: u16) {

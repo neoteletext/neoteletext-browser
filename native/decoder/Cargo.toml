@@ -79,6 +79,9 @@ neoteletext-rules.workspace = true
 # program, notes and patch fields from (RULE-30); the crate is in this
 # process already, as the receiver's instruments.
 neoteletext-audio-instruments = { workspace = true, features = ["interface"] }
+# The engine's time stretcher, which plays a script's stream at its
+# playback rate with its pitch kept (DEC-8300 item 5, DEC-8301 item 1.4).
+neoteletext-audio-mix.workspace = true
 # The reader of a live channel's LINKS records (neoteletext-common's
 # REQ-1494): a pushed sub-page's Link Extension links.
 neoteletext-web.workspace = true

@@ -626,8 +626,8 @@ const shared = Object.freeze({
 // numbers are the host's; events 23 and 24 answer them.
 const STREAM_PAUSED = 1;
 const LOAD_RESULT = { LOADED: 0, FAILED: 1, REFUSED: 2, BOUND: 3, CANCELLED: 4 };
-const STREAM_STATE = { METADATA: 1, PLAYING: 2, WAITING: 3, PAUSED: 4, SEEKED: 5, PROGRESS: 6, ENDED: 7, FAILED: 8, STOPPED: 9 };
-const STREAM_CONTROL = { PLAY: 1, PAUSE: 2, SEEK: 3, STOP: 4, GAIN: 5 };
+const STREAM_STATE = { METADATA: 1, PLAYING: 2, WAITING: 3, PAUSED: 4, SEEKED: 5, PROGRESS: 6, ENDED: 7, FAILED: 8, STOPPED: 9, RATE_CHANGED: 10 };
+const STREAM_CONTROL = { PLAY: 1, PAUSE: 2, SEEK: 3, STOP: 4, GAIN: 5, RATE: 6 };
 const STATE_SCALE = 256;
 const loading = new Map(); // load -> { name, resolve, reject, promise }
 const loadedFiles = new Map(); // name -> SoundFile
@@ -651,16 +651,26 @@ class SoundFile {
   }
 }
 
+// A playback rate as the host carries it, in whole hundredths (section
+// 3.5.9; DEC-8300 item 5): a number that is not finite is a TypeError,
+// and the host refuses one past MIN_STREAM_RATE or MAX_STREAM_RATE.
+function streamRate(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new TypeError("a playback rate is a finite number");
+  return Math.round(value * BOUND.STREAM_RATE_UNIT);
+}
+
 class SoundStream extends EventTarget {
   #id;
   #closed = false;
   #gain;
+  #rate;
   #seekTo = null;
   #state = { label: "", duration: NaN, currentTime: 0, buffered: 0, paused: true, ended: false };
-  constructor(id, name, gain, paused) {
+  constructor(id, name, gain, paused, rate) {
     super();
     this.#id = id;
     this.#gain = gain;
+    this.#rate = rate;
     this.#state.paused = paused;
     Object.defineProperty(this, "name", { value: name, enumerable: true });
   }
@@ -676,6 +686,13 @@ class SoundStream extends EventTarget {
     this.#open();
     host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.GAIN, gain);
     this.#gain = gain;
+  }
+  get playbackRate() { return this.#rate / BOUND.STREAM_RATE_UNIT; }
+  set playbackRate(value) {
+    const rate = streamRate(value);
+    this.#open();
+    host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.RATE, rate);
+    this.#rate = rate;
   }
   #open() {
     if (this.#closed) throw domException("the stream was stopped or failed", "InvalidStateError");
@@ -722,6 +739,7 @@ class SoundStream extends EventTarget {
       case STREAM_STATE.ENDED: held.ended = true; held.paused = true; type = "ended"; break;
       case STREAM_STATE.FAILED: stream.#closed = true; streamsOpen.delete(stream.#id); type = "error"; break;
       case STREAM_STATE.STOPPED: stream.#closed = true; streamsOpen.delete(stream.#id); break;
+      case STREAM_STATE.RATE_CHANGED: type = "ratechange"; break;
       default: break;
     }
     return type;
@@ -866,8 +884,9 @@ class NtSound extends EventTarget {
     const text = String(name);
     const gain = whole(o.gain, BOUND.MAX_GAIN, "gain");
     const paused = !!o.paused;
-    const id = host(OP.STREAM_OPEN, whole(channel, undefined, "channel"), Math.max(0, whole(o.from, 0, "from")), gain, paused ? STREAM_PAUSED : 0, text);
-    const stream = new SoundStream(id, text, gain, paused);
+    const rate = o.playbackRate === undefined ? BOUND.STREAM_RATE_UNIT : streamRate(o.playbackRate);
+    const id = host(OP.STREAM_OPEN, whole(channel, undefined, "channel"), Math.max(0, whole(o.from, 0, "from")), gain, paused ? STREAM_PAUSED : 0, rate, text);
+    const stream = new SoundStream(id, text, gain, paused, rate);
     streamsOpen.set(id, stream);
     return stream;
   }

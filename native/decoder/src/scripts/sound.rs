@@ -35,9 +35,9 @@ use protocol::ProtocolError;
 use protocol::decoder::script::ScriptReport;
 use protocol::script::batch::SoundOperation;
 use protocol::script::sound::{
-    BLOCK_MILLISECONDS, FetchFailure, LoadOutcome, MAX_LOADED_SOUND_SECONDS, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_FILE_BYTES, MILLISECONDS_PER_SECOND,
-    SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_BUFFER_BYTES, STREAM_LEAD_MAX_MS, STREAM_LEAD_MIN_MS, STREAM_LEAD_MS, STREAM_PAUSED, STREAM_PUSH_BLOCKS,
-    STREAM_REPORT_TICKS, SoundAnswer, SoundAsk, StreamControl, StreamReport, StreamState,
+    BLOCK_MILLISECONDS, FetchFailure, LoadOutcome, MAX_LOADED_SOUND_SECONDS, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_FILE_BYTES, MAX_STREAM_RATE,
+    MILLISECONDS_PER_SECOND, MIN_STREAM_RATE, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_BUFFER_BYTES, STREAM_LEAD_MAX_MS, STREAM_LEAD_MIN_MS,
+    STREAM_LEAD_MS, STREAM_PAUSED, STREAM_PUSH_BLOCKS, STREAM_RATE_UNIT, STREAM_REPORT_TICKS, SoundAnswer, SoundAsk, StreamControl, StreamReport, StreamState,
 };
 use protocol::script::{ContextId, SoundReport};
 use protocol::web::FETCH_WINDOW_BYTES;
@@ -139,6 +139,23 @@ enum Doing {
     Ending,
 }
 
+/// Blocks given one after another at one playback rate (DEC-8300 item 5).
+#[derive(Clone, Copy, Debug)]
+struct Given {
+    /// The rate they were stretched at, in hundredths.
+    rate: u16,
+    blocks: u32,
+}
+
+impl Given {
+    /// The time they take to play, in microseconds: a block is
+    /// [`BLOCK_US`] of the file, heard in that times the unit over the
+    /// rate.
+    fn played_us(self) -> u64 {
+        u64::from(self.blocks).saturating_mul(BLOCK_US).saturating_mul(u64::from(STREAM_RATE_UNIT)).checked_div(u64::from(self.rate)).unwrap_or(u64::MAX)
+    }
+}
+
 /// The one stream.
 #[derive(Debug)]
 struct Feeder {
@@ -164,6 +181,15 @@ struct Feeder {
     pushed: u32,
     /// When the generation began to play, on the engine's clock.
     since_us: Option<u64>,
+    /// The playback rate, in hundredths (section 3.5.9; DEC-8300 item 5).
+    rate: u16,
+    /// The generation's blocks given, by the rate each was stretched at,
+    /// after the [`Self::folded`] that have played; the lead is held in
+    /// played time, so at a rate r the stream is fed r times as fast.
+    given: VecDeque<Given>,
+    /// The generation's first blocks, all played, and the time they took.
+    folded: u32,
+    folded_us: u64,
     generation: u16,
     doing: Doing,
     /// Where to begin once the head is read, in milliseconds.
@@ -295,7 +321,7 @@ impl Keeper {
                         }
                     }
                 }
-                SoundOperation::StreamOpen { context, stream, channel: voice, from_ms, gain, flags, name } => {
+                SoundOperation::StreamOpen { context, stream, channel: voice, from_ms, gain, flags, rate, name } => {
                     self.reserve(engine);
                     self.stop_stream(engine, out, StreamState::Stopped)?;
                     if !streams(context) {
@@ -321,6 +347,10 @@ impl Keeper {
                         began: 0,
                         pushed: 0,
                         since_us: None,
+                        rate,
+                        given: VecDeque::new(),
+                        folded: 0,
+                        folded_us: 0,
                         generation: 0,
                         doing: Doing::Idle,
                         from_ms,
@@ -328,6 +358,7 @@ impl Keeper {
                         reported_us: 0,
                         seeked: false,
                     });
+                    engine.script_stream_rate(rate);
                     ask(out, SoundAsk::StreamOpen { stream, request, name, from_byte: 0 })?;
                 }
                 SoundOperation::StreamControl { stream, control, value } => {
@@ -412,6 +443,15 @@ impl Keeper {
                 }
             }
             StreamControl::Stop => self.stop_stream(engine, out, StreamState::Stopped)?,
+            StreamControl::Rate => {
+                // Checked again here: the batch's reader refused one past
+                // the bounds already.
+                let Some(rate) = u16::try_from(value).ok().filter(|rate| (MIN_STREAM_RATE..=MAX_STREAM_RATE).contains(rate)) else { return Ok(()) };
+                feeder.rate = rate;
+                engine.script_stream_rate(rate);
+                let report = feeder.report(StreamState::RateChanged, now);
+                self.reports.push_back(report);
+            }
             StreamControl::Gain => {
                 feeder.gain = u8::try_from(value).unwrap_or(u8::MAX);
                 if matches!(feeder.doing, Doing::Playing | Doing::Ending) {
@@ -675,11 +715,7 @@ impl Keeper {
         // Once the lead has fallen to the least, the blocks that bring it
         // back up to the most; a stream that waited starts with the most.
         let lead_us = if feeder.doing == Doing::Waiting { 0 } else { feeder.lead_us(now) };
-        let mut want = if feeder.doing == Doing::Playing && lead_us > LEAD_MIN_US {
-            0
-        } else {
-            u32::try_from(LEAD_MAX_US.saturating_sub(lead_us) / BLOCK_US).unwrap_or(u32::MAX)
-        };
+        let mut want = if feeder.doing == Doing::Playing && lead_us > LEAD_MIN_US { 0 } else { feeder.blocks_for(LEAD_MAX_US.saturating_sub(lead_us)) };
         let mut freed = 0_u64;
         while want > 0 && feeder.next < head.blocks {
             let index = stream.record_of(feeder.next);
@@ -715,6 +751,9 @@ impl Keeper {
                 }
                 feeder.began = feeder.next;
                 feeder.pushed = 0;
+                feeder.given.clear();
+                feeder.folded = 0;
+                feeder.folded_us = 0;
             }
             let first = u16::try_from(feeder.pushed & BLOCK_NUMBER_MASK).unwrap_or(0);
             engine.script_stream_blocks(feeder.generation, first, packets);
@@ -722,6 +761,7 @@ impl Keeper {
                 engine.script_control(feeder.voice, ControlOperation::Play, SCRIPT_STREAM_HANDLE, feeder.generation, feeder.gain, 0, feeder.page);
             }
             feeder.pushed = feeder.pushed.saturating_add(take);
+            feeder.note_given(take, now);
             feeder.next = feeder.next.saturating_add(take);
             given = given.saturating_add(take);
             want = want.saturating_sub(take);
@@ -794,23 +834,65 @@ impl Feeder {
         blocks
     }
 
+    /// Notes `blocks` given at the rate now, folding the blocks before
+    /// them that have played into [`Self::folded`], so that what is kept
+    /// is at most the lead's blocks.
+    fn note_given(&mut self, blocks: u32, now: u64) {
+        match self.given.back_mut() {
+            Some(last) if last.rate == self.rate => last.blocks = last.blocks.saturating_add(blocks),
+            _ => self.given.push_back(Given { rate: self.rate, blocks }),
+        }
+        let elapsed = self.since_us.map_or(0, |since| now.saturating_sub(since));
+        while let Some(first) = self.given.front().copied().filter(|first| self.folded_us.saturating_add(first.played_us()) <= elapsed) {
+            self.folded = self.folded.saturating_add(first.blocks);
+            self.folded_us = self.folded_us.saturating_add(first.played_us());
+            self.given.pop_front();
+        }
+    }
+
+    /// The time the generation's blocks given take to play, in
+    /// microseconds.
+    fn given_us(&self) -> u64 {
+        self.given.iter().fold(self.folded_us, |sum, given| sum.saturating_add(given.played_us()))
+    }
+
+    /// The blocks that play in `played_us` at the rate now.
+    fn blocks_for(&self, played_us: u64) -> u32 {
+        let file_us = played_us.saturating_mul(u64::from(self.rate)).checked_div(u64::from(STREAM_RATE_UNIT)).unwrap_or(0);
+        u32::try_from(file_us.checked_div(BLOCK_US).unwrap_or(0)).unwrap_or(u32::MAX)
+    }
+
     /// The time the blocks given are ahead of what has played by `now`, in
-    /// microseconds; all of them before the generation plays.
+    /// microseconds of played time; all of them before the generation
+    /// plays.
     fn lead_us(&self, now: u64) -> u64 {
-        let given = u64::from(self.pushed).saturating_mul(BLOCK_US);
-        given.saturating_sub(self.since_us.map_or(0, |since| now.saturating_sub(since)))
+        self.given_us().saturating_sub(self.since_us.map_or(0, |since| now.saturating_sub(since)))
     }
 
     /// When a playing generation's lead falls to the least, and more
     /// blocks are to be pushed, on the engine's clock.
     fn push_due_us(&self) -> Option<u64> {
         let since = self.since_us?;
-        Some(since.saturating_add(u64::from(self.pushed).saturating_mul(BLOCK_US)).saturating_sub(LEAD_MIN_US))
+        Some(since.saturating_add(self.given_us()).saturating_sub(LEAD_MIN_US))
     }
 
-    /// The blocks of the generation that have played by `now`.
+    /// The blocks of the generation that have played by `now`: those
+    /// folded, then each run of blocks given at its own rate.
     fn played(&self, now: u64) -> u32 {
-        self.since_us.map_or(0, |since| u32::try_from(now.saturating_sub(since) / BLOCK_US).unwrap_or(u32::MAX)).min(self.pushed)
+        let Some(since) = self.since_us else { return 0 };
+        let mut left = now.saturating_sub(since).saturating_sub(self.folded_us);
+        let mut played = self.folded;
+        for given in &self.given {
+            let whole = given.played_us();
+            if left < whole {
+                let file_us = left.saturating_mul(u64::from(given.rate)).checked_div(u64::from(STREAM_RATE_UNIT)).unwrap_or(0);
+                played = played.saturating_add(u32::try_from(file_us.checked_div(BLOCK_US).unwrap_or(0)).unwrap_or(u32::MAX));
+                break;
+            }
+            left = left.saturating_sub(whole);
+            played = played.saturating_add(given.blocks);
+        }
+        played.min(self.pushed)
     }
 
     /// The block that sounds at `now`.

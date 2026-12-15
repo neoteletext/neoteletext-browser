@@ -140,6 +140,18 @@ pub const PLAY_LOOP: u8 = 1;
 pub const PLAY_AFTER: u8 = 2;
 /// A stream open's flag: it opens paused.
 pub const STREAM_PAUSED: u8 = 1;
+/// The slowest a stream plays, in hundredths of its own speed, its pitch
+/// kept (script-api.md section 10.6; DEC-8300 item 5, DEC-8301 item 1):
+/// the engine's time stretcher's `STRETCH_RATE_LEAST`, asserted equal in
+/// the decoder, which runs it.
+pub const MIN_STREAM_RATE: u16 = 50;
+/// The fastest a stream plays, in hundredths: the stretcher's
+/// `STRETCH_RATE_MOST`.
+pub const MAX_STREAM_RATE: u16 = 200;
+/// A stream's own speed, in hundredths: the stretcher's
+/// `STRETCH_RATE_UNIT`, at which it passes the samples as they are.
+pub const STREAM_RATE_UNIT: u16 = 100;
+const _: () = assert!(MIN_STREAM_RATE < STREAM_RATE_UNIT && STREAM_RATE_UNIT < MAX_STREAM_RATE);
 
 coded! {
     /// What became of a load (event 23's result).
@@ -178,6 +190,9 @@ coded! {
         Failed = 8,
         /// It was stopped.
         Stopped = 9,
+        /// Its playback rate changed: a `ratechange`, reported at the step
+        /// after the change (DEC-8300 item 5).
+        RateChanged = 10,
     }
 }
 
@@ -194,6 +209,9 @@ coded! {
         Stop = 4,
         /// Set its gain.
         Gain = 5,
+        /// Set its playback rate, in hundredths, [`MIN_STREAM_RATE`] to
+        /// [`MAX_STREAM_RATE`] (DEC-8300 item 5).
+        Rate = 6,
     }
 }
 

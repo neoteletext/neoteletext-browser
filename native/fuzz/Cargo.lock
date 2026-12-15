@@ -1503,6 +1503,7 @@ dependencies = [
  "naplps-fonts",
  "neoteletext-audio",
  "neoteletext-audio-instruments",
+ "neoteletext-audio-mix",
  "neoteletext-core",
  "neoteletext-formats",
  "neoteletext-image",

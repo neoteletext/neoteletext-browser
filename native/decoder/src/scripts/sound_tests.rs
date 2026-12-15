@@ -166,39 +166,106 @@ fn a_script_plays_a_loaded_sound_at_the_generation_it_was_loaded_with() {
 /// was heard early by the difference.
 #[test]
 fn a_stream_is_given_whole_from_its_first_block_with_its_lead_held_at_the_mixers_target() {
+    let played = played_at(STREAM_RATE_UNIT, None);
+    assert_eq!(played.started_ms, Some(0), "the stream started when its bytes came");
+    let block_samples = i64::try_from(OPUS_FRAME_SAMPLES).unwrap();
+    assert_eq!(played.given, i64::try_from(PLAYED_BLOCKS).unwrap() * block_samples, "every block reached the sound helper, from the first");
+    let target_ms = i64::from(STREAM_LEAD_MS);
+    let half_block_ms = i64::from(BLOCK_MILLISECONDS) / 2;
+    assert!((played.average_lead_ms - target_ms).abs() <= half_block_ms, "the lead averaged {} ms, not the mixer's {target_ms} ms", played.average_lead_ms);
+}
+
+/// DEC-8300 item 5 (script-api.md section 3.5.9, REQ-8306): a stream
+/// opened at twice its speed is stretched to half its length with its
+/// pitch kept, and its lead is held in played time at the mixer's target,
+/// so the file is fed twice as fast; a change of rate is reported as
+/// `RateChanged` at once, for the script's `ratechange` at its next step.
+/// Before it, the feeder fed the file at its own speed whatever the rate,
+/// and the sound helper was given every sample as decoded.
+#[test]
+fn a_stream_at_twice_its_speed_is_given_in_half_the_samples_with_its_lead_held_in_played_time() {
+    let played = played_at(MAX_STREAM_RATE, None);
+    assert_eq!(played.started_ms, Some(0), "the stream started when its bytes came");
+    let block_samples = i64::try_from(OPUS_FRAME_SAMPLES).unwrap();
+    let whole = i64::try_from(PLAYED_BLOCKS).unwrap() * block_samples;
+    // The stretcher holds back at most a frame of 25 milliseconds while it
+    // works, and plays it out at the end.
+    let frame = 25 * SAMPLES_PER_MS;
+    assert!((played.given - whole / 2).abs() <= frame, "{} samples given for {whole} at twice the speed", played.given);
+    let target_ms = i64::from(STREAM_LEAD_MS);
+    assert!(
+        (played.average_lead_ms - target_ms).abs() <= i64::from(BLOCK_MILLISECONDS),
+        "the lead averaged {} ms, not the mixer's {target_ms} ms",
+        played.average_lead_ms
+    );
+    let ended = played.ended_ms.expect("the stream ended");
+    let half_ms = i64::try_from(PLAYED_BLOCKS).unwrap() * i64::from(BLOCK_MILLISECONDS) / 2;
+    assert!((ended - half_ms).abs() <= i64::from(STREAM_LEAD_MS), "ended at {ended} ms, not about {half_ms}");
+
+    let changed = played_at(STREAM_RATE_UNIT, Some((2_000, MIN_STREAM_RATE)));
+    assert_eq!(changed.rate_changes, [2_000], "one RateChanged, reported at the change");
+    // Two seconds at the stream's speed, then eight at half: 2 + 16 seconds,
+    // past the run's end, so the stream has not ended within it.
+    assert_eq!(changed.ended_ms, None, "at half speed the rest takes sixteen seconds");
+}
+
+/// Ten seconds of blocks, the stream the tests of its lead play.
+const PLAYED_BLOCKS: usize = 10 * FRAMES_PER_SECOND;
+/// Samples a millisecond at the Opus rate, 48 kHz.
+const SAMPLES_PER_MS: i64 = 48;
+
+/// What [`played_at`] saw.
+struct Played {
+    /// When the voice started, in milliseconds of the run.
+    started_ms: Option<i64>,
+    /// The samples the sound helper was given.
+    given: i64,
+    /// The lead the sound helper held, averaged from a second after the
+    /// start to a second before the end, in milliseconds.
+    average_lead_ms: i64,
+    /// When the stream's end was reported.
+    ended_ms: Option<i64>,
+    /// When each `RateChanged` was reported.
+    rate_changes: Vec<i64>,
+}
+
+/// Plays [`PLAYED_BLOCKS`] of a stream opened at `rate` hundredths, for
+/// twelve seconds of the decoder's loop stepped a millisecond at a time,
+/// the keeper woken as the loop wakes it (when `due_us` says), with the
+/// rate changed to the second of `change` at its first, in milliseconds.
+fn played_at(rate: u16, change: Option<(u64, u16)>) -> Played {
     const VOICE: u8 = 2;
     const STREAM: u8 = 1;
-    /// Ten seconds of blocks.
-    const BLOCKS: usize = 10 * FRAMES_PER_SECOND;
-    /// Samples a millisecond at the Opus rate, 48 kHz.
-    const SAMPLES_PER_MS: i64 = 48;
-    /// The decoder's loop is stepped a millisecond at a time.
     const STEP_US: u64 = 1_000;
-    /// The lead is averaged from a second after the start to a second
-    /// before the end, while the lead is held.
-    const AVERAGED_MS: std::ops::Range<i64> = 1_000..9_000;
+    const RUN_MS: u64 = 12_000;
     let mut engine = Engine::new();
     engine.open_page(Some(PAGE));
     engine.set_now_us(0);
     let mut keeper = Keeper::default();
-    let file = neoteletext_audio::encode::stream_file(1, 1, b"talk", OPUS_PACKET, &opus_frames(BLOCKS)).unwrap();
+    let file = neoteletext_audio::encode::stream_file(1, 1, b"talk", OPUS_PACKET, &opus_frames(PLAYED_BLOCKS)).unwrap();
     let name = SoundName::parse(b"talk.ttau").unwrap();
     let mut out = Vec::new();
-    let open = SoundOperation::StreamOpen { context: ContextId::Page, stream: STREAM, channel: VOICE, from_ms: 0, gain: 100, flags: 0, name };
+    let open = SoundOperation::StreamOpen { context: ContextId::Page, stream: STREAM, channel: VOICE, from_ms: 0, gain: 100, flags: 0, rate, name };
     keeper.operations(&[open], &|_, _| true, &|_| true, PAGE, &mut engine, &mut out).unwrap();
     let request = keeper.feeder.as_ref().unwrap().request;
     let total_bytes = Some(u64::try_from(file.len()).unwrap());
     keeper.answered(SoundAnswer::StreamHead { stream: STREAM, request, start_byte: 0, total_bytes }, &mut engine, &mut out).unwrap();
     keeper.answered(SoundAnswer::StreamPiece { stream: STREAM, request, bytes: file }, &mut engine, &mut out).unwrap();
 
-    // The samples given, when the voice started, and the lead the sound
-    // helper held at each millisecond after it.
-    let (mut given, mut started_ms, mut leads) = (0_i64, None, Vec::new());
+    let (mut given, mut started_ms, mut leads, mut ended_ms, mut rate_changes) = (0_i64, None, Vec::new(), None, Vec::new());
     let mut due = 0_u64;
-    for now_ms in 0..12_000_u64 {
+    let mut played_ms = None;
+    for now_ms in 0..RUN_MS {
         let now = now_ms * STEP_US;
         engine.set_now_us(now);
         engine.tick_audio(now_ms);
+        if let Some((at, to)) = change
+            && at == now_ms
+        {
+            let control = SoundOperation::StreamControl { stream: STREAM, control: StreamControl::Rate, value: u32::from(to) };
+            keeper.operations(&[control], &|_, _| true, &|_| true, PAGE, &mut engine, &mut out).unwrap();
+            due = now;
+        }
         if now >= due {
             keeper.feed(&mut engine, &mut out).unwrap();
             due = keeper.due_us(now).unwrap_or(u64::MAX);
@@ -210,18 +277,27 @@ fn a_stream_is_given_whole_from_its_first_block_with_its_lead_held_at_the_mixers
                 _ => {}
             }
         }
-        if let Some(started) = started_ms {
-            leads.push((i64::try_from(now_ms).unwrap() - started, given - (i64::try_from(now_ms).unwrap() - started) * SAMPLES_PER_MS));
+        for report in keeper.take_reports(usize::MAX) {
+            if let SoundReport::Stream(state) = report {
+                match state.state {
+                    StreamState::Ended => ended_ms = Some(i64::try_from(now_ms).unwrap()),
+                    StreamState::RateChanged => rate_changes.push(i64::try_from(now_ms).unwrap()),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(started) = started_ms
+            && ended_ms.is_none()
+        {
+            let elapsed = i64::try_from(now_ms).unwrap() - started;
+            leads.push((elapsed, given - elapsed * SAMPLES_PER_MS));
+            played_ms = Some(elapsed);
         }
     }
-    assert_eq!(started_ms, Some(0), "the stream started when its bytes came");
-    let block_samples = i64::try_from(OPUS_FRAME_SAMPLES).unwrap();
-    assert_eq!(given, i64::try_from(BLOCKS).unwrap() * block_samples, "every block reached the sound helper, from the first");
-    let held: Vec<i64> = leads.iter().filter(|(ms, _)| AVERAGED_MS.contains(ms)).map(|(_, lead)| *lead).collect();
-    let average_ms = held.iter().sum::<i64>() / i64::try_from(held.len()).unwrap() / SAMPLES_PER_MS;
-    let target_ms = i64::from(STREAM_LEAD_MS);
-    let half_block_ms = i64::from(BLOCK_MILLISECONDS) / 2;
-    assert!((average_ms - target_ms).abs() <= half_block_ms, "the lead averaged {average_ms} ms, not the mixer's {target_ms} ms");
+    let last_ms = played_ms.unwrap_or(0);
+    let held: Vec<i64> = leads.iter().filter(|(ms, _)| *ms >= 1_000 && *ms < last_ms - 1_000).map(|(_, lead)| *lead).collect();
+    let average_lead_ms = held.iter().sum::<i64>() / i64::try_from(held.len().max(1)).unwrap() / SAMPLES_PER_MS;
+    Played { started_ms, given, average_lead_ms, ended_ms, rate_changes }
 }
 
 /// TODO-6446 and TODO-7650 item 6: a script's play that starts nothing is

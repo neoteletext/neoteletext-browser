@@ -247,12 +247,19 @@ fn sounds() -> Vec<SoundOperation> {
             from_ms: sound::MAX_STREAM_MILLISECONDS,
             gain: MAX_GAIN,
             flags: sound::STREAM_PAUSED,
+            rate: sound::MAX_STREAM_RATE,
             name: sound_name(&format!("{}.ttau", "a".repeat(64))),
         },
         SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Seek, value: sound::MAX_STREAM_MILLISECONDS },
         SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Gain, value: u32::from(MAX_GAIN) },
         SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Stop, value: 0 },
+        SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Rate, value: u32::from(sound::MIN_STREAM_RATE) },
     ]
+}
+
+/// A change of stream 1's playback rate to `hundredths`.
+fn rate(hundredths: u16) -> SoundOperation {
+    SoundOperation::StreamControl { stream: 1, control: sound::StreamControl::Rate, value: u32::from(hundredths) }
 }
 
 /// A stop of `channel` at the shortest ramp.
@@ -1145,6 +1152,9 @@ fn a_sound_section_one_past_a_bound_is_not_written() {
         ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { channel: 0, fade_ms: MAX_FADE_MS + 1, at: 0 }]))),
         ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Stop { channel: 0, fade_ms: MIN_FADE_MS, at: MOST_AT + 1 }]))),
         ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Gain { channel: 0, gain: MAX_GAIN + 1, fade_ms: MIN_FADE_MS, at: 0 }]))),
+        // A stream's rate past either bound (DEC-8300 item 5).
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![rate(sound::MIN_STREAM_RATE - 1)]))),
+        ("sound operation", Box::new(|batch| batch.sound = Some(vec![rate(sound::MAX_STREAM_RATE + 1)]))),
         ("sound operation", Box::new(|batch| batch.sound = Some(vec![SoundOperation::Gain { channel: 0, gain: 1, fade_ms: MIN_FADE_MS, at: MOST_AT + 1 }]))),
         (
             "sound operation",

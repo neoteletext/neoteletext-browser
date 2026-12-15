@@ -23,7 +23,7 @@ use neoteletext_core::types::SoundName;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
 use neoteletext_rules::limits::{AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_FAMILY, MAX_GAIN, MAX_MIDI_DATA, MAX_POINTER_OBJECTS, MAX_VARIANT};
 
-use super::sound::{MAX_STREAM_MILLISECONDS, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
+use super::sound::{MAX_STREAM_MILLISECONDS, MAX_STREAM_RATE, MIN_STREAM_RATE, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
 use super::{
     CONTEXTS, ContextId, FailReason, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_STEP_EVENTS, MAX_TITLE_BYTES, MAX_TRACKED_DRAWINGS,
     MAX_WATCHED_PAINTINGS, check_log, check_plain, pack, push_handles, take_handles, unpack,
@@ -585,6 +585,9 @@ pub enum SoundOperation {
         gain: u8,
         /// [`STREAM_PAUSED`]; no other bit.
         flags: u8,
+        /// Its playback rate, in hundredths, [`MIN_STREAM_RATE`] to
+        /// [`MAX_STREAM_RATE`] (DEC-8300 item 5).
+        rate: u16,
         /// The stream file's name.
         name: SoundName,
     },
@@ -1133,17 +1136,24 @@ impl SoundOperation {
                     })
             }
             Self::Load { .. } | Self::Release { .. } => true,
-            Self::StreamOpen { channel: on, from_ms, gain, flags, .. } => {
-                channel(*on) && *from_ms <= MAX_STREAM_MILLISECONDS && *gain <= MAX_GAIN && flags & !STREAM_PAUSED == 0
+            Self::StreamOpen { channel: on, from_ms, gain, flags, rate, .. } => {
+                channel(*on) && *from_ms <= MAX_STREAM_MILLISECONDS && *gain <= MAX_GAIN && flags & !STREAM_PAUSED == 0 && is_stream_rate(*rate)
             }
             Self::StreamControl { control, value, .. } => match control {
                 StreamControl::Seek => *value <= MAX_STREAM_MILLISECONDS,
                 StreamControl::Gain => *value <= u32::from(MAX_GAIN),
+                StreamControl::Rate => u16::try_from(*value).is_ok_and(is_stream_rate),
                 StreamControl::Play | StreamControl::Pause | StreamControl::Stop => *value == 0,
             },
         };
         hold(held, "sound operation")
     }
+}
+
+/// Whether `rate` is a stream's playback rate, in hundredths
+/// (DEC-8300 item 5).
+fn is_stream_rate(rate: u16) -> bool {
+    (MIN_STREAM_RATE..=MAX_STREAM_RATE).contains(&rate)
 }
 
 fn write_sound(operations: &[SoundOperation], body: &mut Vec<u8>) -> Result<(), ProtocolError> {
@@ -1226,10 +1236,11 @@ fn write_sound(operations: &[SoundOperation], body: &mut Vec<u8>) -> Result<(), 
                 body.push(SOUND_RELEASE);
                 body.extend_from_slice(&load.to_be_bytes());
             }
-            SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, name } => {
+            SoundOperation::StreamOpen { context, stream, channel, from_ms, gain, flags, rate, name } => {
                 body.extend_from_slice(&[SOUND_STREAM_OPEN, context.code(), *stream, *channel]);
                 body.extend_from_slice(&from_ms.to_be_bytes());
                 body.extend_from_slice(&[*gain, *flags]);
+                body.extend_from_slice(&rate.to_be_bytes());
                 push_name(body, name)?;
             }
             SoundOperation::StreamControl { stream, control, value } => {
@@ -1308,6 +1319,7 @@ fn read_sound(section: &mut Fields<'_>) -> Result<Vec<SoundOperation>, ProtocolE
                 from_ms: section.u32()?,
                 gain: section.u8()?,
                 flags: section.u8()?,
+                rate: section.u16()?,
                 name: read_name(section)?,
             },
             SOUND_STREAM_CONTROL => SoundOperation::StreamControl { stream: section.u8()?, control: StreamControl::of(section.u8()?)?, value: section.u32()? },

@@ -28,7 +28,9 @@ use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
 use neoteletext_audio_instruments::midi::status::SYSTEM_EXCLUSIVE;
 use neoteletext_audio_instruments::watch::{self, Watched};
+use neoteletext_audio_mix::stretch::{STRETCH_RATE_LEAST, STRETCH_RATE_MOST, STRETCH_RATE_UNIT, Stretch};
 use protocol::audio::{AT_UNITS_PER_MS, Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, MIDI_KIND_MASK, MOST_SCHEDULED_BYTES, Sound, hold_bank};
+use protocol::script::sound::{MAX_STREAM_RATE, MIN_STREAM_RATE, SCRIPT_STREAM_HANDLE, STREAM_RATE_UNIT};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
@@ -140,6 +142,14 @@ pub(crate) struct RefusedStart {
 /// sound report a step carries, as for the plays that started nothing.
 const MOST_REFUSED_STARTS: usize = protocol::script::MAX_SOUND_REPORTS;
 
+// The script API's playback rate is the engine's time stretcher's, in the
+// same hundredths (script-api.md section 10.6; DEC-8300 item 5).
+const _: () = assert!(MIN_STREAM_RATE == STRETCH_RATE_LEAST && MAX_STREAM_RATE == STRETCH_RATE_MOST && STREAM_RATE_UNIT == STRETCH_RATE_UNIT);
+
+/// The samples one call of the stretcher writes at most: a block of the
+/// stream at the slowest rate, twice its 960 samples, with room to spare.
+const STRETCH_PIECE: usize = 2_048;
+
 /// What a page's rules read of the four audio channels.
 #[derive(Debug)]
 pub(crate) struct Heard {
@@ -169,6 +179,13 @@ pub(crate) struct Heard {
     /// The bytes [`Self::scheduled`] holds, at most
     /// `MOST_SCHEDULED_BYTES` (section 10.6).
     scheduled_bytes: usize,
+    /// The script's stream's playback rate, in hundredths (section 3.5.9;
+    /// DEC-8300 item 5).
+    stream_rate: u16,
+    /// The time stretcher of the script's stream's live sound, made at each
+    /// of its generations: the samples the receiver decodes pass through it
+    /// before they go to the sound helper (DEC-8301 item 1.4).
+    stretch: Option<Stretch>,
 }
 
 impl Default for Heard {
@@ -184,11 +201,41 @@ impl Default for Heard {
             refused_starts: Vec::new(),
             scheduled: Vec::new(),
             scheduled_bytes: 0,
+            stream_rate: STREAM_RATE_UNIT,
+            stretch: None,
+        }
+    }
+}
+
+/// What `stretch` makes of `pcm`, all of it taken: at
+/// [`STREAM_RATE_UNIT`] the samples as they are, else about `pcm`'s
+/// length times the unit over the rate, less what it holds for its next
+/// frame.
+fn stretched(stretch: &mut Stretch, pcm: &[i16]) -> Vec<i16> {
+    let mut out = Vec::with_capacity(pcm.len().saturating_mul(2));
+    let mut piece = [0_i16; STRETCH_PIECE];
+    let mut rest = pcm;
+    loop {
+        let (taken, written) = stretch.process(rest, &mut piece);
+        out.extend_from_slice(piece.get(..written).unwrap_or_default());
+        rest = rest.get(taken..).unwrap_or_default();
+        // A piece not filled: it wants input that is not there.
+        if written < STRETCH_PIECE {
+            return out;
         }
     }
 }
 
 impl Heard {
+    /// The script's stream plays at `rate` hundredths from the samples
+    /// decoded next (DEC-8300 item 5).
+    pub(crate) fn set_stream_rate(&mut self, rate: u16) {
+        self.stream_rate = rate.clamp(MIN_STREAM_RATE, MAX_STREAM_RATE);
+        if let Some(stretch) = self.stretch.as_mut() {
+            stretch.set_rate(self.stream_rate);
+        }
+    }
+
     fn channel(&mut self, channel: u8) -> Option<&mut ChannelSound> {
         self.channels.get_mut(usize::from(channel))
     }
@@ -510,16 +557,35 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn stream(&mut self, channel: u8, id: SoundId, rate_hz: u32) {
+        if id.handle == SCRIPT_STREAM_HANDLE {
+            let mut stretch = Stretch::new(rate_hz);
+            stretch.set_rate(self.heard.stream_rate);
+            self.heard.stretch = Some(stretch);
+        }
         self.sounds.push(Audio::Stream { channel, sound: sound(id), rate_hz });
     }
 
     fn stream_samples(&mut self, channel: u8, id: SoundId, pcm: &[i16]) {
-        for piece in pcm.chunks(MAX_MESSAGE_SAMPLES) {
+        let stretched = match self.heard.stretch.as_mut() {
+            Some(stretch) if id.handle == SCRIPT_STREAM_HANDLE => Some(stretched(stretch, pcm)),
+            _ => None,
+        };
+        for piece in stretched.as_deref().unwrap_or(pcm).chunks(MAX_MESSAGE_SAMPLES) {
             self.sounds.push(Audio::StreamSamples { channel, sound: sound(id), pcm: piece.to_vec() });
         }
     }
 
     fn end_stream(&mut self, channel: u8, id: SoundId) {
+        // What the stretcher holds of the stream's last frame is played out
+        // before the end.
+        if id.handle == SCRIPT_STREAM_HANDLE
+            && let Some(mut stretch) = self.heard.stretch.take()
+        {
+            stretch.finish();
+            for piece in stretched(&mut stretch, &[]).chunks(MAX_MESSAGE_SAMPLES) {
+                self.sounds.push(Audio::StreamSamples { channel, sound: sound(id), pcm: piece.to_vec() });
+            }
+        }
         // A streamed sound that reached its end plays no longer (RULE-27),
         // as rendered: what is heard follows by the stream's buffer.
         if let Some(heard) = self.heard.channel(channel)

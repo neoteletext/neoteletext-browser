@@ -1045,6 +1045,77 @@ fn a_load_and_a_stream_are_told_to_the_context_that_holds_them() {
     );
 }
 
+/// DEC-8300 item 5 (script-api.md section 3.5.9, REQ-8306): a stream's
+/// playback rate is held in whole hundredths, rounded, taken at the open
+/// and set after it, refused past `MIN_STREAM_RATE` and `MAX_STREAM_RATE`
+/// by their names, a `TypeError` when not a finite number and an
+/// `InvalidStateError` after `stop()`; it leaves as operation 39's rate
+/// (38's for the open), and the decoder's report of the change is the
+/// stream's `ratechange`.
+#[test]
+fn a_streams_playback_rate_is_carried_in_hundredths_within_its_bounds() {
+    use protocol::script::sound::{MAX_STREAM_RATE, MIN_STREAM_RATE, StreamControl, StreamReport, StreamState};
+    let mut container = container();
+    let mut channel = opening(ContextId::Channel);
+    channel.api = 2;
+    channel.flags.stream = true;
+    container
+        .open_with(
+            channel,
+            br#"const said = (what, call) => { try { call(); console.log(what + " taken"); } catch (error) { console.log(what + " " + error.name + " " + error.message.split(":")[0]); } };
+                said("an open past the most", () => nt.sound.stream(3, "story.ttau", { playbackRate: 2.01 }));
+                const s = nt.sound.stream(3, "story.ttau", { playbackRate: 1.5 });
+                console.log("opened at " + s.playbackRate);
+                s.addEventListener("ratechange", () => console.log("ratechange " + s.playbackRate));
+                s.playbackRate = 1.234;
+                console.log("rounded " + s.playbackRate);
+                said("below the least", () => { s.playbackRate = 0.494; });
+                said("past the most", () => { s.playbackRate = 2.006; });
+                said("not finite", () => { s.playbackRate = NaN; });
+                said("not a number", () => { s.playbackRate = "1"; });
+                console.log("still " + s.playbackRate);
+                said("the least", () => { s.playbackRate = 0.5; });"#,
+        )
+        .unwrap();
+    let batch = container.step(&tick(1, 0)).unwrap();
+    let rates: Vec<(Option<StreamControl>, u32)> = view(&batch)
+        .sound
+        .iter()
+        .filter_map(|operation| match operation {
+            SoundOperation::StreamOpen { rate, .. } => Some((None, u32::from(*rate))),
+            SoundOperation::StreamControl { control, value, .. } => Some((Some(*control), *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rates, [(None, 150), (Some(StreamControl::Rate), 123), (Some(StreamControl::Rate), u32::from(MIN_STREAM_RATE))]);
+    let report = SoundReport::Stream(StreamReport {
+        stream: 1,
+        state: StreamState::RateChanged,
+        position_ms: 0,
+        duration_ms: None,
+        buffered_ms: 0,
+        label: String::new(),
+    });
+    let mut heard = lines(&batch);
+    heard.extend(lines(&container.step(&Step { sound: vec![report], ..tick(2, 1) }).unwrap()));
+    assert_eq!(
+        heard,
+        vec![
+            "an open past the most RangeError MAX_STREAM_RATE".to_owned(),
+            "opened at 1.5".to_owned(),
+            "rounded 1.23".to_owned(),
+            "below the least RangeError MIN_STREAM_RATE".to_owned(),
+            "past the most RangeError MAX_STREAM_RATE".to_owned(),
+            "not finite TypeError a playback rate is a finite number".to_owned(),
+            "not a number TypeError a playback rate is a finite number".to_owned(),
+            "still 1.23".to_owned(),
+            "the least taken".to_owned(),
+            "ratechange 0.5".to_owned(),
+        ]
+    );
+    const { assert!(MAX_STREAM_RATE == 200 && MIN_STREAM_RATE == 50, "the bounds the script's figures are written against") };
+}
+
 /// The text tools (script-api.md section 3.10; operations 401 and 402):
 /// `nt.text.measure` gives teletext widths in cells from the engine's
 /// encoder, and `nt.text.wrap` breaks after spaces and hyphens, at line
