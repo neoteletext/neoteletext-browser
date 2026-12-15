@@ -7,7 +7,7 @@
 //! read sample for sample.
 
 use std::collections::BTreeMap;
-use std::io::{PipeReader, PipeWriter, Write as _};
+use std::io::{PipeReader, PipeWriter, Write};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -721,9 +721,16 @@ fn a_full_schedule_drops_counts_and_tells_once_for_each_time_it_fills() {
 /// DEC-7888 item 3: at each step the audio thread asks every instrument
 /// process for its blocks before it waits for any, so two processes
 /// render at once and the thread waits for the slower, not their sum:
-/// the second view's request reaches its process well within the first's
-/// render time. Fails on the code before it, which asked each view's
-/// block and waited for it before asking the next's.
+/// the second view's request is written within the first's render time.
+/// Fails on the code before it, which asked each view's block and waited
+/// for it before asking the next's.
+///
+/// Each request is timed when the audio thread flushes it into the pipe,
+/// not when the process's thread reads it (TODO-8314): the block asked
+/// ahead at the last step is never waited for, so under load one process's
+/// thread could still be on its way to reading it when the test counted,
+/// which failed a full gate with "6 and 5 blocks", and its late reading
+/// also counted as a late asking.
 #[test]
 fn every_process_is_asked_before_any_block_is_waited_for() {
     /// What each block takes to render: long against any build's jitter.
@@ -732,25 +739,48 @@ fn every_process_is_asked_before_any_block_is_waited_for() {
     let mut asked = Vec::new();
     for view in [VIEW, OTHER_VIEW] {
         let (sender, times) = sync_channel(1_024);
-        let delay = move |_| {
-            let _ = sender.try_send(Instant::now());
-            RENDERS_FOR
-        };
-        let (requests, replies) = scripted(delay, level_answer());
-        mixers.attach(view, Link::new(requests, replies, Deadlines::PATIENT));
+        let (requests, replies) = scripted(move |_| RENDERS_FOR, level_answer());
+        mixers.attach(view, Link::new(Timed { pipe: requests, flushed: sender }, replies, Deadlines::PATIENT));
         asked.push(times);
     }
     let mixers = Mutex::new(mixers);
     for view in [VIEW, OTHER_VIEW] {
         start_device(&mixers, view, 0);
     }
+    // The starts' own flushes are not asks for blocks.
+    for times in &asked {
+        times.try_iter().for_each(drop);
+    }
     buffers(&mixers, 4, LOCAL_BLOCK_SAMPLES);
     let one: Vec<Instant> = asked[0].try_iter().collect();
     let other: Vec<Instant> = asked[1].try_iter().collect();
     assert!(one.len() >= 4 && one.len() == other.len(), "{} and {} blocks", one.len(), other.len());
+    // Asked one after the other, the second is written only after the
+    // first's answer, so at least `RENDERS_FOR` apart.
     for (first, second) in one.iter().zip(&other) {
         let apart = first.max(second).duration_since(*first.min(second));
         assert!(apart < RENDERS_FOR / 2, "asked {apart:?} apart");
+    }
+}
+
+/// A request pipe that notes the moment each message is flushed into it,
+/// on the thread that writes it.
+struct Timed {
+    /// The pipe to the scripted process.
+    pipe: PipeWriter,
+    /// Where each flush's moment is sent.
+    flushed: SyncSender<Instant>,
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.pipe.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.pipe.flush()?;
+        let _ = self.flushed.try_send(Instant::now());
+        Ok(())
     }
 }
 
