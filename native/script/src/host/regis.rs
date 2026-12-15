@@ -526,6 +526,16 @@ impl Regis {
         self.contents.iter().fold(0, |sum, held| sum.saturating_add(*held))
     }
 
+    /// Whether contents of `bytes` may take the place of contents of
+    /// `before` bytes: the renderer's bound on every drawing's contents
+    /// together, or the `RangeError` naming it.
+    fn contents_fit(&self, before: usize, bytes: usize) -> Result<(), Reply> {
+        if self.all_contents().saturating_sub(before).saturating_add(bytes) > MAX_DRAWING_CONTENT_BYTES {
+            return Err(range("MAX_DRAWING_CONTENT_BYTES", "the page's drawings hold as many bytes of contents as the renderer holds"));
+        }
+        Ok(())
+    }
+
     /// How many drawings are in the chain from `number` up to its
     /// top-level ancestor, `number` among them; none when the chain is
     /// longer than a chain may be.
@@ -1027,6 +1037,14 @@ fn drawing_attributes(new: &NewDrawing) -> Vec<u8> {
     text
 }
 
+/// What a change to the step's ReGIS adds: to the host's bytes, to the
+/// step's output, and to what is counted as held until the commit.
+struct Needs {
+    held: usize,
+    output: usize,
+    until_commit: usize,
+}
+
 impl Host {
     /// Whether the ReGIS API is `context`'s to call: the page shown is a
     /// ReGIS page (section 3.1: the channel context is given the renderer
@@ -1044,6 +1062,17 @@ impl Host {
     /// `drawings` more drawings, or the `RangeError`; then the step's
     /// first change keeps the tables as they stood.
     fn regis_room(&mut self, output: usize, drawings: usize) -> Result<(), Reply> {
+        let needs = self.regis_needs(output, drawings);
+        self.room(needs.held, needs.output)?;
+        self.regis_begin_change();
+        self.regis.pending = self.regis.pending.saturating_add(needs.until_commit);
+        Ok(())
+    }
+
+    /// What staging `output` more bytes of ReGIS and making `drawings`
+    /// more drawings add to the host's bytes and to the step's output, as
+    /// [`Self::regis_room`] asks room for them.
+    fn regis_needs(&self, output: usize, drawings: usize) -> Needs {
         let until_commit = output.saturating_mul(HELD_FOR_STAGED_BYTE).saturating_add(drawings.saturating_mul(HELD_FOR_NEW_DRAWING));
         let table = drawings.saturating_mul(TABLE_BYTES_A_DRAWING);
         // Before the snapshot, its cost is the cost of what it would hold.
@@ -1057,10 +1086,7 @@ impl Host {
         };
         // The first operation staged brings the step's commit with it.
         let output = if output > 0 && self.regis.out.is_empty() { output.saturating_add(COMMIT.len()) } else { output };
-        self.room(until_commit.saturating_add(output).saturating_add(table).saturating_add(snapshot), output)?;
-        self.regis_begin_change();
-        self.regis.pending = self.regis.pending.saturating_add(until_commit);
-        Ok(())
+        Needs { held: until_commit.saturating_add(output).saturating_add(table).saturating_add(snapshot), output, until_commit }
     }
 
     /// The drawings the contexts listen to, and for what.
@@ -1479,6 +1505,16 @@ impl Host {
             detectable: read.detectable.unwrap_or(false),
             wheel: read.wheel.unwrap_or(false),
         };
+        if let Some((bytes, _)) = &contents_bytes {
+            // A refused call changes nothing (section 3.8): contents that do
+            // not fit are refused before the drawing is made, so that none is
+            // left behind without them. What making it and defining it will
+            // ask room for, together.
+            self.regis.contents_fit(0, bytes.len())?;
+            let staged = drawing_attributes(&new).len().saturating_add(SET_WRAPPER_BYTES).saturating_add(bytes.len()).saturating_add(DEFINE_WRAPPER_BYTES);
+            let needs = self.regis_needs(staged, 1);
+            self.room(needs.held.saturating_add(id.len()).saturating_add(bytes.len()), needs.output)?;
+        }
         let number = self.regis_drawing(context, new, id)?;
         // What making it did not give: the looks, the clip, frames, label
         // and class.
@@ -1622,9 +1658,7 @@ impl Host {
         }
         let held = self.regis.contents.get(slot(context)).copied().unwrap_or(0);
         let after = held.saturating_sub(before).saturating_add(contents.len());
-        if self.regis.all_contents().saturating_sub(before).saturating_add(contents.len()) > MAX_DRAWING_CONTENT_BYTES {
-            return Err(range("MAX_DRAWING_CONTENT_BYTES", "the page's drawings hold as many bytes of contents as the renderer holds"));
-        }
+        self.regis.contents_fit(before, contents.len())?;
         self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), 0)?;
         self.room(contents.len(), 0)?;
         let mut begin = Vec::new();

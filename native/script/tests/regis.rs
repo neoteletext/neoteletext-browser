@@ -413,6 +413,31 @@ fn a_script_that_fills_every_regis_table_is_held_to_the_hosts_bound() {
     assert!(cost.host_bytes > MAX_HOST_STATE_BYTES / 2 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
 }
 
+/// A `drawing` call whose contents are refused changes nothing (section
+/// 3.8: a call that would pass a bound throws a `RangeError` naming it
+/// and changes nothing): no drawing is left behind under the id, which a
+/// second call may then take. Before, the drawing was made and its
+/// contents refused after it, so the second call was a `TypeError`
+/// ("names a drawing already"), as conformance page 208's last drawing
+/// met at the contents' bound (rdm TODO-8235).
+#[test]
+fn a_drawing_whose_contents_are_refused_is_not_made() {
+    let body = r#"
+const g = nt.regis;
+// Two drawings of about 197 KB and 82 KB: more than one step's output
+// holds (MAX_BATCH_BYTES, 262,144 bytes), each within one host call.
+const fragments = (count) => Array.from({ length: count }, () => ({ raw: "P[+1][-1]".padEnd(16385, " ") }));
+g.drawing("fill", { contents: fragments(12) });
+throws("contents past the step's output", RangeError, "MAX_BATCH_BYTES: ", () => g.drawing("a", { contents: fragments(5) }));
+g.drawing("a", { contents: [{ raw: "P[1,1]" }] });
+check("the id is free for a drawing that fits", true);
+done();
+"#;
+    let mut container = regis_page(&script(body));
+    let batches = common::run(&mut container, 0, 1);
+    assert_checks(&all_lines(&batches), 2);
+}
+
 /// What one way of moving the page's drawings each tick costs. The times
 /// are those the test's thread was running, the wall clock less its waits
 /// for a processor (`common::timed`), as the library's own budget tests
