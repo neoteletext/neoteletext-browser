@@ -61,7 +61,7 @@ pub struct Kind {
 }
 
 /// Every kind of section 3.5.3's table, in its order.
-pub const KINDS: [Kind; 16] = [
+pub const KINDS: [Kind; 17] = [
     Kind { name: "synth6581", code: 12, variant: 0, document: "audio/synth6581-synth8580.md" },
     Kind { name: "synth8580", code: 12, variant: 1, document: "audio/synth6581-synth8580.md" },
     Kind { name: "synth7", code: 13, variant: 0, document: "audio/synth7.md" },
@@ -78,6 +78,7 @@ pub const KINDS: [Kind; 16] = [
     Kind { name: "tapeecho", code: 22, variant: 0, document: "audio/tapeecho.md" },
     Kind { name: "hallreverb", code: 23, variant: 0, document: "audio/hallreverb.md" },
     Kind { name: "bandvocoder", code: 24, variant: 0, document: "audio/bandvocoder.md" },
+    Kind { name: "graphicequaliser", code: 25, variant: 0, document: "audio/graphicequaliser.md" },
 ];
 
 /// The synth6581 family's code: its option byte is its clock (S6581-39).
@@ -86,8 +87,9 @@ const synth6581: u8 = neoteletext_audio::Codec::synth6581.code();
 /// synth8's code: its option byte is its key mode, with a split key.
 #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
 const synth8: u8 = neoteletext_audio::Codec::synth8.code();
-/// The effects' codes (effects.md EFX-1).
-const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
+/// The effects' codes (effects.md EFX-1): the tape echo's to the graphic
+/// equaliser's (DEC-8300 item 6).
+const EFFECT_CODES: core::ops::RangeInclusive<u8> = neoteletext_audio::Codec::tapeecho.code()..=neoteletext_audio::Codec::graphicequaliser.code();
 const _: () = assert!(family::synth6581 == synth6581 && family::synth8 == synth8);
 
 mod settings;
@@ -334,7 +336,10 @@ fn settings_of(bytes: &[u8]) -> Result<Vec<(u16, i32)>, Reply> {
     }
     Ok(whole
         .iter()
-        .map(|&[high, low, value_high, value_low]| (u16::from_be_bytes([high, low]), i32::from(u16::from_be_bytes([value_high, value_low]))))
+        // The value is signed (section 10.2, operation 23's form 3): the
+        // graphic equaliser's bands are -12 to +12 decibels (DEC-8300 item
+        // 6), and every setting's range fits 16 bits so (16,383 the most).
+        .map(|&[high, low, value_high, value_low]| (u16::from_be_bytes([high, low]), i32::from(i16::from_be_bytes([value_high, value_low]))))
         .collect())
 }
 

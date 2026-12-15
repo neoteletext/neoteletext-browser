@@ -1361,7 +1361,8 @@ mod key_asks {
 }
 
 /// TODO-7796 step 6 (effects.md section 4, REQ-6415): each effect's local
-/// sound, codecs 22 to 24, is read in the decoder, and its play gives the
+/// sound, codecs 22 to 25 (25 the graphic equaliser, DEC-8300 item 6), is
+/// read in the decoder, and its play gives the
 /// sound helper a local start of the effect's family with its setup
 /// block, as an instrument's play does. A decoder built without the
 /// effects' features reads their codes as reserved and starts nothing.
@@ -1373,7 +1374,7 @@ fn an_effects_play_gives_the_sound_helper_its_local_start() {
     const SETUP: [u8; 8] = [0, 0xB0, 20, 127, 0, 0xB0, 24, 1];
     /// The effect's audio channel: one above the channel it hears.
     const EFFECT_CHANNEL: u8 = 1;
-    for codec in [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder] {
+    for codec in [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder, Codec::graphicequaliser] {
         let local = Writer::local(1, 1, codec, &SETUP).unwrap();
         let play = SoundCommand {
             channel: EFFECT_CHANNEL,

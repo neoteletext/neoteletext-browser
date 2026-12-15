@@ -165,7 +165,8 @@ fn a_start_out_of_its_bounds_is_refused() {
     let good = Start { local: 1, family: synth7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() };
     for bad in [
         Start { family: 11, ..good.clone() },
-        Start { family: 25, ..good.clone() },
+        // Past the last family, the graphic equaliser's 25.
+        Start { family: 26, ..good.clone() },
         Start { banks: vec![vec![1]; MOST_BANKS + 1], ..good.clone() },
         Start { banks: vec![Vec::new()], ..good.clone() },
         Start { banks: vec![vec![1; MAX_BANK_IMAGE + 1]], ..good.clone() },

@@ -811,7 +811,7 @@ pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -
 
 /// The effects' codecs (neoteletext-common `docs/audio/effects.md` section
 /// 4, the engine's DEC-7769): each is a local sound only, with no banks.
-const EFFECT_CODECS: [Codec; 3] = [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder];
+const EFFECT_CODECS: [Codec; 4] = [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder, Codec::graphicequaliser];
 
 /// A message for a script's device: a channel voice message as
 /// [`check_midi`] takes it, or one of [`REAL_TIME_STATUSES`] with both data

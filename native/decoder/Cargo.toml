@@ -61,6 +61,7 @@ neoteletext-audio = { workspace = true, features = [
     "tapeecho",
     "hallreverb",
     "bandvocoder",
+    "graphicequaliser",
     "watch",
 ] }
 # The engine's "modern-classic" profile (its decision E.71) with the Colour

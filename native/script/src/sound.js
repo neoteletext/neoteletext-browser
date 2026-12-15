@@ -40,7 +40,7 @@ function soundDevices(port) {
   const MIDI = port.midi;
   const BOUND = port.bounds;
   const synth6581_KINDS = ["synth6581", "synth8580"];
-  const EFFECTS = ["tapeecho", "hallreverb", "bandvocoder"];
+  const EFFECTS = ["tapeecho", "hallreverb", "bandvocoder", "graphicequaliser"];
   const synth53_KINDS = ["synth53", "synth52", "synth51"];
   const FORM = { SYSTEM_EXCLUSIVE: 0, PATCH: 1, REGISTERS: 2, SETTINGS: 3, PRESET: 4 };
   const SETUP = { PATCH: 1, CONTROL: 2, SETTING: 3, REGISTERS: 4 };
@@ -1116,6 +1116,32 @@ function soundDevices(port) {
         });
       } else if (kind === "hallreverb") {
         methods.push({ freeze: freeze("decay") });
+      } else if (kind === "graphicequaliser") {
+        // Section 3.5.7 (DEC-8300 item 6): the ten bands at once, each in
+        // decibels, checked against its field as set() checks it.
+        const bands = KINDS_TABLE[kind].fields.map((field) => field.name).filter((name) => name.startsWith("band_"));
+        methods.push({
+          bands(gains, options) {
+            const settings = {};
+            if (Array.isArray(gains)) {
+              if (gains.length !== bands.length) throw new RangeError("EQUALISER_BANDS: bands() takes " + bands.length + " gains, lowest band first, not " + gains.length);
+              gains.forEach((gain, place) => { settings[bands[place]] = gain; });
+            } else if (gains !== null && typeof gains === "object") {
+              for (const name of Object.keys(gains)) {
+                if (!bands.includes(name)) throw new TypeError("graphicequaliser has no band " + JSON.stringify(name) + "; its bands are " + bands.join(", "));
+                settings[name] = gains[name];
+              }
+            } else {
+              throw new TypeError("bands() takes an array of " + bands.length + " gains or a record of bands");
+            }
+            setSettings(device, 0, "", settings, options);
+          },
+          flat(options) {
+            const settings = {};
+            for (const name of bands) settings[name] = 0;
+            setSettings(device, 0, "", settings, options);
+          },
+        });
       } else {
         methods.push(keys(), bendOf(device, 0), {
           modulator(from, options) {

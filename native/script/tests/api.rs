@@ -1116,6 +1116,44 @@ fn a_streams_playback_rate_is_carried_in_hundredths_within_its_bounds() {
     const { assert!(MAX_STREAM_RATE == 200 && MIN_STREAM_RATE == 50, "the bounds the script's figures are written against") };
 }
 
+/// DEC-8300 item 6 (script-api.md sections 3.5.6 and 3.5.7, REQ-8307):
+/// the graphic equaliser starts as an effect, code 25, its bands are
+/// whole decibels from -12 to +12 described as such, and `bands()` takes
+/// ten gains or a record of bands, refusing another count by
+/// `EQUALISER_BANDS`, a gain past a band's range by `FIELD_RANGE` and a
+/// name it does not have; `flat()` sets every band to 0. Before it the
+/// browser had no such kind, and `start("graphicequaliser")` was a
+/// `TypeError`.
+#[test]
+fn the_graphic_equaliser_starts_and_takes_its_bands_in_decibels() {
+    let mut container = page(&script(
+        r#"
+        const equaliser = nt.sound.channels[1].start("graphicequaliser", { inputs: { 0: 127 }, take: [0] });
+        const band = equaliser.describe("band_1000");
+        equal("a band in decibels", [band.least, band.greatest, band.start, band.unit].join(), "-12,12,0,decibels");
+        throws("three gains", RangeError, "EQUALISER_BANDS", () => equaliser.bands([0, 0, 0]));
+        throws("a gain past +12", RangeError, "FIELD_RANGE", () => equaliser.bands([0, 0, 0, 0, 0, 0, 0, 0, 0, 13]));
+        throws("a band it has not", TypeError, "graphicequaliser has no band", () => equaliser.bands({ band_20000: 1 }));
+        throws("a gain that is a number", TypeError, "bands() takes", () => equaliser.bands(3));
+        equal("ten gains", equaliser.bands([-12, -9, -6, -3, 0, 1, 3, 6, 9, 12]), undefined);
+        equal("a record", equaliser.bands({ band_250: -4 }), undefined);
+        equal("flat", equaliser.flat(), undefined);
+        done();
+        "#,
+    ));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 8);
+    let started: Vec<u8> = view(&batch)
+        .sound
+        .iter()
+        .filter_map(|operation| match operation {
+            SoundOperation::LocalStart { code, .. } => Some(*code),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, [25], "one local start of the equaliser's code");
+}
+
 /// The text tools (script-api.md section 3.10; operations 401 and 402):
 /// `nt.text.measure` gives teletext widths in cells from the engine's
 /// encoder, and `nt.text.wrap` breaks after spaces and hyphens, at line
