@@ -8,9 +8,10 @@
 //!
 //! It speaks the interface's protocol on the pipes the broker gave it: it
 //! reports the page the trusted core shows as opened and visible, waits
-//! until the core says keys go to that page, and then presses the key A,
-//! holding each press a moment, at random phases of the decoder's tick and
-//! of the output device's buffer. It reads everything the core sends, so
+//! until the core says keys go to that page and the sound helper says its
+//! output device runs for the page's local sound, and then presses the key
+//! A, holding each press a moment, at random phases of the decoder's tick
+//! and of the output device's buffer. It reads everything the core sends, so
 //! that the core never waits on a full pipe. After the last key it ends,
 //! and the browser ends with it. The interface's own part of the path,
 //! reading the key from the system, is not timed: the test's clock starts
@@ -33,13 +34,10 @@ mod latency_rules;
 
 /// The key the page plays its note on (the reference channel's page 800).
 const KEY: char = 'a';
-/// How long the core may take to show the page and to say keys go to it.
+/// How long the core may take to show the page, to say keys go to it, and
+/// to pass on the sound helper's word that the page's local sound runs the
+/// output device.
 const READY_WITHIN: Duration = Duration::from_secs(30);
-/// After keys go to the page, the time for its local sound to start: the
-/// instrument process makes the instrument within a second (the sound
-/// helper's link's start deadline), and the output device changes to its
-/// small buffer (RULE-97).
-const SETTLE: Duration = Duration::from_secs(2);
 /// How long each key is held, longer than RULE-65's 45 milliseconds to the
 /// level's report, so that the note is still sounding when its level is
 /// checked.
@@ -66,6 +64,10 @@ enum Heard {
     Show(PageKey),
     /// Keys go to this page now.
     Ready(PageKey),
+    /// The sound helper said which channels sound, as it does when the
+    /// output device starts for a local sound that plays nothing yet
+    /// (RULE-62): the page's local sound is open, and a note now sounds.
+    Sounding,
     /// The core's pipe ended or broke.
     Ended(String),
 }
@@ -78,6 +80,7 @@ fn hear(heard: &mpsc::Sender<Heard>) {
         let told = match read_from_core(&mut input) {
             Ok(Some(ToInterface::Show(key))) => Heard::Show(key),
             Ok(Some(ToInterface::Typing(typing))) if typing.on && typing.keys => Heard::Ready(PageKey { channel: typing.channel, page: typing.page }),
+            Ok(Some(ToInterface::Sounding(_))) => Heard::Sounding,
             Ok(Some(_)) => continue,
             Ok(None) => Heard::Ended(String::from("the trusted core closed the pipe")),
             Err(error) => Heard::Ended(format!("the trusted core's message was refused: {error}")),
@@ -102,8 +105,9 @@ fn key(page: PageKey, action: Action) -> ToCore {
 }
 
 /// Waits for what `wanted` picks out of what the core says, until
-/// [`READY_WITHIN`] from `since`.
-fn wait_for<T>(heard: &mpsc::Receiver<Heard>, since: Instant, wanted: impl Fn(&Heard) -> Option<T>) -> Result<T, String> {
+/// [`READY_WITHIN`] from `since`; `awaited` says what for, when it does
+/// not come.
+fn wait_for<T>(heard: &mpsc::Receiver<Heard>, since: Instant, awaited: &str, mut wanted: impl FnMut(&Heard) -> Option<T>) -> Result<T, String> {
     loop {
         let left = (since + READY_WITHIN).saturating_duration_since(Instant::now());
         match heard.recv_timeout(left) {
@@ -113,7 +117,7 @@ fn wait_for<T>(heard: &mpsc::Receiver<Heard>, since: Instant, wanted: impl Fn(&H
                     return Ok(found);
                 }
             }
-            Err(_) => return Err(format!("nothing awaited came within {READY_WITHIN:?}")),
+            Err(_) => return Err(format!("{awaited} did not come within {READY_WITHIN:?}")),
         }
     }
 }
@@ -125,11 +129,25 @@ fn run() -> Result<(), String> {
     let started = Instant::now();
     // The page the address names, shown, then opened and visible, as the
     // interface reports a page it draws.
-    let page = wait_for(&heard, started, |told| if let Heard::Show(key) = told { Some(*key) } else { None })?;
+    let page = wait_for(&heard, started, "the page shown", |told| if let Heard::Show(key) = told { Some(*key) } else { None })?;
     send(&mut output, &ToCore::Opened(Some(page)))?;
     send(&mut output, &ToCore::Visible(vec![page]))?;
-    wait_for(&heard, started, |told| matches!(told, Heard::Ready(ready) if *ready == page).then_some(()))?;
-    std::thread::sleep(SETTLE);
+    // Keys go to the page, and its local sound runs the output device, in
+    // either order. Until the sound runs, the sound helper has no
+    // instrument to play a note on and the note is silent, never late
+    // (TODO-8275): a start slower than a fixed wait left the first keys
+    // unheard, and the test times keys between running processes, not
+    // their start.
+    let (mut ready, mut sounding) = (false, false);
+    wait_for(&heard, started, "keys going to the page and its local sound running the output device", |told| {
+        match told {
+            Heard::Ready(key) if *key == page => ready = true,
+            Heard::Sounding => sounding = true,
+            _ => {}
+        }
+        (ready && sounding).then_some(())
+    })?;
+    protocol::timed_test::mark("interface", "sound-ready", Instant::now(), format_args!(""));
     let mut random = SEED;
     for _ in 0..latency_rules::WARM_UP_KEYS + latency_rules::KEYS {
         random = random.wrapping_mul(MULTIPLIER).wrapping_add(INCREMENT);
