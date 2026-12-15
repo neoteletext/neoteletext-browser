@@ -285,7 +285,7 @@ impl Core {
         self.typing.adopt(key.channel, key.page, shown);
         let view = View { subpage: Some(shown), ..self.controls.view_of(key) };
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
     }
 
     #[cfg(not(feature = "interaction"))]
@@ -484,6 +484,18 @@ impl Core {
         self.session.all_tabs_mut().find(|tab| tab.channel.id == channel).map(|tab| &mut tab.channel.subpages)
     }
 
+    /// Tells `key`'s decoder how its page is drawn, with the chosen
+    /// sub-page's place in the channel's list, from 1, when the part of the
+    /// list holding it is held (TODO-8317): the decoder holds only the
+    /// sub-pages fetched (decision 112 item 3), so its own count would name
+    /// the wrong place in row 0. The view kept is without it; a part of the
+    /// list that arrives later tells the view again (`catalogue_arrived`).
+    fn tell_view(&mut self, key: PageKey, view: View) {
+        let place =
+            view.subpage.and_then(|subpage| self.with_catalogue(key, |catalogue| catalogue.place_of(subpage)).flatten()).and_then(|place| place.checked_add(1));
+        self.tell(key.channel, ToDecoder::View(View { place, ..view }));
+    }
+
     /// What `read` makes of the catalogue of `key`'s page, when its channel
     /// holds one.
     fn with_catalogue<T>(&mut self, key: PageKey, read: impl FnOnce(&Catalogue) -> T) -> Option<T> {
@@ -540,7 +552,7 @@ impl Core {
     /// and they were not asked for since it opened.
     fn show_subpage(&mut self, key: PageKey, view: View) -> Result<(), String> {
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         let Some(subpage) = view.subpage else { return Ok(()) };
         // On a live channel a step or a choice is a sub-page selection,
         // which brings that sub-page alone (neoteletext-common's REQ-1502,
@@ -603,7 +615,7 @@ impl Core {
             self.show_subpage(key, view)?;
         } else {
             self.controls.view = Some(view);
-            self.tell(key.channel, ToDecoder::View(view));
+            self.tell_view(key, view);
             self.select_view(key, SUBCODE_ANY)?;
         }
         self.send_controls()
@@ -821,7 +833,7 @@ impl Core {
             PageControl::SubPageOf { .. } => return Ok(()),
         }
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         self.send_controls()
     }
 
@@ -840,7 +852,7 @@ impl Core {
         let mut view = self.controls.view_of(key);
         view.reveal = !view.reveal;
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         self.send_controls()
     }
 
