@@ -1,5 +1,5 @@
 # Copied by neoteletext-common gates/sync; change it there, not here.
-# neoteletext-common gates at 525924b99df91d52fb13ee2d5bbab50de1dfef5d
+# neoteletext-common gates at d6a1518abb1762002a7f7c59b1c1a666a86a499c
 # The gate machinery every neoteletext repository shares (DEVELOPMENT.md
 # section 9). A
 # repository's scripts/check.sh sets its own steps and sources its copy of
@@ -49,6 +49,7 @@ need_tool() {
 need_host() {
     if [[ "$linux_host" == local ]]; then
         [[ "$(uname -s)" == Linux ]] || fail "the Linux host is local, but this machine runs $(uname -s); the full gate needs Linux"
+        local_runtime_dir >/dev/null
         return 0
     fi
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$linux_host" true || fail "$linux_host is unreachable; the full gate needs it"
@@ -59,16 +60,29 @@ need_host_tool() {
     on_host 'PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH command -v '"$1"' >/dev/null 2>&1' ||
         fail "$1 is not installed on $linux_host, so this gate cannot run; $2"
 }
+# The runtime folder an ssh command gets from its login (pam_systemd sets
+# XDG_RUNTIME_DIR to /run/user/<uid>), which a local Linux step must have
+# too: a test makes its private sockets there (TODO-8299). Fails, saying
+# so, when it is missing or not this user's.
+local_runtime_dir() {
+    local dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    [[ -d "$dir" && -O "$dir" ]] ||
+        fail "the Linux host is local, but $dir, the runtime folder (XDG_RUNTIME_DIR) an ssh command gets from its login, is missing or not this user's; log in to this machine once so that it is made, or name one in XDG_RUNTIME_DIR"
+    printf '%s' "$dir"
+}
 # Runs a command on the Linux host, from its home folder. With the host
 # local (DEC-8048: nothing compiles on chunko, so the gates run whole on
 # foundintelquiet4060, which is also their Linux host) the command runs here
 # with the environment an ssh command gets, not the gate's own, so that the
-# Linux steps see what they would see over ssh; CARGO_BUILD_JOBS alone is
-# kept, so that the two halves of the gate can share the machine.
+# Linux steps see what they would see over ssh: the login's runtime folder
+# included, and of the gate's own, CARGO_BUILD_JOBS alone, so that the two
+# halves of the gate can share the machine.
 on_host() {
     if [[ "$linux_host" == local ]]; then
+        local runtime
+        runtime="$(local_runtime_dir)" || exit 1
         (cd "$HOME" && env -i HOME="$HOME" USER="${USER:-}" LANG="${LANG:-C.UTF-8}" PATH=/usr/local/bin:/usr/bin:/bin \
-            ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} bash -c "$1")
+            XDG_RUNTIME_DIR="$runtime" ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} bash -c "$1")
     else
         # shellcheck disable=SC2029 # the command is expanded here on purpose
         ssh -o BatchMode=yes "$linux_host" "$1"
