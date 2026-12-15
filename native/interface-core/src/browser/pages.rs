@@ -110,6 +110,12 @@ impl Browser {
         }
     }
 
+    /// The page of the channel shown that the trusted core opened and that
+    /// is not listed yet, which the page alone waits for.
+    pub(super) fn awaited_page(&self) -> Option<PageKey> {
+        self.show_when_listed.filter(|key| key.channel == self.channel.channel)
+    }
+
     /// The trusted core's address names the wall of `channel`: no page open.
     pub fn show_wall(&mut self, channel: u32, now: u64) {
         if channel != self.channel.channel {
@@ -353,5 +359,43 @@ mod tests {
         alone.toggle_wall(0);
         assert!(!alone.wall_without_page());
         assert_eq!(alone.opened(), Some(PageKey { channel: 7, page: 0x401 }), "with no page zoomed, the chosen one");
+    }
+
+    // Requirement 11.6, REQ-1690, TODO-8303: a reloaded channel, like any
+    // channel newly opened at an address, lists its pages as they come. The
+    // page alone waits for the page the trusted core opened and opens no
+    // other by itself: on 8d100a3c it opened the first listed page, which
+    // the trusted core took as the viewer's choice, so Reload landed on
+    // page 100 and then on the page without its sub-page.
+    #[test]
+    fn the_page_alone_waits_for_the_page_the_core_opened() {
+        use crate::browser::fixture::{HEIGHT, WIDTH};
+        use crate::test_canvas::Recorder;
+        const RELOADED: u32 = 9;
+        let first = PageKey { channel: RELOADED, page: 0x100 };
+        let named = PageKey { channel: RELOADED, page: 0x302 };
+        let (mut browser, _) = browser();
+        browser.toggle_wall(0);
+        assert!(browser.wall.single(), "the page alone, as every window starts");
+        let mut empty = Channel::empty();
+        empty.channel = RELOADED;
+        browser.set_channel(empty);
+        browser.show(named, 1);
+        browser.add_page(RELOADED, first.page, "First".into(), 2);
+        browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, 3);
+        assert_eq!(browser.opened(), None, "the first page listed does not open in the named page's place");
+        browser.add_page(RELOADED, named.page, "Named".into(), 4);
+        browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, 5);
+        assert_eq!(browser.opened(), Some(named), "the named page opens when it is listed");
+
+        // With nothing named, the page alone still opens the first page.
+        let (mut browser, _) = fixture_browser();
+        browser.toggle_wall(0);
+        let mut empty = Channel::empty();
+        empty.channel = RELOADED;
+        browser.set_channel(empty);
+        browser.add_page(RELOADED, first.page, "First".into(), 2);
+        browser.draw(&mut Recorder::new(), WIDTH, HEIGHT, 3);
+        assert_eq!(browser.opened(), Some(first));
     }
 }

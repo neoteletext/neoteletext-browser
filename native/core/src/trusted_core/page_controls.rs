@@ -160,14 +160,22 @@ impl Core {
         if self.controls.open == key {
             return Ok(());
         }
-        if let (Some(old), Some(view)) = (self.controls.open, self.controls.view.take()) {
+        let left = self.controls.open;
+        if let (Some(old), Some(view)) = (left, self.controls.view.take()) {
             self.tell(old.channel, ToDecoder::View(View { page: view.page, ..View::default() }));
         }
         self.controls.open = key;
         // The page a sub-page was named for opens, or another does.
         let pending = self.controls.choice.filter(|_| self.controls.selection == SelectionState::Pending);
         let opened_it = pending.is_some_and(|(pending, _)| Some(pending) == key);
-        let show = self.select_event(if opened_it { SelectionEvent::OpenedIt } else { SelectionEvent::OpenedOther }) == SelectionAction::Show;
+        // The page of the channel the tab left going, as a reload or
+        // another channel's address replaces it, opens no other page: the
+        // sub-page named for the new channel's page waits for that page
+        // (requirement 11.6, REQ-1690; TODO-8303). Taken as another page
+        // opening, it was dropped, and a reload of `302/0002` drew the page
+        // without its sub-page.
+        let channel_left = key.is_none() && pending.is_some_and(|(pending, _)| left.is_some_and(|left| left.channel != pending.channel));
+        let show = !channel_left && self.select_event(if opened_it { SelectionEvent::OpenedIt } else { SelectionEvent::OpenedOther }) == SelectionAction::Show;
         self.controls.fetched.clear();
         self.controls.scripts_asked.clear();
         self.controls.catalogue_asked = false;

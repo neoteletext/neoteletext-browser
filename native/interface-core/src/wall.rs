@@ -149,6 +149,11 @@ pub struct Wall {
     drawn_moving: bool,
     /// What the page area shows (decision 126).
     view: View,
+    /// A page the trusted core opened that the channel does not list yet:
+    /// the page alone waits for it, and opens no other by itself, so that
+    /// what the tab's address names is what opens (requirement 11.6,
+    /// REQ-1690).
+    awaited: Option<PageKey>,
     /// The shape every page is laid out in (REQ-737).
     shape: PageShape,
     /// Whether the wall moves, as the platform's preference has it (REQ-754).
@@ -222,6 +227,7 @@ impl Wall {
             // Every window starts with the page alone; nothing keeps the
             // choice (decision 126).
             view: View::Alone,
+            awaited: None,
             shape: PageShape::Raster,
             motion: Motion::Full,
         }

@@ -34,6 +34,8 @@ mod proxy_address;
 mod recording;
 mod redirects;
 mod regis_pointer;
+#[cfg(all(test, unix))]
+mod reload_tests;
 mod rules;
 mod run;
 #[cfg(feature = "interaction")]
