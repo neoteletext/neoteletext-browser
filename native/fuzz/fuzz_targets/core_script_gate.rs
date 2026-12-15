@@ -29,6 +29,7 @@ use neoteletext_input::event::{Action, KeyCode, MouseAction, Point};
 use protocol::decoder::script::PointerClaim;
 use protocol::interaction::{Intent, TouchPhase};
 use protocol::rules::{Key, KeyAsk, KeyAsks, KeyKind, PageSub};
+use protocol::script::{ClaimedControl, ClaimedControls};
 
 /// The most commands one input gives.
 const MAX_COMMANDS: usize = 512;
@@ -116,7 +117,7 @@ fn is_action(awaited: Awaited) -> bool {
     let escape = neoteletext_input::keys::code("Escape").map(KeyCode::Functional);
     match awaited {
         Awaited::Key { code, .. } => Some(code) != escape,
-        Awaited::Release | Awaited::Reveal => true,
+        Awaited::Release | Awaited::Control(_) => true,
         Awaited::Press => false,
     }
 }
@@ -126,7 +127,7 @@ fuzz_target!(|data: &[u8]| {
     let asks = asks_of(input.byte());
     let pointer = [PointerClaim::None, PointerClaim::Press, PointerClaim::Move][usize::from(input.byte() % 3)];
     let claims = input.byte();
-    let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer, wheel: claims & 1 != 0, reveal: claims & 2 != 0 };
+    let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer, wheel: claims & 1 != 0, controls: ClaimedControls { reveal: claims & 2 != 0, hold: claims & 4 != 0 } };
     let began = Instant::now();
     let mut now = began;
     let mut gate = Gate::default();
@@ -139,7 +140,7 @@ fuzz_target!(|data: &[u8]| {
         if input.0.is_empty() {
             break;
         }
-        match input.byte() % 8 {
+        match input.byte() % 9 {
             0..=2 => {
                 let intent = input.intent();
                 let given = gate.input(&claimed, PageKey { channel, page: 0x100 }, &intent, None, now);
@@ -193,7 +194,7 @@ fuzz_target!(|data: &[u8]| {
                 channel = CHANNELS[usize::from(input.byte()) % CHANNELS.len()];
                 gate.held_by(if input.byte() & 1 == 0 { Some(PageKey { channel, page: 0x100 }) } else { None });
             }
-            _ => {
+            7 => {
                 let ended = CHANNELS[usize::from(input.byte()) % CHANNELS.len()];
                 if input.byte() & 1 == 0 {
                     running.retain(|one| *one != ended);
@@ -202,6 +203,15 @@ fuzz_target!(|data: &[u8]| {
                 }
                 gate.forget_channels(&running, now);
                 heard.retain(|channel, _| running.contains(channel));
+            }
+            _ => {
+                // The viewer's Reveal or Hold control: given only when
+                // claimed (DEC-8267, DEC-8300 item 2).
+                let control = ClaimedControl::ALL[usize::from(input.byte()) % ClaimedControl::ALL.len()];
+                let given = gate.control(&claimed, control, PageKey { channel, page: 0x100 }, now);
+                if !claimed.controls.claims(control) {
+                    assert_eq!(given, Vec::new(), "{control:?} is not claimed, but the gate gave {given:?}");
+                }
             }
         }
         assert!(gate.pending.len() <= MAX_PENDING_VERDICTS, "{} answers waited for", gate.pending.len());

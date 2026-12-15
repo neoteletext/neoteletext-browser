@@ -227,7 +227,9 @@ fn panel_height() -> f64 {
 /// its name in the input protocol's table (DOC-1936), and the text it
 /// types: a digit its own, the rest none (REQ-1373). The title row's
 /// buttons, Index, Reveal, Hold, Mix and the sub-page count are the
-/// browser's own and have none.
+/// browser's own and have none; Reveal and Hold reach a program that
+/// claims them as page controls, through the trusted core (DEC-8267,
+/// DEC-8300 item 2).
 #[cfg(feature = "interaction")]
 fn keyboard_key(button: Button) -> Option<(neoteletext_input::event::KeyCode, Option<char>)> {
     use crate::controls::FastextKey;

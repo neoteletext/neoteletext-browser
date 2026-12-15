@@ -20,7 +20,7 @@ use protocol::decoder::script::ScriptReport;
 use protocol::interaction::script::KeyDefault;
 use protocol::rules::{Key, KeyAsk, KeyKind};
 use protocol::script::relay::{DecoderInput, DecoderOutput, read_decoder_input, read_decoder_output};
-use protocol::script::{FromScriptHost, ToScriptHost, write_to_host};
+use protocol::script::{ClaimedControl, FromScriptHost, ToScriptHost, write_to_host};
 
 use super::super::test_support::{core_watched, decoder_watched, sent_to_interface};
 use std::time::Duration;
@@ -217,10 +217,25 @@ fn reveals_told(viewer: &mut Viewer) -> Vec<bool> {
     viewer.decoder().into_iter().filter_map(|message| if let ToDecoder::View(view) = message { Some(view.reveal) } else { None }).collect()
 }
 
+/// The decoder's hold the trusted core asked for since last looked at,
+/// each as the view it told: `true` held, `false` let go.
+fn holds_told(viewer: &mut Viewer) -> Vec<bool> {
+    viewer.decoder().into_iter().filter_map(|message| if let ToDecoder::View(view) = message { Some(view.hold) } else { None }).collect()
+}
+
+/// The number of `control`'s order the decoder was given since last
+/// asked, when it was given one.
+fn control_given(viewer: &mut Viewer, control: ClaimedControl) -> Option<u32> {
+    viewer.given().into_iter().find_map(|message| match message {
+        ToDecoder::Script(ScriptOrder::Control { control: given, sequence }) if given == control => Some(sequence),
+        _ => None,
+    })
+}
+
 /// The number of the Reveal control's order the decoder was given since
 /// last asked, when it was given one.
 fn reveal_given(viewer: &mut Viewer) -> Option<u32> {
-    viewer.given().into_iter().find_map(|message| if let ToDecoder::Script(ScriptOrder::Reveal { sequence }) = message { Some(sequence) } else { None })
+    control_given(viewer, ClaimedControl::Reveal)
 }
 
 /// DEC-8267 item 1 and sections 4.2 and 4.6 (TODO-8268): on a teletext
@@ -273,6 +288,59 @@ fn a_claimed_reveal_on_a_picture_page_goes_to_the_script_alone() {
         viewer.given();
         viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
         assert_eq!(reveal_given(&mut viewer), None, "{language:?}: not claimed, not the script's");
+    }
+}
+
+/// DEC-8300 item 2 and sections 4.2 and 4.6 (TODO-8272): on a page whose
+/// manifest claims "Hold", teletext or drawn as a picture, the viewer's
+/// Hold control goes to its scripts first, as the order the decoder makes
+/// the key "Hold" from, and the page's hold follows only when no handler
+/// cancelled it. The name claims no key of the keyboard and is not logged
+/// as one no script is given; the claim holds input, and is no claim of
+/// Reveal. On a page whose manifest does not claim it, Hold holds at once,
+/// as before.
+#[test]
+fn a_claimed_hold_goes_to_the_script_and_holds_unless_cancelled() {
+    use protocol::regis::{PictureLanguage, RegisPick};
+    for language in [None, Some(PictureLanguage::Regis), Some(PictureLanguage::Naplps)] {
+        let mut viewer = Viewer::new();
+        if let Some(language) = language {
+            viewer.core.regis.hold(viewer.key, 0, 1, language, Some(RegisPick::default()));
+        }
+        viewer.claims(&["Hold"], false, PointerClaim::None, false);
+        let view = viewer.interface().into_iter().find_map(|message| if let ToInterface::Script(view) = message { Some(view) } else { None });
+        assert_eq!(
+            view,
+            Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: false, reveal: false }),
+            "{language:?}"
+        );
+        let claims = viewer.core.script_claims(viewer.channel()).unwrap();
+        assert_eq!(keys::asks_of(claims), (KeyAsks { text: false, keys: vec![] }, vec![]), "{language:?}: no key of the keyboard, and nothing ignored");
+        viewer.given();
+
+        viewer.core.intent(ToCore::PageControl(PageControl::Hold)).unwrap();
+        let sequence = control_given(&mut viewer, ClaimedControl::Hold).expect("the Hold control is the script's");
+        assert_eq!(holds_told(&mut viewer), [], "{language:?}: the hold waits for the script's answer");
+        viewer.report(ScriptReport::Verdict { sequence, cancelled: false, handled: true });
+        assert_eq!(holds_told(&mut viewer), [true], "{language:?}: let through, the page holds");
+
+        viewer.core.intent(ToCore::PageControl(PageControl::Hold)).unwrap();
+        let sequence = control_given(&mut viewer, ClaimedControl::Hold).expect("given again");
+        viewer.report(ScriptReport::Verdict { sequence, cancelled: true, handled: true });
+        assert_eq!(holds_told(&mut viewer), [], "{language:?}: cancelled, the page stays held");
+        assert_eq!(viewer.defaults(), [], "{language:?}: no key's default goes to the interface for it");
+
+        viewer.core.intent(ToCore::PageControl(PageControl::Reveal)).unwrap();
+        assert_eq!(reveal_given(&mut viewer), None, "{language:?}: a claim of Hold is none of Reveal");
+
+        viewer.claims(&["a"], false, PointerClaim::None, false);
+        viewer.given();
+        viewer.core.intent(ToCore::PageControl(PageControl::Hold)).unwrap();
+        // Read once: each reader takes everything the decoder was sent.
+        let told = viewer.decoder();
+        assert!(!told.iter().any(|message| matches!(message, ToDecoder::Script(ScriptOrder::Control { .. }))), "{language:?}: not claimed, not the script's");
+        let holds: Vec<bool> = told.iter().filter_map(|message| if let ToDecoder::View(view) = message { Some(view.hold) } else { None }).collect();
+        assert_eq!(holds, [false], "{language:?}: not claimed, the hold is let go at once");
     }
 }
 

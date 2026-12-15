@@ -97,6 +97,85 @@ pub const MAX_KEY_NAME_BYTES: usize = 32;
 /// W3C UI Events key values have none for it.
 pub const REVEAL_KEY: &str = "Reveal";
 const _: () = assert!(REVEAL_KEY.len() <= MAX_KEY_NAME_BYTES);
+/// The key value the viewer's Hold control is given to a script as, when
+/// a manifest claims it by this name (script-api.md sections 4.2 and 4.6;
+/// DEC-8300 item 2): the keyboard's "H" and the remote's Hold button, a
+/// page control of the trusted core as Reveal is, which the W3C UI Events
+/// key values have no name for either.
+pub const HOLD_KEY: &str = "Hold";
+const _: () = assert!(HOLD_KEY.len() <= MAX_KEY_NAME_BYTES);
+
+/// A control of the viewer's that a script may claim by its name and is
+/// then given as a key of that name (sections 4.2 and 4.6): Reveal
+/// (DEC-8267) and Hold (DEC-8300 item 2). Index and Mix stay the browser's
+/// own: Index is navigation the viewer must always be able to rely on,
+/// and Mix changes nothing of a program's drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimedControl {
+    /// Reveal, whose default shows a teletext page's concealed text.
+    Reveal,
+    /// Hold, whose default stops the open page changing.
+    Hold,
+}
+
+impl ClaimedControl {
+    /// Every control a script may claim.
+    pub const ALL: [Self; 2] = [Self::Reveal, Self::Hold];
+
+    /// The key value it is claimed by and given as.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Reveal => REVEAL_KEY,
+            Self::Hold => HOLD_KEY,
+        }
+    }
+
+    /// The control a manifest's key name claims, when it names one.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|control| control.key() == name)
+    }
+}
+
+/// Which of the viewer's controls a channel's scripts claim.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClaimedControls {
+    /// Reveal is claimed.
+    pub reveal: bool,
+    /// Hold is claimed.
+    pub hold: bool,
+}
+
+impl ClaimedControls {
+    /// Whether `control` is claimed.
+    #[must_use]
+    pub const fn claims(self, control: ClaimedControl) -> bool {
+        match control {
+            ClaimedControl::Reveal => self.reveal,
+            ClaimedControl::Hold => self.hold,
+        }
+    }
+
+    /// Whether any control is claimed.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.reveal || self.hold
+    }
+
+    /// The controls `names` claim.
+    #[must_use]
+    pub fn of_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut controls = Self::default();
+        for control in names.into_iter().filter_map(ClaimedControl::named) {
+            match control {
+                ClaimedControl::Reveal => controls.reveal = true,
+                ClaimedControl::Hold => controls.hold = true,
+            }
+        }
+        controls
+    }
+}
 /// The most sound handles a context is given: every sound number.
 pub const MAX_SOUND_HANDLES: usize = 255;
 /// The most events one step carries: a tick's events, and the release of

@@ -8,8 +8,8 @@
 //! be given.
 //!
 //! - **What a script is given.** Only the keys its manifest names, typed
-//!   text, the pointer, the wheel and the viewer's Reveal control when it
-//!   claims them (DEC-8267), only on the
+//!   text, the pointer, the wheel and the viewer's Reveal and Hold
+//!   controls when it claims them (DEC-8267, DEC-8300 item 2), only on the
 //!   open page of the active tab while the page has the keyboard, and
 //!   never a key the browser keeps for itself
 //!   (`interface_core::browser::scripts::may_be_scripts`): the interface
@@ -40,7 +40,7 @@ use protocol::console::Level;
 use protocol::decoder::script::{PointerClaim, ScriptClaims};
 use protocol::interaction::{InputIntent, Intent, Typing as TypingState};
 use protocol::rules::{KeyAsks, PageSub};
-use protocol::script::FailReason;
+use protocol::script::{ClaimedControl, ClaimedControls, FailReason};
 
 use super::Core;
 use super::scripts::ScriptState;
@@ -80,8 +80,9 @@ pub(super) struct Gate {
 struct Held<'a> {
     claims: &'a ScriptClaims,
     asks: KeyAsks,
-    /// The viewer's Reveal control is claimed (DEC-8267).
-    reveal: bool,
+    /// Which of the viewer's controls are claimed (DEC-8267, DEC-8300
+    /// item 2).
+    controls: ClaimedControls,
 }
 
 impl Held<'_> {
@@ -91,10 +92,11 @@ impl Held<'_> {
     /// pointer's place, section 4.2). A script that claims the wheel alone
     /// holds input, so the interface sends it the wheel over the page's
     /// picture (DEC-8059 item 2); before, it was never sent one. A script
-    /// given the Reveal control holds input too, as for any claim
-    /// (DEC-8267): the viewer pressing it is what the script hears.
+    /// given the Reveal or the Hold control holds input too, as for any
+    /// claim (DEC-8267, DEC-8300 item 2): the viewer pressing it is what
+    /// the script hears.
     fn holds(&self) -> bool {
-        self.asks.text || !self.asks.keys.is_empty() || self.claims.pointer != PointerClaim::None || self.claims.wheel || self.reveal
+        self.asks.text || !self.asks.keys.is_empty() || self.claims.pointer != PointerClaim::None || self.claims.wheel || self.controls.any()
     }
 }
 
@@ -111,7 +113,7 @@ impl Core {
         if self.typing.rules_open(key.channel) != Some(claims.page) {
             return None;
         }
-        Some(Held { claims, asks: keys::asks_of(claims).0, reveal: keys::claims_reveal(claims) })
+        Some(Held { claims, asks: keys::asks_of(claims).0, controls: keys::claimed_controls(claims) })
     }
 
     /// Whether `key` is the open page and its scripts are given any of
@@ -162,35 +164,36 @@ impl Core {
         let held = self.script_held(key);
         let holds = held.as_ref().is_some_and(Held::holds);
         let text = held.as_ref().is_some_and(|held| held.asks.text);
-        let reveal = held.as_ref().is_some_and(|held| held.reveal);
+        let reveal = held.as_ref().is_some_and(|held| held.controls.reveal);
         Some(ScriptView { channel: key.channel, page: key.page, run, holds, text, reveal })
     }
 
     /// Takes a default action no script cancelled: a key's goes to the
     /// interface, which acts on it as on a page with no program (section
-    /// 4.2); the Reveal control's is taken here (DEC-8267).
+    /// 4.2); a claimed control's is taken here (DEC-8267, DEC-8300 item
+    /// 2).
     fn script_default(&mut self, owed: Owed) -> Result<(), String> {
         match owed {
             Owed::Key(default) => self.in_window_of(default.key.channel, |core| core.send(&ToInterface::KeyDefault(default))),
-            Owed::Reveal(key) => self.reveal_default(key),
+            Owed::Control(control, key) => self.control_default(control, key),
         }
     }
 
-    /// The viewer asked for the Reveal control on `key`, the open page
-    /// (sections 4.2 and 4.6; DEC-8267): when the page's scripts claim it
-    /// and the page has the keyboard, it is theirs, given as the key
-    /// "Reveal", and its default waits for their answer. Returns whether
-    /// it was theirs; when it was not, the control does what it does on a
-    /// page with no program.
-    pub(super) fn script_reveal(&mut self, key: PageKey) -> Result<bool, String> {
-        let Some(held) = self.script_held(key).filter(|held| held.reveal) else { return Ok(false) };
-        let claimed = Claimed { page: held.claims.page, asks: &held.asks, pointer: held.claims.pointer, wheel: held.claims.wheel, reveal: held.reveal };
+    /// The viewer asked for `control` on `key`, the open page (sections
+    /// 4.2 and 4.6; Reveal by DEC-8267, Hold by DEC-8300 item 2): when the
+    /// page's scripts claim it and the page has the keyboard, it is
+    /// theirs, given as the key of its name, and its default waits for
+    /// their answer. Returns whether it was theirs; when it was not, the
+    /// control does what it does on a page with no program.
+    pub(super) fn script_control(&mut self, control: ClaimedControl, key: PageKey) -> Result<bool, String> {
+        let Some(held) = self.script_held(key).filter(|held| held.controls.claims(control)) else { return Ok(false) };
+        let claimed = Claimed { page: held.claims.page, asks: &held.asks, pointer: held.claims.pointer, wheel: held.claims.wheel, controls: held.controls };
         // The page has the keyboard only while the window has it and no
         // other part of the browser has the keys (REQ-1554).
         if self.typing.keys_away() {
             return Ok(false);
         }
-        for given in self.script_gate.input.reveal(&claimed, key, Instant::now()) {
+        for given in self.script_gate.input.control(&claimed, control, key, Instant::now()) {
             match given {
                 Given::Decoder(message) => self.tell(key.channel, message),
                 Given::Default(owed) => self.script_default(owed)?,
@@ -208,7 +211,7 @@ impl Core {
     /// decision (`neoteletext::script_gate::Gate::input`).
     pub(super) fn script_input(&mut self, input: &InputIntent) -> Result<bool, String> {
         let Some(held) = self.script_held(input.key) else { return Ok(false) };
-        let (page, pointer, wheel, asks, reveal) = (held.claims.page, held.claims.pointer, held.claims.wheel, held.asks, held.reveal);
+        let (page, pointer, wheel, asks, controls) = (held.claims.page, held.claims.pointer, held.claims.wheel, held.asks, held.controls);
         // The page has the keyboard only while the window has it and no
         // other part of the browser has the keys (REQ-1554).
         if self.typing.keys_away() {
@@ -219,7 +222,7 @@ impl Core {
         if matches!(input.intent, Intent::Mouse { action: MouseAction::Gone, .. }) {
             return Ok(true);
         }
-        let claimed = Claimed { page, asks: &asks, pointer, wheel, reveal };
+        let claimed = Claimed { page, asks: &asks, pointer, wheel, controls };
         let picture = self.regis_pointing.at(input.key);
         for given in self.script_gate.input.input(&claimed, input.key, &input.intent, picture, Instant::now()) {
             match given {

@@ -781,11 +781,21 @@ impl Core {
             return self.send_controls();
         }
         let Some(key) = self.controls.open else { return Ok(()) };
-        // Reveal on a page whose scripts claim it is theirs first, and its
-        // default waits for their answer (DEC-8267).
+        // Reveal or Hold on a page whose scripts claim it is theirs first,
+        // and its default waits for their answer (DEC-8267, DEC-8300 item
+        // 2).
         #[cfg(feature = "interaction")]
-        if control == PageControl::Reveal && self.script_reveal(key)? {
-            return Ok(());
+        {
+            let claimable = match control {
+                PageControl::Reveal => Some(protocol::script::ClaimedControl::Reveal),
+                PageControl::Hold => Some(protocol::script::ClaimedControl::Hold),
+                _ => None,
+            };
+            if let Some(claimable) = claimable
+                && self.script_control(claimable, key)?
+            {
+                return Ok(());
+            }
         }
         let mut view = self.controls.view_of(key);
         match control {
@@ -837,20 +847,25 @@ impl Core {
         self.send_controls()
     }
 
-    /// The default of the Reveal control the scripts of `key` were given
-    /// and did not cancel (DEC-8267 item 1): on a teletext page the
+    /// The default of a control the scripts of `key` were given and did
+    /// not cancel. Reveal's (DEC-8267 item 1): on a teletext page the
     /// decoder's reveal, as with no program; on a page drawn as a picture
     /// nothing, since the program's drawing is not teletext's concealed
-    /// text (renderer parity PAR-32). Taken only while `key` is still the
-    /// open page, so that what the viewer asked on a page never acts on
-    /// another.
+    /// text (renderer parity PAR-32). Hold's (DEC-8300 item 2): the page's
+    /// hold, as with no program, on any page. Taken only while `key` is
+    /// still the open page, so that what the viewer asked on a page never
+    /// acts on another.
     #[cfg(feature = "interaction")]
-    pub(super) fn reveal_default(&mut self, key: PageKey) -> Result<(), String> {
-        if self.controls.open != Some(key) || self.regis.has(key) {
+    pub(super) fn control_default(&mut self, control: protocol::script::ClaimedControl, key: PageKey) -> Result<(), String> {
+        use protocol::script::ClaimedControl;
+        if self.controls.open != Some(key) || (control == ClaimedControl::Reveal && self.regis.has(key)) {
             return Ok(());
         }
         let mut view = self.controls.view_of(key);
-        view.reveal = !view.reveal;
+        match control {
+            ClaimedControl::Reveal => view.reveal = !view.reveal,
+            ClaimedControl::Hold => view.hold = !view.hold,
+        }
         self.controls.view = Some(view);
         self.tell_view(key, view);
         self.send_controls()
