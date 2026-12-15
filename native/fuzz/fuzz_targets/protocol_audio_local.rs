@@ -24,7 +24,8 @@ const CHANNELS: u8 = 4;
 /// and the effects (effects.md section 4); never synth7's banks, 19.
 const FAMILIES: core::ops::RangeInclusive<u8> = 12..=24;
 /// synth7's banks' codec, which is no local sound.
-const SYNTH7_BANKS: u8 = 19;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth7_BANKS: u8 = 19;
 /// The bank indexes of a sound (MIDI-57).
 const BANKS: u8 = 10;
 /// A fade's range in milliseconds (RULE-63).
@@ -42,7 +43,7 @@ fn check(audio: &Audio, from_decoder: bool) {
         }
         Audio::Local { channel, at, start, .. } => {
             assert!(*channel < CHANNELS && *at <= MOST_AT);
-            assert!(FAMILIES.contains(&start.family) && start.family != SYNTH7_BANKS);
+            assert!(FAMILIES.contains(&start.family) && start.family != synth7_BANKS);
             assert!(start.variant <= 2 && start.option <= 2 && start.split <= 127);
             assert!(start.gain <= 100 && FADES.contains(&start.fade_ms));
             assert!(start.setup.len() <= MAX_LOCAL_SETUP);

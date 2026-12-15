@@ -12,11 +12,15 @@ use protocol::script::{ContextId, Refusal, SoundReport};
 
 /// The open page the operations are for.
 const PAGE: u16 = 0x100;
-/// synth7's code, synthD's, synth53's, and the hall reverb's.
-const SYNTH7: u8 = 13;
-const SYNTHD: u8 = 15;
-const SYNTH53: u8 = 16;
-const HALL_REVERB: u8 = 23;
+/// synth7's code, synthd's, synth53's, and the hall reverb's.
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth7: u8 = 13;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synthd: u8 = 15;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth53: u8 = 16;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const hallreverb: u8 = 23;
 /// A note on, on MIDI channel 1, and the key it presses.
 const NOTE_ON: u8 = 0x90;
 const KEY: u8 = 60;
@@ -74,8 +78,8 @@ fn key_of(local: u16) -> WatchItem {
 #[test]
 fn a_device_starts_and_takes_only_its_familys_messages() {
     let mut engine = engine();
-    let started = apply(&mut engine, &[start(7, 1, SYNTH7)]);
-    assert!(matches!(started.as_slice(), [Audio::Local { channel: 1, device: 7, at: 0, start }] if start.family == SYNTH7), "{started:?}");
+    let started = apply(&mut engine, &[start(7, 1, synth7)]);
+    assert!(matches!(started.as_slice(), [Audio::Local { channel: 1, device: 7, at: 0, start }] if start.family == synth7), "{started:?}");
     let sent = apply(&mut engine, &[note(7, 0)]);
     assert_eq!(sent, vec![Audio::LocalMidi { channel: 1, device: 7, at: 0, status: NOTE_ON, data1: KEY, data2: 100 }]);
     assert_eq!(apply(&mut engine, &[note(8, 0)]), Vec::new(), "a foreign local id");
@@ -96,14 +100,14 @@ fn a_device_starts_and_takes_only_its_familys_messages() {
 fn a_device_is_the_receivers_and_ends_when_its_page_is_left() {
     let mut engine = engine();
     assert!(engine.audio_limits().local_devices > 0, "the decoder lends a table");
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7)]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7)]);
     assert_eq!(engine.audio.devices(1).collect::<Vec<u16>>(), vec![7]);
     engine.open_page(Some(PAGE + 1));
     let ended = engine.take_sounds();
     assert!(ended.contains(&Audio::LocalEnd { channel: 1, device: 7, fade_ms: FADE, at: 0 }), "{ended:?}");
     assert_eq!(engine.audio.devices(1).count(), 0);
     let mut closed = Engine::new();
-    assert_eq!(apply(&mut closed, &[start(7, 1, SYNTH7)]), Vec::new(), "no page is open");
+    assert_eq!(apply(&mut closed, &[start(7, 1, synth7)]), Vec::new(), "no page is open");
     assert_eq!(closed.script_sound_state().take_refusals(usize::MAX), vec![SoundReport::Refused { channel: 1, local: 7, what: Refusal::Start }]);
 }
 
@@ -113,11 +117,11 @@ fn a_device_is_the_receivers_and_ends_when_its_page_is_left() {
 #[test]
 fn a_third_instrument_starts_for_there_is_no_count_of_devices() {
     let mut engine = engine();
-    let _ = apply(&mut engine, &[start(1, 0, SYNTH7), start(2, 1, SYNTHD)]);
-    let third = apply(&mut engine, &[start(3, 2, SYNTH53)]);
-    assert!(matches!(third.as_slice(), [Audio::Local { channel: 2, device: 3, start, .. }] if start.family == SYNTH53), "{third:?}");
-    let effect = apply(&mut engine, &[start(4, 3, HALL_REVERB)]);
-    assert!(matches!(effect.as_slice(), [Audio::Local { channel: 3, device: 4, start, .. }] if start.family == HALL_REVERB), "{effect:?}");
+    let _ = apply(&mut engine, &[start(1, 0, synth7), start(2, 1, synthd)]);
+    let third = apply(&mut engine, &[start(3, 2, synth53)]);
+    assert!(matches!(third.as_slice(), [Audio::Local { channel: 2, device: 3, start, .. }] if start.family == synth53), "{third:?}");
+    let effect = apply(&mut engine, &[start(4, 3, hallreverb)]);
+    assert!(matches!(effect.as_slice(), [Audio::Local { channel: 3, device: 4, start, .. }] if start.family == hallreverb), "{effect:?}");
     assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), Vec::new());
 }
 
@@ -127,7 +131,7 @@ fn a_third_instrument_starts_for_there_is_no_count_of_devices() {
 #[test]
 fn two_devices_on_one_channel_both_reach_the_sound_helper() {
     let mut engine = engine();
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7), start(8, 1, synthd)]);
     let sent = apply(&mut engine, &[note(7, 0), note(8, 0)]);
     assert_eq!(
         sent,
@@ -151,7 +155,7 @@ fn two_devices_on_one_channel_both_reach_the_sound_helper() {
 #[test]
 fn time_offsets_are_carried_after_one_anchor() {
     let mut engine = engine();
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7)]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7)]);
     let gain = SoundOperation::Gain { channel: 1, gain: 50, fade_ms: FADE, at: HALF_SECOND_AT };
     let sent = apply(&mut engine, &[note(7, HALF_SECOND_AT), gain]);
     assert_eq!(
@@ -171,7 +175,7 @@ fn time_offsets_are_carried_after_one_anchor() {
 #[test]
 fn a_tracked_value_follows_its_message_at_its_time_and_a_clear_drops_it() {
     let mut engine = engine();
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), SoundOperation::Watch { context: ContextId::Page, items: vec![key_of(7)] }]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7), SoundOperation::Watch { context: ContextId::Page, items: vec![key_of(7)] }]);
     let _ = apply(&mut engine, &[note(7, HALF_SECOND_AT)]);
     let read = |engine: &Engine| engine.script_audio_values(ContextId::Page).unwrap().values;
     engine.tick_audio(HALF_SECOND_MS - 1);
@@ -194,7 +198,7 @@ fn a_tracked_value_follows_its_message_at_its_time_and_a_clear_drops_it() {
 #[test]
 fn a_refusal_is_told_with_its_device() {
     let mut engine = engine();
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), start(8, 1, SYNTHD)]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7), start(8, 1, synthd)]);
     engine.script_device_refused(1, 8, Refusal::Voices);
     engine.script_device_refused(1, 7, Refusal::Stopped);
     assert_eq!(
@@ -224,7 +228,7 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
     let _ = apply(&mut engine, &[SoundOperation::Watch { context: ContextId::Page, items }]);
     assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, vec![0, 0, 0, 0]);
     assert_eq!(engine.script_audio_values(ContextId::Channel), None, "the channel context watches nothing");
-    let _ = apply(&mut engine, &[start(7, 1, SYNTH7), note(7, 0)]);
+    let _ = apply(&mut engine, &[start(7, 1, synth7), note(7, 0)]);
     assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, vec![1, 1, 1, 0], "a local id no script holds reads nothing");
     engine.script_sound_stopped();
     let stopped = engine.take_sounds();
@@ -240,7 +244,7 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
 #[test]
 fn a_start_the_trusted_core_would_refuse_is_not_sent() {
     let mut engine = engine();
-    let SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, setup, at, .. } = start(5, 1, SYNTH53) else {
+    let SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, setup, at, .. } = start(5, 1, synth53) else {
         panic!("a start is a start")
     };
     let past = SoundOperation::LocalStart { context, local, channel, code, variant, gain, fade_ms, duck, option, split: 252, setup, at };

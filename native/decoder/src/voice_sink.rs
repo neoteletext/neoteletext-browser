@@ -51,7 +51,7 @@ struct Device {
     /// Its tracker (RULE-30), fed its setup and every message given it.
     tracker: Box<Watched>,
     /// The bank its programs choose among: synth7's 32-voice dump a script
-    /// sent it (`Dx7.bank`, gap M7), as the instrument process holds it.
+    /// sent it (`synth7.bank`, gap M7), as the instrument process holds it.
     banks: Vec<Vec<u8>>,
 }
 

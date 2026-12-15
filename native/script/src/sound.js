@@ -9,7 +9,7 @@
 // nothing of the prelude around it, so that the same model can drive the
 // instruments over another port, such as the page runner's. The port is:
 //   kinds, midi, bounds          the tables: KINDS (section 3.5.6), MIDI's numbers, the bounds it names
-//   cs80Presets                  the CS-80's preset tones (S80-42)
+//   synth80Presets               synth80's preset tones (S80-42)
 //   play(channel, sound, gain, flags, fade, duck, at) => local id or 0
 //   stop(channel, fade, at)      gain(channel, gain, fade, at)
 //   start(channel, code, variant, gain, fade, duck, option, split, at, setup) => local id
@@ -39,9 +39,9 @@ function soundDevices(port) {
   const KINDS_TABLE = port.kinds;
   const MIDI = port.midi;
   const BOUND = port.bounds;
-  const SIDS = ["synth6581", "synth8580"];
+  const synth6581_KINDS = ["synth6581", "synth8580"];
   const EFFECTS = ["tapeecho", "hallreverb", "bandvocoder"];
-  const PROPHETS = ["synth53", "synth52", "synth51"];
+  const synth53_KINDS = ["synth53", "synth52", "synth51"];
   const FORM = { SYSTEM_EXCLUSIVE: 0, PATCH: 1, REGISTERS: 2, SETTINGS: 3, PRESET: 4 };
   const SETUP = { PATCH: 1, CONTROL: 2, SETTING: 3, REGISTERS: 4 };
   const KEY_MODES = { whole: 0, dual: 1, split: 2 };
@@ -49,7 +49,7 @@ function soundDevices(port) {
   // S6581-39: the chip's clocks in hertz.
   const CLOCK_HZ = { pal: 985248, ntsc: 1022727 };
   // S6581-28: the frequency register counts 2^24 steps a clock cycle.
-  const SID_FREQUENCY_STEPS = 16777216;
+  const synth6581_FREQUENCY_STEPS = 16777216;
   const DEFAULT_SPLIT = 60;
   // What a key is struck with when the script gives no velocity, and what a
   // release carries: MIDI 1.0's 64 for a sender without velocity
@@ -76,32 +76,32 @@ function soundDevices(port) {
     BANK_SELECT: 0, MODULATION: 1, BREATH: 2, FOOT: 4, PORTAMENTO_TIME: 5, BALANCE: 8, BANK_SELECT_FINE: 32,
     MODULATION_FINE: 33, HOLD: 64, PORTAMENTO: 65, ALL_SOUND_OFF: 120, ALL_NOTES_OFF: 123,
   };
-  // S8-15: the Jupiter-8's PORTAMENTO SW, controller 118, a switch the
+  // S8-15: synth8's PORTAMENTO SW, controller 118, a switch the
   // engine reads as on from 64 (synth8::patch::SWITCH_ON); on is sent as
   // the engine's own value for a switch on, off as 0. The panel's UPPER
   // ONLY position has no message in the engine, so it is not offered.
-  const JUPITER_PORTAMENTO = { off: 0, on: MIDI.SYNTH8_SWITCH_ON };
-  // S106-41: the Juno-106's portamento takes 3 × (v ÷ 127)² seconds an
+  const synth8_PORTAMENTO = { off: 0, on: MIDI.synth8_SWITCH_ON };
+  // S106-41: synth106's portamento takes 3 × (v ÷ 127)² seconds an
   // octave at its PORTAMENTO knob's value v, the knob's top 127 being 3
   // seconds (the engine's synth106::law::PORTAMENTO_LONGEST_MILLISECONDS,
   // which this layer cannot link: the law is in the instrument's feature).
-  const JUNO_PORTAMENTO_LONGEST_MS = 3000;
+  const synth106_PORTAMENTO_LONGEST_MS = 3000;
   // S8-19: each assign mode as the API names it, and the position of the
   // setting `assign_mode` it is, which the host sends at its canonical
   // value (S8-21 item 4).
-  const JUPITER_ASSIGN = { "poly-1": "poly_1", solo: "solo", unison: "unison", "poly-2": "poly_2" };
-  // S80-47: the CS-80's coarse and fine tune.
-  const CS80_TUNE = [93, 94];
+  const synth8_ASSIGN = { "poly-1": "poly_1", solo: "solo", unison: "unison", "poly-2": "poly_2" };
+  // S80-47: synth80's coarse and fine tune.
+  const synth80_TUNE = [93, 94];
   // S80-36's bank select values, and S53-13's: user groups 1 to 5 are 1 to
   // 5, factory groups 1 to 5 are 6 to 10.
-  const CS80_BANKS = { "user 1": 0, "user 2": 1, factory: 2 };
-  const PROPHET_FACTORY_OFFSET = 5;
-  const PROPHET_PROGRAMS_A_BANK = 8;
+  const synth80_BANKS = { "user 1": 0, "user 2": 1, factory: 2 };
+  const synth53_FACTORY_OFFSET = 5;
+  const synth53_PROGRAMS_A_BANK = 8;
   // S106-11: a program number's group of 64, bank of 8 and patch.
-  const JUNO_GROUP = 64;
-  const JUNO_BANK = 8;
+  const synth106_GROUP = 64;
+  const synth106_BANK = 8;
   // S7-50: internal memories are programs 0 to 31, the cartridge's 32 to 63.
-  const DX7_MEMORIES = 32;
+  const synth7_MEMORIES = 32;
   const MIDI_PARTS = 16;
   // MIDI 1.0's keys by letter, in semitones above C.
   const LETTERS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -124,8 +124,8 @@ function soundDevices(port) {
   const PRESSURE = { synth7: "channel", synth80: "key and channel" };
   const WITH_VELOCITY = ["synth7", "synth80", "bandvocoder"];
   // S80-42: the preset tones in their order, each its tone's settings.
-  const CS80_PRESET_TONES = port.cs80Presets;
-  const CS80_PRESETS = Object.freeze(CS80_PRESET_TONES.map((preset) => preset.name));
+  const synth80_PRESET_TONES = port.synth80Presets;
+  const synth80_PRESETS = Object.freeze(synth80_PRESET_TONES.map((preset) => preset.name));
 
   // ------------------------------------------------------------ values
 
@@ -235,7 +235,7 @@ function soundDevices(port) {
       settings: Object.freeze(settings),
       parts: Object.freeze(PARTS[kind] || []),
       pressure: PRESSURE[kind] || "none",
-      presets: Object.freeze(kind === "synth80" ? CS80_PRESETS : []),
+      presets: Object.freeze(kind === "synth80" ? synth80_PRESETS : []),
       drums: Object.freeze(table.drums.map((drum) => drum.name)),
     });
   }
@@ -479,23 +479,23 @@ function soundDevices(port) {
   }
   function addressOf(kind, address) {
     if (kind === "synth7") {
-      if (!address || (address.memory !== "internal" && address.memory !== "cartridge")) throw new TypeError("a DX7 memory is internal or cartridge");
-      return [null, (address.memory === "cartridge" ? DX7_MEMORIES : 0) + within(address.number, 1, DX7_MEMORIES, "a memory's number") - 1];
+      if (!address || (address.memory !== "internal" && address.memory !== "cartridge")) throw new TypeError("a synth7 memory is internal or cartridge");
+      return [null, (address.memory === "cartridge" ? synth7_MEMORIES : 0) + within(address.number, 1, synth7_MEMORIES, "a memory's number") - 1];
     }
     if (kind === "synth106" || kind === "synth60") {
       const match = typeof address === "string" && /^([AB])-([1-8])([1-8])$/.exec(address);
-      if (!match || (kind === "synth60" && (match[1] !== "A" || Number(match[2]) > 7))) throw new TypeError(kind === "synth60" ? "a Juno-60 patch is A-11 to A-78" : "a Juno-106 patch is A-11 to B-88");
-      return [null, (match[1] === "B" ? JUNO_GROUP : 0) + (Number(match[2]) - 1) * JUNO_BANK + Number(match[3]) - 1];
+      if (!match || (kind === "synth60" && (match[1] !== "A" || Number(match[2]) > 7))) throw new TypeError(kind === "synth60" ? "a synth60 patch is A-11 to A-78" : "a synth106 patch is A-11 to B-88");
+      return [null, (match[1] === "B" ? synth106_GROUP : 0) + (Number(match[2]) - 1) * synth106_BANK + Number(match[3]) - 1];
     }
-    if (PROPHETS.includes(kind)) {
-      if (!address || (address.set !== "user" && address.set !== "factory")) throw new TypeError("a Prophet-5 program is in the user or factory set");
-      const group = within(address.group, 1, 5, "a group") + (address.set === "factory" ? PROPHET_FACTORY_OFFSET : 0);
-      const number = (within(address.bank, 1, 5, "a bank") - 1) * PROPHET_PROGRAMS_A_BANK + within(address.program, 1, PROPHET_PROGRAMS_A_BANK, "a program") - 1;
+    if (synth53_KINDS.includes(kind)) {
+      if (!address || (address.set !== "user" && address.set !== "factory")) throw new TypeError("a " + kind + " program is in the user or factory set");
+      const group = within(address.group, 1, 5, "a group") + (address.set === "factory" ? synth53_FACTORY_OFFSET : 0);
+      const number = (within(address.bank, 1, 5, "a bank") - 1) * synth53_PROGRAMS_A_BANK + within(address.program, 1, synth53_PROGRAMS_A_BANK, "a program") - 1;
       return [[CC.BANK_SELECT_FINE, group], number];
     }
     if (kind === "synth80") {
-      const bank = address && CS80_BANKS[address.bank];
-      if (bank === undefined) throw new TypeError("a CS-80 bank is user 1, user 2 or factory");
+      const bank = address && synth80_BANKS[address.bank];
+      if (bank === undefined) throw new TypeError("a synth80 bank is user 1, user 2 or factory");
       return [[CC.BANK_SELECT, bank], data(address.program, "a program")];
     }
     return [null, data(address, "a program")];
@@ -525,9 +525,9 @@ function soundDevices(port) {
     if (!Array.isArray(channels)) throw new TypeError("the channels taken are an array");
     return channels.reduce((mask, one) => mask | (1 << below(channel, one)), 0);
   }
-  // A CS-80 preset tone's settings by name (S80-42).
+  // A synth80 preset tone's settings by name (S80-42).
   function presetTone(name) {
-    const found = CS80_PRESET_TONES.find((preset) => preset.name === name);
+    const found = synth80_PRESET_TONES.find((preset) => preset.name === name);
     if (!found) throw unknown("preset tone named", name);
     return found.tone;
   }
@@ -642,10 +642,10 @@ function soundDevices(port) {
   // synth6581 and synth8580: the chip's own vocabulary (S6581-52 as
   // DEC-7904 item 9 amends it), each member writing its register from the
   // model's copy of the registers.
-  const SID_REGISTERS = BOUND.SID_REGISTERS;
-  const ADDRESS_OF_ID = port.sidAddresses;
+  const synth6581_REGISTERS = BOUND.synth6581_REGISTERS;
+  const ADDRESS_OF_ID = port.synth6581Addresses;
   const VOICE_STRIDE = 7;
-  const SID = { FREQUENCY: 0, PULSE: 2, CONTROL: 4, ENVELOPE: 5, CUTOFF: 0x15, ROUTING: 0x17, MODE_VOLUME: 0x18 };
+  const CHIP_ADDRESS = { FREQUENCY: 0, PULSE: 2, CONTROL: 4, ENVELOPE: 5, CUTOFF: 0x15, ROUTING: 0x17, MODE_VOLUME: 0x18 };
   const CONTROL_BITS = { gate: 0x01, sync: 0x02, ring: 0x04, test: 0x08, triangle: 0x10, sawtooth: 0x20, pulse: 0x40, noise: 0x80 };
   const MODE_BITS = { low: 0x10, band: 0x20, high: 0x40, voice3Off: 0x80 };
   const NIBBLE = 0x0f;
@@ -654,8 +654,8 @@ function soundDevices(port) {
   const CUTOFF_MOST = 2047;
   const CUTOFF_LOW_BITS = 3;
   const CUTOFF_LOW_MASK = 0x07;
-  function sidOf(device, clock) {
-    const registers = new Uint8Array(SID_REGISTERS);
+  function synth6581Of(device, clock) {
+    const registers = new Uint8Array(synth6581_REGISTERS);
     // Writes in order as ASID register data, one message while the
     // identifiers rise, a new one when an identifier would repeat or fall.
     function poke(writes, options) {
@@ -666,7 +666,7 @@ function soundDevices(port) {
       let last = -1;
       for (const [address, value] of writes) {
         const where = int(address, undefined, "an address");
-        if (where < 0 || where >= SID_REGISTERS) throw new RangeError("REGISTERS: the chip's addresses are 0x00 to 0x18");
+        if (where < 0 || where >= synth6581_REGISTERS) throw new RangeError("REGISTERS: the chip's addresses are 0x00 to 0x18");
         const ids = [];
         ADDRESS_OF_ID.forEach((one, index) => { if (one === where) ids.push(index); });
         let chosen = ids.find((one) => one > last);
@@ -687,25 +687,25 @@ function soundDevices(port) {
       const base = (number - 1) * VOICE_STRIDE;
       return Object.freeze({
         frequency(hertz, options) {
-          const value = Math.round((num(hertz, undefined, "hertz") * SID_FREQUENCY_STEPS) / CLOCK_HZ[clock]);
+          const value = Math.round((num(hertz, undefined, "hertz") * synth6581_FREQUENCY_STEPS) / CLOCK_HZ[clock]);
           if (value < 0 || value > 0xffff) throw new RangeError("REGISTERS: the frequency register is 16 bits");
-          poke([[base + SID.FREQUENCY, value & BYTE], [base + SID.FREQUENCY + 1, value >> 8]], options);
+          poke([[base + CHIP_ADDRESS.FREQUENCY, value & BYTE], [base + CHIP_ADDRESS.FREQUENCY + 1, value >> 8]], options);
         },
         pulseWidth(width, options) {
           const value = int(width, undefined, "a pulse width");
           if (value < 0 || value > PULSE_MOST) throw new RangeError("REGISTERS: a pulse width is 0 to " + PULSE_MOST);
-          poke([[base + SID.PULSE, value & BYTE], [base + SID.PULSE + 1, value >> 8]], options);
+          poke([[base + CHIP_ADDRESS.PULSE, value & BYTE], [base + CHIP_ADDRESS.PULSE + 1, value >> 8]], options);
         },
         waveform(waveforms, options) {
           const w = waveforms || {};
-          let value = registers[base + SID.CONTROL] & NIBBLE;
+          let value = registers[base + CHIP_ADDRESS.CONTROL] & NIBBLE;
           for (const name of ["triangle", "sawtooth", "pulse", "noise"]) if (w[name]) value |= CONTROL_BITS[name];
-          poke([[base + SID.CONTROL, value]], options);
+          poke([[base + CHIP_ADDRESS.CONTROL, value]], options);
         },
-        gate(open, options) { bits(base + SID.CONTROL, CONTROL_BITS.gate, open, options); },
-        sync(on, options) { bits(base + SID.CONTROL, CONTROL_BITS.sync, on, options); },
-        ring(on, options) { bits(base + SID.CONTROL, CONTROL_BITS.ring, on, options); },
-        test(on, options) { bits(base + SID.CONTROL, CONTROL_BITS.test, on, options); },
+        gate(open, options) { bits(base + CHIP_ADDRESS.CONTROL, CONTROL_BITS.gate, open, options); },
+        sync(on, options) { bits(base + CHIP_ADDRESS.CONTROL, CONTROL_BITS.sync, on, options); },
+        ring(on, options) { bits(base + CHIP_ADDRESS.CONTROL, CONTROL_BITS.ring, on, options); },
+        test(on, options) { bits(base + CHIP_ADDRESS.CONTROL, CONTROL_BITS.test, on, options); },
         envelope(envelope, options) {
           const e = envelope || {};
           const nibble = (value, old, name) => {
@@ -713,14 +713,14 @@ function soundDevices(port) {
             if (whole < 0 || whole > NIBBLE) throw new RangeError("REGISTERS: " + name + " is 0 to 15");
             return whole;
           };
-          const ad = registers[base + SID.ENVELOPE];
-          const sr = registers[base + SID.ENVELOPE + 1];
+          const ad = registers[base + CHIP_ADDRESS.ENVELOPE];
+          const sr = registers[base + CHIP_ADDRESS.ENVELOPE + 1];
           poke([
-            [base + SID.ENVELOPE, (nibble(e.attack, ad >> NIBBLE_BITS, "attack") << NIBBLE_BITS) | nibble(e.decay, ad & NIBBLE, "decay")],
-            [base + SID.ENVELOPE + 1, (nibble(e.sustain, sr >> NIBBLE_BITS, "sustain") << NIBBLE_BITS) | nibble(e.release, sr & NIBBLE, "release")],
+            [base + CHIP_ADDRESS.ENVELOPE, (nibble(e.attack, ad >> NIBBLE_BITS, "attack") << NIBBLE_BITS) | nibble(e.decay, ad & NIBBLE, "decay")],
+            [base + CHIP_ADDRESS.ENVELOPE + 1, (nibble(e.sustain, sr >> NIBBLE_BITS, "sustain") << NIBBLE_BITS) | nibble(e.release, sr & NIBBLE, "release")],
           ], options);
         },
-        filtered(on, options) { bits(SID.ROUTING, 1 << (number - 1), on, options); },
+        filtered(on, options) { bits(CHIP_ADDRESS.ROUTING, 1 << (number - 1), on, options); },
         watch(value) {
           if (value !== "envelopeStage" && value !== "envelopeLevel") throw new TypeError("a voice watches envelopeStage or envelopeLevel");
           return new Watched(watchItem(TARGET_LOCAL, idOf(device), SPACE_SYNTH, 0, number - 1, CLASSES[value], 0));
@@ -732,18 +732,18 @@ function soundDevices(port) {
       cutoff(cutoff, options) {
         const value = int(cutoff, undefined, "a cutoff");
         if (value < 0 || value > CUTOFF_MOST) throw new RangeError("REGISTERS: a cutoff is 0 to " + CUTOFF_MOST);
-        poke([[SID.CUTOFF, value & CUTOFF_LOW_MASK], [SID.CUTOFF + 1, value >> CUTOFF_LOW_BITS]], options);
+        poke([[CHIP_ADDRESS.CUTOFF, value & CUTOFF_LOW_MASK], [CHIP_ADDRESS.CUTOFF + 1, value >> CUTOFF_LOW_BITS]], options);
       },
       resonance(resonance, options) {
         const value = int(resonance, undefined, "a resonance");
         if (value < 0 || value > NIBBLE) throw new RangeError("REGISTERS: a resonance is 0 to 15");
-        poke([[SID.ROUTING, (value << NIBBLE_BITS) | (registers[SID.ROUTING] & NIBBLE)]], options);
+        poke([[CHIP_ADDRESS.ROUTING, (value << NIBBLE_BITS) | (registers[CHIP_ADDRESS.ROUTING] & NIBBLE)]], options);
       },
       mode(mode, options) {
         const m = mode || {};
-        let value = registers[SID.MODE_VOLUME] & NIBBLE;
+        let value = registers[CHIP_ADDRESS.MODE_VOLUME] & NIBBLE;
         for (const name of Object.keys(MODE_BITS)) if (m[name]) value |= MODE_BITS[name];
-        poke([[SID.MODE_VOLUME, value]], options);
+        poke([[CHIP_ADDRESS.MODE_VOLUME, value]], options);
       },
     });
     return {
@@ -761,7 +761,7 @@ function soundDevices(port) {
         value(volume, options) {
           const value = int(volume, undefined, "a volume");
           if (value < 0 || value > NIBBLE) throw new RangeError("REGISTERS: a volume is 0 to 15");
-          poke([[SID.MODE_VOLUME, (registers[SID.MODE_VOLUME] & ~NIBBLE) | value]], options);
+          poke([[CHIP_ADDRESS.MODE_VOLUME, (registers[CHIP_ADDRESS.MODE_VOLUME] & ~NIBBLE) | value]], options);
         },
       },
       raw: {
@@ -802,7 +802,7 @@ function soundDevices(port) {
       extra.modulation = (amount, options) => control(device, part, CC.MODULATION, amount, options);
     } else {
       extra.assign = (mode, options) => {
-        const position = JUPITER_ASSIGN[mode];
+        const position = synth8_ASSIGN[mode];
         if (position === undefined) throw new TypeError("an assign mode is poly-1, poly-2, solo or unison");
         setSettings(device, part, "", "assign_mode", position, options);
       };
@@ -816,8 +816,8 @@ function soundDevices(port) {
     const keys = () => keysCapability(device, 0, WITH_VELOCITY.includes(kind));
     const props = {};
     const methods = [];
-    if (SIDS.includes(kind)) {
-      Object.assign(props, sidOf(device, o.clock === undefined ? "pal" : o.clock));
+    if (synth6581_KINDS.includes(kind)) {
+      Object.assign(props, synth6581Of(device, o.clock === undefined ? "pal" : o.clock));
     } else if (kind === "synth7") {
       const parts = Array.from({ length: MIDI_PARTS }, (_, part) => partOf(device, part));
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
@@ -832,7 +832,7 @@ function soundDevices(port) {
         // bank its programs choose among (DEC-7904 item 13; gap M7).
         bank(bytes) {
           const whole = bytesOf(bytes, "a bank");
-          if (whole[0] !== SYSTEM_EXCLUSIVE) throw new TypeError("a DX7 bank is a whole dump from its 0xF0");
+          if (whole[0] !== SYSTEM_EXCLUSIVE) throw new TypeError("a synth7 bank is a whole dump from its 0xF0");
           port.message(idOf(device), FORM.SYSTEM_EXCLUSIVE, 1, 0, whole.subarray(1));
         },
       });
@@ -862,11 +862,11 @@ function soundDevices(port) {
               return;
             }
             if (typeof time !== "number" || !Number.isFinite(time)) throw new TypeError("the portamento's time is milliseconds an octave, or false");
-            if (time < 0 || time > JUNO_PORTAMENTO_LONGEST_MS) {
-              throw new RangeError("FIELD_RANGE: the Juno-106's portamento is 0 to " + JUNO_PORTAMENTO_LONGEST_MS + " milliseconds an octave (S106-41), not " + time);
+            if (time < 0 || time > synth106_PORTAMENTO_LONGEST_MS) {
+              throw new RangeError("FIELD_RANGE: synth106's portamento is 0 to " + synth106_PORTAMENTO_LONGEST_MS + " milliseconds an octave (S106-41), not " + time);
             }
             const top = KINDS_TABLE[kind].fields[fieldNumber(kind, "portamento_time")].greatest;
-            setSettings(device, 0, "", { portamento: true, portamento_time: Math.round(top * Math.sqrt(time / JUNO_PORTAMENTO_LONGEST_MS)) }, options);
+            setSettings(device, 0, "", { portamento: true, portamento_time: Math.round(top * Math.sqrt(time / synth106_PORTAMENTO_LONGEST_MS)) }, options);
           },
         });
       } else {
@@ -912,7 +912,7 @@ function soundDevices(port) {
           send(device, [[MIDI.CONTROL_CHANGE, CC.MODULATION, value >> DATA_BITS], [MIDI.CONTROL_CHANGE, CC.MODULATION_FINE, value & DATA_MASK]], options);
         },
       });
-    } else if (PROPHETS.includes(kind)) {
+    } else if (synth53_KINDS.includes(kind)) {
       const POLY_MOD = { filter_envelope: "poly_mod_filt_env_amount", oscillator_b: "poly_mod_osc_b_amount", to_frequency_a: "poly_mod_freq_a", to_pulse_width_a: "poly_mod_pw", to_filter: "poly_mod_filter" };
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
         unison(unison, options) {
@@ -940,7 +940,7 @@ function soundDevices(port) {
       };
     } else if (kind === "synth8") {
       const halves = [partOf(device, 0), partOf(device, 1)];
-      const jupiterClock = clockFollower(device);
+      const synth8Clock = clockFollower(device);
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
         assign: halves[0].assign,
         // S8-18 and S8-32: whole, dual or split, live, with the split's
@@ -954,11 +954,11 @@ function soundDevices(port) {
         },
         portamento(portamento, options) {
           const p = portamento || {};
-          const mode = Object.prototype.hasOwnProperty.call(JUPITER_PORTAMENTO, p.mode) ? JUPITER_PORTAMENTO[p.mode] : undefined;
+          const mode = Object.prototype.hasOwnProperty.call(synth8_PORTAMENTO, p.mode) ? synth8_PORTAMENTO[p.mode] : undefined;
           if (mode === undefined) throw new TypeError("the portamento mode is off or on");
           const messages = [];
           if (p.rate !== undefined) messages.push([MIDI.CONTROL_CHANGE, CC.PORTAMENTO_TIME, data(p.rate, "a portamento rate")]);
-          messages.push([MIDI.CONTROL_CHANGE, MIDI.SYNTH8_PORTAMENTO_SWITCH, mode]);
+          messages.push([MIDI.CONTROL_CHANGE, MIDI.synth8_PORTAMENTO_SWITCH, mode]);
           send(device, messages, options);
         },
         balance(amount, options) { control(device, 0, CC.BALANCE, amount, options); },
@@ -967,7 +967,7 @@ function soundDevices(port) {
         arpeggio(arpeggio, options) {
           if (arpeggio === false) {
             setSettings(device, 0, "", { arpeggio: false }, options);
-            jupiterClock.stop(options);
+            synth8Clock.stop(options);
             return;
           }
           const a = arpeggio || {};
@@ -977,7 +977,7 @@ function soundDevices(port) {
           if (a.range !== undefined) settings.arpeggio_range = int(a.range, undefined, "an arpeggio's range");
           if (a.rate !== undefined) settings.arpeggio_rate = a.rate;
           setSettings(device, 0, "", settings, options);
-          jupiterClock.follow(a.clock, options);
+          synth8Clock.follow(a.clock, options);
         },
       });
       props.upper = { value: halves[0] };
@@ -985,8 +985,8 @@ function soundDevices(port) {
     } else if (kind === "synth80") {
       const tone = (index) => Object.freeze(mix({}, settingsSurface(device, 0, "channel_" + (index + 1) + "_"), {
         preset(name, options) {
-          if (!CS80_PRESETS.includes(name)) throw unknown("preset tone named", name);
-          port.message(idOf(device), FORM.PRESET, 1, atOf(options), new Uint8Array([index, CS80_PRESETS.indexOf(name)]));
+          if (!synth80_PRESETS.includes(name)) throw unknown("preset tone named", name);
+          port.message(idOf(device), FORM.PRESET, 1, atOf(options), new Uint8Array([index, synth80_PRESETS.indexOf(name)]));
         },
       }));
       methods.push(keys(), bendOf(device, 0), programOf(device, 0), {
@@ -1005,21 +1005,21 @@ function soundDevices(port) {
           const moved = num(movement, undefined, "a ribbon's movement");
           if (moved < -1 || moved > 1) throw new RangeError("FIELD_RANGE: the ribbon's movement is -1 to 1 of its length");
           const position = Math.min(BEND_MOST, Math.round(BEND_CENTRE + moved * BEND_CENTRE));
-          send(device, [[MIDI.CONTROL_CHANGE, MIDI.CS80_RIBBON, position >> DATA_BITS], [MIDI.CONTROL_CHANGE, MIDI.CS80_RIBBON_FINE, position & DATA_MASK]], options);
+          send(device, [[MIDI.CONTROL_CHANGE, MIDI.synth80_RIBBON, position >> DATA_BITS], [MIDI.CONTROL_CHANGE, MIDI.synth80_RIBBON_FINE, position & DATA_MASK]], options);
         },
         // S80-32: SUSTAIN II is the switch on.
         sustain(mode, options) {
-          if (mode !== "I" && mode !== "II") throw new TypeError("the CS-80's sustain is I or II");
+          if (mode !== "I" && mode !== "II") throw new TypeError("synth80's sustain is I or II");
           setSettings(device, 0, "", "sustain_mode", mode === "II", options);
         },
         // S80-27: GLIDE MODE's positions, portamento, off and glissando.
         glide(mode, speed, options) {
-          if (!["portamento", "off", "glissando"].includes(mode)) throw new TypeError("the CS-80's glide is portamento, off or glissando");
+          if (!["portamento", "off", "glissando"].includes(mode)) throw new TypeError("synth80's glide is portamento, off or glissando");
           const settings = { glide_mode: mode };
           if (speed !== undefined) settings.glide_speed = speed;
           setSettings(device, 0, "", settings, options);
         },
-        tune(coarse, fine, options) { send(device, [[MIDI.CONTROL_CHANGE, CS80_TUNE[0], data(coarse, "coarse")], [MIDI.CONTROL_CHANGE, CS80_TUNE[1], data(fine, "fine")]], options); },
+        tune(coarse, fine, options) { send(device, [[MIDI.CONTROL_CHANGE, synth80_TUNE[0], data(coarse, "coarse")], [MIDI.CONTROL_CHANGE, synth80_TUNE[1], data(fine, "fine")]], options); },
         memory(tones, master, options) {
           if (!Array.isArray(tones) || tones.length !== 2) throw new TypeError("a memory is two tones");
           const settings = Object.assign({}, master || {});
@@ -1073,7 +1073,7 @@ function soundDevices(port) {
         noteOn(key, options) { send(device, [[MIDI.NOTE_ON, keyOf(key), velocity(options && options.accent)]], options); },
         noteOff(key, options) { send(device, [[MIDI.NOTE_OFF, keyOf(key), RELEASE_VELOCITY]], options); },
         slideSwitch(on, options) { control(device, 0, CC.PORTAMENTO, on ? DATA_MASK : 0, options); },
-        pattern(rows) { return tb303Pattern(rows); },
+        pattern(rows) { return synth303Pattern(rows); },
         sequence(pattern, clock, options) { return sequenceOf(device, pattern, clock, options); },
       });
     } else if (kind === "synth808") {
@@ -1089,7 +1089,7 @@ function soundDevices(port) {
           const velocity = options && options.accent ? ACCENT_VELOCITY : PLAIN_VELOCITY;
           send(device, (Array.isArray(drum) ? drum : [drum]).map((one) => [MIDI.NOTE_ON, keyOfDrum(one), velocity]), options);
         },
-        pattern(rows) { return tr808Pattern(rows, drums); },
+        pattern(rows) { return synth808Pattern(rows, drums); },
         sequence(pattern, clock, options) { return sequenceOf(device, pattern, clock, options); },
       });
     } else if (EFFECTS.includes(kind)) {
@@ -1148,7 +1148,7 @@ function soundDevices(port) {
     else if (o.patch !== undefined) settings(panelOf(kind, o.patch));
     // S80-42: both tones from preset tones, by name.
     if (o.tones !== undefined) {
-      if (kind !== "synth80" || !Array.isArray(o.tones) || o.tones.length !== 2) throw new TypeError("the start option tones is two preset tones' names, on a CS-80");
+      if (kind !== "synth80" || !Array.isArray(o.tones) || o.tones.length !== 2) throw new TypeError("the start option tones is two preset tones' names, on synth80");
       o.tones.forEach((name, index) => {
         const tone = presetTone(name);
         settings(Object.keys(tone).map((field) => [fieldNumber(kind, "channel_" + (index + 1) + "_" + field), tone[field]]));
@@ -1174,15 +1174,15 @@ function soundDevices(port) {
     if (text.length > steps) throw new TypeError(name + " is longer than the pattern");
     return Array.from({ length: steps }, (_, index) => text[index] === "x");
   }
-  function tb303Pattern(rows) {
-    if (!rows || typeof rows.notes !== "string") throw new TypeError("a TB-303 pattern has a row of notes");
+  function synth303Pattern(rows) {
+    if (!rows || typeof rows.notes !== "string") throw new TypeError("a synth303 pattern has a row of notes");
     const notes = rows.notes.trim().split(/\s+/).filter((one) => one.length > 0).map((one) => (one === "." ? null : keyOf(/^[0-9]+$/.test(one) ? Number(one) : one)));
     const accent = row(rows.accent, notes.length, "accent");
     const slide = row(rows.slide, notes.length, "slide");
     return Object.freeze({ steps: notes.length, play: Object.freeze(notes.map((key, index) => Object.freeze({ key, accent: accent[index], slide: slide[index] }))) });
   }
-  function tr808Pattern(rows, drums) {
-    if (rows === null || typeof rows !== "object") throw new TypeError("a TR-808 pattern is an object of rows");
+  function synth808Pattern(rows, drums) {
+    if (rows === null || typeof rows !== "object") throw new TypeError("a synth808 pattern is an object of rows");
     for (const name of Object.keys(rows)) if (name !== "accent" && !drums.some((one) => one.name === name)) throw unknown("drum named", name);
     const steps = Object.values(rows).reduce((most, one) => Math.max(most, typeof one === "string" ? one.length : 0), 0);
     const accent = row(rows.accent, steps, "accent");
@@ -1369,7 +1369,7 @@ function soundDevices(port) {
       const described = KINDS_TABLE[kind];
       let option = 0;
       let split = 0;
-      if (SIDS.includes(kind)) {
+      if (synth6581_KINDS.includes(kind)) {
         option = CLOCKS[o.clock === undefined ? "pal" : o.clock];
         if (option === undefined) throw new TypeError("a chip's clock is pal or ntsc");
       } else if (kind === "synth8") {

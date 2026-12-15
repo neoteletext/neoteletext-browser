@@ -521,8 +521,8 @@ mod tests {
     /// JSON document (RFC 8259) that names the engine's commit and holds
     /// every kind of the prelude's `KINDS` in its order, each with every
     /// setting of its whole table (`watch::settings`, not appendix A's
-    /// `watch::fields`) in table order, the CS-80 its 22 preset tones and
-    /// the TR-808 its 16 drums.
+    /// `watch::fields`) in table order, synth80 its 22 preset tones and
+    /// synth808 its 16 drums.
     #[test]
     fn the_sound_tables_are_one_json_document_of_every_kind() {
         use crate::json::Value;
@@ -550,7 +550,7 @@ mod tests {
         }
     }
 
-    /// Each TR-808 drum's name is at a key the engine's key map plays as
+    /// Each synth808 drum's name is at a key the engine's key map plays as
     /// that drum, and the sixteen names are sixteen drums (S808-3).
     #[test]
     fn drums_name_the_engines_keys() {
@@ -784,7 +784,7 @@ pub fn prelude_of(parts: Parts) -> String {
     table(&mut out, "HANDLE", &mut Handle::ALL.iter().map(|(name, one)| (*name, i64::from(one.number()))));
     kinds(&mut out, &kind_tables());
     device_tables(&mut out);
-    sid_addresses(&mut out);
+    synth6581_addresses(&mut out);
     table(&mut out, "MIDI", &mut midi_numbers().into_iter());
     // The bounds the prelude itself needs: to round delays to ticks, to
     // cut a log line before it is sent, and to give the standard's errors
@@ -807,7 +807,7 @@ pub fn prelude_of(parts: Parts) -> String {
         ("AT_UNITS_PER_MS", i64::from(limits::AT_UNITS_PER_MS)),
         ("MOST_AT", i64::from(limits::MOST_AT)),
         ("MOST_NOTE_LENGTH_MS", i64::try_from(limits::MOST_NOTE_LENGTH_MS).unwrap_or(i64::MAX)),
-        ("SID_REGISTERS", i64::try_from(neoteletext_audio_instruments::synth6581::interface::REGISTERS).unwrap_or(i64::MAX)),
+        ("synth6581_REGISTERS", i64::try_from(neoteletext_audio_instruments::synth6581::interface::REGISTERS).unwrap_or(i64::MAX)),
         ("WHEEL_UNITS_PER_LINE", i64::from(protocol::script::WHEEL_UNITS_PER_LINE)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
@@ -880,13 +880,13 @@ fn midi_numbers() -> Vec<(&'static str, i64)> {
         ("START", status::START),
         ("CONTINUE", status::CONTINUE),
         ("STOP", status::STOP),
-        // S80-48: the CS-80's ribbon, coarse and fine.
-        ("CS80_RIBBON", RIBBON),
-        ("CS80_RIBBON_FINE", RIBBON_FINE),
-        // S8-15: the Jupiter-8's PORTAMENTO SW, and the value the engine
+        // S80-48: synth80's ribbon, coarse and fine.
+        ("synth80_RIBBON", RIBBON),
+        ("synth80_RIBBON_FINE", RIBBON_FINE),
+        // S8-15: synth8's PORTAMENTO SW, and the value the engine
         // sends for a switch on (S8-21 item 5).
-        ("SYNTH8_PORTAMENTO_SWITCH", neoteletext_audio_instruments::synth8::interface::PORTAMENTO_SWITCH),
-        ("SYNTH8_SWITCH_ON", neoteletext_audio_instruments::synth8::patch::SWITCH_ON_VALUE),
+        ("synth8_PORTAMENTO_SWITCH", neoteletext_audio_instruments::synth8::interface::PORTAMENTO_SWITCH),
+        ("synth8_SWITCH_ON", neoteletext_audio_instruments::synth8::patch::SWITCH_ON_VALUE),
     ]
     .into_iter()
     .map(|(name, number)| (name, i64::from(number)))
@@ -910,7 +910,7 @@ struct KindTable {
     /// Every setting in table order: `watch::settings`, appendix A's
     /// fields and then the settings no patch holds.
     settings: Vec<Described>,
-    /// The TR-808's drums by name with the first key of each (S808-3);
+    /// synth808's drums by name with the first key of each (S808-3);
     /// empty for every other kind.
     drums: &'static [(&'static str, u8)],
 }
@@ -960,7 +960,7 @@ fn kind_tables() -> Vec<KindTable> {
                     },
                 })
                 .collect();
-            let drums: &'static [(&'static str, u8)] = if kind.code == family::SYNTH808 { &DRUMS } else { &[] };
+            let drums: &'static [(&'static str, u8)] = if kind.code == family::synth808 { &DRUMS } else { &[] };
             KindTable { name: kind.name, code: kind.code, variant: kind.variant, document: kind.document, settings, drums }
         })
         .collect()
@@ -982,7 +982,7 @@ fn or_null(value: Option<String>) -> String {
 /// start, from [`kind_tables`]: each kind's code, variant, family document
 /// and settings, each with its start, whether it may be set after the
 /// start, whether it is inert, its panel group, its priority, its unit and
-/// its law; and the TR-808's drums by name with the first key of each,
+/// its law; and synth808's drums by name with the first key of each,
 /// frozen.
 fn kinds(out: &mut String, tables: &[KindTable]) {
     use core::fmt::Write as _;
@@ -1046,8 +1046,8 @@ fn kinds(out: &mut String, tables: &[KindTable]) {
 /// and the data of `nt.sound.kinds`: every kind in section 3.5.6's order
 /// with its code, variant, family document and every setting (name, least,
 /// greatest, positions, start, settable, inert, group, priority, unit and
-/// law), the CS-80's preset tones with their tone settings (S80-42), the
-/// TR-808's drums (S808-3). `engine` is the commit of the engine,
+/// law), synth80's preset tones with their tone settings (S80-42), and
+/// synth808's drums (S808-3). `engine` is the commit of the engine,
 /// neoteletext-renderer-teletext, the tables are read from, which the
 /// document names. It is written from [`kind_tables`] and
 /// [`preset_tones`], which also write the prelude, so the export and
@@ -1100,7 +1100,7 @@ pub fn sound_tables(engine: &str) -> String {
                     )
                 })
                 .collect();
-            let presets: Vec<String> = if table.code == family::SYNTH80 {
+            let presets: Vec<String> = if table.code == family::synth80 {
                 preset_tones()
                     .iter()
                     .map(|(name, tone)| {
@@ -1196,10 +1196,10 @@ fn bound(value: i32) -> String {
     if value == i32::MIN || value == i32::MAX { "null".to_owned() } else { value.to_string() }
 }
 
-/// Writes `CS80_PRESET_TONES`, the CS-80's preset tones ([`preset_tones`]).
+/// Writes `synth80_PRESET_TONES`, synth80's preset tones ([`preset_tones`]).
 fn device_tables(out: &mut String) {
     use core::fmt::Write as _;
-    out.push_str("const CS80_PRESET_TONES = Object.freeze([");
+    out.push_str("const synth80_PRESET_TONES = Object.freeze([");
     for (name, tone) in preset_tones() {
         let _ = write!(out, "Object.freeze({{ name: {name:?}, tone: Object.freeze({{");
         for (field, value) in tone {
@@ -1210,12 +1210,12 @@ fn device_tables(out: &mut String) {
     out.push_str("]);\n");
 }
 
-/// The CS-80's 22 preset tones in S80-42's order, each its name and its
+/// synth80's 22 preset tones in S80-42's order, each its name and its
 /// tone settings by name after the channel's prefix, from synth80's own
 /// `PRESETS` read through its table (gap M4).
 fn preset_tones() -> Vec<(&'static str, Vec<(&'static str, i32)>)> {
     use neoteletext_audio_instruments::synth80::interface::{PARAMETERS, PRESETS};
-    let prefix = crate::host::sound::SYNTH80_TONE_PREFIXES[0];
+    let prefix = crate::host::sound::synth80_TONE_PREFIXES[0];
     PRESETS
         .iter()
         .enumerate()
@@ -1230,7 +1230,7 @@ fn preset_tones() -> Vec<(&'static str, Vec<(&'static str, i32)>)> {
         .collect()
 }
 
-/// The TR-808's drums in the API's words, each with the first of its keys
+/// synth808's drums in the API's words, each with the first of its keys
 /// in S808-3 (section 3.5.7); `drums_name_the_engines_keys` holds each to
 /// the engine's own key map.
 const DRUMS: [(&str, u8); 16] = [
@@ -1252,13 +1252,13 @@ const DRUMS: [(&str, u8); 16] = [
     ("claves", 75),
 ];
 
-/// Writes `SID_ADDRESS`: the chip address each ASID register identifier
-/// writes (S6581-11), so that the SID's own words write the identifier
+/// Writes `synth6581_ADDRESS`: the chip address each ASID register identifier
+/// writes (S6581-11), so that synth6581's own words write the identifier
 /// the chip's register has.
-fn sid_addresses(out: &mut String) {
+fn synth6581_addresses(out: &mut String) {
     use neoteletext_audio_instruments::synth6581::interface::ADDRESS_OF_ID;
     let addresses: Vec<String> = ADDRESS_OF_ID.iter().map(u8::to_string).collect();
-    out.push_str("const SID_ADDRESS = Object.freeze([");
+    out.push_str("const synth6581_ADDRESS = Object.freeze([");
     out.push_str(&addresses.join(","));
     out.push_str("]);\n");
 }

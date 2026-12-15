@@ -81,15 +81,17 @@ pub const KINDS: [Kind; 16] = [
 ];
 
 /// The synth6581 family's code: its option byte is its clock (S6581-39).
-const SYNTH6581: u8 = neoteletext_audio::Codec::Synth6581.code();
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth6581: u8 = neoteletext_audio::Codec::synth6581.code();
 /// synth8's code: its option byte is its key mode, with a split key.
-const SYNTH8: u8 = neoteletext_audio::Codec::Synth8.code();
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth8: u8 = neoteletext_audio::Codec::synth8.code();
 /// The effects' codes (effects.md EFX-1).
 const EFFECT_CODES: core::ops::RangeInclusive<u8> = 22..=24;
-const _: () = assert!(family::SYNTH6581 == SYNTH6581 && family::SYNTH8 == SYNTH8);
+const _: () = assert!(family::synth6581 == synth6581 && family::synth8 == synth8);
 
 mod settings;
-pub(crate) use settings::{SYNTH80_TONE_PREFIXES, default_value, preset_settings};
+pub(crate) use settings::{default_value, preset_settings, synth80_TONE_PREFIXES};
 
 /// The wire's time offsets in a second: tenths of a millisecond.
 const AT_UNITS_PER_SECOND: u64 = 1_000 * AT_UNITS_PER_MS as u64;
@@ -117,7 +119,7 @@ const FORM_REGISTERS: i32 = 2;
 /// Settings, as pairs of field number and value, each sent as the one
 /// message its family document names (section 3.5.4).
 const FORM_SETTINGS: i32 = 3;
-/// A CS-80 preset tone (S80-42): waits for the families' packers and the
+/// A synth80 preset tone (S80-42): waits for the families' packers and the
 /// preset tones' table (gap M4).
 const FORM_PRESET: i32 = 4;
 
@@ -441,7 +443,7 @@ fn setup_messages(code: u8, variant: u8, list: &[u8]) -> Result<Vec<SetupMessage
             SETUP_REGISTERS => {
                 let count = usize::from(reader.byte()?);
                 let pairs = reader.take(count.saturating_mul(2))?;
-                if code != SYNTH6581 {
+                if code != synth6581 {
                     return Err(type_error("only a chip takes register writes"));
                 }
                 any(vec![Owned::SystemExclusive(register_message(pairs)?)], false);
@@ -803,7 +805,7 @@ impl Host {
                         }
                         let whole: Vec<u8> = core::iter::once(status::SYSTEM_EXCLUSIVE).chain(bytes.iter().copied()).collect();
                         if watch::bank_message(sound.code, &whole) {
-                            // A DX7 bank (`Dx7.bank`, S7-41): the bank its
+                            // A synth7 bank (`synth7.bank`, S7-41): the bank its
                             // programs choose among, which the instrument
                             // process holds, not a message the family's
                             // interface takes.
@@ -813,7 +815,7 @@ impl Host {
                         vec![Owned::SystemExclusive(bytes.to_vec())]
                     }
                     FORM_PATCH => patch_of(sound.code, sound.variant, bytes, midi_channel(channel)?)?,
-                    FORM_REGISTERS if sound.code == SYNTH6581 => vec![Owned::SystemExclusive(register_message(bytes)?)],
+                    FORM_REGISTERS if sound.code == synth6581 => vec![Owned::SystemExclusive(register_message(bytes)?)],
                     FORM_SETTINGS => {
                         let part = if is_effect(sound.code) { 0 } else { midi_channel(channel)? };
                         let mut messages = Vec::new();
@@ -824,7 +826,7 @@ impl Host {
                     }
                     // S80-42: the tone's settings from the preset's values,
                     // each sent as its control (form 4).
-                    FORM_PRESET if sound.code == family::SYNTH80 => {
+                    FORM_PRESET if sound.code == family::synth80 => {
                         let &[tone, preset] = bytes else {
                             return Err(type_error("a preset tone is the tone, 0 or 1, and the preset's number"));
                         };
@@ -894,6 +896,7 @@ impl Host {
     /// each a sound command. A message of a setting only a start sets
     /// (TE-3) is in the block or the start is refused, since sent after it
     /// the device would not take it.
+    #[allow(non_upper_case_globals, reason = "DEC-8236: the device codes are named by their devices, always in lower case")]
     fn plan_start(&self, context: ContextId, ints: &Ints<'_>, list: &[u8]) -> Result<Planned, Reply> {
         let [channel, code, variant, gain, fade, duck, option, split, at] = ints.exactly()?;
         let channel = within(channel, 0, AUDIO_CHANNELS.saturating_sub(1), "AUDIO_CHANNELS", "an audio channel")?;
@@ -903,11 +906,11 @@ impl Host {
         let fade_ms = fade_of(fade)?;
         let duck = within(duck, 0, MAX_DUCK, "MAX_DUCK", "a ducking step")?;
         let option = match kind.code {
-            SYNTH6581 => within(option, 0, i32::from(CLOCK_NTSC), "CLOCK_NTSC", "a chip's clock")?,
-            SYNTH8 => within(option, 0, i32::from(KEY_MODE_SPLIT), "KEY_MODE_SPLIT", "synth8's key mode")?,
+            synth6581 => within(option, 0, i32::from(CLOCK_NTSC), "CLOCK_NTSC", "a chip's clock")?,
+            synth8 => within(option, 0, i32::from(KEY_MODE_SPLIT), "KEY_MODE_SPLIT", "synth8's key mode")?,
             _ => within(option, 0, 0, "OPTION", "this kind's option")?,
         };
-        let split = if kind.code == SYNTH8 {
+        let split = if kind.code == synth8 {
             within(split, 0, MAX_MIDI_DATA, "MAX_MIDI_DATA", "a split key")?
         } else {
             within(split, 0, 0, "SPLIT", "this kind's split")?

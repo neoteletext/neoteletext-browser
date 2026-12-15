@@ -16,7 +16,8 @@ use protocol::instruments::{
 };
 
 /// synth7's codec code, whose start needs no bank: its default patch.
-const SYNTH7: u8 = 13;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth7: u8 = 13;
 /// The bank codec's code, 19, between synth80's 18 and synth303's 20: no
 /// family's, so no build of the process makes an instrument for it.
 const NO_FAMILY: u8 = 19;
@@ -24,7 +25,8 @@ const NO_FAMILY: u8 = 19;
 /// hall reverb and the channel vocoder.
 const EFFECTS: [u8; 3] = [22, 23, 24];
 /// The tape echo's.
-const TAPE_ECHO: u8 = 22;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const tapeecho: u8 = 22;
 /// The channel vocoder's.
 const VOCODER: u8 = 24;
 /// A control change on MIDI channel 1.
@@ -35,7 +37,7 @@ const TOP: u8 = 127;
 const NOTE_ON: [u8; 3] = [0x90, 60, 127];
 
 fn start(local: u32) -> Start {
-    Start { local, family: SYNTH7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() }
+    Start { local, family: synth7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() }
 }
 
 /// A whole block's request, its channel messages at its first sample.
@@ -101,7 +103,7 @@ fn effect_memory_is_held_to_its_bound() {
     let longest = vec![0, CONTROL_CHANGE, TAPE_LENGTH, TAPE_LENGTH_MOST];
     let mut instruments = Instruments::default();
     let mut made = 0_u32;
-    while instruments.start(effect(made, TAPE_ECHO, longest.clone())) {
+    while instruments.start(effect(made, tapeecho, longest.clone())) {
         made += 1;
         assert!(instruments.effect_bytes() <= MOST_EFFECT_BYTES, "{} bytes past the bound", instruments.effect_bytes());
         assert!(usize::try_from(made).unwrap() < MAX_INSTRUMENTS, "refused by the memory bound, not the count");
@@ -112,7 +114,7 @@ fn effect_memory_is_held_to_its_bound() {
     assert!(instruments.effect_bytes() + each > MOST_EFFECT_BYTES, "refused only when one more would pass the bound");
     assert_eq!(instruments.len(), usize::try_from(made).unwrap(), "the refused start holds nothing");
     instruments.end(0);
-    assert!(instruments.start(effect(made, TAPE_ECHO, longest)), "an effect's end makes room");
+    assert!(instruments.start(effect(made, tapeecho, longest)), "an effect's end makes room");
     // An instrument holds no effect memory, and is made at the bound.
     assert!(instruments.start(start(u32::MAX)));
 }
@@ -192,7 +194,7 @@ fn a_malformed_request_ends_it() {
 /// number not held, change nothing.
 #[test]
 fn a_chip_sounds_from_its_register_writes() {
-    use neoteletext_audio_instruments::synth6581::interface::{CLOCK_NTSC, CLOCK_PAL, MOST_MESSAGE_BYTES, RegisterData, VARIANT_SYNTH8580};
+    use neoteletext_audio_instruments::synth6581::interface::{CLOCK_NTSC, CLOCK_PAL, MOST_MESSAGE_BYTES, RegisterData, VARIANT_synth8580};
     /// ASID register IDs (S6581-11): voice 1's frequency high byte, its
     /// attack and decay, its sustain and release, the volume, and voice
     /// 1's control register.
@@ -208,7 +210,7 @@ fn a_chip_sounds_from_its_register_writes() {
     /// The sustain at its top, the high four bits.
     const SUSTAIN_TOP: u8 = 0xF0;
     let mut instruments = Instruments::default();
-    let chip = Start { family: 12, variant: VARIANT_SYNTH8580, option: CLOCK_NTSC, ..start(1) };
+    let chip = Start { family: 12, variant: VARIANT_synth8580, option: CLOCK_NTSC, ..start(1) };
     assert!(instruments.start(chip.clone()));
     assert!(!instruments.start(Start { local: 3, option: CLOCK_PAL + 2, ..chip.clone() }), "no third clock");
     let mut data = RegisterData::empty();
@@ -344,23 +346,25 @@ fn synth60s_arpeggio_follows_the_timing_clock() {
     use neoteletext_audio_instruments::midi::Message as Midi;
     use neoteletext_audio_instruments::synth106::interface::{Model, setting_messages};
     use neoteletext_audio_instruments::watch;
-    const SYNTH106: u8 = 14;
-    const SYNTH60: u8 = 1;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth106: u8 = 14;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth60: u8 = 1;
     let number = |name: &str| {
-        let fields = watch::settings(SYNTH106, SYNTH60).unwrap();
+        let fields = watch::settings(synth106, synth60).unwrap();
         u16::try_from(fields.iter().position(|field| field.name == name).unwrap()).unwrap()
     };
     // The arpeggio on, stepped every sixteenth of the timing clock, as
     // its setting messages give it.
     let mut setup = Vec::new();
     for (name, value) in [("arpeggio", 1), ("arpeggio_clock", 3)] {
-        for message in setting_messages(Model::Synth60, 0, number(name), value).unwrap().iter() {
+        for message in setting_messages(Model::synth60, 0, number(name), value).unwrap().iter() {
             let Midi::Channel(channel) = message else { panic!("synth60's settings are control changes") };
             setup.extend([0, channel.status, channel.data1, channel.data2]);
         }
     }
     let mut instruments = Instruments::default();
-    assert!(instruments.start(Start { local: 1, family: SYNTH106, variant: SYNTH60, option: 0, split: 0, banks: Vec::new(), setup }));
+    assert!(instruments.start(Start { local: 1, family: synth106, variant: synth60, option: 0, split: 0, banks: Vec::new(), setup }));
     let held = instruments.render(&render(1, 1, vec![[0x90, 60, 100], [0x90, 64, 100]]));
     let waiting = instruments.render(&render(1, 2, Vec::new()));
     assert!(held.samples().iter().chain(waiting.samples()).all(|&sample| sample == 0), "no clock, no step");
@@ -381,13 +385,13 @@ fn synth60s_arpeggio_follows_the_timing_clock() {
 /// held as the bank synth7's programs choose among: a program then plays
 /// its voice, here one silenced, where the default voice sounds without it.
 #[test]
-fn a_dx7_bank_sent_is_the_bank_its_programs_choose_among() {
+fn a_synth7_bank_sent_is_the_bank_its_programs_choose_among() {
     use neoteletext_audio_instruments::synth7::sysex::{bank_dump, read_voice_dump};
     use neoteletext_audio_instruments::{packing, watch};
-    let fields = watch::settings(SYNTH7, 0).unwrap();
+    let fields = watch::settings(synth7, 0).unwrap();
     let level = u16::try_from(fields.iter().position(|field| field.name == "op1_output_level").unwrap()).unwrap();
     let mut voice = [0_u8; packing::MOST_PATCH_FORM_BYTES];
-    let length = packing::pack(SYNTH7, 0, &[(level, 0)], &mut voice).unwrap();
+    let length = packing::pack(synth7, 0, &[(level, 0)], &mut voice).unwrap();
     let (_, silent) = read_voice_dump(&voice[..length]).unwrap();
     let dump = bank_dump(&[silent; 32]);
     let program_and_note = |instruments: &mut Instruments, sequence: u32| instruments.render(&render(1, sequence, vec![[0xC0, 0, 0], NOTE_ON]));

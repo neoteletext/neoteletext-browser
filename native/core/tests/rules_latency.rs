@@ -148,8 +148,8 @@ fn pushed() -> (Vec<u8>, Vec<u8>) {
     .unwrap();
     // synth7's bank is its 32-voice bulk dump, here of its plain voice.
     let voices = [neoteletext_audio_instruments::synth7::Patch::DEFAULT; neoteletext_audio_instruments::synth7::patch::BANK_VOICES];
-    let bank = Writer::bank(2, 1, neoteletext_audio::Codec::Synth7, &neoteletext_audio_instruments::synth7::sysex::bank_dump(&voices)).unwrap();
-    let mut local = Writer::local(1, 1, neoteletext_audio::Codec::Synth7, &[]).unwrap();
+    let bank = Writer::bank(2, 1, neoteletext_audio::Codec::synth7, &neoteletext_audio_instruments::synth7::sysex::bank_dump(&voices)).unwrap();
+    let mut local = Writer::local(1, 1, neoteletext_audio::Codec::synth7, &[]).unwrap();
     local.banks = vec![2];
     let play = Command {
         channel: VOICE,

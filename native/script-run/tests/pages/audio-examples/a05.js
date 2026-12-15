@@ -5,10 +5,10 @@
 (async () => {
   const file = await nt.sound.load("synth53-banks.ttau");
   const handle = file.handle("synth52");
-  const prophet = handle === undefined ? null : nt.sound.channels[0].play(handle);
-  if (prophet?.kind === "synth52") {
-    prophet.program({ set: "factory", group: 2, bank: 1, program: 7 });
-    prophet.polyMod.set({ filter_envelope: 60, oscillator_b: 40, to_frequency_a: true });
-    prophet.note(["A3", "C4", "E4"], { length: 1500 });
+  const synth52 = handle === undefined ? null : nt.sound.channels[0].play(handle);
+  if (synth52?.kind === "synth52") {
+    synth52.program({ set: "factory", group: 2, bank: 1, program: 7 });
+    synth52.polyMod.set({ filter_envelope: 60, oscillator_b: 40, to_frequency_a: true });
+    synth52.note(["A3", "C4", "E4"], { length: 1500 });
   }
 })();

@@ -7,9 +7,11 @@
 use super::*;
 
 /// A synth7 local sound (codec code 13), whose start needs nothing else.
-const SYNTH7: u8 = 13;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth7: u8 = 13;
 /// The tape echo (codec code 22), an effect: no banks.
-const TAPE_ECHO: u8 = 22;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const tapeecho: u8 = 22;
 /// A note on of MIDI channel 1, middle C, at full velocity.
 const NOTE_ON: [u8; 3] = [0x90, 60, 127];
 
@@ -29,7 +31,7 @@ fn round_trip_from(message: &FromInstruments) -> FromInstruments {
 fn every_message_round_trips() {
     let start = ToInstruments::Start(Start {
         local: 7,
-        family: SYNTH7,
+        family: synth7,
         variant: 0,
         option: 0,
         split: 0,
@@ -53,7 +55,7 @@ fn every_message_round_trips() {
     });
     let render =
         ToInstruments::Render(Render { local: 7, sequence: 9, release: Some(5), fewer_voices: true, samples: MAX_BLOCK_SAMPLES, placed, taps: Box::new(taps) });
-    let effect = ToInstruments::Start(Start { local: 8, family: TAPE_ECHO, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() });
+    let effect = ToInstruments::Start(Start { local: 8, family: tapeecho, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() });
     for message in [start, render, effect, ToInstruments::End { local: 7 }] {
         assert_eq!(round_trip_to(&message), message);
     }
@@ -160,7 +162,7 @@ fn a_render_out_of_its_bounds_is_refused() {
 
 #[test]
 fn a_start_out_of_its_bounds_is_refused() {
-    let good = Start { local: 1, family: SYNTH7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() };
+    let good = Start { local: 1, family: synth7, variant: 0, option: 0, split: 0, banks: Vec::new(), setup: Vec::new() };
     for bad in [
         Start { family: 11, ..good.clone() },
         Start { family: 25, ..good.clone() },

@@ -547,14 +547,14 @@ fn sound_operations_are_checked() {
 }
 
 /// RULE-21 as amended on 6 December 2026 (gap M1): key pressure and
-/// channel pressure leave for a family that acts on them, the CS-80's
-/// (S80-5, S80-6), and a family that does not, the TB-303, is told so.
+/// channel pressure leave for a family that acts on them, synth80's
+/// (S80-5, S80-6), and a family that does not, synth303, is told so.
 #[test]
 fn pressure_reaches_a_family_that_acts_on_it() {
     let mut host = host();
-    let cs80 = start(&mut host, 0, 18, 0);
-    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[cs80, 0xA0, 60, 90, 0]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[cs80, 0xD0, 70, 0, 0]), Reply::Undefined);
+    let synth80 = start(&mut host, 0, 18, 0);
+    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[synth80, 0xA0, 60, 90, 0]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[synth80, 0xD0, 70, 0, 0]), Reply::Undefined);
     let bass = start(&mut host, 1, 20, 0);
     mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[bass, 0xD0, 70, 0, 0]));
     let sent = sound(&host.take_batch(1, &[]));
@@ -647,7 +647,8 @@ fn a_setup_beyond_one_block_follows_the_start_as_ordinary_messages() {
     use crate::limits::MOST_BLOCK_BYTES;
     use neoteletext_audio_instruments::effects::interface::{ECHO_TIME_COARSE, setting_of_code as setting};
     use neoteletext_audio_instruments::midi::block::check;
-    const SYNTH53: i32 = 16;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth53: i32 = 16;
     const SETUP_SETTING: u8 = 3;
     const SETUP_CONTROL: u8 = 2;
     const AT: u16 = 40;
@@ -661,7 +662,7 @@ fn a_setup_beyond_one_block_follows_the_start_as_ordinary_messages() {
         .collect();
     let list: Vec<u8> = pairs.iter().flat_map(|(number, value)| [[SETUP_SETTING].as_slice(), &number.to_be_bytes(), &value.to_be_bytes()].concat()).collect();
     let mut host = host();
-    let Reply::Int(device) = call_bytes(&mut host, Op::SYNTH_START, &[0, SYNTH53, 0, 100, FADE, 0, 0, 0, i32::from(AT)], &list) else {
+    let Reply::Int(device) = call_bytes(&mut host, Op::SYNTH_START, &[0, synth53, 0, 100, FADE, 0, 0, 0, i32::from(AT)], &list) else {
         panic!("the start was refused")
     };
     let sent = sound(&host.take_batch(1, &[]));
@@ -678,7 +679,7 @@ fn a_setup_beyond_one_block_follows_the_start_as_ordinary_messages() {
     // The same settings set on a device already started are the messages
     // the block and what follows it hold together, the last ones those
     // that follow the start, in order.
-    let other = start(&mut host, 1, SYNTH53, 0);
+    let other = start(&mut host, 1, synth53, 0);
     assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[other, 3, 1, 0], &settings_bytes(&pairs)), Reply::Undefined);
     let settings_sent: Vec<_> = sound(&host.take_batch(2, &[])).iter().filter_map(message_of).collect();
     assert_eq!(in_block + beyond.len(), settings_sent.len(), "every setting is sent, in the block or after it");
@@ -1022,35 +1023,35 @@ fn failures_in_a_row_stop_the_context_and_a_success_starts_the_count_again() {
 /// Gap M5: a script's device is given MIDI's timing clock, start,
 /// continue and stop, both data bytes 0, where its family takes them
 /// (synth60's arpeggio, S106-42), and refused them where it does not
-/// (synth106, S106-30) or with a data byte. Gap M7: a DX7 32-voice dump
+/// (synth106, S106-30) or with a data byte. Gap M7: a synth7 32-voice dump
 /// is taken whole as the device's bank (S7-41), and a message past the
 /// family's largest is refused.
 #[test]
-fn the_arpeggios_clock_and_a_dx7_bank_reach_their_devices() {
+fn the_arpeggios_clock_and_a_synth7_bank_reach_their_devices() {
     use neoteletext_audio_instruments::synth7::interface::Patch;
     use neoteletext_audio_instruments::synth7::sysex::bank_dump;
     let mut host = host();
-    let juno60 = start(&mut host, 0, 14, 1);
-    let juno106 = start(&mut host, 1, 14, 0);
-    let dx = start(&mut host, 2, 13, 0);
-    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[juno60, 0xFA, 0, 0, 0]), Reply::Undefined);
-    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[juno60, 0xF8, 0, 0, 10]), Reply::Undefined);
-    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[juno106, 0xF8, 0, 0, 0]));
-    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[juno60, 0xF8, 1, 0, 0]));
-    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[juno60, 0xFE, 0, 0, 0]));
+    let synth60 = start(&mut host, 0, 14, 1);
+    let synth106 = start(&mut host, 1, 14, 0);
+    let synth7 = start(&mut host, 2, 13, 0);
+    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[synth60, 0xFA, 0, 0, 0]), Reply::Undefined);
+    assert_eq!(call(&mut host, Op::SYNTH_MIDI, &[synth60, 0xF8, 0, 0, 10]), Reply::Undefined);
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth106, 0xF8, 0, 0, 0]));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth60, 0xF8, 1, 0, 0]));
+    mistypes(&mut host, |host| call(host, Op::SYNTH_MIDI, &[synth60, 0xFE, 0, 0, 0]));
     let bank = bank_dump(&[Patch::DEFAULT; 32]);
-    assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[dx, 0, 1, 0], &bank[1..]), Reply::Undefined);
+    assert_eq!(call_bytes(&mut host, Op::SYNTH_SYSEX, &[synth7, 0, 1, 0], &bank[1..]), Reply::Undefined);
     let sent = sound(&host.take_batch(1, &[]));
     let local = |id: i32| u16::try_from(id).unwrap();
-    assert!(sent.contains(&SoundOperation::Midi { local: local(juno60), status: 0xFA, data1: 0, data2: 0, at: 0 }), "{sent:?}");
-    assert!(sent.contains(&SoundOperation::Midi { local: local(juno60), status: 0xF8, data1: 0, data2: 0, at: 10 }), "{sent:?}");
-    assert!(sent.contains(&SoundOperation::SystemExclusive { local: local(dx), bytes: bank[1..].to_vec(), at: 0 }), "the whole dump");
+    assert!(sent.contains(&SoundOperation::Midi { local: local(synth60), status: 0xFA, data1: 0, data2: 0, at: 0 }), "{sent:?}");
+    assert!(sent.contains(&SoundOperation::Midi { local: local(synth60), status: 0xF8, data1: 0, data2: 0, at: 10 }), "{sent:?}");
+    assert!(sent.contains(&SoundOperation::SystemExclusive { local: local(synth7), bytes: bank[1..].to_vec(), at: 0 }), "the whole dump");
     // One byte past synth7's largest message, and past synth8's 256.
     let mut longer = bank[1..bank.len() - 1].to_vec();
     longer.extend([0, 0xF7]);
-    refuses(&mut host, "MOST_MESSAGE_BYTES", |host| call_bytes(host, Op::SYNTH_SYSEX, &[dx, 0, 1, 0], &longer));
-    let jupiter = start(&mut host, 3, 17, 0);
+    refuses(&mut host, "MOST_MESSAGE_BYTES", |host| call_bytes(host, Op::SYNTH_SYSEX, &[synth7, 0, 1, 0], &longer));
+    let synth8 = start(&mut host, 3, 17, 0);
     let mut past = vec![0x41; 255];
     past.push(0xF7);
-    refuses(&mut host, "MOST_MESSAGE_BYTES", |host| call_bytes(host, Op::SYNTH_SYSEX, &[jupiter, 0, 1, 0], &past));
+    refuses(&mut host, "MOST_MESSAGE_BYTES", |host| call_bytes(host, Op::SYNTH_SYSEX, &[synth8, 0, 1, 0], &past));
 }

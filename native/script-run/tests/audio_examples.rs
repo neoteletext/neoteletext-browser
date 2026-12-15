@@ -31,8 +31,8 @@
 //! | `radio.ttau` | a stream: 330 Hz for eight seconds | `neottx sound stream --label Radio` |
 //! | `talk.ttau` | a stream: 220 Hz for four seconds | `neottx sound stream --label Talk` |
 //!
-//! a07 and a17 start the CS-80 from its preset tones (gap M4), a17 moves
-//! its ribbon (gap M5), and a19 gives the DX7 a whole bank (gap M7).
+//! a07 and a17 start synth80 from its preset tones (gap M4), a17 moves
+//! its ribbon (gap M5), and a19 gives synth7 a whole bank (gap M7).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "tests")]
 
 mod common;
@@ -113,7 +113,7 @@ fn heard_with(source: &str, input: Option<&str>, files: &[(&str, &[u8])]) -> Hea
 }
 
 /// a01: the chip sounds once Space opens the gate of voice 1, written by
-/// the SID's own words (S6581-52 as DEC-7904 item 9 amends it); the
+/// synth6581's own words (S6581-52 as DEC-7904 item 9 amends it); the
 /// volume register's write alone moves the output's level, as the chip's
 /// own volume register does, so without the gate there is that step and
 /// no tone.
@@ -138,7 +138,7 @@ fn a03_synth106_and_synth60_sound() {
     assert!(heard(include_str!("pages/audio-examples/a03.js"), None).energy(1, 60) > 0);
 }
 
-/// a04: synthD sounds while a key of the row is held, and not before.
+/// a04: synthd sounds while a key of the row is held, and not before.
 #[test]
 fn a04_synthd_sounds_from_the_keys() {
     let source = include_str!("pages/audio-examples/a04.js");
@@ -224,34 +224,34 @@ fn a13_two_devices_share_a_channel_and_escape_stops_them() {
     assert!(chain.iter().filter(|&&(tick, _)| tick >= 181).all(|&(_, value)| value == 0), "and reads 0 when silent: {chain:?}");
 }
 
-/// a15: the TB-303's own pattern, with its fill, sounds; Escape stops the
+/// a15: synth303's own pattern, with its fill, sounds; Escape stops the
 /// sequence and clears what it scheduled, so the last second is all but
 /// silent beside the first.
 #[test]
-fn a15_the_tb303_pattern_sounds_and_escape_clears_it() {
+fn a15_the_synth303_pattern_sounds_and_escape_clears_it() {
     let played = heard(include_str!("pages/audio-examples/a15.js"), Some("120 key Escape\n"));
     let (before, after) = (played.energy(1, 120), played.energy(180, 240));
     assert!(before > 0 && after.saturating_mul(100) < before, "the pattern holds {before}, the last second {after}");
 }
 
-/// a16: the TR-808's pattern with its accent row and swing sounds.
+/// a16: synth808's pattern with its accent row and swing sounds.
 #[test]
-fn a16_the_tr808_pattern_sounds() {
+fn a16_the_synth808_pattern_sounds() {
     assert!(heard(include_str!("pages/audio-examples/a16.js"), None).energy(1, 60) > 0);
 }
 
-/// a18: the SID at 50 frames a second, gated and swept by the page's own
+/// a18: synth6581 at 50 frames a second, gated and swept by the page's own
 /// player, sounds.
 #[test]
-fn a18_the_sid_player_sounds() {
+fn a18_the_synth6581_player_sounds() {
     assert!(heard(include_str!("pages/audio-examples/a18.js"), None).energy(1, 60) > 0);
 }
 
-/// a07 and a17: the CS-80 started from two of its preset tones (S80-42,
+/// a07 and a17: synth80 started from two of its preset tones (S80-42,
 /// gap M4) sounds; a17's key pressure (gap M1) and ribbon (S80-48, gap
 /// M5) are taken, and S swaps a07's second tone for another preset.
 #[test]
-fn a07_and_a17_the_cs80_from_its_preset_tones() {
+fn a07_and_a17_synth80_from_its_preset_tones() {
     let unswapped = heard(include_str!("pages/audio-examples/a07.js"), None);
     let swapped = heard(include_str!("pages/audio-examples/a07.js"), Some("60 key s\n"));
     assert!(unswapped.energy(1, 180) > 0);
@@ -263,18 +263,18 @@ fn a07_and_a17_the_cs80_from_its_preset_tones() {
     assert!(heard(include_str!("pages/audio-examples/a17.js"), None).energy(1, 60) > 0);
 }
 
-/// a19: a DX7 32-voice bank fetched and given whole to the device (gap
+/// a19: a synth7 32-voice bank fetched and given whole to the device (gap
 /// M7) is the bank its programs choose among: voice 1 sounds. The bank
 /// served is 32 voices named VOICE 1 to VOICE 32, in S7-41's form, each
 /// six carriers at full level; a device with no bank plays the default
 /// voice, so the first program of a bank of silent voices is silent.
 #[test]
-fn a19_the_dx7_plays_from_its_bank() {
+fn a19_synth7_plays_from_its_bank() {
     assert!(a19_with(PACKED_SINE).energy(30, 120) > 0, "voice 1 of the bank sounds");
     assert!(a19_with(PACKED_SILENT).silent(), "voice 1 of a bank of silent voices");
 }
 
-/// S7-41's packed voice (the DX7's own table, 128 bytes): each operator's
+/// S7-41's packed voice (the table of the instrument synth7 models, 128 bytes): each operator's
 /// 17 bytes, operator 6 first (four rates, four levels, break point, two
 /// depths, the curves, rate scaling and detune, the two sensitivities,
 /// output level, mode and coarse frequency, fine frequency), then the

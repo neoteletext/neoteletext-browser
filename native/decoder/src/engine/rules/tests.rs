@@ -31,7 +31,8 @@ const OTHER: PageSub = PageSub::new(PAGE, 2);
 /// The audio channel the local sound plays on.
 const CHANNEL: u8 = 0;
 /// The synth106 family's codec code.
-const SYNTH106: u8 = 14;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth106: u8 = 14;
 /// A time well after the decoder's start, on a tick.
 const T0: u64 = 1_000_000;
 
@@ -157,10 +158,10 @@ fn play_local(engine: &mut Engine) {
     /// The bank's handle.
     const BANK: u8 = 2;
     let mut patch = [0; interface::MOST_PATCH_BYTES];
-    let length = interface::pack_patch(Model::Synth106, &Patch::DEFAULT, 0, 0, &mut patch);
-    let bank = Writer::bank(BANK, 1, neoteletext_audio::Codec::Synth106, &patch[..length]).unwrap();
+    let length = interface::pack_patch(Model::synth106, &Patch::DEFAULT, 0, 0, &mut patch);
+    let bank = Writer::bank(BANK, 1, neoteletext_audio::Codec::synth106, &patch[..length]).unwrap();
     // The setup: program change to program 0 at tick 0 (MIDI-23).
-    let mut local = Writer::local(1, 1, neoteletext_audio::Codec::Synth106, &[0, 0xC0, 0]).unwrap();
+    let mut local = Writer::local(1, 1, neoteletext_audio::Codec::synth106, &[0, 0xC0, 0]).unwrap();
     local.banks = vec![BANK];
     let play = SoundCommand {
         channel: CHANNEL,
@@ -324,7 +325,7 @@ fn a_key_plays_the_local_sound_the_moment_it_arrives() {
     let sounds = engine.take_sounds();
     assert!(
         matches!(sounds.as_slice(), [Audio::LocalBank { channel: CHANNEL, index: 0, .. }, Audio::Local { channel: CHANNEL, device: 0, at: 0, start }]
-            if start.family == SYNTH106 && start.setup == [0, 0xC0, 0]),
+            if start.family == synth106 && start.setup == [0, 0xC0, 0]),
         "{sounds:?}"
     );
     let tick = 3 + neoteletext_rules::limits::TICKS_PER_SECOND;
@@ -346,7 +347,7 @@ fn a_key_plays_the_local_sound_the_moment_it_arrives() {
 /// sound helper; and `local` reads 1 while the sound plays.
 #[test]
 fn a_local_sounds_notes_are_read_from_its_tracker() {
-    let note = Value::synth(CHANNEL, SYNTH106, 0, 0, CLASS_NOTE, 60);
+    let note = Value::synth(CHANNEL, synth106, 0, 0, CLASS_NOTE, 60);
     let local = Value::sound(CHANNEL, SOUND_LOCAL);
     let builder = Builder::new(OPEN);
     let (on, sent_note, sent_local) = (builder.midi(0x90, 60, 100), builder.report(Some(note)), builder.report(None));
@@ -1372,7 +1373,7 @@ fn an_effects_play_gives_the_sound_helper_its_local_start() {
     const SETUP: [u8; 8] = [0, 0xB0, 20, 127, 0, 0xB0, 24, 1];
     /// The effect's audio channel: one above the channel it hears.
     const EFFECT_CHANNEL: u8 = 1;
-    for codec in [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder] {
+    for codec in [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder] {
         let local = Writer::local(1, 1, codec, &SETUP).unwrap();
         let play = SoundCommand {
             channel: EFFECT_CHANNEL,

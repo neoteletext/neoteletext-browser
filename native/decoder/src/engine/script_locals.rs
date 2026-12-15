@@ -35,9 +35,11 @@ use super::Engine;
 use crate::voice_sink::{OWN_DEVICE, Outbox, Pending};
 
 /// The synth6581 family's code: its option byte is its clock (S6581-39).
-const SYNTH6581: u8 = neoteletext_audio::Codec::Synth6581.code();
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth6581: u8 = neoteletext_audio::Codec::synth6581.code();
 /// synth8's code: its option byte is its key mode (synth8.md).
-const SYNTH8: u8 = neoteletext_audio::Codec::Synth8.code();
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth8: u8 = neoteletext_audio::Codec::synth8.code();
 /// A watched value with nothing to read: none playing, another kind's
 /// sound, or a local id no longer live (section 3.5.8, as RULE-27 reads).
 const NOTHING: i32 = 0;
@@ -129,12 +131,13 @@ fn context_place(context: ContextId) -> usize {
 
 /// Whether a local start's option byte is its family's: synth8's key mode,
 /// the synth6581 family's clock, else 0.
+#[allow(non_upper_case_globals, reason = "DEC-8236: the device codes are named by their devices, always in lower case")]
 fn option_allowed(code: u8, option: u8) -> bool {
     use neoteletext_audio_instruments::synth8::interface::KEY_MODE_SPLIT;
     use neoteletext_audio_instruments::synth6581::interface::CLOCK_NTSC;
     match code {
-        SYNTH6581 => option <= CLOCK_NTSC,
-        SYNTH8 => option <= KEY_MODE_SPLIT,
+        synth6581 => option <= CLOCK_NTSC,
+        synth8 => option <= KEY_MODE_SPLIT,
         _ => option == 0,
     }
 }

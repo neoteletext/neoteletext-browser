@@ -652,9 +652,40 @@ check_script_engine_rebuilds() {
     native/script/qjs/build.sh --check
 }
 
+# DEC-8236 (TODO-8237): every audio device is named by its own name, in
+# lower case, and no file names a maker or a product outside DEC-8236 item
+# 4's places: a citation line, and the credit and licensing documents. Where
+# "SID" is a Windows security identifier or a cookie's name, not the sound
+# chip, only that word is let be. The check is neoteletext-common's
+# gates/device-names.
+readonly DEVICE_NAMES=(
+    --file CREDITS.md
+    --file docs/licensing.md
+    # Windows security identifiers: the sandbox, the loopback exemption and
+    # the settings that show it, and the documents and scripts that use it.
+    --not-the-chip native/confine/src/windows/
+    --not-the-chip native/confine/src/windows.rs
+    --not-the-chip native/confine/src/lib.rs
+    --not-the-chip native/core/src/trusted_core/loopback.rs
+    --not-the-chip native/interface-core/src/browser/settings_panel/
+    --not-the-chip native/protocol/src/settings.rs
+    --not-the-chip docs/installation-and-updates.md
+    --not-the-chip docs/settings-home-console-proxy.md
+    --not-the-chip scripts/updates-e2e.ps1
+    --not-the-chip IMPLEMENTATION-LOG.md
+    # The fetcher: Windows security identifiers, cookies of that name, and the
+    # Public Suffix List as its publisher writes it (DEC-7340).
+    --not-the-chip native/fetcher/
+)
+check_device_names() {
+    step "every device is named in lower case, and no maker or product outside DEC-8236 item 4's places (TODO-8237)"
+    "$common/gates/device-names" "${DEVICE_NAMES[@]}"
+}
+
 # What the commit gate checks: the code compiles clean.
 check_compiles() {
     check_browser_names
+    check_device_names
     check_page_range_literals
     check_url_faulty_functions
     check_engine_pin

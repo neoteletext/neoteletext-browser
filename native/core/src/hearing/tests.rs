@@ -129,7 +129,7 @@ fn each_audio_channels_stream_is_checked_and_charged_on_its_own() {
 /// The start of `device` of family `family` on audio channel `channel`.
 fn device_start(channel: u8, device: u16, family: u8) -> Audio {
     use protocol::audio::LocalStart;
-    let setup = if family == SYNTH106 { vec![0, 0xC0, 0] } else { Vec::new() };
+    let setup = if family == synth106 { vec![0, 0xC0, 0] } else { Vec::new() };
     Audio::Local {
         channel,
         device,
@@ -138,9 +138,11 @@ fn device_start(channel: u8, device: u16, family: u8) -> Audio {
     }
 }
 
-/// synth106's code and the tape echo's.
-const SYNTH106: u8 = 14;
-const TAPE_ECHO: u8 = 22;
+/// synth106's code and tapeecho's.
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const synth106: u8 = 14;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const tapeecho: u8 = 22;
 
 /// RULE-21, RULE-60, RULE-63 (REQ-6535); script-api.md section 3.5.2 and
 /// DEC-7904 items 6 and 14: a device's operations pass the trusted core's
@@ -154,14 +156,14 @@ fn devices_have_no_count_and_messages_go_only_to_a_live_one() {
     let mut hearing = Hearing::default();
     assert!(hearing.decoded(7, midi(0, 0), 0).is_none(), "no local sound plays there");
     assert!(hearing.decoded(7, Audio::LocalBank { channel: 0, sound: SOUND, index: 0, image: vec![1; 64] }, 0).is_some());
-    assert!(hearing.decoded(7, device_start(0, 0, SYNTH106), 0).is_some());
+    assert!(hearing.decoded(7, device_start(0, 0, synth106), 0).is_some());
     assert!(hearing.decoded(7, midi(0, 0), 0).is_some());
     assert!(hearing.decoded(7, midi(1, 0), 0).is_none(), "another audio channel");
     assert!(hearing.decoded(8, midi(0, 0), 0).is_none(), "another view");
     // MOST_LOCAL_SOUNDS (2) is withdrawn: a third and a fourth instrument
     // start, two of them beside others on one audio channel.
     for (channel, device) in [(1, 0), (2, 0), (0, 9), (0, u16::MAX)] {
-        assert!(hearing.decoded(7, device_start(channel, device, SYNTH106), 0).is_some(), "device {device} on {channel}");
+        assert!(hearing.decoded(7, device_start(channel, device, synth106), 0).is_some(), "device {device} on {channel}");
     }
     assert!(hearing.decoded(7, midi(0, 9), 0).is_some(), "each device on the channel by its number");
     assert!(hearing.decoded(7, midi(0, 10), 0).is_none(), "a device never started");
@@ -182,7 +184,7 @@ fn devices_have_no_count_and_messages_go_only_to_a_live_one() {
         "only the trusted core gives a watch list"
     );
     // An effect starts as any device does.
-    assert!(hearing.decoded(7, device_start(3, 5, TAPE_ECHO), 0).is_some());
+    assert!(hearing.decoded(7, device_start(3, 5, tapeecho), 0).is_some());
     // RULE-63's LocalSystemExclusive goes only to a live device, as a MIDI
     // message does.
     let system_exclusive = |channel: u8, device: u16| Audio::LocalSystemExclusive { channel, device, at: 0, bytes: vec![0x2D, 0x4C, 0xF7] };
@@ -195,7 +197,7 @@ fn devices_have_no_count_and_messages_go_only_to_a_live_one() {
 #[test]
 fn the_anchor_is_no_sound_command_and_an_end_and_a_clear_are() {
     let mut hearing = Hearing::default();
-    assert!(hearing.decoded(7, device_start(0, 1, SYNTH106), 0).is_some());
+    assert!(hearing.decoded(7, device_start(0, 1, synth106), 0).is_some());
     let budget = protocol::rules::SOUND_COMMAND_BUDGET;
     // The start was one; the clears fill the rest of the tick's budget.
     for _ in 1..budget {
@@ -215,7 +217,7 @@ fn the_anchor_is_no_sound_command_and_an_end_and_a_clear_are() {
 fn ten_thousand_sound_commands_in_a_tick_pass_only_the_budget() {
     const FLOOD: u32 = 10_000;
     let mut hearing = Hearing::default();
-    let local = device_start(0, 0, SYNTH106);
+    let local = device_start(0, 0, synth106);
     assert!(hearing.decoded(7, Audio::LocalBank { channel: 0, sound: SOUND, index: 0, image: vec![1; 64] }, 0).is_some(), "a bank is no sound command");
     assert!(hearing.decoded(7, local, 0).is_some());
     let midi = |data1: u8| Audio::LocalMidi { channel: 0, device: 0, at: 0, status: 0x90, data1, data2: 100 };

@@ -5,7 +5,7 @@
 //! first byte names the operation, and each side accepts only the
 //! operations meant for it.
 
-use neoteletext_audio::record::{SYNTH8_KEYS_DUAL, SYNTH8_KEYS_SPLIT, SYNTH8_KEYS_WHOLE};
+use neoteletext_audio::record::{synth8_KEYS_DUAL, synth8_KEYS_SPLIT, synth8_KEYS_WHOLE};
 use neoteletext_audio::{CHANNELS, Codec, DUCK_PERCENT, MAX_FADE_MS, MAX_GAIN, MIN_FADE_MS, MOST_BANK_BYTES, MOST_BANKS, MOST_EVENT_BLOCK_BYTES, SAMPLE_RATES};
 use neoteletext_rules::limits::{MAX_MIDI_DATA, MAX_PART, MAX_VARIANT, MAX_WATCHED};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
@@ -142,15 +142,15 @@ pub const MAX_LOCAL_SYSTEM_EXCLUSIVE: usize = MOST_MESSAGE_BYTES;
 /// `0xF7` (synth7.md S7-41): six bytes of header, 32 packed voices of 128
 /// bytes, a checksum and the end. The largest message of any family
 /// (script-api.md section 10.6); the bytes after the `0xF0` are one fewer.
-pub const MOST_MESSAGE_BYTES: usize = DX7_BULK_HEADER_BYTES + DX7_BANK_VOICES * DX7_PACKED_VOICE_BYTES + DX7_BULK_TRAILER_BYTES;
+pub const MOST_MESSAGE_BYTES: usize = BANK_HEADER_BYTES + BANK_VOICES * PACKED_VOICE_BYTES + BANK_TRAILER_BYTES;
 /// S7-41: `F0 43 0n 09 20 00`.
-const DX7_BULK_HEADER_BYTES: usize = 6;
-/// S7-41: the voices of a bank.
-const DX7_BANK_VOICES: usize = 32;
+const BANK_HEADER_BYTES: usize = 6;
+/// S7-41: the voices of a synth7 bank.
+const BANK_VOICES: usize = 32;
 /// S7-41: one voice packed.
-const DX7_PACKED_VOICE_BYTES: usize = 128;
+const PACKED_VOICE_BYTES: usize = 128;
 /// S7-41: the checksum and `F7`.
-const DX7_BULK_TRAILER_BYTES: usize = 2;
+const BANK_TRAILER_BYTES: usize = 2;
 const _: () = assert!(MOST_MESSAGE_BYTES == 4_104);
 /// Every other family's largest message (script-api.md section 10.6):
 /// the engine's `midi::MOST_SYSTEM_EXCLUSIVE_BYTES`.
@@ -794,13 +794,13 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
 /// trusted core's check of a decoder's start, and the instrument process's
 /// of the sound helper's (DEC-7605), are this one.
 pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -> Result<(), ProtocolError> {
-    if !Codec::is_family_code(family) && !is_effect_code(family) && family != Codec::Synth6581.code() {
+    if !Codec::is_family_code(family) && !is_effect_code(family) && family != Codec::synth6581.code() {
         return Err(ProtocolError::BadValue("local family"));
     }
     if variant > MAX_VARIANT {
         return Err(ProtocolError::BadValue("local variant"));
     }
-    if ![SYNTH8_KEYS_WHOLE, SYNTH8_KEYS_DUAL, SYNTH8_KEYS_SPLIT].contains(&option) {
+    if ![synth8_KEYS_WHOLE, synth8_KEYS_DUAL, synth8_KEYS_SPLIT].contains(&option) {
         return Err(ProtocolError::BadValue("local option"));
     }
     if split > MAX_MIDI_DATA {
@@ -811,7 +811,7 @@ pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -
 
 /// The effects' codecs (neoteletext-common `docs/audio/effects.md` section
 /// 4, the engine's DEC-7769): each is a local sound only, with no banks.
-const EFFECT_CODECS: [Codec; 3] = [Codec::TapeEcho, Codec::HallReverb, Codec::BandVocoder];
+const EFFECT_CODECS: [Codec; 3] = [Codec::tapeecho, Codec::hallreverb, Codec::bandvocoder];
 
 /// A message for a script's device: a channel voice message as
 /// [`check_midi`] takes it, or one of [`REAL_TIME_STATUSES`] with both data
@@ -827,7 +827,7 @@ pub fn check_device_midi(status: u8, data1: u8, data2: u8) -> Result<(), Protoco
 }
 
 /// Holds `image`, a 32-voice dump a script sent its synth7 device
-/// (`Dx7.bank`, gap M7), as the device's bank index 0: the internal memory
+/// (`synth7.bank`, gap M7), as the device's bank index 0: the internal memory
 /// its programs 0 to 31 choose among (S7-50, MIDI-59). A cartridge given
 /// at the start, index 1, stays. The sound helper's instrument process and
 /// the decoder's tracker hold the same.

@@ -74,8 +74,8 @@ pub(super) fn fill(table: &mut Table, subcode: u16) -> Option<()> {
 pub(super) fn local_sound(record_id: u8, sequence: u16) -> Option<(Vec<u8>, u8)> {
     // synth7's bank is its 32-voice bulk dump.
     let voices = [synth7::Patch::DEFAULT; synth7::patch::BANK_VOICES];
-    let bank = Sound::bank(BANK_HANDLE, GENERATION, Codec::Synth7, &synth7::sysex::bank_dump(&voices)).ok()?;
-    let mut local = Sound::local(LOCAL_HANDLE, GENERATION, Codec::Synth7, &[]).ok()?;
+    let bank = Sound::bank(BANK_HANDLE, GENERATION, Codec::synth7, &synth7::sysex::bank_dump(&voices)).ok()?;
+    let mut local = Sound::local(LOCAL_HANDLE, GENERATION, Codec::synth7, &[]).ok()?;
     local.banks = vec![BANK_HANDLE];
     let play = Command {
         channel: VOICE,

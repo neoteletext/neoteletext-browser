@@ -338,7 +338,7 @@ impl<const OBJECTS: usize, const RECORDS: usize> World for PageWorld<'_, '_, OBJ
 /// OBJECT record's variant that of a family with several.
 fn family_of(entry: &neoteletext_audio::store::Entry) -> (u8, u8) {
     let variant = match entry.codec {
-        neoteletext_audio::Codec::Synth6581 => u8::from(entry.setting & neoteletext_audio::record::SYNTH6581_CHIP_8580 != 0),
+        neoteletext_audio::Codec::synth6581 => u8::from(entry.setting & neoteletext_audio::record::synth6581_CHIP_8580 != 0),
         codec if codec.variants() > 1 => entry.setting,
         _ => 0,
     };

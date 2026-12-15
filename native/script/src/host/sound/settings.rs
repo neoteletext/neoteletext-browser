@@ -20,9 +20,9 @@ fn field(code: u8, variant: u8, number: u16) -> Result<&'static PatchField, Repl
     fields.get(usize::from(number)).ok_or_else(|| type_error("this kind has no setting of that number"))
 }
 
-/// synth106's model of `variant` (S106-1): 0 the Juno-106, 1 the Juno-60.
-fn juno(variant: u8) -> synth106::interface::Model {
-    if variant == 0 { synth106::interface::Model::Synth106 } else { synth106::interface::Model::Synth60 }
+/// synth106's model of `variant` (S106-1): 0 synth106, 1 synth60.
+fn synth106_model(variant: u8) -> synth106::interface::Model {
+    if variant == 0 { synth106::interface::Model::synth106 } else { synth106::interface::Model::synth60 }
 }
 
 /// The messages that set setting `number` of the kind to `value` on `part`
@@ -46,15 +46,15 @@ pub(super) fn set_field(code: u8, variant: u8, part: u8, number: u16, value: i32
         return Ok(messages.iter().take(count).map(|message| Owned::Channel(*message)).collect());
     }
     let messages = match code {
-        family::SYNTH6581 => synth6581::interface::setting_messages(number, value),
-        family::SYNTH7 => synth7::interface::setting_messages(part, number, value),
-        family::SYNTH106 => synth106::interface::setting_messages(juno(variant), part, number, value),
-        family::SYNTHD => synthd::interface::setting_messages(part, number, value),
-        family::SYNTH53 => synth53::interface::setting_messages(part, number, value),
-        family::SYNTH8 => synth8::interface::setting_messages(part, number, value),
-        family::SYNTH80 => synth80::interface::setting_messages(part, number, value),
-        family::SYNTH303 => synth303::interface::setting_messages(part, number, value),
-        family::SYNTH808 => synth808::interface::setting_messages(part, number, value),
+        family::synth6581 => synth6581::interface::setting_messages(number, value),
+        family::synth7 => synth7::interface::setting_messages(part, number, value),
+        family::synth106 => synth106::interface::setting_messages(synth106_model(variant), part, number, value),
+        family::synthd => synthd::interface::setting_messages(part, number, value),
+        family::synth53 => synth53::interface::setting_messages(part, number, value),
+        family::synth8 => synth8::interface::setting_messages(part, number, value),
+        family::synth80 => synth80::interface::setting_messages(part, number, value),
+        family::synth303 => synth303::interface::setting_messages(part, number, value),
+        family::synth808 => synth808::interface::setting_messages(part, number, value),
         _ => return Err(type_error("this kind has no settings")),
     };
     owned(messages)
@@ -81,30 +81,31 @@ fn owned(messages: Result<SettingMessages, SettingError>) -> Result<Vec<Owned>, 
 /// the family's own `default_value` gives it.
 pub(crate) fn default_value(code: u8, variant: u8, number: u16) -> Option<i32> {
     match code {
-        family::SYNTH6581 => synth6581::interface::default_value(number),
-        family::SYNTH7 => synth7::interface::default_value(number),
-        family::SYNTH106 => synth106::interface::default_value(juno(variant), number),
-        family::SYNTHD => synthd::interface::default_value(number),
-        family::SYNTH53 => synth53::interface::default_value(synth53::interface::Variant::from_tag(variant)?, number),
-        family::SYNTH8 => synth8::interface::default_value(number),
-        family::SYNTH80 => synth80::interface::default_value(number),
-        family::SYNTH303 => synth303::interface::default_value(number),
-        family::SYNTH808 => synth808::interface::default_value(number),
+        family::synth6581 => synth6581::interface::default_value(number),
+        family::synth7 => synth7::interface::default_value(number),
+        family::synth106 => synth106::interface::default_value(synth106_model(variant), number),
+        family::synthd => synthd::interface::default_value(number),
+        family::synth53 => synth53::interface::default_value(synth53::interface::Variant::from_tag(variant)?, number),
+        family::synth8 => synth8::interface::default_value(number),
+        family::synth80 => synth80::interface::default_value(number),
+        family::synth303 => synth303::interface::default_value(number),
+        family::synth808 => synth808::interface::default_value(number),
         code => effect::default_value(effect::kind_of_code(code)?, number),
     }
 }
 
 /// The prefix of channel I's tone settings in synth80's table (S80-10):
 /// channel II's is the same with `2`.
-pub(crate) const SYNTH80_TONE_PREFIXES: [&str; 2] = ["channel_1_", "channel_2_"];
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+pub(crate) const synth80_TONE_PREFIXES: [&str; 2] = ["channel_1_", "channel_2_"];
 
 /// The settings that fill tone `tone` (0 for channel I, 1 for channel II)
-/// with the CS-80's preset tone `preset`, in S80-42's order (the engine's
+/// with synth80's preset tone `preset`, in S80-42's order (the engine's
 /// `PRESETS`): each of the tone's settings by number and value, read
 /// through synth80's own table from a patch holding the preset there.
 /// `None` for no such tone or preset.
 pub(crate) fn preset_settings(tone: usize, preset: usize) -> Option<Vec<(u16, i32)>> {
-    let prefix = SYNTH80_TONE_PREFIXES.get(tone)?;
+    let prefix = synth80_TONE_PREFIXES.get(tone)?;
     let &(_, values) = synth80::interface::PRESETS.get(preset)?;
     let mut patch = synth80::interface::Patch::DEFAULT;
     *patch.tones.get_mut(tone)? = values;

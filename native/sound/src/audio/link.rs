@@ -104,7 +104,7 @@ const PERCENT: u64 = 100;
 const START_DEADLINE: Duration = Duration::from_secs(1);
 /// How long a process may owe an answer before it is taken for stuck and
 /// its link fails (TODO-8086). A working process answers a block in about
-/// a millisecond on oldvga, the slowest machine measured (the TB-303's
+/// a millisecond on oldvga, the slowest machine measured (synth303's
 /// greatest, 1,017 microseconds, December 2026), and a fair scheduler
 /// gives a runnable process its turn within a few of its slices however
 /// loaded the machine (oldvga's 4-thread hog delayed the instrument

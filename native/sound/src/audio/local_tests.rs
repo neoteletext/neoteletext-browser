@@ -36,7 +36,8 @@ const OTHER_VIEW: u32 = VIEW + 1;
 const VOICE: u8 = 0;
 const SOUND: Sound = Sound { handle: 1, generation: 1 };
 /// The tape echo's codec code, an effect (effects.md section 4).
-const TAPE_ECHO: u8 = 22;
+#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+const tapeecho: u8 = 22;
 /// A note on and a note off of middle C, the scripted instruments' key.
 const NOTE_ON: u8 = 0x90;
 const NOTE_OFF: u8 = 0x80;
@@ -53,7 +54,7 @@ const FAMILIES: [(&str, u8, u8); 11] = [
     ("synth7", 13, 0),
     ("synth106", 14, 0),
     ("synth60", 14, 1),
-    ("synthD", 15, 0),
+    ("synthd", 15, 0),
     ("synth53", 16, 0),
     ("synth52", 16, 1),
     ("synth51", 16, 2),
@@ -68,9 +69,10 @@ const FAMILIES: [(&str, u8, u8); 11] = [
 /// is none, the acoustic snare (the engine's `synth808::patch::drum_of_key`).
 fn test_key(family: u8) -> u8 {
     /// synth808's family code, and its acoustic snare.
-    const SYNTH808: u8 = 21;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth808: u8 = 21;
     const SNARE: u8 = 38;
-    if family == SYNTH808 { SNARE } else { MIDDLE_C }
+    if family == synth808 { SNARE } else { MIDDLE_C }
 }
 
 /// Mixers with no instrument process.
@@ -424,11 +426,12 @@ fn a_watch_list_is_metered_each_half_tick_and_only_what_it_names() {
 fn each_device_sharing_a_channel_is_metered_apart() {
     const SCRIPT_DEVICE: u16 = 3;
     const NOT_OPEN: u16 = 4;
-    const JUNO: u8 = 14;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth106: u8 = 14;
     const VOICES_KIND: u8 = 4;
     let (mixers, told) = mixers();
-    start(&mixers, JUNO, 0);
-    apply(&mixers, VIEW, Audio::Local { channel: VOICE, device: SCRIPT_DEVICE, at: 0, start: local_start(JUNO, 0) });
+    start(&mixers, synth106, 0);
+    apply(&mixers, VIEW, Audio::Local { channel: VOICE, device: SCRIPT_DEVICE, at: 0, start: local_start(synth106, 0) });
     apply(&mixers, VIEW, Audio::LocalMidi { channel: VOICE, device: SCRIPT_DEVICE, at: 0, status: NOTE_ON, data1: MIDDLE_C, data2: 127 });
     let watch = [CHANNEL_DEVICE, SCRIPT_DEVICE, NOT_OPEN].map(|device| WatchSlot { channel: VOICE, device, kind: VOICES_KIND, part: 0 });
     apply(&mixers, VIEW, Audio::Watch(watch.to_vec()));
@@ -1319,7 +1322,7 @@ fn play_under_an_effect(rate_hz: u32, take: u8) -> (Vec<Seen>, Vec<i16>) {
     apply(&mixers, VIEW, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
     apply(&mixers, VIEW, Audio::Samples { sound: source, first: 0, pcm: vec![LEVEL; usize::try_from(SOURCE_SAMPLES).unwrap()] });
     apply(&mixers, VIEW, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false, at: 0 });
-    let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
+    let start = LocalStart { sound: SOUND, family: tapeecho, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
     apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, device: 0, at: 0, start });
     let mut last = Vec::new();
     for _ in 0..8 {
@@ -1412,7 +1415,7 @@ fn through_a_tape_echo(rate_hz: u32, input: u8, source: &[i16], pulls: &[usize],
     apply(&mixers, VIEW, Audio::Samples { sound, first: 0, pcm: source.to_vec() });
     apply(&mixers, VIEW, Audio::Start { channel: 0, sound, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false, at: 0 });
     let setup = vec![0, 0xB0, INPUT_FROM_0, input, 0, 0xB0, TAKE, 1, 0, 0xB0, MIX, MIDDLE];
-    let start = LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup };
+    let start = LocalStart { sound: SOUND, family: tapeecho, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup };
     apply(&mixers, VIEW, Audio::Local { channel: EFFECT_VOICE, device: 0, at: 0, start });
     let mut heard = Vec::with_capacity(frames);
     for &pull in pulls.iter().cycle() {
@@ -1563,8 +1566,7 @@ fn two_channels_views_have_their_own_instrument_processes_and_hear_nothing_of_ea
         apply(&mixers, view, Audio::Define { sound: source, rate_hz: RATE, samples: SOURCE_SAMPLES });
         apply(&mixers, view, Audio::Samples { sound: source, first: 0, pcm: vec![level; usize::try_from(SOURCE_SAMPLES).unwrap()] });
         apply(&mixers, view, Audio::Start { channel: 0, sound: source, gain: 100, fade_ms: 5, looped: true, duck_percent: 100, after_current: false, at: 0 });
-        let start =
-            LocalStart { sound: SOUND, family: TAPE_ECHO, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
+        let start = LocalStart { sound: SOUND, family: tapeecho, variant: 0, option: 0, split: 0, gain: 100, fade_ms: 5, duck_percent: 100, setup: Vec::new() };
         apply(&mixers, view, Audio::Local { channel: EFFECT_VOICE, device: 0, at: 0, start });
         apply(&mixers, view, Audio::LocalMidi { channel: EFFECT_VOICE, device: 0, at: 0, status: NOTE_ON, data1: note, data2: 100 });
     }
@@ -1596,8 +1598,10 @@ fn two_channels_views_have_their_own_instrument_processes_and_hear_nothing_of_ea
 #[test]
 fn a_chip_sounds_from_a_register_data_message() {
     /// The synth6581 family's code, and the synth8580's variant.
-    const SYNTH6581: u8 = 12;
-    const SYNTH8580: u8 = 1;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth6581: u8 = 12;
+    #[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
+    const synth8580: u8 = 1;
     // ASID register data (S6581-10 to S6581-13), the bytes after its
     // 0xF0: the identifier and command; the mask of IDs 1, 4 and 5 (voice
     // 1's frequency high byte, attack and decay, sustain and release),
@@ -1605,7 +1609,7 @@ fn a_chip_sounds_from_a_register_data_message() {
     // high bit of ID 5; the data in ID order, a sawtooth with its gate on.
     let register_data = vec![0x2D, 0x4E, 0x32, 0, 0, 0x03, 0x20, 0, 0, 0, 0x20, 0x00, 0x70, 0x0F, 0x21, 0xF7];
     let (mixers, _told) = mixers();
-    start(&mixers, SYNTH6581, SYNTH8580);
+    start(&mixers, synth6581, synth8580);
     for _ in 0..4 {
         assert!(buffer(&mixers, BUFFER).iter().all(|&sample| sample == 0), "silent before its writes");
     }

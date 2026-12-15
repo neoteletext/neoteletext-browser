@@ -745,7 +745,7 @@ fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
             midi(1, 0xC0, 5, 0, 0),
             midi(1, 0xE0, 0, 0, 0),
             midi(1, 0xD0, 70, 0, 0),
-            // The TR-808 on the same channel: an accent is velocity 127, a plain hit 64.
+            // synth808 on the same channel: an accent is velocity 127, a plain hit 64.
             start(2, 21),
             midi(2, 0x90, 36, 127, 0),
             midi(2, 0x90, 42, 64, 1000),
@@ -780,28 +780,28 @@ fn sound_leaves_as_typed_operations_and_keeps_sounding_when_hidden() {
 }
 
 const CONTROLS_PAGE: &str = r#"
-const juno = nt.sound.channels[0].start("synth106");
-juno.portamento(90);
-const jupiter = nt.sound.channels[1].start("synth8");
-jupiter.keyMode("split", { split: "C4" });
+const synth106 = nt.sound.channels[0].start("synth106");
+synth106.portamento(90);
+const synth8 = nt.sound.channels[1].start("synth8");
+synth8.keyMode("split", { split: "C4" });
 const clock = nt.sound.clock({ tempo: 120 });
-jupiter.arpeggio({ mode: "up_and_down", range: 2, clock });
+synth8.arpeggio({ mode: "up_and_down", range: 2, clock });
 clock.start();
-const cs = nt.sound.channels[2].start("synth80", { tones: ["BRASS 1", "STRING 2"] });
-cs.ribbon(-0.5);
+const synth80 = nt.sound.channels[2].start("synth80", { tones: ["BRASS 1", "STRING 2"] });
+synth80.ribbon(-0.5);
 throws("a mode synth60 lacks", TypeError, "an arpeggio's mode is up, up_and_down, down", () => nt.sound.channels[3].start("synth60").arpeggio({ mode: "random" }));
-throws("a ribbon past its length", RangeError, "FIELD_RANGE: ", () => cs.ribbon(1.5));
-throws("no such preset", TypeError, "no preset tone named", () => cs.tones[0].preset("BRASS 9"));
+throws("a ribbon past its length", RangeError, "FIELD_RANGE: ", () => synth80.ribbon(1.5));
+throws("no such preset", TypeError, "no preset tone named", () => synth80.tones[0].preset("BRASS 9"));
 equal("the presets in S80-42's order", nt.sound.kinds.synth80.presets.slice(0, 3).join(), "STRING 1,STRING 3,BRASS 1");
-cs.sustain("II");
-cs.glide("glissando", 30);
+synth80.sustain("II");
+synth80.glide("glissando", 30);
 done();
 "#;
 
 /// Gaps M4 and M5 in the devices' own words (script-api.md section
-/// 3.5.7): the Juno-106's portamento, synth8's key mode and arpeggio, the
+/// 3.5.7): synth106's portamento, synth8's key mode and arpeggio, the
 /// arpeggio stepped by MIDI's start and timing clocks on the page's clock,
-/// the CS-80 started from two preset tones and its ribbon, each the
+/// synth80 started from two preset tones and its ribbon, each the
 /// messages the family's own settings give. Fails on the code before it,
 /// where each threw as waiting for its gap.
 #[test]
@@ -821,52 +821,52 @@ fn the_devices_missing_controls_send_their_messages() {
             })
             .collect()
     };
-    let jupiter = of(2);
+    let synth8 = of(2);
     // S8-18, S8-33: key mode split (the third of three bands), the split
     // at C4, the arpeggio on, up and down (the third of four), two
     // octaves (the second of four), on sixteenths (the fourth of four).
     for (controller, value) in [(111, canonical(2, 3)), (112, 60), (113, 127), (114, canonical(2, 4)), (115, canonical(1, 4)), (117, canonical(3, 4))] {
         assert!(
-            jupiter.iter().any(|&(status, data1, data2, _)| status == 0xB0 && data1 == controller && data2 == value),
-            "controller {controller} at {value}: {jupiter:?}"
+            synth8.iter().any(|&(status, data1, data2, _)| status == 0xB0 && data1 == controller && data2 == value),
+            "controller {controller} at {value}: {synth8:?}"
         );
     }
     // The page's clock carried: a start, then six timing clocks a
     // sixteenth (MIDI's 24 a quarter), the first at the start.
-    let real_time: Vec<(u8, u16)> = jupiter.iter().filter(|(status, ..)| *status >= 0xF8).map(|&(status, _, _, at)| (status, at)).collect();
+    let real_time: Vec<(u8, u16)> = synth8.iter().filter(|(status, ..)| *status >= 0xF8).map(|&(status, _, _, at)| (status, at)).collect();
     assert_eq!(real_time.first(), Some(&(0xFA, 0)), "{real_time:?}");
     let clocks: Vec<u16> = real_time.iter().filter(|(status, _)| *status == 0xF8).map(|&(_, at)| at).collect();
     assert!(clocks.len() >= 6 && clocks.windows(2).all(|pair| pair[1] > pair[0]), "{clocks:?}");
     // S80-48: half the ribbon leftwards, 4,096 of its 16,384 positions.
-    let cs = of(3);
-    assert!(cs.windows(2).any(|pair| pair == [(0xB0, 14, 32, 0), (0xB0, 15, 0, 0)]), "{cs:?}");
+    let synth80 = of(3);
+    assert!(synth80.windows(2).any(|pair| pair == [(0xB0, 14, 32, 0), (0xB0, 15, 0, 0)]), "{synth80:?}");
     // S106-41: the portamento switch and its time, both control changes.
     assert!(of(1).len() >= 2 && of(1).iter().all(|&(status, ..)| status == 0xB0), "{:?}", of(1));
     // S80-32 and S80-27: SUSTAIN II is the switch on (byte 76, controller
     // of `sustain_mode`), GLISSANDO the third of GLIDE MODE's bands.
-    assert!(cs.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == 127), "SUSTAIN II: {cs:?}");
+    assert!(synth80.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == 127), "SUSTAIN II: {synth80:?}");
     assert!(
-        cs.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS[2]),
-        "GLISSANDO: {cs:?}"
+        synth80.iter().any(|&(status, _, data2, _)| status == 0xB0 && data2 == neoteletext_audio_instruments::synth80::patch::GLIDE_BANDS[2]),
+        "GLISSANDO: {synth80:?}"
     );
-    // The CS-80's setup holds its two tones' settings.
+    // synth80's setup holds its two tones' settings.
     let Some(SoundOperation::LocalStart { setup, .. }) = sound.iter().find(|operation| matches!(operation, SoundOperation::LocalStart { local: 3, .. })) else {
-        panic!("no CS-80 start: {sound:?}")
+        panic!("no synth80 start: {sound:?}")
     };
     assert!(!setup.is_empty(), "the preset tones in the setup");
 }
 
 const AUDIT_SOUND_PAGE: &str = r#"
-const juno = nt.sound.channels[0].start("synth106");
-juno.portamento(300);
-throws("past the knob's top", RangeError, "FIELD_RANGE: the Juno-106's portamento is 0 to 3000 milliseconds an octave", () => juno.portamento(3001));
-juno.noteOn(60);
-const jupiter = nt.sound.channels[1].start("synth8");
-jupiter.portamento({ mode: "on" });
-jupiter.portamento({ mode: "off" });
-throws("no message for upper only", TypeError, "the portamento mode is off or on", () => jupiter.portamento({ mode: "upper" }));
-const juno60 = nt.sound.channels[2].start("synth60");
-juno60.arpeggio({ mode: "up_and_down" });
+const synth106 = nt.sound.channels[0].start("synth106");
+synth106.portamento(300);
+throws("past the knob's top", RangeError, "FIELD_RANGE: synth106's portamento is 0 to 3000 milliseconds an octave", () => synth106.portamento(3001));
+synth106.noteOn(60);
+const synth8 = nt.sound.channels[1].start("synth8");
+synth8.portamento({ mode: "on" });
+synth8.portamento({ mode: "off" });
+throws("no message for upper only", TypeError, "the portamento mode is off or on", () => synth8.portamento({ mode: "upper" }));
+const synth60 = nt.sound.channels[2].start("synth60");
+synth60.arpeggio({ mode: "up_and_down" });
 const vocoder = nt.sound.channels[3].start("bandvocoder");
 vocoder.carrier("own");
 vocoder.carrier(1);
@@ -875,14 +875,14 @@ done();
 
 /// The defects the documentation audit of 13 December 2026 found in the
 /// devices' own words, each fixed to the specification or the engine:
-/// the Juno-106's portamento takes milliseconds an octave and sends the
+/// synth106's portamento takes milliseconds an octave and sends the
 /// knob's value by S106-41's law, 3 s × (v ÷ 127)², so 300 ms is 40
 /// (127 × √0.1), where it sent the milliseconds as the value and threw
 /// past 127; a note with no velocity is struck at MIDI 1.0's 64 for a
 /// sender without velocity sensitivity (printed page 10), not 100; the
-/// Jupiter-8's portamento switch is sent 127 for on and 0 for off, where
+/// synth8's portamento switch is sent 127 for on and 0 for off, where
 /// it sent 2 and 1, which the engine's switch read as off (it is on from
-/// 64); the Juno-60's arpeggio takes its setting's name `up_and_down`;
+/// 64); synth60's arpeggio takes its setting's name `up_and_down`;
 /// and the vocoder's carrier is sent as the engine reads it, an audio
 /// channel as itself and its own carrier as 127, where "own" was 0, the
 /// engine's channel 0, and channel n was n + 1. Fails on the code before.
@@ -902,11 +902,11 @@ fn the_audits_sound_defects_send_what_the_engine_reads() {
             })
             .collect()
     };
-    let juno = of(1);
-    assert!(juno.contains(&(0xB0, 5, 40)), "the knob at 40 for 300 ms an octave: {juno:?}");
-    assert!(juno.contains(&(0x90, 60, 64)), "MIDI 1.0's velocity 64: {juno:?}");
-    let jupiter = of(2);
-    assert_eq!(jupiter.iter().filter(|(_, controller, _)| *controller == 118).copied().collect::<Vec<_>>(), [(0xB0, 118, 127), (0xB0, 118, 0)]);
+    let synth106 = of(1);
+    assert!(synth106.contains(&(0xB0, 5, 40)), "the knob at 40 for 300 ms an octave: {synth106:?}");
+    assert!(synth106.contains(&(0x90, 60, 64)), "MIDI 1.0's velocity 64: {synth106:?}");
+    let synth8 = of(2);
+    assert_eq!(synth8.iter().filter(|(_, controller, _)| *controller == 118).copied().collect::<Vec<_>>(), [(0xB0, 118, 127), (0xB0, 118, 0)]);
     let vocoder = of(4);
     assert_eq!(vocoder.iter().filter(|(_, controller, _)| *controller == 103).copied().collect::<Vec<_>>(), [(0xB0, 103, 127), (0xB0, 103, 1)], "{vocoder:?}");
 }
@@ -918,11 +918,11 @@ vocoder.set("bands", "24");
 vocoder.set("waveform", "pulse");
 throws("a place is no count", RangeError, "FIELD_RANGE: bands is one of 8, 12, 16, 20, 24, 32, not 5", () => vocoder.set("bands", 5));
 throws("a number that is no count", RangeError, "FIELD_RANGE: bands is one of 8, 12, 16, 20, 24, 32, not 10", () => vocoder.set("bands", 10));
-const jupiter = nt.sound.channels[1].start("synth8");
-jupiter.upper.set("arpeggio_range", 2);
-throws("a range's place is no range", RangeError, "FIELD_RANGE: arpeggio_range is one of 1, 2, 3, 4, not 0", () => jupiter.upper.set("arpeggio_range", 0));
-jupiter.upper.set("vco2_waveform", 3);
-equal("a selector named by words takes a place", jupiter.upper.describe("vco2_waveform").positions[3], "noise");
+const synth8 = nt.sound.channels[1].start("synth8");
+synth8.upper.set("arpeggio_range", 2);
+throws("a range's place is no range", RangeError, "FIELD_RANGE: arpeggio_range is one of 1, 2, 3, 4, not 0", () => synth8.upper.set("arpeggio_range", 0));
+synth8.upper.set("vco2_waveform", 3);
+equal("a selector named by words takes a place", synth8.upper.describe("vco2_waveform").positions[3], "noise");
 done();
 "#;
 
@@ -932,7 +932,7 @@ done();
 /// bands, as it was; a selector named by words still takes a place. Each
 /// position leaves at its band's canonical value: the vocoder's 20 and 24
 /// bands and its pulse at the first values of their ranges (BV-3), the
-/// Jupiter-8's two octaves at the second of four bands (S8-21 item 4,
+/// synth8's two octaves at the second of four bands (S8-21 item 4,
 /// S8-32) and its VCO-2's noise at its own value. Fails on the code before
 /// it, where the number 5 set 32 bands and the engine's selectors were
 /// positions of 0 to 127.
@@ -954,10 +954,10 @@ fn a_selector_named_by_numbers_takes_no_other_number() {
             .collect()
     };
     assert_eq!(of(1), vec![(0xB0, 104, 64), (0xB0, 104, 85), (0xB0, 112, 64)]);
-    let jupiter = of(2);
-    assert!(jupiter.contains(&(0xB0, 115, canonical(1, 4))), "{jupiter:?}");
-    assert!(jupiter.iter().any(|&(_, _, data2)| data2 == 107), "VCO-2's noise: {jupiter:?}");
-    assert_eq!(jupiter.len(), 2, "{jupiter:?}");
+    let synth8 = of(2);
+    assert!(synth8.contains(&(0xB0, 115, canonical(1, 4))), "{synth8:?}");
+    assert!(synth8.iter().any(|&(_, _, data2)| data2 == 107), "VCO-2's noise: {synth8:?}");
+    assert_eq!(synth8.len(), 2, "{synth8:?}");
 }
 
 /// Section 9.1: `DOMException` is a global of every context, the second
