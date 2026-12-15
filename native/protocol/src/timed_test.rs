@@ -25,6 +25,16 @@ pub const EVENTS_AT_THE_TICK: &str = "events-at-the-tick";
 /// "The device buffer left at 480 frames": the sound helper never asks
 /// for the small buffer of RULE-97.
 pub const USUAL_DEVICE_BUFFER: &str = "usual-device-buffer";
+/// "The device slow to open again": the sound helper's opening of the
+/// output device at another buffer for RULE-97 takes
+/// [`SLOW_DEVICE_REOPEN_MS`] more, as a busy build host's took when a
+/// page's first notes went unheard (TODO-8275).
+pub const SLOW_DEVICE_REOPEN: &str = "slow-device-reopen";
+/// How much longer "the device slow to open again" takes: from the local
+/// sound's start to the device opened again at its small buffer in the
+/// failing run of 15 December 2026 on foundintelquiet4060 (2.8 seconds,
+/// TODO-8275).
+pub const SLOW_DEVICE_REOPEN_MS: u64 = 2_800;
 /// "The tick left unlocked, with paint points at the ticks" (RULE-98).
 pub const UNLOCKED: &str = "unlocked";
 

@@ -193,7 +193,13 @@ impl Device {
     /// answer. This waits for the instrument process, and is called before
     /// the mixers' lock is taken.
     pub(super) fn new(id: u16, link: &Arc<Link>, start: &LocalStart, banks: Vec<Vec<u8>>) -> Option<Box<Self>> {
+        // RULE-66's hops of a local sound's start (TODO-8275): asked of the
+        // instrument process, and made.
+        #[cfg(feature = "timed-test")]
+        protocol::timed_test::mark("sound", "local-asked", Instant::now(), format_args!(""));
         let local = link.start(start, banks)?;
+        #[cfg(feature = "timed-test")]
+        protocol::timed_test::mark("sound", "local-made", Instant::now(), format_args!(""));
         Some(Box::new(Self {
             id,
             instance: 0,
@@ -923,6 +929,9 @@ fn place_one(strip: &mut Strip, entry: &Entry, exclusive: &[u8], now: u64, step_
             }
             if let Some(device) = strip.devices.get_mut(index) {
                 device.stage = Stage::Playing;
+                // When its begin took effect on the audio thread (TODO-8275).
+                #[cfg(feature = "timed-test")]
+                protocol::timed_test::mark("sound", "local-begun", Instant::now(), format_args!(""));
             }
             Visit::Done
         }
