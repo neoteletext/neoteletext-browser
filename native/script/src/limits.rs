@@ -360,32 +360,49 @@ pub const MEASURED_FULL_REGIS_PAGE_BYTES: usize = 16_384_367;
 /// The most bytes the host holds for one container outside the
 /// WebAssembly memory: tables, staged output, the log, the shared store
 /// (script-api.md section 10.1 rule 7; the security review's finding
-/// S-06, TODO-7272). Derivation (rdm TODO-8142, DEC-8338: every published
-/// bound reachable, each bound set by a measured need): a ReGIS page with
-/// its drawings and their contents full
-/// ([`MEASURED_FULL_REGIS_PAGE_BYTES`]), with the network buffers and the
-/// components full beside it, and about 4 MiB more for what has no table
-/// bound of its own (timers, listeners, scopes, the shared store, the log
-/// and running animations), taken up to a whole 24 MiB. It was 8 MiB,
-/// which refused a page at about 2,300 of the 12,157 drawings published
-/// to it. Memory per tab: one container a script host process (the
-/// script-host program holds one), whose operating-system limit
-/// [`SCRIPT_PROCESS_MEMORY_BYTES`] still holds it with the WebAssembly
-/// memory and the scripts' stack (asserted below).
-pub const MAX_HOST_STATE_BYTES: usize = 24 * 1024 * 1024;
+/// S-06, TODO-7272). Derivation (rdm TODO-8142, DEC-8338 items 2 and 4:
+/// every published bound reachable, and memory bounds sized for machines
+/// with gigabytes, with generous headroom over the largest measured
+/// legitimate use, never trimmed to it): the heaviest page measured, a
+/// ReGIS page with its drawings and their contents full
+/// ([`MEASURED_FULL_REGIS_PAGE_BYTES`], 16.4 MB), about four times over,
+/// so that a page may hold its renderer's tables full and as much again
+/// in timers, listeners, scopes, the shared store, the log and running
+/// animations (asserted below with the network buffers and the
+/// components full beside it). It was 8 MiB, which refused a page at
+/// about 2,300 of the 12,157 drawings published to it, then 24 MiB, the
+/// measured need with 4 MiB of room. It stays a bound: what a hostile
+/// page can make the host hold for its tab is 64 MiB, beside the
+/// WebAssembly memory's 64 MiB. Memory per tab: one container a script
+/// host process (the script-host program holds one), whose
+/// operating-system limit [`SCRIPT_PROCESS_MEMORY_BYTES`] holds it with
+/// the WebAssembly memory and the scripts' stack (asserted below).
+pub const MAX_HOST_STATE_BYTES: usize = 64 * 1024 * 1024;
 /// The room [`MAX_HOST_STATE_BYTES`] keeps, beside the tables' own
 /// bounds at their fullest, for what is charged its bytes with no table
 /// bound of its own: timers, listeners, scopes, the shared store, the log
-/// and running animations (REQ-7743 item 2). The figure is the part of
-/// the whole 24 MiB the tables leave, about 4 MiB.
-const UNTABLED_ROOM_BYTES: usize = 4 * 1024 * 1024;
+/// and running animations (REQ-7743 item 2): at least as much as the
+/// heaviest page's tables (DEC-8338 item 4, headroom for applications).
+const UNTABLED_ROOM_BYTES: usize = MEASURED_FULL_REGIS_PAGE_BYTES;
 const _: () = assert!(
     MEASURED_FULL_REGIS_PAGE_BYTES + crate::host::web::limits::MAX_NETWORK_BUFFER_BYTES + crate::ui::limits::MAX_UI_STATE_BYTES + UNTABLED_ROOM_BYTES
         <= MAX_HOST_STATE_BYTES
 );
 /// The operating system's limit on a script-host process's memory, set by
-/// the program that runs the library (work package F3).
-pub const SCRIPT_PROCESS_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+/// the program that runs the library (work package F3). A backstop: the
+/// container's memory and the host's state are bounded first, so that a
+/// counting fault ends the process rather than reaching the machine.
+/// Derivation (DEC-8338 item 4, rdm TODO-8341): the scripts' stack, the
+/// WebAssembly memory and [`MAX_HOST_STATE_BYTES`] at their most (136
+/// MiB), with the process's own room beside them: the compiled module,
+/// the runtime and the snapshot's pages (the benchmark set's whole
+/// processes measured 4.7 to 46.8 MiB, `docs/sandboxing.md` section 15),
+/// taken up to 256 MiB. It was 128 MiB, which held the stack, a full
+/// WebAssembly memory and the 24 MiB host state with 32 MiB beside.
+pub const SCRIPT_PROCESS_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+// The process's own room beside the three bounded parts is at least the
+// largest whole script-host process measured (46.8 MiB, rounded up).
+const _: () = assert!(SCRIPT_STACK_BYTES + WASM_MEMORY_BYTES + MAX_HOST_STATE_BYTES + 47 * 1024 * 1024 <= SCRIPT_PROCESS_MEMORY_BYTES);
 /// The stack of the thread a program that runs the library runs the
 /// scripts on. The module's compiled code runs on it, bounded by
 /// [`MAX_WASM_STACK_BYTES`], with the host's own frames beside (DEC-7699
