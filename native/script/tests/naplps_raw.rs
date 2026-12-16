@@ -108,7 +108,7 @@ fn typed_calls_after_a_fragment_that_changed_every_state_draw_as_they_do_alone()
 }
 
 #[test]
-fn definitions_reset_blinks_and_clearing_are_refused_by_name() {
+fn definitions_reset_and_clearing_are_refused_by_name() {
     for (bytes, command) in [
         (&[ESC, 0x40, 0x21][..], "DEF MACRO"),
         (&[ESC, 0x41, 0x21], "DEFP MACRO"),
@@ -116,10 +116,7 @@ fn definitions_reset_blinks_and_clearing_are_refused_by_name() {
         (&[ESC, 0x43, 0x21], "DEF DRCS"),
         (&[ESC, 0x44, 0x41], "DEF TEXTURE"),
         (&[ESC, 0x45], "END"),
-        (&[ESC, 0x4E], "BLINK START"),
-        (&[ESC, 0x5E], "BLINK STOP"),
         (&[SO, 0x20, 0x7F, 0x7F], "RESET"),
-        (&[SO, 0x3E, 0x50, 0x3F, 0x40, 0x45, 0x45, 0x40], "BLINK"),
         (&[0x0C], "clear screen"),
         (&[0x18], "CAN"),
         (&[0x07], "BEL"),
@@ -140,6 +137,26 @@ fn the_colour_map_and_wait_are_the_backdrop_s_alone() {
     }
     assert!(paint_as(Target::Backdrop, &raw(Program::new(), &set_colour)).is_ok());
     assert!(paint_as(Target::Backdrop, &raw(Program::new(), &wait)).is_ok());
+}
+
+/// DEC-7729 and DEC-8338: a blink is written raw in the picture stream,
+/// by the BLINK PDI or by BLINK START and STOP, at any speed the format
+/// holds (one tenth on and one off here), as SET COLOR is; in a macro, a
+/// DRCS character or a texture, where BLINK does nothing (ANIM-11), it is
+/// refused by name. Before, every raw blink was refused.
+#[test]
+fn blinks_are_written_raw_in_the_picture_stream_only() {
+    let blink = [SO, 0x3E, 0x50, 0x3F, 0x40, 0x41, 0x41, 0x40];
+    let start = [ESC, 0x4E];
+    let stop = [ESC, 0x5E];
+    for bytes in [&blink[..], &start, &stop] {
+        assert!(paint_as(Target::Backdrop, &raw(Program::new(), bytes)).is_ok(), "{bytes:02X?}");
+    }
+    for target in [Target::Symbol, Target::Pattern] {
+        refused_naming(target, &blink, "BLINK");
+        refused_naming(target, &start, "BLINK START");
+        refused_naming(target, &stop, "BLINK STOP");
+    }
 }
 
 #[test]

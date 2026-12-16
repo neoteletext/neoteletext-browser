@@ -26,13 +26,11 @@
 
 use std::collections::VecDeque;
 
-use neoteletext_core::consts::COLOUR_MAP_ENTRIES;
 use protocol::script::Batch;
-use protocol::script::batch::TeletextSettings;
 
 use super::limits::{
-    MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND,
-    NAPLPS_REPAINT_TICKS, SECOND_TICKS,
+    MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND, NAPLPS_REPAINT_TICKS,
+    SECOND_TICKS,
 };
 use crate::work_meter::Meter;
 
@@ -128,11 +126,6 @@ pub struct Rates {
     navigations: Window,
     /// The tick of the last new generation of the page's NAPLPS picture.
     generation: Option<u64>,
-    /// Each Colour Map entry's value as last set, and the ticks it was
-    /// changed at within the last second: all 32, since a page redefines
-    /// CLUTs 0 and 1 by X/28/4 as well as CLUTs 2 and 3 (EN 300 706
-    /// clause 12.4).
-    colours: [(Option<u16>, Window); COLOUR_MAP_ENTRIES],
 }
 
 /// The bytes of renderer output `batch` carries, of every kind (section
@@ -247,23 +240,6 @@ impl Rates {
         if self.navigations.add(tick, usize::from(batch.navigate.is_some())) > MAX_NAVIGATIONS_PER_SECOND {
             return Err(Passed("MAX_NAVIGATIONS_PER_SECOND"));
         }
-        batch.teletext_settings.as_ref().map_or(Ok(()), |settings| self.colours(tick, settings))
-    }
-
-    /// Counts the redefinitions a settings section makes: an entry whose
-    /// value differs from the one last set. The section is whole, so an
-    /// entry it leaves out is back at its default, which is a value too.
-    fn colours(&mut self, tick: u64, settings: &TeletextSettings) -> Result<(), Passed> {
-        for (entry, (last, changes)) in (0_u8..).zip(&mut self.colours) {
-            let now = settings.colours.iter().find(|(named, _)| *named == entry).map(|(_, colour)| *colour);
-            if now == *last {
-                continue;
-            }
-            *last = now;
-            if changes.add(tick, 1) > MAX_COLOUR_SETS_PER_SECOND {
-                return Err(Passed("MAX_COLOUR_SETS_PER_SECOND"));
-            }
-        }
         Ok(())
     }
 
@@ -284,22 +260,20 @@ impl Rates {
         self.drawing.seen = now;
     }
 
-    /// A page context ended: the next page's colours and picture start
-    /// afresh, and what the channel's scripts spent of a second stays
-    /// spent, so that changing page restores no budget.
+    /// A page context ended: the next page's picture starts afresh, and
+    /// what the channel's scripts spent of a second stays spent, so that
+    /// changing page restores no budget.
     pub fn page_ended(&mut self) {
         self.generation = None;
-        for (last, _) in &mut self.colours {
-            *last = None;
-        }
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "a test")]
 mod tests {
+    use protocol::script::batch::{MAX_BATCH_BYTES, NaplpsAppend, SoundOperation, TeletextSettings};
+
     use super::*;
-    use protocol::script::batch::{MAX_BATCH_BYTES, NaplpsAppend, SoundOperation};
 
     fn regis(bytes: usize) -> Batch {
         Batch { regis: Some(vec![b' '; bytes]), ..Batch::new(0) }
@@ -377,36 +351,23 @@ mod tests {
         assert_eq!(rates.count(2, &generation(10, false)), Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND")), "drawn by the player since");
     }
 
-    /// Section 10.5 and the security review's finding S-10: one colour
-    /// entry is redefined at most `MAX_COLOUR_SETS_PER_SECOND` times in a
-    /// second of ticks; a section that repeats a value redefines nothing.
+    /// A colour entry redefined every tick for two seconds is never
+    /// refused, in CLUTs 2 and 3 or in CLUTs 0 and 1: the owner dropped the
+    /// count of changes a second (DEC-7724, DEC-7729). It ended the script
+    /// host at the seventh change in a second before.
     #[test]
-    fn a_colour_entry_is_redefined_at_most_six_times_a_second() {
-        let set =
-            |colour: u16| Batch { teletext_settings: Some(TeletextSettings { colours: vec![(17, colour)], ..TeletextSettings::default() }), ..Batch::new(0) };
-        let mut rates = Rates::default();
-        for change in 0..MAX_COLOUR_SETS_PER_SECOND {
-            let tick = u64::try_from(change).unwrap();
-            assert_eq!(rates.count(tick, &set(u16::try_from(change).unwrap() + 1)), Ok(()), "change {change}");
-            assert_eq!(rates.count(tick, &set(u16::try_from(change).unwrap() + 1)), Ok(()), "the same value again");
+    fn a_colour_entry_redefined_every_tick_is_never_refused() {
+        const TWO_SECONDS_OF_TICKS: u64 = 120;
+        for entry in [17_u8, 2] {
+            let set = |colour: u16| Batch {
+                teletext_settings: Some(TeletextSettings { colours: vec![(entry, colour)], ..TeletextSettings::default() }),
+                ..Batch::new(0)
+            };
+            let mut rates = Rates::default();
+            for tick in 0..TWO_SECONDS_OF_TICKS {
+                assert_eq!(rates.count(tick, &set(u16::try_from(tick % 2).unwrap())), Ok(()), "entry {entry}, tick {tick}");
+            }
         }
-        assert_eq!(rates.count(30, &set(0xFFF)), Err(Passed("MAX_COLOUR_SETS_PER_SECOND")));
-        // Another entry has its own count; leaving an entry out is a
-        // change of it, back to its default.
-        let mut rates = Rates::default();
-        assert_eq!(rates.count(0, &set(1)), Ok(()));
-        let other = Batch { teletext_settings: Some(TeletextSettings { colours: vec![(18, 5)], ..TeletextSettings::default() }), ..Batch::new(0) };
-        assert_eq!(rates.count(1, &other), Ok(()));
-        assert_eq!(rates.colours[17].1.total, 2, "entry 17 was set and then left out");
-        assert_eq!(rates.colours[18].1.total, 1);
-        // CLUTs 0 and 1, which X/28/4 redefines, are held the same way.
-        let low =
-            |colour: u16| Batch { teletext_settings: Some(TeletextSettings { colours: vec![(2, colour)], ..TeletextSettings::default() }), ..Batch::new(0) };
-        let mut rates = Rates::default();
-        for change in 0..MAX_COLOUR_SETS_PER_SECOND {
-            assert_eq!(rates.count(u64::try_from(change).unwrap(), &low(u16::try_from(change).unwrap() + 1)), Ok(()), "change {change}");
-        }
-        assert_eq!(rates.count(30, &low(0xFFF)), Err(Passed("MAX_COLOUR_SETS_PER_SECOND")));
     }
 
     /// Section 10.5: navigations a second; sound commands are held only to

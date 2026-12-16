@@ -6,8 +6,7 @@
 //! bytes a helper's messages may wait in (`budget`);
 //! civil-calendar arithmetic (`calendar`); the developer console's entries
 //! (`console`); the viewer keys and their sealed file (`viewer_keys`); which
-//! frames are sent (`frames`, measured by the latency test), and the bound
-//! on a page's large-area flashing they are held to (`flash_meter`); what of each
+//! frames are sent (`frames`, measured by the latency test); what of each
 //! channel's sound is heard (`hearing`); history and `history.txt`
 //! (`history`); hyperlinks (`links`); the pipes written by threads of
 //! their own (`outbox`); the session file, `session.txt` (`restore`); the
@@ -37,7 +36,6 @@ pub mod budget;
 pub mod calendar;
 pub mod console;
 pub mod dropped;
-pub mod flash_meter;
 pub mod frames;
 pub mod grants;
 pub mod hearing;

@@ -18,7 +18,7 @@ use protocol::script::batch::{Label, TeletextRow, TeletextSettings, TeletextSide
 use protocol::script::teletext::control_handle;
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, MAX_LABEL_BYTES, Renderer};
 
-use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
+use super::limits::{BLIT_CODES, LOCAL_TRIPLETS, MAX_CONTROLS, TELETEXT_DEFINABLE_COLOURS};
 use super::{BOX_SHIFT, CONCEAL_SHIFT, FLASH_SHIFT, HOLD_SHIFT, MOSAIC_SHIFT, NONE, ON, SEPARATED};
 use crate::host::{Host, Payload, Reply};
 use crate::limits::TICKS_PER_SECOND;
@@ -693,50 +693,24 @@ fn the_colour_map_defines_entries_and_never_entry_8() {
     assert_eq!(given, vec![9, 10, 11, 12, 13, 14, 15, 0, 1, 3, 4, 5, 6, 7]);
 }
 
-/// Section 10.5 and the security review's finding S-10 (TODO-7276): one
-/// entry changes at most `MAX_COLOUR_SETS_PER_SECOND` times in any
-/// second, whatever a script asks; a change past the rate does not throw,
-/// the latest value waits, the decoder is told when to wake for it, and
-/// it is applied at the first step the rate allows.
+/// DEC-7724 and DEC-7729: an entry changes as often as the script sets
+/// it, every tick for three seconds, each change in its own step's batch,
+/// and nothing waits for a later step. Before, six changes a second went
+/// and the rest waited.
 #[test]
-fn a_colour_entry_changes_at_most_six_times_a_second() {
+fn a_colour_entry_changes_every_tick_it_is_set() {
     let mut host = host();
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000, 0], "flasher"), Reply::Int(16));
+    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000, 0], "fade"), Reply::Int(16));
     let _ = batch(&mut host);
-    // Every tick for three seconds, alternating black and white: the
-    // review's flashing page.
-    let mut changes: Vec<u64> = vec![0];
     for tick in 1..=3 * TICKS_PER_SECOND {
         host.begin_step(tick);
-        let asked = if tick % 2 == 0 { 0x000 } else { 0xFFF };
-        assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[16, asked]), Reply::Undefined, "nothing throws");
-        if batch(&mut host).teletext_settings.is_some() {
-            changes.push(tick);
-        }
+        let asked = i32::try_from(tick % 16).unwrap() * 0x111;
+        assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[16, asked]), Reply::Undefined);
+        let step = batch(&mut host);
+        assert_eq!(step.teletext_settings.map(|settings| settings.colours), Some(vec![(16, u16::try_from(asked).unwrap())]), "tick {tick}");
+        let page = step.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap();
+        assert_eq!(page.next_due, None, "nothing waits");
     }
-    for (at, tick) in changes.iter().enumerate() {
-        let within = changes[at..].iter().filter(|later| **later < tick + TICKS_PER_SECOND).count();
-        assert!(within <= MAX_COLOUR_SETS_PER_SECOND, "{within} changes in the second from tick {tick}: {changes:?}");
-    }
-    assert!(changes.len() >= 3 * MAX_COLOUR_SETS_PER_SECOND, "the rate allows six a second: {changes:?}");
-
-    // A value that waits is applied with no further call, and the decoder
-    // is told the tick to wake at.
-    let mut host = self::host();
-    assert_eq!(text(&mut host, Op::TT_COLOUR_DEFINE, &[0x000, 0], "flasher"), Reply::Int(16));
-    for colour in 1..=6 {
-        assert_eq!(call(&mut host, Op::TT_COLOUR_SET, &[16, colour]), Reply::Undefined);
-    }
-    let first = batch(&mut host);
-    assert_eq!(first.teletext_settings.unwrap().colours, vec![(16, 5)], "the define and five sets; the sixth waits");
-    let page = first.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap();
-    assert_eq!(page.next_due, Some(TICKS_PER_SECOND));
-    host.begin_step(TICKS_PER_SECOND - 1);
-    assert_eq!(batch(&mut host).teletext_settings, None);
-    host.begin_step(TICKS_PER_SECOND);
-    let later = batch(&mut host);
-    assert_eq!(later.teletext_settings.unwrap().colours, vec![(16, 6)]);
-    assert_eq!(later.state.unwrap().into_iter().find(|state| state.context == ContextId::Page).unwrap().next_due, None);
 }
 
 /// Sections 5.1, 5.5 and 5.6 and EN 300 706 Table 4: the page's settings

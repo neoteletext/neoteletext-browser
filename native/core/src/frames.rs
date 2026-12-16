@@ -23,19 +23,14 @@
 //! draws alone (TODO-6563 item 3). A frame that comes whole, or after one
 //! this window did not see, is compared and sent whole.
 //!
-//! Every frame of a page passes here, whatever drew it, so here too a page
-//! is held to at most three large-area flashes in any second
-//! ([`crate::flash_meter`], rdm TODO-7276): a frame that would pass that
-//! is held as a frame that comes too soon is, the newest kept, until the
-//! second allows it.
+//! No frame is held for flashing: the owner removed the large-area flash
+//! meter with every other rule taken from WCAG (DEC-7729).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, PageKey, ROWS};
 use protocol::frame::{self, PageArea};
-
-use crate::flash_meter::{self, Meter};
 
 /// The least time between two frames of one page on each of its clocks
 /// (finding F-11): one tick of the presentation clock, a sixtieth of a
@@ -132,9 +127,6 @@ struct Held {
     /// It came after an input to its page that no frame has answered, so
     /// the input's clock may let it go.
     after_input: bool,
-    /// It would have made a large area of the page flash too fast: no
-    /// clock lets it go before this (TODO-7276).
-    not_before: Option<Instant>,
 }
 
 /// The frames sent of each visible page, and which of them hold a newer
@@ -152,8 +144,6 @@ pub struct Frames {
     /// The cells of each visible page whose look was asked for: a frame
     /// that changes nothing else is the look's.
     looks: BTreeMap<PageKey, Cells>,
-    /// How each visible page's places have flashed in the frames sent.
-    meters: BTreeMap<PageKey, Meter>,
 }
 
 /// Whether a clock that last let a frame go at `at`, or never, lets one go
@@ -185,7 +175,6 @@ impl Frames {
         self.held.retain(|key, _| visible.contains(key));
         self.inputs.retain(|key| visible.contains(key));
         self.looks.retain(|key, _| visible.contains(key));
-        self.meters.retain(|key, _| visible.contains(key));
         self.visible = visible;
     }
 
@@ -233,8 +222,7 @@ impl Frames {
         }
         self.held.remove(&key);
         let Some(last) = self.sent.get_mut(&key) else {
-            let states = flash_meter::states(current.palette, current.screen, current.indices);
-            return self.send(key, current, &states, Kind::Content, false, now);
+            return self.send(key, current, Kind::Content, false, now);
         };
         // A rectangle laid over the frame this window saw last; anything
         // else may have changed the whole page.
@@ -253,21 +241,10 @@ impl Frames {
         let by_own = open(last.clock(kind), now);
         let by_input = !by_own && after_input && open(last.input_at, now);
         if !by_own && !by_input {
-            self.held.insert(key, Held { kind, after_input, not_before: None });
+            self.held.insert(key, Held { kind, after_input });
             return None;
         }
-        let states = flash_meter::states(current.palette, current.screen, current.indices);
-        if let Err(until) = self.flashing(key, &states, now) {
-            self.held.insert(key, Held { kind, after_input, not_before: Some(until) });
-            return None;
-        }
-        self.send(key, current, &states, kind, by_input, now)
-    }
-
-    /// Whether a frame of `key` showing `states` may go at `now` by the
-    /// flash bound; when not, when it may.
-    fn flashing(&self, key: PageKey, states: &[flash_meter::State], now: Instant) -> Result<(), Instant> {
-        self.meters.get(&key).map_or(Ok(()), |meter| meter.check(states, now))
+        self.send(key, current, kind, by_input, now)
     }
 
     /// What `current` changed against `last`, the last frame sent for
@@ -306,8 +283,7 @@ impl Frames {
         let sent = self.sent.get(&key)?;
         let own = opens(sent.clock(held.kind), sent.at);
         let by_input = (held.after_input && self.inputs.contains(&key)).then(|| opens(sent.input_at, sent.at)).flatten();
-        let clock = own.into_iter().chain(by_input).min();
-        clock.map(|at| held.not_before.map_or(at, |not_before| at.max(not_before)))
+        own.into_iter().chain(by_input).min()
     }
 
     /// The held frames whose interval has passed, each with its page and
@@ -321,24 +297,19 @@ impl Frames {
         for key in due {
             let Some(held) = self.held.remove(&key) else { continue };
             let Some(image) = current(key) else { continue };
-            let states = flash_meter::states(image.palette, image.screen, image.indices);
-            if let Err(until) = self.flashing(key, &states, now) {
-                self.held.insert(key, Held { not_before: Some(until), ..held });
-                continue;
-            }
             let by_input = self.sent.get(&key).is_some_and(|last| !open(last.clock(held.kind), now));
-            if let Some((version, encoded)) = self.send(key, image, &states, held.kind, by_input, now) {
+            if let Some((version, encoded)) = self.send(key, image, held.kind, by_input, now) {
                 sent.push((key, version, encoded));
             }
         }
         sent
     }
 
-    /// Sends `current`, whose places are in `states`, as `key`'s next
+    /// Sends `current` as `key`'s next
     /// frame, of `kind`, let go by the input's clock when `by_input`: in
     /// the area form when only a rectangle of it changed since the last
     /// frame sent, in the same colours, else whole against the last.
-    fn send(&mut self, key: PageKey, current: Current<'_>, states: &[flash_meter::State], kind: Kind, by_input: bool, now: Instant) -> Option<(u32, Vec<u8>)> {
+    fn send(&mut self, key: PageKey, current: Current<'_>, kind: Kind, by_input: bool, now: Instant) -> Option<(u32, Vec<u8>)> {
         let last = self.sent.get(&key);
         let version = last.map_or(0, |last| last.version.wrapping_add(1));
         // The rectangle that alone changed, when the colours did not.
@@ -394,12 +365,6 @@ impl Frames {
             (None, _) => Image { palette: current.palette.to_vec(), screen: current.screen, indices: current.indices.to_vec() },
         };
         self.sent.insert(key, Sent { version, image, pending: None, seen: current.serial, at, look_at, input_at });
-        match self.meters.get_mut(&key) {
-            Some(meter) => meter.record(states, now),
-            None => {
-                self.meters.insert(key, Meter::new(states, now));
-            }
-        }
         Some((version, encoded))
     }
 }
@@ -561,9 +526,7 @@ mod tests {
     /// Finding F-11: a decoder alternating two images for one visible page
     /// a thousand times a second, for a second, gets at most one frame a
     /// field through, the newest held frame sent when its interval is up,
-    /// and the last image is the one the interface ends with. The images
-    /// differ in one cell, too small an area for the flash bound
-    /// (TODO-7276), which a whole page alternating would meet first.
+    /// and the last image is the one the interface ends with.
     #[test]
     fn a_page_s_frames_are_sent_at_most_once_a_field() {
         const SENDS: u32 = 1_000;

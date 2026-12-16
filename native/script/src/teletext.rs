@@ -1400,12 +1400,12 @@ impl Teletext {
                 if name.len() > MAX_LABEL_BYTES {
                     return Err(range("MAX_LABEL_BYTES", &format!("a colour's name is at most {MAX_LABEL_BYTES} bytes of UTF-8")));
                 }
-                self.colours.define(colour, level35, tick).map(Reply::Int)
+                self.colours.define(colour, level35).map(Reply::Int)
             }
             Op::TT_COLOUR_SET => {
                 let [entry, colour] = exactly(op, ints)?;
                 no_payload(op, payload)?;
-                self.colours.set(entry, colour, tick).map(|()| Reply::Undefined)
+                self.colours.set(entry, colour).map(|()| Reply::Undefined)
             }
             _ => Err(Reply::Type(format!("operation {op:?} is not the teletext page's"))),
         }
@@ -1608,12 +1608,11 @@ impl Slot {
         })
     }
 
-    /// A step begins at the presentation tick `tick`: colours that waited
-    /// for their rate are applied, and cycles that ran once have ended.
+    /// A step begins at the presentation tick `tick`: cycles that ran once
+    /// have ended.
     pub fn begin_step(&mut self, tick: u64) {
         if let Some(held) = self.0.as_mut() {
             held.tick = tick;
-            held.colours.begin_step(tick);
             held.sprites.begin_step(tick);
         }
     }
@@ -1718,15 +1717,12 @@ impl Slot {
         self.0.as_ref().map_or(0, |held| held.batch_bytes())
     }
 
-    /// The tick `context` next needs a step at with no input: for the
-    /// page context, when a colour that waits for its rate can be
-    /// applied; for either, when a cycle of its sprites that the host
-    /// runs has a frame to send or can be started again in phase.
+    /// The tick `context` next needs a step at with no input: when a
+    /// cycle of its sprites that the host runs has a frame to send or can
+    /// be started again in phase.
     #[must_use]
     pub fn next_due(&self, context: ContextId, tick: u64) -> Option<u64> {
-        let colours = if context == ContextId::Page { self.0.as_ref().and_then(|held| held.colours.next_due(tick)) } else { None };
-        let sprites = self.drawn_by(context).and_then(|held| held.sprites.next_drive(context, tick));
-        [colours, sprites].into_iter().flatten().min()
+        self.drawn_by(context).and_then(|held| held.sprites.next_drive(context, tick))
     }
 
     /// Adds the step's teletext sections to `batch`.

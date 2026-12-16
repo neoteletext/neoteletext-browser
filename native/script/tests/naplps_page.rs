@@ -71,7 +71,7 @@ fn a_script_paints_through_nt_naplps() {
         throws("an op the standard has not", TypeError, "", () => n.paint([{ op: "circle" }]));
         throws("a coordinate past the unit screen", RangeError, "", () => n.paint([{ op: "pointSet", to: [1, 0] }]));
         throws("RESET in a fragment", TypeError, "", () => n.paint([{ op: "raw", bytes: [0x0e, 0x20, 0x7f, 0x7f] }]));
-        throws("a blink too fast", RangeError, "MIN_BLINK_CYCLE_TENTHS", () => n.paint([{ op: "blink", groups: [{ to: 0, on: 1, off: 1 }] }]));
+        equal("a blink of one tenth on and one off", n.paint([{ op: "blink", groups: [{ to: 0, on: 1, off: 1 }] }]), undefined);
         const size = n.measure("abc");
         check("measure", Math.abs(size.width - 0.075) < 1e-9 && Math.abs(size.height - 0.0390625) < 1e-9);
         throws("not built yet", TypeError, "nt.naplps.animate", () => n.animate("x", [], {}));

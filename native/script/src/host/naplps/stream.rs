@@ -27,7 +27,6 @@ use naplps::limits::{MAX_PDI_BYTES, MAX_VERTICES};
 use naplps::operand::{Domain, Reader};
 use naplps::{Rounding, multi_value_operand, unit_steps};
 
-use super::limits::MIN_BLINK_CYCLE_TENTHS;
 use super::raw;
 use super::writer::{self, Run};
 use crate::host::Reply;
@@ -1792,16 +1791,6 @@ impl<'a> Encoder<'a> {
                     let off = tenths("off", &mut group)?.ok_or_else(|| at.type_error("the member \"off\" is required"))?;
                     let delay = tenths("delay", &mut group)?;
                     group.finish(&["to", "on", "off", "delay"])?;
-                    // At most three flashes a second (WCAG 2.2 success
-                    // criterion 2.3.1; the security review of 3 December
-                    // 2026, finding P02-1). An interval of 0 only ends the
-                    // process (clause 5.3.2.7.4), so it flashes nothing.
-                    if on != 0 && off != 0 && u32::from(on).saturating_add(u32::from(off)) < MIN_BLINK_CYCLE_TENTHS {
-                        return Err(at.range(
-                            "MIN_BLINK_CYCLE_TENTHS",
-                            &format!("a blink's on and off together are at least {MIN_BLINK_CYCLE_TENTHS} tenths of a second, three flashes a second"),
-                        ));
-                    }
                     if delay.is_none() && index != last {
                         return Err(at.rule(
                             &clause("5.3.2.7.3"),

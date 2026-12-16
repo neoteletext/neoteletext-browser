@@ -36,9 +36,6 @@ pub const PALETTE_BITS: u8 = 4;
 pub const NAPLPS_COLOURS: i32 = 1 << PALETTE_BITS;
 /// The longest name of a defined colour, in bytes.
 pub const MAX_COLOUR_NAME_BYTES: usize = 32;
-/// The most redefinitions of one colour entry in a second (section 10.5),
-/// which every renderer holds: the script library's one definition.
-pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
 /// The most blink processes: one for every pair of the colour map's
 /// entries, the renderer's `blink_pairs` (ANSI X3.110-1983 section
 /// 5.3.2.7.4; REQ-7743 item 4), which replaced its count of 32.
@@ -46,9 +43,6 @@ pub const MAX_BLINKS: usize = naplps::limits::blink_pairs(PALETTE_BITS as u32);
 /// The longest interval of a blink, in tenths of a second: an operand
 /// byte's six bits (ANSI X3.110-1983 section 5.3.2.7).
 pub const MAX_BLINK_TENTHS: i32 = 63;
-/// The shortest cycle of a blink that flashes (section 10.5): the script
-/// library's one definition.
-pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 
 /// The ticks between two generations (section 10.6).
 pub const NAPLPS_REPAINT_TICKS: u64 = 30;
