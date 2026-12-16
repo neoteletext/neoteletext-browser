@@ -48,7 +48,7 @@ use crate::json::{self, Fields, Path, Value};
 use crate::limits::regis::{
     API_SCREEN_HEIGHT, API_SCREEN_WIDTH, DEFAULT_LAYER, DEFINABLE_LOCATIONS, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS,
     MACROGRAPHS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_DRAWING_RECORD_BYTES,
-    MAX_FILL_VERTICES, MAX_FRAME, MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS,
+    MAX_FILL_VERTICES, MAX_FRAME, MAX_FRAME_ENTRIES, MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS,
     MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
 };
 use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
@@ -217,7 +217,7 @@ pub(crate) fn prelude_bounds() -> Vec<(&'static str, i64)> {
         ("maxStagedBytes", whole(regis::limits::MAX_STAGED_BYTES)),
         ("maxDepth", whole(MAX_DRAWING_DEPTH)),
         ("layers", i64::from(LAYERS)),
-        ("maxFrames", whole(MAX_OBJECT_FRAMES)),
+        ("maxFrames", whole(MAX_FRAME_ENTRIES)),
         ("maxPaintRate", i64::from(MAX_PAINT_RATE)),
         ("maxWatchedPaintings", whole(MAX_WATCHED_PAINTINGS)),
         ("macrographs", whole(MACROGRAPHS)),
@@ -1155,8 +1155,8 @@ impl Attributes {
                 if items.is_empty() {
                     return Err(at.expected("1 or more ids, or null", value));
                 }
-                if items.len() > MAX_OBJECT_FRAMES {
-                    return Err(at.range("MAX_OBJECT_FRAMES", &format!("a frame list has at most {MAX_OBJECT_FRAMES} entries")));
+                if items.len() > MAX_FRAME_ENTRIES {
+                    return Err(at.range("MAX_FRAME_ENTRIES", &format!("a frame list has at most {MAX_FRAME_ENTRIES} entries")));
                 }
                 items.iter().enumerate().map(|(index, item)| reference(item, &at.item(index))).collect::<Result<Vec<u16>, Reply>>()?
             });
@@ -1969,6 +1969,7 @@ impl Host {
             return Err(range("MAX_MACROGRAPH_BYTES", "the macrographs hold as many bytes as they may (VT section 9.1)"));
         }
         let letter = letter_of(index);
+        check::calls_itself(&pieces, letter).map_err(|reply| at_path(&contents_at, reply))?;
         // A drawing written to call this macrograph is read again with the
         // new body where it calls it: the receiver replays it so.
         let new = Macrograph { owner: context, id: id.into(), pieces, body: body.len() };

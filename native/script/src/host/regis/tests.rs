@@ -474,3 +474,92 @@ fn a_step_of_base_commands_alone_ends_with_a_semicolon() {
     host.begin_step(2);
     assert_eq!(sent(&mut host), "");
 }
+
+/// The message of a refusal, with whether it was a `RangeError`.
+fn refusal(reply: &Reply) -> (bool, &str) {
+    match reply {
+        Reply::Range(text) => (true, text),
+        Reply::Type(text) => (false, text),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// TODO-8129: a fault found inside an expanded macrograph call is kept,
+/// so a call seventeen deep is a `RangeError` naming
+/// `MAX_MACROGRAPH_DEPTH` (sixteen deep is taken), and a macrograph that
+/// calls itself is refused where it is defined (section 6.8; VT section
+/// 9.1). Before, the inner reading's fault was overwritten by the call's
+/// own verdict and both were accepted.
+#[test]
+fn a_macrograph_past_its_depth_or_calling_itself_is_refused() {
+    let mut host = host();
+    let define = |host: &mut Host, id: &str, body: &str| call(host, Op::RG_MACROGRAPH, &[], &format!(r#"{{ "id": "{id}", "contents": {body} }}"#));
+    assert!(matches!(define(&mut host, "depth-0", r#"[{ "position": [[1, 1]] }]"#), Reply::Int(_)));
+    for level in 1..=regis::limits::MAX_MACROGRAPH_DEPTH {
+        let made = define(&mut host, &format!("depth-{level}"), &format!(r#"[{{ "call": "depth-{}" }}]"#, level - 1));
+        assert!(matches!(made, Reply::Int(_)), "{level}: {made:?}");
+    }
+    let calling = |host: &mut Host, id: &str, deepest: usize| {
+        call(host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}", "drawing": {{ "contents": [{{ "call": "depth-{deepest}" }}] }} }}"#))
+    };
+    let deepest = regis::limits::MAX_MACROGRAPH_DEPTH - 1;
+    assert!(matches!(calling(&mut host, "at", deepest), Reply::Int(_)), "{} levels are taken", deepest + 1);
+    let past = calling(&mut host, "past", deepest + 1);
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_MACROGRAPH_DEPTH"), "{past:?}");
+    // A body that calls its own macrograph, once it is defined.
+    assert!(matches!(define(&mut host, "loop", r#"[{ "position": [[1, 1]] }]"#), Reply::Int(_)));
+    let itself = define(&mut host, "loop", r#"[{ "call": "loop" }]"#);
+    let (range, message) = refusal(&itself);
+    assert!(!range && message.contains("never calls the macrograph itself"), "{itself:?}");
+    // A body whose expansion breaks a rule where it is called: an open
+    // position stack inside it is still counted there.
+    assert!(matches!(define(&mut host, "push", r#"{ "regisText": "P(B)" }"#), Reply::Int(_)));
+    let opened = call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "open", "drawing": { "contents": [{ "call": "push" }] } }"#);
+    let (_, message) = refusal(&opened);
+    assert!(message.contains("UNBALANCED_STACK"), "{opened:?}");
+}
+
+/// TODO-8123, limits audit R-9: the text controls saved by T(B) are
+/// counted against the renderer's `MAX_TEXT_STACK`, so the save past it
+/// is a `RangeError` naming it, at the call, through typed commands and
+/// ReGIS text alike. Before, seventeen saves were accepted and the
+/// receiver dropped the seventeenth.
+#[test]
+fn the_text_controls_are_saved_at_most_max_text_stack_deep() {
+    let mut host = host();
+    let most = regis::limits::MAX_TEXT_STACK;
+    let typed = |saves: usize| {
+        let mut contents: Vec<&str> = vec![r#"{ "textControls": "save" }"#; saves];
+        contents.extend(vec![r#"{ "textControls": "restore" }"#; saves]);
+        format!("[{}]", contents.join(", "))
+    };
+    let at = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "at", "drawing": {{ "contents": {} }} }}"#, typed(most)));
+    assert!(matches!(at, Reply::Int(_)), "{at:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "past", "drawing": {{ "contents": {} }} }}"#, typed(most + 1)));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_TEXT_STACK"), "{past:?}");
+    let text = format!(r#"{{ "id": "text", "drawing": {{ "contents": {{ "regisText": "{}{}" }} }} }}"#, "T(B)".repeat(most + 1), "T(E)".repeat(most + 1));
+    let refused = call(&mut host, Op::RG_DRAWING, &[], &text);
+    let (range, message) = refusal(&refused);
+    assert!(range && message.starts_with("MAX_TEXT_STACK"), "{message}");
+    // Saves restored as they go never pass it.
+    let paired = format!(r#"{{ "id": "paired", "drawing": {{ "contents": {{ "regisText": "{}" }} }} }}"#, "T(B)T(E)".repeat(most + 1));
+    assert!(matches!(call(&mut host, Op::RG_DRAWING, &[], &paired), Reply::Int(_)));
+}
+
+/// TODO-8127: a frame list past its bound is a `RangeError` naming the
+/// renderer's `MAX_FRAME_ENTRIES`, the name the specification and the
+/// limits card give it, not the teletext and NAPLPS `MAX_OBJECT_FRAMES`.
+#[test]
+fn a_frame_list_past_its_bound_names_max_frame_entries() {
+    let mut host = host();
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "f" }"#);
+    let list = |entries: usize| vec![r#""f""#; entries].join(",");
+    let most = regis::limits::MAX_FRAME_ENTRIES;
+    let at = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "at", "drawing": {{ "frames": [{}] }} }}"#, list(most)));
+    assert!(matches!(at, Reply::Int(_)), "{at:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "past", "drawing": {{ "frames": [{}] }} }}"#, list(most + 1)));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_FRAME_ENTRIES"), "{past:?}");
+}

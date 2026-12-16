@@ -65,11 +65,12 @@ pub const OVERLAY_LAYER: i32 = LAYERS - 1;
 pub const MIN_COORDINATE: i32 = regis::limits::MIN_COORDINATE;
 /// See [`MIN_COORDINATE`].
 pub const MAX_COORDINATE: i32 = regis::limits::MAX_COORDINATE;
-/// The most entries of a frame list: the frames the rule table's
-/// animation operations can name, 0 to its `MAX_FRAME` (the engine's, by
-/// name). The renderer holds lists of up to `MAX_FRAME_ENTRIES`; a longer
-/// list here would hold entries no operation can show.
-pub const MAX_OBJECT_FRAMES: usize = neoteletext_rules::limits::MAX_FRAME as usize + 1;
+/// The most entries of a frame list: the renderer's `MAX_FRAME_ENTRIES`,
+/// by the name the specification and the limits card give it (section
+/// 10.6; TODO-8127: the host refused under the teletext and NAPLPS name
+/// `MAX_OBJECT_FRAMES`). Every entry is one the rule table's animation
+/// operations can name, frames 0 to its `MAX_FRAME` (asserted below).
+pub const MAX_FRAME_ENTRIES: usize = regis::limits::MAX_FRAME_ENTRIES;
 /// The highest frame an animation operation names (the rule table's).
 pub const MAX_FRAME: i32 = neoteletext_rules::limits::MAX_FRAME as i32;
 /// The longest period of a cycle, in ticks (the rule table's).
@@ -140,4 +141,5 @@ const _: () = assert!(super::MAX_BATCH_BYTES <= regis::limits::MAX_STAGED_BYTES)
 const _: () = assert!(MAX_WATCHED_PAINTINGS == regis::limits::MAX_WATCHED_PAINTINGS);
 // A label the link carries is one the renderer takes (its string bound).
 const _: () = assert!(super::MAX_LABEL_BYTES <= regis::limits::MAX_STRING_BYTES);
-const _: () = assert!(MAX_OBJECT_FRAMES <= regis::limits::MAX_FRAME_ENTRIES);
+// Every entry of a frame list can be shown by an animation operation.
+const _: () = assert!(MAX_FRAME_ENTRIES <= neoteletext_rules::limits::MAX_FRAME as usize + 1);

@@ -11,7 +11,7 @@
 //! wrote (no alphabet selection, section 6.12 rule 5) are kept to the
 //! script's text and raw pieces.
 
-use regis::limits::{MAX_MACROGRAPH_DEPTH, MAX_POSITION_STACK, MAX_STRING_BYTES};
+use regis::limits::{MAX_MACROGRAPH_DEPTH, MAX_POSITION_STACK, MAX_STRING_BYTES, MAX_TEXT_STACK};
 use regis::{Part, Reader};
 
 use super::super::{Reply, range, type_error};
@@ -41,6 +41,10 @@ const END: u8 = b'E';
 /// T's alphabet option (VT section 7.3).
 const TEXT_COMMAND: u8 = b'T';
 const ALPHABET_OPTION: u8 = b'A';
+/// T's temporary text control options: B saves the text controls and E
+/// restores them (VT section 7.10).
+const TEXT_SAVE: u8 = b'B';
+const TEXT_RESTORE: u8 = b'E';
 
 const _: () = assert!(MAX_POINTS <= MAX_FILL_VERTICES, "a raw fragment's points fit in one fill");
 
@@ -56,6 +60,8 @@ struct Reading<'a> {
     macrographs: &'a dyn Macrographs,
     reader: Reader,
     stack: usize,
+    /// The text controls saved by T(B) and not yet restored by T(E).
+    text_stack: usize,
     depth: usize,
     fault: Option<Reply>,
 }
@@ -92,6 +98,20 @@ impl Reading<'_> {
             Part::Option { command: TEXT_COMMAND, letter: ALPHABET_OPTION } if script => Some(type_error(
                 "T(A…) selects an alphabet; ReGIS text is drawn in alphabet 0, and text in other scripts is { text, options: { language } } (section 6.12 rule 5; DEC-7800)",
             )),
+            // The receiver keeps at most MAX_TEXT_STACK saved controls and
+            // drops a save past them (the renderer's `machine/text.rs`), so
+            // a later restore would not give back what the script saved
+            // (TODO-8123). A restore with nothing saved does nothing there
+            // (VT section 7.10 gives no fault), so it is not refused.
+            Part::Option { command: TEXT_COMMAND, letter: TEXT_SAVE } => {
+                self.text_stack = self.text_stack.saturating_add(1);
+                (self.text_stack > MAX_TEXT_STACK)
+                    .then(|| range("MAX_TEXT_STACK", &format!("the text controls are saved by T(B) at most {MAX_TEXT_STACK} deep (VT section 7.10)")))
+            }
+            Part::Option { command: TEXT_COMMAND, letter: TEXT_RESTORE } => {
+                self.text_stack = self.text_stack.saturating_sub(1);
+                None
+            }
             Part::Option { command, letter } if STACKING.contains(&command) => {
                 if letter == BEGIN_BOUNDED || letter == BEGIN_UNBOUNDED {
                     self.stack = self.stack.saturating_add(1);
@@ -157,8 +177,13 @@ impl Reading<'_> {
             parts.clear();
             self.reader.read(core::slice::from_ref(byte), &mut |part| parts.push(part));
             for part in parts.drain(..) {
-                if self.fault.is_none() {
-                    self.fault = self.judge(part, script);
+                // A call's body is read inside `judge`, and a fault found
+                // there is already held: the first fault is kept, never
+                // replaced by the call's own verdict (TODO-8129).
+                if self.fault.is_none()
+                    && let Some(fault) = self.judge(part, script)
+                {
+                    self.fault.get_or_insert(fault);
                 }
             }
         }
@@ -172,15 +197,17 @@ impl Reading<'_> {
 /// The `TypeError` or `RangeError` of the first rule of section 6.12 the
 /// contents break, or of an unbalanced position stack.
 pub(super) fn contents(pieces: &[Piece], place: Place, macrographs: &dyn Macrographs) -> Result<(), Reply> {
-    let mut reading = Reading { place, macrographs, reader: Reader::new(), stack: 0, depth: 0, fault: None };
+    let mut reading = Reading { place, macrographs, reader: Reader::new(), stack: 0, text_stack: 0, depth: 0, fault: None };
     for piece in pieces {
         reading.feed(&piece.bytes, piece.kind != Kind::Typed);
     }
     let mut parts = Vec::new();
     reading.reader.finish(&mut |part| parts.push(part));
     for part in parts {
-        if reading.fault.is_none() {
-            reading.fault = reading.judge(part, true);
+        if reading.fault.is_none()
+            && let Some(fault) = reading.judge(part, true)
+        {
+            reading.fault.get_or_insert(fault);
         }
     }
     if let Some(fault) = reading.fault {
@@ -224,7 +251,7 @@ pub(super) fn raw(text: &str, place: Place) -> Result<(), Reply> {
             u32::from(character)
         )));
     }
-    let mut reading = Reading { place, macrographs: &NoBodies, reader: Reader::new(), stack: 0, depth: 0, fault: None };
+    let mut reading = Reading { place, macrographs: &NoBodies, reader: Reader::new(), stack: 0, text_stack: 0, depth: 0, fault: None };
     let mut points = 0_usize;
     let mut parts = Vec::new();
     reading.reader.read(text.as_bytes(), &mut |part| parts.push(part));
@@ -253,8 +280,31 @@ pub(super) fn raw(text: &str, place: Place) -> Result<(), Reply> {
     Ok(())
 }
 
+/// Checks that a macrograph's body, to be defined under `letter`, does
+/// not call itself (section 6.8: macrographs "never call themselves";
+/// VT section 9.1), so that the call is refused where it is written and
+/// not only when a drawing calls it and it is read to its depth
+/// (TODO-8129). Every piece is read, the host's typed calls too, with one
+/// reader, as the receiver reads the joined body.
+///
+/// # Errors
+/// A `TypeError` naming the rule.
+pub(super) fn calls_itself(pieces: &[Piece], letter: u8) -> Result<(), Reply> {
+    let mut reader = Reader::new();
+    let mut found = false;
+    for piece in pieces {
+        reader.read(&piece.bytes, &mut |part| found |= part == Part::Call(letter.to_ascii_uppercase()));
+    }
+    reader.finish(&mut |part| found |= part == Part::Call(letter.to_ascii_uppercase()));
+    if found {
+        return Err(Reply::Type(format!("a macrograph's body never calls the macrograph itself, @{} (section 6.8; VT section 9.1)", named(letter))));
+    }
+    Ok(())
+}
+
 /// Checks a macrograph's body at its definition (section 6.8): printable
-/// ASCII, no definition, clear or call of itself, and at most
+/// ASCII, no definition or clear (a call of itself is [`calls_itself`]),
+/// and at most
 /// `MAX_MACROGRAPH_BYTES`. The rest is checked where it is called, since
 /// a body may be part of a command (VT section 9.1).
 ///
