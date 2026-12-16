@@ -83,8 +83,6 @@ pub const MAX_LOOK: i32 = neoteletext_rules::limits::MAX_LOOK as i32;
 /// The most drawings whose painting is watched (the link's bound, which
 /// is the renderer's).
 pub const MAX_WATCHED_PAINTINGS: usize = protocol::script::MAX_WATCHED_PAINTINGS;
-/// The most drawings whose bounds are reported with each step (the link's).
-pub const MAX_TRACKED_DRAWINGS: usize = protocol::script::MAX_TRACKED_DRAWINGS;
 /// The most drawings that take the wheel (the link's).
 pub const MAX_WHEEL_THINGS: usize = protocol::script::batch::MAX_WHEEL_THINGS;
 /// The most points of one `polyline` or `polygon`: the library's one bound.

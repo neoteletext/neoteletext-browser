@@ -27,7 +27,6 @@ fuzz_target!(|data: &[u8]| {
             Item::CycleEnded(handle) => step.cycle_ended.push(*handle),
             Item::Sound(report) => step.sound.push(report.clone()),
             Item::Fault(fault) => step.faults.push(fault.clone()),
-            Item::Bounds(bounds) => step.bounds.push(*bounds),
             Item::Hide | Item::Show | Item::Close => {}
         }
         step.check().expect("an input script's item is a step the link takes");

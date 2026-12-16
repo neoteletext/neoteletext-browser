@@ -11,7 +11,7 @@ use libfuzzer_sys::fuzz_target;
 use neoteletext_script::host::{Host, Input as HostInput, InputPayload, Payload};
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_INTS, MAX_HOST_STATE_BYTES};
 use neoteletext_script::ops::{EventKind, Op};
-use protocol::script::{Bounds, ContextFlags, ContextId, ContextOpen, Event, EventKind as Carried, FromScriptHost, Level, Renderer, Step, write_to_decoder};
+use protocol::script::{ContextFlags, ContextId, ContextOpen, Event, EventKind as Carried, FromScriptHost, Level, Renderer, Step, write_to_decoder};
 
 /// The most commands one input gives.
 const MAX_COMMANDS: usize = 512;
@@ -163,15 +163,12 @@ fuzz_target!(|data: &[u8]| {
             }
             7 => {
                 // What a step reports of the page's drawings: painted,
-                // cycles ended, bounds, and the page left.
+                // cycles ended, and the page left.
                 let left = input.byte() % 8 == 0;
                 let step = Step {
                     events: if left { vec![Event { kind: Carried::PageHide, numbers: [0x100, 0, 0, 0], payload: Vec::new() }] } else { Vec::new() },
                     painted: vec![input.int()],
                     cycle_ended: vec![input.int(), input.int()],
-                    bounds: (0..input.byte() % 4)
-                        .map(|_| Bounds { handle: input.int(), x: input.int(), y: input.int(), width: input.int(), height: input.int() })
-                        .collect(),
                     ..Step::default()
                 };
                 host.regis_reports(&step);

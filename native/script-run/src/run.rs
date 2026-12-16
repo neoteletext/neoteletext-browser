@@ -19,8 +19,8 @@ use std::time::Instant;
 use neoteletext_script::{Engine, InProcess, LinkError, ScriptLink, Settings, TimeLimits, Watchdog};
 use protocol::script::batch::Batch;
 use protocol::script::{
-    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_TRACKED_DRAWINGS,
-    MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
+    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_WATCHED_PAINTINGS,
+    Renderer, SEED_BYTES, Step, StepFlags,
 };
 
 use crate::args::{Command, Options, Stop};
@@ -356,7 +356,6 @@ fn step_of(sequence: u32, page_tick: u64, items: &[&Item], first: Option<Event>)
             Item::CycleEnded(handle) => (step.cycle_ended.len() < MAX_CYCLE_ENDS).then(|| step.cycle_ended.push(*handle)),
             Item::Sound(report) => (step.sound.len() < MAX_SOUND_REPORTS).then(|| step.sound.push(report.clone())),
             Item::Fault(fault) => (step.faults.len() < MAX_STEP_FAULTS).then(|| step.faults.push(fault.clone())),
-            Item::Bounds(bounds) => (step.bounds.len() < MAX_TRACKED_DRAWINGS).then(|| step.bounds.push(*bounds)),
         };
         if fits.is_none() {
             dropped = dropped.saturating_add(1);

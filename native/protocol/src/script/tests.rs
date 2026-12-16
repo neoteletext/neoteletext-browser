@@ -75,7 +75,6 @@ fn step() -> Step {
         events: EventKind::ALL.iter().map(|&kind| Event { kind, ..event() }).collect(),
         painted: vec![1, -1],
         cycle_ended: vec![5],
-        bounds: vec![Bounds { handle: 3, x: -10, y: 20, width: 300, height: 4 }],
         sound: vec![
             SoundReport::Cue { voice: 1, cue: 9 },
             SoundReport::Ended { voice: 3 },
@@ -134,7 +133,6 @@ fn widest_step() -> Step {
         events: vec![Event { payload: vec![0xFF; MAX_EVENT_PAYLOAD_BYTES], ..event() }; MAX_STEP_EVENTS],
         painted: vec![1; MAX_WATCHED_PAINTINGS],
         cycle_ended: vec![1; MAX_CYCLE_ENDS],
-        bounds: vec![Bounds { handle: 3, x: 0, y: 0, width: 1, height: 1 }; MAX_TRACKED_DRAWINGS],
         sound: vec![SoundReport::Cue { voice: 0, cue: 1 }; MAX_SOUND_REPORTS],
         audio_values: vec![
             AudioValues { context: ContextId::Page, values: vec![i32::MIN; MAX_WATCH_ITEMS] },
@@ -317,7 +315,7 @@ fn batch() -> Batch {
         naplps: Some(NaplpsAppend { new_generation: true, bytes: vec![0x0E, 0x21, 0xFF] }),
         naplps_objects: Some(NaplpsObjects { one: false, title: "A picture".into(), objects: vec![naplps_object(1), region(2)] }),
         sound: Some(sounds()),
-        watch: Some(Watch { painted: Some(vec![1, 2]), tracked: None, wheel: Some(Vec::new()) }),
+        watch: Some(Watch { painted: Some(vec![1, 2]), wheel: Some(Vec::new()) }),
         labels: Some(vec![Label { handle: -7, label: "Play".into() }]),
         title: Some("A title".into()),
         navigate: Some("https://a.example/news/101".into()),
@@ -641,7 +639,6 @@ fn a_step_one_past_a_bound_is_refused() {
         ("event payload", Box::new(|step| step.events = vec![Event { payload: vec![0; MAX_EVENT_PAYLOAD_BYTES + 1], ..event() }])),
         ("too many painted", Box::new(|step| step.painted = vec![1; MAX_WATCHED_PAINTINGS + 1])),
         ("too many cycle ends", Box::new(|step| step.cycle_ended = vec![1; MAX_CYCLE_ENDS + 1])),
-        ("too many bounds", Box::new(|step| step.bounds = vec![Bounds { handle: 1, x: 0, y: 0, width: 0, height: 0 }; MAX_TRACKED_DRAWINGS + 1])),
         ("too many sound reports", Box::new(|step| step.sound = vec![SoundReport::Ended { voice: 0 }; MAX_SOUND_REPORTS + 1])),
         ("too many faults", Box::new(|step| step.faults = vec![FaultReport { code: 1, bound: "B".into() }; MAX_STEP_FAULTS + 1])),
         ("bound name", Box::new(|step| step.faults = vec![FaultReport { code: 1, bound: "B".repeat(MAX_BOUND_NAME_BYTES + 1) }])),
@@ -695,11 +692,10 @@ fn a_step_one_past_a_bound_is_not_read() {
         "the hand's layout is the reader's"
     );
     // Each list in turn, one past its bound, with as many whole items.
-    let items: [(&str, usize, Vec<u8>); 6] = [
+    let items: [(&str, usize, Vec<u8>); 5] = [
         ("too many events", MAX_STEP_EVENTS, raw_event(1, 0)),
         ("too many painted", MAX_WATCHED_PAINTINGS, vec![0; 4]),
         ("too many cycle ends", MAX_CYCLE_ENDS, vec![0; 4]),
-        ("too many bounds", MAX_TRACKED_DRAWINGS, vec![0; 20]),
         ("too many sound reports", MAX_SOUND_REPORTS, vec![2, 0]),
         ("too many faults", MAX_STEP_FAULTS, [vec![0; 4], field(b"B")].concat()),
     ];
@@ -904,7 +900,6 @@ fn a_section_with_one_item_too_many_is_not_read() {
         Counted { what: "too many sprites", tag: SPRITES, most: MAX_SPRITES, before: Vec::new(), item: vec![0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0] },
         Counted { what: "too many sound operations", tag: SOUND, most: MAX_SOUND_OPERATIONS, before: Vec::new(), item: vec![2, 0, 0, 5] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_WATCHED_PAINTINGS, before: vec![0b001], item: vec![0; 4] },
-        Counted { what: "too many watched", tag: WATCH, most: MAX_TRACKED_DRAWINGS, before: vec![0b010], item: vec![0; 4] },
         Counted { what: "too many watched", tag: WATCH, most: MAX_WHEEL_THINGS, before: vec![0b100], item: vec![0; 4] },
         Counted { what: "too many labels", tag: LABELS, most: MAX_LABELS, before: Vec::new(), item: label },
         Counted { what: "too many log lines", tag: LOG, most: MAX_LOG_LINES, before: Vec::new(), item: log },
@@ -1007,14 +1002,7 @@ fn a_section_at_its_bound_round_trips() {
             ),
             ..Batch::new(1)
         },
-        Batch {
-            watch: Some(Watch {
-                painted: Some(vec![1; MAX_WATCHED_PAINTINGS]),
-                tracked: Some(vec![2; MAX_TRACKED_DRAWINGS]),
-                wheel: Some(vec![3; MAX_WHEEL_THINGS]),
-            }),
-            ..Batch::new(1)
-        },
+        Batch { watch: Some(Watch { painted: Some(vec![1; MAX_WATCHED_PAINTINGS]), wheel: Some(vec![3; MAX_WHEEL_THINGS]) }), ..Batch::new(1) },
         Batch { labels: Some(vec![Label { handle: 1, label: "l".repeat(MAX_LABEL_BYTES) }; MAX_LABELS]), ..Batch::new(1) },
         Batch { title: Some("t".repeat(MAX_TITLE_BYTES)), ..Batch::new(1) },
         Batch { navigate: Some("n".repeat(MAX_URL_BYTES)), ..Batch::new(1) },
@@ -1308,7 +1296,6 @@ fn another_section_one_past_a_bound_is_not_written() {
     let wrong: Vec<(&str, Change<Batch>)> = vec![
         ("watch lists", Box::new(|batch| batch.watch = Some(Watch::default()))),
         ("too many watched", Box::new(|batch| batch.watch = Some(Watch { painted: Some(vec![1; MAX_WATCHED_PAINTINGS + 1]), ..Watch::default() }))),
-        ("too many watched", Box::new(|batch| batch.watch = Some(Watch { tracked: Some(vec![1; MAX_TRACKED_DRAWINGS + 1]), ..Watch::default() }))),
         ("too many watched", Box::new(|batch| batch.watch = Some(Watch { wheel: Some(vec![1; MAX_WHEEL_THINGS + 1]), ..Watch::default() }))),
         ("too many labels", Box::new(|batch| batch.labels = Some(vec![Label { handle: 1, label: "l".into() }; MAX_LABELS + 1]))),
         ("label", Box::new(|batch| batch.labels = Some(vec![Label { handle: 1, label: "l".repeat(MAX_LABEL_BYTES + 1) }]))),
@@ -1474,4 +1461,18 @@ fn a_scripts_log_level_is_shown_as_what_it_means() {
     assert_eq!(MAX_LOG_LEVEL, LOG_ERROR);
     let shown: Vec<Level> = (0..=MAX_LOG_LEVEL).map(console_level).collect();
     assert_eq!(shown, [Level::Info, Level::Info, Level::Info, Level::Warning, Level::Error]);
+}
+
+/// Limits audit R-4 (DEC-8338): the tracked-bounds report is withdrawn,
+/// so a batch whose watch section names drawings to track (bit 1) is
+/// refused as malformed, and the decoder never walks a page for them.
+/// Before, it was read, and each step had the decoder walk up to 64
+/// drawings' whole subtrees with no meter on the time.
+#[test]
+fn a_watch_section_naming_tracked_drawings_is_refused() {
+    let tracked = [vec![0b010], list(1, &[0; 4])].concat();
+    let read = read_batch(&raw_batch(&[(WATCH, tracked)]));
+    assert!(refused(&read, "watch lists"), "{read:?}");
+    let painted = [vec![0b001], list(1, &[0; 4])].concat();
+    assert!(read_batch(&raw_batch(&[(WATCH, painted)])).is_ok(), "the painted list is still read");
 }

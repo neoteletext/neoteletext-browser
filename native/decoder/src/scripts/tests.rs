@@ -971,16 +971,16 @@ fn a_pointer_on_a_sprite_is_told_its_cell_within_it_and_its_coming_and_going() {
 
 /// Section 11.2 (TODO-7379 item 3; TODO-7382 step 2(f) and (g)): a step
 /// reports what the decoder's own renderers say of the things a script
-/// asked about: the bounds of a tracked thing as it stands, a cycle that
-/// ran once and has ended, by the thing's handle, and an animation
-/// operation that did nothing as a fault; and the wheel is a script's
-/// only over a thing its batch named to take it.
+/// asked about: a cycle that ran once and has ended, by the thing's
+/// handle, and an animation operation that did nothing as a fault; and
+/// the wheel is a script's only over a thing its batch named to take it.
+/// (The bounds of tracked things were withdrawn: limits audit R-4.)
 #[test]
-fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_its_things() {
+fn a_step_reports_an_ended_cycle_a_fault_and_the_wheel_only_on_its_things() {
     use neoteletext_rules::animate::{Operation, OperationKind};
     use neoteletext_rules::table::Target;
+    use protocol::script::FaultReport;
     use protocol::script::batch::Watch;
-    use protocol::script::{Bounds, FaultReport};
     let (mut fixture, _, _) = Fixture::started();
     fixture.answer(sprite_batch(0));
     written(&mut fixture.out);
@@ -988,23 +988,15 @@ fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_it
     // PAGE claims no wheel and the batch named no thing: nothing is sent.
     fixture.order(wheel(50));
     assert_eq!(fixture.steps(), vec![], "no wheel event off a thing that takes it");
-    // The script tracks sprite 1, cycles it once and animates a sprite
+    // The script cycles sprite 1 once and animates a sprite
     // that does not exist.
     fixture.at_tick(2);
     let asked = fixture.steps();
     assert_eq!(asked.len(), 1);
-    assert_eq!(
-        (asked[0].bounds.as_slice(), asked[0].cycle_ended.as_slice(), asked[0].faults.as_slice()),
-        (&[][..], &[][..], &[][..]),
-        "nothing asked about yet"
-    );
+    assert_eq!((asked[0].cycle_ended.as_slice(), asked[0].faults.as_slice()), (&[][..], &[][..]), "nothing asked about yet");
     let cycle = Operation { target: Target::object(1), kind: OperationKind::Cycle { first: 0, last: 1, period: 2, once: true } };
     let nothing = Operation { target: Target::object(9), kind: OperationKind::Show };
-    fixture.answer(Batch {
-        animate: Some(vec![cycle, nothing]),
-        watch: Some(Watch { painted: None, tracked: Some(vec![1, 9]), wheel: Some(vec![1]) }),
-        ..Batch::new(asked[0].sequence)
-    });
+    fixture.answer(Batch { animate: Some(vec![cycle, nothing]), watch: Some(Watch { painted: None, wheel: Some(vec![1]) }), ..Batch::new(asked[0].sequence) });
     written(&mut fixture.out);
     assert!(fixture.scripts.due_us(&fixture.engine).is_some(), "the loop wakes to see the cycle end");
     // The decoder's animation runs on to the cycle's last frame.
@@ -1016,15 +1008,10 @@ fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_it
     let told = fixture.steps();
     assert_eq!(told.len(), 1, "a step is owed for what there is to report");
     assert_eq!(told[0].cycle_ended, vec![1]);
-    assert_eq!(
-        told[0].bounds,
-        vec![Bounds { handle: 1, x: 120, y: 140, width: 36, height: 40 }],
-        "the sprite's cells in the picture's pixels; a thing that is not there has none"
-    );
     assert_eq!(told[0].faults, vec![FaultReport { code: limits::FAULT_ANIMATION_SKIPPED.0, bound: limits::FAULT_ANIMATION_SKIPPED.1.to_owned() }]);
     fixture.answer(Batch::new(told[0].sequence));
     written(&mut fixture.out);
-    // Told once: the next step says the bounds again and nothing else.
+    // Told once: the next step says nothing more.
     fixture.at_tick(60);
     let later = fixture.steps();
     assert!(later.iter().all(|step| step.cycle_ended.is_empty() && step.faults.is_empty()), "{later:?}");
@@ -1062,7 +1049,7 @@ fn a_wheel_sprite_that_is_not_detectable_takes_the_wheel_and_leaves_the_pointer_
     fixture.answer(Batch {
         teletext_enhancement: Some(body),
         sprites: Some(vec![sprite]),
-        watch: Some(Watch { painted: None, tracked: None, wheel: Some(vec![1]) }),
+        watch: Some(Watch { painted: None, wheel: Some(vec![1]) }),
         ..Batch::new(0)
     });
     written(&mut fixture.out);

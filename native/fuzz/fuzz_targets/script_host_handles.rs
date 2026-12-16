@@ -20,7 +20,7 @@ use libfuzzer_sys::fuzz_target;
 use neoteletext_script::host::{Host, Payload, Reply};
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_INTS, MAX_HOST_STATE_BYTES};
 use neoteletext_script::ops::{EventKind, Op};
-use protocol::script::{Bounds, ContextFlags, ContextId, ContextOpen, FromScriptHost, Level, Renderer, Step, write_to_decoder};
+use protocol::script::{ContextFlags, ContextId, ContextOpen, FromScriptHost, Level, Renderer, Step, write_to_decoder};
 
 /// The most commands one input gives.
 const MAX_COMMANDS: usize = 384;
@@ -195,9 +195,6 @@ fuzz_target!(|data: &[u8]| {
                 let step = Step {
                     painted: (0..input.byte() % 3).map(|_| number(&mut input, &kept)).collect(),
                     cycle_ended: (0..input.byte() % 3).map(|_| number(&mut input, &kept)).collect(),
-                    bounds: (0..input.byte() % 3)
-                        .map(|_| Bounds { handle: number(&mut input, &kept), x: input.int(), y: input.int(), width: input.int(), height: input.int() })
-                        .collect(),
                     ..Step::default()
                 };
                 host.regis_reports(&step);

@@ -1259,7 +1259,7 @@ impl Scripts {
         let taken: Vec<Queued> = self.queue.drain(..lost.saturating_add(MAX_EVENTS_PER_TICK).min(self.queue.len())).collect();
         let sequence = self.sequence;
         self.sequence = self.sequence.wrapping_add(1);
-        let mut told = self.reports.take(self.target(engine), engine);
+        let mut told = self.reports.take();
         told.sound.extend(self.sound.take_reports(protocol::script::MAX_SOUND_REPORTS.saturating_sub(told.sound.len())));
         // Section 3.5.7: each context's watched values, refreshed before
         // every step.
@@ -1272,7 +1272,6 @@ impl Scripts {
             events: taken.iter().map(|queued| queued.event.clone()).collect(),
             painted: core::mem::take(&mut self.painted),
             cycle_ended: told.cycle_ended,
-            bounds: told.bounds,
             sound: told.sound,
             faults: told.faults,
             audio_values,
