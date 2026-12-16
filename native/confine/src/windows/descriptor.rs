@@ -20,8 +20,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{GENERIC_ALL, HANDLE, LocalFree, PSID};
 use windows_sys::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_TYPE,
-    TRUSTEE_W,
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP,
+    TRUSTEE_TYPE, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
     ACL, CreateWellKnownSid, EqualSid, GetTokenInformation, InitializeSecurityDescriptor, NO_INHERITANCE, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
@@ -31,7 +31,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 
-use super::handles::{Owned, SID_MAX_SUB_AUTHORITIES, last_error};
+use super::handles::{Owned, SID_MAX_SUB_AUTHORITIES, Sid, last_error};
 
 /// The longest SID, in bytes: the SDK's `SECURITY_MAX_SID_SIZE`
 /// (`winnt.h`), `sizeof(SID) - sizeof(DWORD) + SID_MAX_SUB_AUTHORITIES *
@@ -136,7 +136,9 @@ fn everything_for(sid: PSID, kind: TRUSTEE_TYPE) -> EXPLICIT_ACCESS_W {
 
 /// A security descriptor whose access list grants this process's user and
 /// SYSTEM everything and names no one else: no package identifier, no
-/// `ALL APPLICATION PACKAGES`, not Everyone.
+/// `ALL APPLICATION PACKAGES`, not Everyone; for a helper's process, its
+/// threads and its token's default list, also the capability that helper
+/// alone holds (`own`), so that it can open itself and no sibling can.
 pub(super) struct UserAndSystem {
     /// Boxed, so that the pointer `attributes` gives stays good when this
     /// value moves.
@@ -149,7 +151,7 @@ pub(super) struct UserAndSystem {
 impl UserAndSystem {
     /// Builds the descriptor (Microsoft, "Creating a Security Descriptor
     /// for a New Object in C++", which is these calls in this order).
-    pub(super) fn new() -> io::Result<Self> {
+    pub(super) fn new(own: Option<&Sid>) -> io::Result<Self> {
         let user = User::own()?;
         let mut system = [0_u64; SID_WORDS];
         let mut system_bytes = u32::try_from(size_of_val(&system)).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -158,7 +160,8 @@ impl UserAndSystem {
         if unsafe { CreateWellKnownSid(WinLocalSystemSid, ptr::null_mut(), system.as_mut_ptr().cast(), &raw mut system_bytes) } == 0 {
             return Err(last_error());
         }
-        let entries = [everything_for(user.raw(), TRUSTEE_IS_USER), everything_for(system.as_mut_ptr().cast(), TRUSTEE_IS_WELL_KNOWN_GROUP)];
+        let mut entries = vec![everything_for(user.raw(), TRUSTEE_IS_USER), everything_for(system.as_mut_ptr().cast(), TRUSTEE_IS_WELL_KNOWN_GROUP)];
+        entries.extend(own.map(|own| everything_for(own.raw(), TRUSTEE_IS_UNKNOWN)));
         let count = u32::try_from(entries.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let mut list: *mut ACL = ptr::null_mut();
         // SAFETY: the entries are a live local of the count given, their SIDs alive for the
