@@ -21,8 +21,13 @@ const _: () = assert!(regis::SCREEN_HEIGHT <= i16::MAX as u32);
 /// (script-api.md section 6.3; DEC-7732 version 5 item 3).
 pub const DEFINABLE_LOCATIONS: usize = 7;
 /// The longest id of a drawing or macrograph, in bytes (`NtId`,
-/// script-api.md section 3.9).
-pub const MAX_ID_BYTES: usize = 64;
+/// script-api.md section 3.9): `MAX_UI_ID_BYTES` by name, one bound for
+/// every renderer and the components. 255 since limits audit R-10
+/// (DEC-8338), from 64: the full page of `MOST_DRAWINGS` drawings with
+/// ids this long was measured within `MAX_HOST_STATE_BYTES`
+/// (`MEASURED_FULL_REGIS_PAGE_BYTES`). An id is the host's own, never
+/// sent to the renderer.
+pub const MAX_ID_BYTES: usize = crate::ui::limits::MAX_UI_ID_BYTES;
 /// The entries of the ReGIS colour map (the VT340's sixteen; `S(M n(…))`,
 /// the manual's chapter 2, "Output Mapping").
 pub const REGIS_COLOURS: usize = 16;

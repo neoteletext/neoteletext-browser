@@ -62,8 +62,10 @@ pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
 /// The most characters of a text a script gives: the library's one bound.
 pub use crate::limits::MAX_TEXT_CHARS;
 /// The bytes of an id a script names a thing by (script-api.md section
-/// 3.9, `NtId`): a starting value, as `MAX_UI_ID_BYTES` (DEC-7834 item 8).
-pub const MAX_ID_BYTES: usize = 64;
+/// 3.9, `NtId`): `MAX_UI_ID_BYTES` by name, one bound for every renderer
+/// and the components (DEC-7834 item 8; 255 since limits audit R-10,
+/// DEC-8338, from 64).
+pub const MAX_ID_BYTES: usize = crate::ui::limits::MAX_UI_ID_BYTES;
 /// The greatest column offset of an Origin Modifier: "The valid range is
 /// 0 to 71 ... allowing access to the side-panels" (EN 300 706 Table 28,
 /// row mode 10000), the engine's columns of Annex A.4 less one.

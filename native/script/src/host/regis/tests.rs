@@ -621,3 +621,23 @@ fn plain_text_past_max_text_chars_is_written_as_strings_within_the_string_bound(
     assert_eq!(strings.iter().sum::<usize>(), 3_000 + 700, "nothing lost");
     assert_eq!(written.matches('T').count(), 1, "one text command: {written:.40}");
 }
+
+/// Limits audit R-10 (DEC-8338): an id is 1 to `MAX_LABEL_BYTES` (255)
+/// bytes in every renderer and the components, one grammar (section
+/// 3.9); the id past it is a `RangeError` naming `MAX_ID_BYTES`. It was
+/// 64 bytes, a starting value.
+#[test]
+fn an_id_is_as_long_as_a_label_in_every_renderer() {
+    let mut host = host();
+    let id = "i".repeat(MAX_LABEL_BYTES);
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}" }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}i" }}"#));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_ID_BYTES"), "{past:?}");
+    assert_eq!(
+        [crate::teletext::limits::MAX_ID_BYTES, crate::ui::limits::MAX_UI_ID_BYTES, MAX_ID_BYTES],
+        [MAX_LABEL_BYTES; 3],
+        "teletext's ids, the components' and ReGIS's are one bound"
+    );
+}

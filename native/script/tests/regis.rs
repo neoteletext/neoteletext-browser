@@ -504,7 +504,7 @@ setInterval(() => {
 }
 
 /// A page makes `MOST_DRAWINGS` drawings (12,157), each with the
-/// longest id a script may give (`MAX_ID_BYTES`, 64 bytes), 500 a step
+/// longest id a script may give (`MAX_ID_BYTES`, 255 bytes), 500 a step
 /// as neoteletext-common's conformance pages 207 and 2F2 make them; one
 /// more is refused naming `MOST_DRAWINGS`; it then moves every one of
 /// them in one step, and fills them with contents to exactly
@@ -525,7 +525,7 @@ const drawings = () => nt.budget().renderer.drawings;
 const contents = () => nt.budget().renderer.contentsBytes;
 const hostBytes = () => nt.budget().hostBytes;
 // The longest id a script may give (MAX_ID_BYTES, section 3.9).
-const id = (n) => ("d" + n).padEnd(64, "-");
+const id = (n) => ("d" + n).padEnd(g.limits.maxIdBytes, "-");
 const sized = (bytes) => {
   const extents = Math.min(g.limits.maxPoints, 2 * Math.floor((bytes - 1) / 8));
   const text = "P" + "[+1][-1]".repeat(extents / 2);
