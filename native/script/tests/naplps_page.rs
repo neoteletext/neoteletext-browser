@@ -360,3 +360,54 @@ fn one_callback_appends_past_sixty_four_kibibytes_within_the_steps_output() {
     let bytes = batch.naplps.as_ref().map_or(0, |append| append.bytes.len());
     assert!(bytes > 200 * 500 && bytes <= MAX_BATCH_BYTES, "{bytes} bytes in the step");
 }
+
+/// TODO-8070 and TODO-8174: `nt.naplps.limits` is the limits card
+/// `NaplpsLimits` (neoteletext-common `api/limits/nt-naplps.limits.json`),
+/// by its names, in its order, each value the receiver's or the host's
+/// constant by name. Before, it had five of the card's entries, four
+/// names the card does not have, and `maxFrames` was 256 on the card.
+#[test]
+fn the_naplps_limits_object_is_the_limits_card() {
+    use neoteletext_script::host::naplps::{limits, stream};
+    let card: [(&str, u64); 21] = [
+        ("rasterWidth", u64::from(naplps::limits::RASTER_WIDTH)),
+        ("rasterHeight", u64::from(naplps::limits::RASTER_HEIGHT)),
+        ("textColumns", u64::from(naplps::limits::TEXT_COLUMNS)),
+        ("textRows", u64::from(naplps::limits::TEXT_ROWS)),
+        ("colorMapEntries", u64::try_from(limits::NAPLPS_COLOURS).unwrap()),
+        ("maxMultiValueBytes", u64::from(stream::MAX_MULTI_BYTES)),
+        ("maxSingleValueBytes", u64::from(stream::MAX_SINGLE_BYTES)),
+        ("macroCodes", naplps::limits::DEFINABLE_CODES as u64),
+        ("drcsCodes", naplps::limits::DEFINABLE_CODES as u64),
+        ("textures", naplps::limits::TEXTURE_MASKS as u64),
+        ("maxAllMacroBytes", naplps::limits::MAX_ALL_MACRO_BYTES as u64),
+        ("maxMacroDepth", naplps::limits::MAX_MACRO_DEPTH as u64),
+        ("maxPdiBytes", naplps::limits::MAX_PDI_BYTES as u64),
+        ("maxVertices", naplps::limits::MAX_VERTICES as u64),
+        ("maskSide", u64::from(naplps::limits::MASK_SIDE)),
+        ("maxFrames", naplps::limits::OBJECTS_RECORD_MOST_FRAMES as u64),
+        ("maxObjectStateBytes", naplps::limits::MAX_OBJECT_STATE_BYTES as u64),
+        ("maxLabelBytes", naplps::limits::MAX_LABEL_BYTES as u64),
+        ("maxBlinkTenths", u64::from(stream::MAX_TENTHS_A_BYTE)),
+        ("maxPackingCounter", u64::from(stream::MAX_PACKING_COUNTER)),
+        ("maxColorNameBytes", limits::MAX_COLOUR_NAME_BYTES as u64),
+    ];
+    let expected: Vec<String> = card.iter().map(|(name, value)| format!("{name} {value}")).collect();
+    // One line an entry, in the object's order: a log line is shorter than the whole object.
+    let source = script(
+        r#"
+        for (const [name, value] of Object.entries(nt.naplps.limits)) console.log("limit " + name + " " + value);
+        equal("frozen", Object.isFrozen(nt.naplps.limits), true);
+        done();
+    "#,
+    );
+    let mut container = container();
+    let mut open = opening(ContextId::Page);
+    open.renderer = Renderer::Naplps;
+    container.open_with(open, source.as_bytes()).expect("the page opens");
+    let lines = lines(&container.step(&tick(0, 0)).unwrap());
+    assert_checks(&lines, 1);
+    let got: Vec<&str> = lines.iter().filter_map(|line| line.strip_prefix("limit ")).collect();
+    assert_eq!(got, expected);
+    assert_eq!(naplps::limits::MAX_LABEL_BYTES, limits::MAX_COLOUR_NAME_BYTES, "a colour's name is as long as a label (DEC-8338)");
+}

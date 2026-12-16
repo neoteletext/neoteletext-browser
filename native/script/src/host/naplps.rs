@@ -386,11 +386,31 @@ impl Naplps {
 }
 
 /// The numbers the prelude's NAPLPS part needs, written in front of it
-/// as `NP_BOUND` so that the two halves cannot disagree.
+/// as `NP_BOUND` so that the two halves cannot disagree. `nt.naplps.limits`
+/// is built from them, each entry of the limits card `NaplpsLimits`
+/// (neoteletext-common `api/limits/nt-naplps.limits.json`; script-api.md
+/// sections 7 and 10.6; TODO-8070) the receiver's or the host's constant
+/// by name.
 #[must_use]
-pub fn prelude_bounds() -> [(&'static str, i64); 13] {
+pub fn prelude_bounds() -> [(&'static str, i64); 29] {
     let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
     [
+        ("RASTER_WIDTH", i64::from(naplps::limits::RASTER_WIDTH)),
+        ("RASTER_HEIGHT", i64::from(naplps::limits::RASTER_HEIGHT)),
+        ("TEXT_COLUMNS", i64::from(naplps::limits::TEXT_COLUMNS)),
+        ("TEXT_ROWS", i64::from(naplps::limits::TEXT_ROWS)),
+        ("COLOR_MAP_ENTRIES", i64::from(limits::NAPLPS_COLOURS)),
+        ("MAX_MULTI_BYTES", i64::from(stream::MAX_MULTI_BYTES)),
+        ("MAX_SINGLE_BYTES", i64::from(stream::MAX_SINGLE_BYTES)),
+        ("TEXTURE_MASKS", count(limits::TEXTURE_MASKS)),
+        ("MAX_ALL_MACRO_BYTES", count(limits::MAX_ALL_MACRO_BYTES)),
+        ("MAX_MACRO_DEPTH", count(naplps::limits::MAX_MACRO_DEPTH)),
+        ("MAX_PDI_BYTES", count(naplps::limits::MAX_PDI_BYTES)),
+        ("MAX_VERTICES", count(naplps::limits::MAX_VERTICES)),
+        ("MASK_SIDE", i64::from(naplps::limits::MASK_SIDE)),
+        ("MAX_TENTHS_A_BYTE", i64::from(stream::MAX_TENTHS_A_BYTE)),
+        ("MAX_PACKING_COUNTER", i64::from(stream::MAX_PACKING_COUNTER)),
+        ("MAX_COLOUR_NAME_BYTES", count(MAX_COLOUR_NAME_BYTES)),
         ("GRID_COLUMNS", stream::GRID_COLUMNS),
         ("GRID_ROWS", stream::GRID_ROWS),
         ("GRID_CELL_DOTS", stream::GRID_CELL_DOTS),
