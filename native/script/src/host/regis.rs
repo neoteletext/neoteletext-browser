@@ -188,9 +188,6 @@ const FIRST_DEFINABLE_LOCATION: usize = 8;
 const SCREEN_BYTES: usize = 2 * (regis::SCREEN_WIDTH as usize) * (regis::SCREEN_HEIGHT as usize);
 /// The full stop that begins a class target (`NtTarget`, section 3.9).
 const CLASS_MARK: char = '.';
-/// The class names a drawing may hold: as many bytes as a string (this
-/// work package's bound; the schema gives none).
-const MAX_CLASS_BYTES: usize = regis::limits::MAX_STRING_BYTES;
 
 const _: () = assert!(FIRST_DEFINABLE_LOCATION + DEFINABLE_LOCATIONS < REGIS_COLOURS, "location 15 stays the default's");
 const _: () = assert!(MAX_POINTS <= MAX_FILL_VERTICES);
@@ -206,6 +203,7 @@ pub(crate) fn prelude_bounds() -> Vec<(&'static str, i64)> {
         ("height", i64::from(API_SCREEN_HEIGHT)),
         ("outputMapLocations", whole(REGIS_COLOURS)),
         ("definableLocations", whole(DEFINABLE_LOCATIONS)),
+        ("maxColourNameBytes", whole(MAX_COLOUR_NAME_BYTES)),
         ("maxCoordinate", i64::from(MAX_COORDINATE)),
         ("maxDrawingNumber", i64::from(regis::limits::MAX_DRAWING_NUMBER)),
         ("maxContentsBytes", whole(regis::limits::MAX_DRAWING_CONTENT_BYTES)),
@@ -227,6 +225,7 @@ pub(crate) fn prelude_bounds() -> Vec<(&'static str, i64)> {
         ("maxTextStack", whole(regis::limits::MAX_TEXT_STACK)),
         ("maxFillVertices", whole(MAX_FILL_VERTICES)),
         ("maxStringBytes", whole(regis::limits::MAX_STRING_BYTES)),
+        ("maxTextChars", whole(crate::limits::MAX_TEXT_CHARS)),
         ("maxPatternMultiplier", i64::from(regis::limits::MAX_PATTERN_MULTIPLIER)),
         ("maxCellSide", i64::from(regis::limits::MAX_CELL_SIDE)),
         ("firstProvidedAlphabet", i64::from(regis::limits::FIRST_PROVIDED_ALPHABET)),
@@ -1168,10 +1167,16 @@ impl Attributes {
             read.label = Some(if *value == Value::Null { String::new() } else { json::text(value, &at)?.to_owned() });
         }
         if let Some((value, at)) = fields.optional("class") {
+            // A drawing's class names are the host's own bookkeeping, never
+            // sent to the renderer: they are bounded by the one call's copy
+            // (`MAX_HOST_BYTES`) and charged their bytes to
+            // `MAX_HOST_STATE_BYTES` with the drawing's other held bytes, as every table
+            // of the host is (REQ-7743 item 2). The count of 1,024 bytes
+            // that refused naming `MAX_STRING_BYTES`, a string of the
+            // renderer's they never become, was withdrawn (limits audit
+            // R-7, 16 December 2026, DEC-8338). A class target scans the
+            // drawings' names, which those two bounds hold.
             let class = json::text(value, &at)?;
-            if class.len() > MAX_CLASS_BYTES {
-                return Err(at.range("MAX_STRING_BYTES", &format!("a drawing's class names are at most {MAX_CLASS_BYTES} bytes")));
-            }
             if class.split(' ').any(|name| name.starts_with(CLASS_MARK)) || has_control(class) {
                 return Err(at.type_error("class names are separated by spaces, hold no control character and do not start with a full stop"));
             }

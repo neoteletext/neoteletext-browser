@@ -227,11 +227,10 @@ fn ascii_the_sets_lack_is_written_in_alphabet_zero() {
     assert!(text("x[1]", "de").unwrap().contains("T'['T(A0)"));
     // The sets keep what they hold, an apostrophe among it.
     assert_eq!(text("~'", "en").unwrap(), "T'~'T(A0)T(A101)\"'\"T(A0)");
-    // A long string in alphabet 0 is split within the renderer's string
-    // bound, a space between two strings.
+    // The longest string in the sets' path is one string within the
+    // renderer's string bound (plain text past it is split: R-8's test).
     let long = text(&"|".repeat(crate::limits::MAX_TEXT_CHARS), "en").unwrap();
-    assert_eq!(long.matches('\'').count(), 4, "{long}");
-    assert!(long.contains("' '"), "{long}");
+    assert_eq!(long, format!("T'{}'T(A0)", "|".repeat(crate::limits::MAX_TEXT_CHARS)));
     read_back(&long);
     // Measured as drawn: a{b} is four cells of nine pixels (VT table 7-3),
     // every stretch in alphabet 0 counted.
@@ -562,4 +561,63 @@ fn a_frame_list_past_its_bound_names_max_frame_entries() {
     let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "past", "drawing": {{ "frames": [{}] }} }}"#, list(most + 1)));
     let (range, message) = refusal(&past);
     assert!(range && message.starts_with("MAX_FRAME_ENTRIES"), "{past:?}");
+}
+
+/// Limits audit R-6: a colour's name is held to `MAX_LABEL_BYTES` (255),
+/// by name; it was 32, unpublished.
+#[test]
+fn a_colour_name_is_held_to_the_label_bound() {
+    let mut host = host();
+    let most = MAX_LABEL_BYTES;
+    let define = |host: &mut Host, name: &str| call(host, Op::RG_OUTPUT_MAP_DEFINE, &[], &format!(r#"{{ "name": "{name}", "color": {{ "l": 50 }} }}"#));
+    assert_eq!(define(&mut host, &"n".repeat(most)), Reply::Int(8));
+    let past = define(&mut host, &"m".repeat(most + 1));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_COLOUR_NAME_BYTES"), "{past:?}");
+}
+
+/// Limits audit R-7: a drawing's class names are bounded by the call and
+/// the host's state alone, charged their bytes; 1,024 bytes of them were
+/// refused naming `MAX_STRING_BYTES`, a bound of a string they never
+/// become.
+#[test]
+fn a_drawings_class_names_are_bounded_by_memory_alone() {
+    let mut host = host();
+    let names: Vec<String> = (0..400).map(|index| format!("class-{index:04}")).collect();
+    let class = names.join(" ");
+    assert!(class.len() > regis::limits::MAX_STRING_BYTES);
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "many", "drawing": {{ "class": "{class}" }} }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    assert_eq!(call(&mut host, Op::RG_SET, &[], r#"{ "target": ".class-0399", "attributes": { "x": 5 } }"#), Reply::Int(1));
+}
+
+/// TODO-8119 option 2, limits audit R-8: plain printable ASCII, written
+/// in alphabet 0, never becomes the engine's picture text, so it is not
+/// held to `MAX_TEXT_CHARS`: a long text is written as strings each
+/// within `MAX_STRING_BYTES`, quotes doubled, in one text command, and
+/// read back whole. Before, 1,001 characters were refused naming
+/// `MAX_TEXT_CHARS`.
+#[test]
+fn plain_text_past_max_text_chars_is_written_as_strings_within_the_string_bound() {
+    let mut host = host();
+    let text = format!("{}{}", "a".repeat(3_000), "'".repeat(700));
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "long", "drawing": {{ "contents": [{{ "text": "{text}" }}] }} }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    let written = encoded(&format!(r#"[{{ "text": "{text}" }}]"#), false).unwrap();
+    read_back(&written);
+    let mut reader = Reader::new();
+    let mut strings = Vec::new();
+    let mut text_of = |part: Part| {
+        if let Part::Text { bytes } = part {
+            strings.push(bytes);
+        }
+    };
+    reader.read(written.as_bytes(), &mut text_of);
+    // The last string's closing quote is told at the end, when no quote
+    // can follow it.
+    reader.finish(&mut text_of);
+    assert!(strings.len() > 1 && strings.iter().all(|bytes| *bytes <= regis::limits::MAX_STRING_BYTES), "{strings:?}");
+    // The reader counts a doubled quote once, as the receiver keeps it.
+    assert_eq!(strings.iter().sum::<usize>(), 3_000 + 700, "nothing lost");
+    assert_eq!(written.matches('T').count(), 1, "one text command: {written:.40}");
 }

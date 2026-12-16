@@ -116,9 +116,16 @@ pub const MAX_PATTERN_MULTIPLIER: i32 = regis::limits::MAX_PATTERN_MULTIPLIER.ca
 pub const MACROGRAPHS: usize = regis::limits::MACROGRAPHS;
 /// The bytes all macrographs hold together (the renderer's cap, by name).
 pub const MAX_MACROGRAPH_BYTES: usize = regis::limits::MAX_MACROGRAPH_BYTES;
-/// The longest name `colours.define` takes, in bytes (this work package's
-/// choice: the specification bounds no name).
-pub const MAX_COLOUR_NAME_BYTES: usize = 32;
+/// The longest name `outputMap.define` takes, in bytes: the longest label,
+/// `MAX_LABEL_BYTES` (255), by name, as the NAPLPS host holds its colour
+/// names (limits audit R-6, 16 December 2026, DEC-8338). It was 32, this
+/// work package's choice, unpublished. A name is the host's own
+/// bookkeeping, never sent to the renderer, held at most once for each of
+/// the seven definable locations and charged its bytes to
+/// `MAX_HOST_STATE_BYTES` when defined, so 255 bytes costs at most 1,785
+/// bytes a context; the label's figure gives one length for every short
+/// name a script gives a thing.
+pub const MAX_COLOUR_NAME_BYTES: usize = super::MAX_LABEL_BYTES;
 /// The greatest hue, lightness and saturation ReGIS takes (the manual's
 /// chapter 2: hue in degrees, the others in percent).
 pub const MAX_HUE: i32 = 360;
