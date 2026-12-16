@@ -47,11 +47,18 @@ const _: () = assert!(MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND >= protocol::script::ba
 /// quarter second of drawing a second, `WORK_CAP × 25 ÷ 233`, about
 /// 7,120,000 units, some 13 whole-screen fills of the 960 by 540 raster.
 ///
-/// TO BE MEASURED on oldvga in the final measurement pass (DEC-8009,
-/// "the figures ... fixed after measurement"): the drawing time of a
-/// second of this work on oldvga, which the derivation takes to be a
-/// quarter second, and the demonstration site's page 171 (thin lines) and
-/// a page of whole-screen fills against it.
+/// Measured against the most demanding page (DEC-8338, the limits audit's
+/// row N-11): Reef Minute (neoteletext-channel-naplpsdemo page 108), over
+/// the channel's whole game in the standalone runner (`test/runs/108.in`,
+/// 4,720 ticks, 16 December 2026, chunko; the renderer's work units, the
+/// same in every build), had the renderer draw at most 6,841,010 units in
+/// any 60 ticks, 96.1 % of this figure, all in its first 8 ticks as it
+/// draws its picture (within the second the meter holds); after its first
+/// second at most 57,474 units (0.8 %). It does not bind, so it is kept.
+///
+/// STILL TO BE MEASURED on oldvga, unreachable on 16 December 2026: the
+/// drawing time of a second of this work there, which the derivation
+/// takes to be a quarter second.
 pub const NAPLPS_DRAWING_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP * NAPLPS_CORE_SHARE_PERCENT / NAPLPS_WORK_CAP_CENTISECONDS;
 /// The share of one of oldvga's cores, in hundredths, that a channel's
 /// scripts may have the NAPLPS renderer draw for them (a quarter).

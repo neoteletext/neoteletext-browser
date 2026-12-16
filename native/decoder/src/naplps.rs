@@ -140,13 +140,28 @@ const REBUILD_WORK_HELD: u64 = REBUILD_HELD_TERMINALS * naplps::limits::WORK_CAP
 /// What the rebuild meter earns a second.
 const REBUILD_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP / REBUILD_REFILL_SECONDS;
 
-/// What a page's repaint meter earns a second (P11-3): two composings at
-/// the renderer's bound, `MAX_COMPOSE_WORK`, as the ReGIS renderer's
-/// `REPAINT_WORK_PER_SECOND` is two repaints at its `MAX_REBUILD_WORK`
-/// (its REQ-6368), so a picture at the bound is repainted twice a second.
-/// One such composing was measured at 50.5 milliseconds (release build,
-/// 3 December 2026): about a tenth of a core.
-pub(crate) const REPAINT_WORK_PER_SECOND: u64 = 2 * naplps::limits::MAX_COMPOSE_WORK;
+/// What a page's repaint meter earns a second (P11-3, REQ-7617): four
+/// composings at the renderer's bound, `MAX_COMPOSE_WORK`
+/// (`REPAINT_COMPOSINGS_A_SECOND`), 33,177,600 units, set from the
+/// measurement of the most demanding page (DEC-8338, the limits audit's
+/// row N-7). Reef Minute (neoteletext-channel-naplpsdemo page 108),
+/// replayed over the channel's whole game in the standalone runner
+/// (`test/runs/108.in`, 4,720 ticks, 16 December 2026, chunko; work units
+/// are the renderer's count, the same in every build), asked for
+/// 25,694,284 units of composing in its busiest second and about that for
+/// six seconds as its dive ends; at two composings a second (16,588,800,
+/// the figure before) the meter held back 151 of its composings there,
+/// halving its frame rate, and its busiest unheld second was 24,123,499.
+/// Four leave 1.29 times the peak. Weighed against a core's time
+/// (DEC-8220): the dearest composing, a stream built to defeat the
+/// renderer's object cache, takes 83 milliseconds for `MAX_COMPOSE_WORK`
+/// on oldvga (the renderer's TODO-8185, 14 December 2026), so a hostile
+/// page holds at most about a third of an oldvga core with this meter,
+/// for the one page on screen; Reef Minute's own composing costs far less
+/// a unit (2.18 milliseconds a composing on oldvga, TODO-8185).
+pub(crate) const REPAINT_WORK_PER_SECOND: u64 = REPAINT_COMPOSINGS_A_SECOND * naplps::limits::MAX_COMPOSE_WORK;
+/// See [`REPAINT_WORK_PER_SECOND`].
+const REPAINT_COMPOSINGS_A_SECOND: u64 = 4;
 /// What a page's repaint meter holds at most: a second's worth, as the
 /// ReGIS renderer's `REPAINT_WORK_HELD` is.
 pub(crate) const REPAINT_WORK_HELD: u64 = REPAINT_WORK_PER_SECOND;
