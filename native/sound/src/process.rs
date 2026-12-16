@@ -172,6 +172,8 @@ pub fn run() -> Result<(), String> {
     // its own; the loop ends on the trusted core's end, not on this.
     let opened = wakes;
     let mut reopen = Reopen::default();
+    // The channels sounding, held while the device starts (`take`).
+    let mut held = None;
     let mut output = BufWriter::new(io::stdout().lock());
     tell_output_thread(&speaker, &mut output)?;
     // The device's buffer (page-rules.md RULE-97): what it grants, and the
@@ -212,7 +214,7 @@ pub fn run() -> Result<(), String> {
             reopen.opened(&mut speaker, &mut output, &opened, size, stream, trace)?;
             continue;
         }
-        if take(&mut speaker, &mut links, &mut output, wake, trace)? {
+        if take(&mut speaker, &mut links, &mut output, &mut held, wake, trace)? {
             return Ok(());
         }
         let now_open = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).locals_open();
@@ -317,8 +319,19 @@ fn resize(
     Ok(())
 }
 
-/// Takes one wake of the loop; whether the helper is to end.
-fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, wake: Wake, trace: bool) -> Result<bool, String> {
+/// Takes one wake of the loop; whether the helper is to end. `held` is the
+/// channels sounding while the device starts, told once it plays
+/// (`Told::Playing`): starting a stopped device can wait seconds for the
+/// sound server, and a view told sooner would think its first notes heard
+/// (TODO-8275).
+fn take(
+    speaker: &mut Speaker,
+    links: &mut Links,
+    output: &mut impl io::Write,
+    held: &mut Option<BTreeSet<u32>>,
+    wake: Wake,
+    trace: bool,
+) -> Result<bool, String> {
     match wake {
         // A view of a channel identity whose instrument process the broker
         // started (DEC-7773 item 2): its local sounds go there alone.
@@ -363,7 +376,18 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             if changed && playing {
                 protocol::timed_test::mark("sound", "device-started", Instant::now(), format_args!(""));
             }
-            tell(output, &FromSound::Sounding(sounding.into_iter().collect()))?;
+            if playing && (changed || held.is_some()) {
+                *held = Some(sounding);
+            } else {
+                *held = None;
+                tell(output, &FromSound::Sounding(sounding.into_iter().collect()))?;
+            }
+        }
+        // The device started plays: what sounds is told now.
+        Wake::Told(audio::Told::Playing) => {
+            if let Some(sounding) = held.take() {
+                tell(output, &FromSound::Sounding(sounding.into_iter().collect()))?;
+            }
         }
         // Every report waiting, taken under the lock and told after it
         // (TODO-7757 step 5).

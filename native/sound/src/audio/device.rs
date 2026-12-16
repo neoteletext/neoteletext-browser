@@ -30,6 +30,11 @@ pub struct Speaker {
     pub told: Option<Receiver<Told>>,
     stream: Output,
     playing: bool,
+    /// Set when the device starts, and cleared by the stream's first
+    /// buffer since: starting a stopped device can wait seconds for the
+    /// sound server (TODO-8275), so the loop tells the channels sounding
+    /// only once it plays ([`Told::Playing`]).
+    starting: Arc<AtomicBool>,
     /// The device as it was described, for opening it again with another
     /// buffer (page-rules.md RULE-97).
     described: Described,
@@ -66,8 +71,22 @@ impl Speaker {
         let mixers: Shared = Arc::new(Mutex::new(mixers));
         let peak = Arc::new(AtomicU16::new(0));
         let size = super::buffer::usual(offered, described.rate_hz);
-        let stream = build(&described, size, &mixers, &peak, &tell)?;
-        Ok(Self { mixers, peak, wakes: Some(wakes), told: Some(told), stream, playing: false, described, offered, size, trouble: tell, trouble_waiting })
+        let starting = Arc::new(AtomicBool::new(false));
+        let stream = build(&described, size, &mixers, &peak, &starting, &tell)?;
+        Ok(Self {
+            mixers,
+            peak,
+            wakes: Some(wakes),
+            told: Some(told),
+            stream,
+            playing: false,
+            starting,
+            described,
+            offered,
+            size,
+            trouble: tell,
+            trouble_waiting,
+        })
     }
 
     /// The output stream's thread, where the platform makes it the
@@ -102,13 +121,14 @@ impl Speaker {
     /// page's first notes are not held back past their time and dropped
     /// (TODO-8275). The stream it makes is stopped until [`Self::install`].
     pub fn opener(&self, size: Size) -> impl FnOnce() -> Result<Output, String> + Send + 'static {
-        let (described, mixers, peak, trouble) = (self.described, Arc::clone(&self.mixers), Arc::clone(&self.peak), self.trouble.clone());
+        let (described, mixers, peak, starting, trouble) =
+            (self.described, Arc::clone(&self.mixers), Arc::clone(&self.peak), Arc::clone(&self.starting), self.trouble.clone());
         move || {
             #[cfg(feature = "timed-test")]
             if protocol::timed_test::setting(protocol::timed_test::SLOW_DEVICE_REOPEN) {
                 std::thread::sleep(std::time::Duration::from_millis(protocol::timed_test::SLOW_DEVICE_REOPEN_MS));
             }
-            build(&described, size, &mixers, &peak, &trouble)
+            build(&described, size, &mixers, &peak, &starting, &trouble)
         }
     }
 
@@ -141,6 +161,9 @@ impl Speaker {
         if playing == self.playing {
             return false;
         }
+        // Before the stream is asked to play, so that its first buffer
+        // finds it set.
+        self.starting.store(playing, Ordering::Relaxed);
         let result = if playing { self.stream.play() } else { self.stream.pause() };
         match result {
             Ok(()) => {
@@ -160,11 +183,19 @@ const MICROSECONDS_PER_SECOND: u128 = 1_000_000;
 
 /// A stream on the device with a buffer of `size`, stopped, filled from
 /// `mixers`.
-fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU16>, trouble: &SyncSender<Told>) -> Result<Output, String> {
+fn build(
+    described: &Described,
+    size: Size,
+    mixers: &Shared,
+    peak: &Arc<AtomicU16>,
+    starting: &Arc<AtomicBool>,
+    trouble: &SyncSender<Told>,
+) -> Result<Output, String> {
     let rate_hz = u128::from(described.rate_hz);
     let mixers = Arc::clone(mixers);
     let peak = Arc::clone(peak);
-    let (late, failed) = (trouble.clone(), trouble.clone());
+    let starting = Arc::clone(starting);
+    let (late, failed, playing) = (trouble.clone(), trouble.clone(), trouble.clone());
     // RULE-62's stop counts the underruns the device reports (TODO-7757
     // step 3).
     let (underruns, waiting) = {
@@ -178,9 +209,21 @@ fn build(described: &Described, size: Size, mixers: &Shared, peak: &Arc<AtomicU1
         Size::Frames(frames) => sound_output::Size::Frames(frames),
     };
     let fill = Box::new(move |data: &mut [i16]| {
+        let first = starting.swap(false, Ordering::Relaxed);
+        // The device slow to start (TODO-8275): its first buffer asked for
+        // only after the wait the sound server made on 17 December 2026.
+        #[cfg(feature = "timed-test")]
+        if first && protocol::timed_test::setting(protocol::timed_test::SLOW_DEVICE_START) {
+            std::thread::sleep(std::time::Duration::from_millis(protocol::timed_test::SLOW_DEVICE_START_MS));
+        }
         let started = std::time::Instant::now();
         let loudest = render(&mixers, data, CHANNELS, &mut scratch);
         peak.fetch_max(loudest, Ordering::Relaxed);
+        // The device plays: the loop may say what sounds. Tried again at
+        // the next buffer if the queue is full, so it is never lost.
+        if first && playing.try_send(Told::Playing).is_err() {
+            starting.store(true, Ordering::Relaxed);
+        }
         // RULE-97 item 3: a buffer that took longer to fill than its own
         // time is an overrun, told without waiting.
         let frames = u128::try_from(data.len().checked_div(CHANNELS).unwrap_or(0)).unwrap_or(u128::MAX);

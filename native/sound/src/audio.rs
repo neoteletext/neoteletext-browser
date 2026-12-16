@@ -185,6 +185,9 @@ pub enum Told {
     /// Reports wait in the mixers: the loop takes them all with
     /// [`Mixers::take_reports`]. Sent once until it does.
     Waiting,
+    /// The device, started, filled its first buffer: the loop tells the
+    /// channels sounding it held back until then (TODO-8275).
+    Playing,
     /// The device reported an underrun, or a buffer took longer to fill
     /// than its own time (page-rules.md RULE-97 item 3). Sent once until
     /// the loop takes it and says so ([`Speaker::trouble_taken`]).

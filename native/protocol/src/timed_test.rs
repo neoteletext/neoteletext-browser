@@ -35,6 +35,15 @@ pub const SLOW_DEVICE_REOPEN: &str = "slow-device-reopen";
 /// failing run of 15 December 2026 on foundintelquiet4060 (2.8 seconds,
 /// TODO-8275).
 pub const SLOW_DEVICE_REOPEN_MS: u64 = 2_800;
+/// "The device slow to start": the sound helper's output stream fills its
+/// first buffer after a start [`SLOW_DEVICE_START_MS`] late, as the sound
+/// server made it wait on a quiet build host, the stream started at the
+/// local sound's start playing nothing until then (TODO-8275).
+pub const SLOW_DEVICE_START: &str = "slow-device-start";
+/// How late "the device slow to start" plays: from the device started to
+/// its first sample in the failing run of 17 December 2026 on
+/// foundintelquiet4060 (3.53 seconds, browser 589dfd55).
+pub const SLOW_DEVICE_START_MS: u64 = 3_530;
 /// "The tick left unlocked, with paint points at the ticks" (RULE-98).
 pub const UNLOCKED: &str = "unlocked";
 

@@ -131,7 +131,7 @@ fn reports(mixers: &mut Mixers, told: &Receiver<Told>) -> Vec<FromSound> {
         .try_iter()
         .filter_map(|told| match told {
             Told::Degraded { channel, voice, device, what } => Some(FromSound::LocalRefused { channel, audio_channel: voice, device, what }),
-            Told::Waiting | Told::DeviceTrouble => None,
+            Told::Waiting | Told::DeviceTrouble | Told::Playing => None,
         })
         .collect();
     reports.extend(mixers.take_reports());
