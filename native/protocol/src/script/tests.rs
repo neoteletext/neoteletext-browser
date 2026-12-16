@@ -110,6 +110,14 @@ fn step() -> Step {
                 buffered_ms: 600,
                 label: String::new(),
             }),
+            // DEC-8300 item 7: a report of peaks at its longest, ending at
+            // the last span a stream keeps.
+            SoundReport::StreamPeaks(sound::StreamPeaks {
+                stream: 1,
+                first: sound::STREAM_PEAK_SPANS.checked_sub(u32::try_from(sound::STREAM_PEAKS_PER_REPORT).unwrap()).unwrap(),
+                span_ms: sound::STREAM_PEAK_MS,
+                peaks: vec![255; sound::STREAM_PEAKS_PER_REPORT],
+            }),
         ],
         faults: vec![FaultReport { code: 2, bound: "MAX_BATCH_BYTES".into() }],
         audio_values: vec![
@@ -728,8 +736,9 @@ fn a_step_one_past_a_bound_is_not_read() {
     assert!(refused(&read(0b1_0000, &none()), "step flags"), "the first press's flag is withdrawn");
     let mut lists = none();
     // Forms 3 and 4 are a load's and a stream's (version 2), 5 a
-    // refusal's (version 3); 6 is none.
-    lists[4] = (1, vec![6, 0]);
+    // refusal's (version 3), 6 a stream's peaks (DEC-8300 item 7); 7 is
+    // none.
+    lists[4] = (1, vec![7, 0]);
     assert!(refused(&read(0, &lists), "sound report"));
     lists = none();
     lists[5] = (1, [vec![0; 4], field(&[b'B'; MAX_BOUND_NAME_BYTES + 1])].concat());

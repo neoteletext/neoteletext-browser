@@ -1116,6 +1116,61 @@ fn a_streams_playback_rate_is_carried_in_hundredths_within_its_bounds() {
     const { assert!(MAX_STREAM_RATE == 200 && MIN_STREAM_RATE == 50, "the bounds the script's figures are written against") };
 }
 
+/// DEC-8300 item 7 (script-api.md section 3.5.9, `peaks`; REQ-8309): a
+/// stream's peaks come in event 26, are kept by the stream, fire its
+/// `progress`, and `peaks(from, to, count)` answers an `Int16Array` of
+/// each share's highest decoded peak, -1 where none was decoded, a share
+/// narrower than a span reading its span's; before `loadedmetadata` it is
+/// an `InvalidStateError`, and a count or span out of bounds a
+/// `RangeError`. Before it the stream had no `peaks`.
+#[test]
+fn a_streams_peaks_are_kept_and_answered_by_share() {
+    use protocol::script::sound::{StreamPeaks, StreamReport, StreamState};
+    let mut container = container();
+    let mut channel = opening(ContextId::Channel);
+    channel.api = 2;
+    channel.flags.stream = true;
+    container
+        .open_with(
+            channel,
+            br#"const s = nt.sound.stream(3, "story.ttau");
+                const said = (what, call) => { try { console.log(what + " " + call()); } catch (error) { console.log(what + " " + error.name + " " + error.message.split(":")[0]); } };
+                said("before metadata", () => s.peaks(0, 1, 1));
+                s.addEventListener("progress", () => {
+                  said("by fifths", () => Array.from(s.peaks(0, 1000, 5)).join() + " " + (s.peaks(0, 1000, 5) instanceof Int16Array));
+                  said("narrower than a span", () => Array.from(s.peaks(0, 40, 2)).join());
+                  said("no count", () => s.peaks(0, 1000, 0));
+                  said("too many", () => s.peaks(0, 1000, 4097));
+                  said("backwards", () => s.peaks(1000, 0, 1));
+                  said("past the end", () => s.peaks(0, 1001, 1));
+                });"#,
+        )
+        .unwrap();
+    let mut heard = lines(&container.step(&tick(1, 0)).unwrap());
+    let metadata = SoundReport::Stream(StreamReport {
+        stream: 1,
+        state: StreamState::Metadata,
+        position_ms: 0,
+        duration_ms: Some(1000),
+        buffered_ms: 0,
+        label: "story".into(),
+    });
+    let peaks = SoundReport::StreamPeaks(StreamPeaks { stream: 1, first: 0, span_ms: 40, peaks: vec![10, 20, 30] });
+    heard.extend(lines(&container.step(&Step { sound: vec![metadata, peaks], ..tick(2, 1) }).unwrap()));
+    assert_eq!(
+        heard,
+        vec![
+            "before metadata InvalidStateError the stream's duration is not known until loadedmetadata",
+            "by fifths 30,-1,-1,-1,-1 true",
+            "narrower than a span 10,10",
+            "no count RangeError MAX_STREAM_PEAKS",
+            "too many RangeError MAX_STREAM_PEAKS",
+            "backwards RangeError a span of peaks is from 0 to before its end, which is at most the duration 1000, not 1000 to 0",
+            "past the end RangeError a span of peaks is from 0 to before its end, which is at most the duration 1000, not 0 to 1001",
+        ]
+    );
+}
+
 /// DEC-8300 item 6 (script-api.md sections 3.5.6 and 3.5.7, REQ-8307):
 /// the graphic equaliser starts as an effect, code 25, its bands are
 /// whole decibels from -12 to +12 described as such, and `bands()` takes

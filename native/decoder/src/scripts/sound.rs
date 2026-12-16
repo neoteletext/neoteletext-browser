@@ -37,7 +37,8 @@ use protocol::script::batch::SoundOperation;
 use protocol::script::sound::{
     BLOCK_MILLISECONDS, FetchFailure, LoadOutcome, MAX_LOADED_SOUND_SECONDS, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_FILE_BYTES, MAX_STREAM_RATE,
     MILLISECONDS_PER_SECOND, MIN_STREAM_RATE, SCRIPT_SOUND_HANDLES, SCRIPT_STREAM_HANDLE, STREAM_BUFFER_BYTES, STREAM_LEAD_MAX_MS, STREAM_LEAD_MIN_MS,
-    STREAM_LEAD_MS, STREAM_PAUSED, STREAM_PUSH_BLOCKS, STREAM_RATE_UNIT, STREAM_REPORT_TICKS, SoundAnswer, SoundAsk, StreamControl, StreamReport, StreamState,
+    STREAM_LEAD_MS, STREAM_PAUSED, STREAM_PEAK_MS, STREAM_PEAK_SPANS, STREAM_PEAKS_PER_REPORT, STREAM_PUSH_BLOCKS, STREAM_RATE_UNIT, STREAM_REPORT_TICKS,
+    SoundAnswer, SoundAsk, StreamControl, StreamPeaks, StreamReport, StreamState,
 };
 use protocol::script::{ContextId, SoundReport};
 use protocol::web::FETCH_WINDOW_BYTES;
@@ -122,6 +123,14 @@ impl Head {
     fn duration_ms(&self) -> u32 {
         self.blocks.saturating_mul(BLOCK_MILLISECONDS)
     }
+
+    /// The blocks one peak covers (section 3.5.9's `peaks`; DEC-8301 item
+    /// 4): [`STREAM_PEAK_MS`] of them, or for a stream of more than
+    /// [`STREAM_PEAK_SPANS`] such spans the least whole number of blocks
+    /// that keeps it within them.
+    fn peak_blocks(&self) -> u32 {
+        (STREAM_PEAK_MS / BLOCK_MILLISECONDS).max(self.blocks.div_ceil(STREAM_PEAK_SPANS))
+    }
 }
 
 /// What the stream is doing.
@@ -190,6 +199,9 @@ struct Feeder {
     /// The generation's first blocks, all played, and the time they took.
     folded: u32,
     folded_us: u64,
+    /// Spans' peaks decoded and not yet reported, by index: at most
+    /// [`STREAM_PEAK_SPANS`].
+    peaks: VecDeque<(u32, u8)>,
     generation: u16,
     doing: Doing,
     /// Where to begin once the head is read, in milliseconds.
@@ -351,6 +363,7 @@ impl Keeper {
                         given: VecDeque::new(),
                         folded: 0,
                         folded_us: 0,
+                        peaks: VecDeque::new(),
                         generation: 0,
                         doing: Doing::Idle,
                         from_ms,
@@ -679,13 +692,7 @@ impl Keeper {
         match feeder.doing {
             Doing::Idle | Doing::Paused => return Ok(()),
             Doing::Ending => {
-                if feeder.played(now) >= feeder.pushed {
-                    let report = feeder.report(StreamState::Ended, now);
-                    feeder.doing = Doing::Idle;
-                    feeder.next = head.blocks;
-                    feeder.wants_play = false;
-                    self.reports.push_back(report);
-                }
+                self.end_when_played(engine, &head, now);
                 return Ok(());
             }
             Doing::Playing | Doing::Waiting => {}
@@ -743,6 +750,7 @@ impl Keeper {
             let end = begin.saturating_add(usize::try_from(take).unwrap_or(0).saturating_mul(bytes));
             let Some(packets) = packets.get(begin..end) else { break };
             if starting {
+                engine.script_stream_peaks_from(feeder.next, head.peak_blocks());
                 // A new generation of the live sound, from this block.
                 self.generation = self.generation.wrapping_add(1).max(FIRST_GENERATION);
                 feeder.generation = self.generation;
@@ -777,6 +785,23 @@ impl Keeper {
         self.grant(out, freed)
     }
 
+    /// An ending stream whose blocks have all played by `now` has ended:
+    /// the last spans' peaks are reported, then its end.
+    fn end_when_played(&mut self, engine: &mut Engine, head: &Head, now: u64) {
+        let Some(feeder) = self.feeder.as_mut() else { return };
+        if feeder.played(now) < feeder.pushed {
+            return;
+        }
+        while let Some(peaks) = feeder.peaks_report(engine, head) {
+            self.reports.push_back(peaks);
+        }
+        let report = feeder.report(StreamState::Ended, now);
+        feeder.doing = Doing::Idle;
+        feeder.next = head.blocks;
+        feeder.wants_play = false;
+        self.reports.push_back(report);
+    }
+
     /// After a push of `given` blocks: a stream that waited has started
     /// (its play was given with its first block), one given its last block
     /// ends, and a playing one's place is reported.
@@ -797,6 +822,10 @@ impl Keeper {
         }
         if feeder.doing == Doing::Playing && now.saturating_sub(feeder.reported_us) >= REPORT_US {
             feeder.reported_us = now;
+            // Event 26 rides with the progress report (section 10.3).
+            if let Some(peaks) = feeder.peaks_report(engine, head) {
+                self.reports.push_back(peaks);
+            }
             let report = feeder.report(StreamState::Progress, now);
             self.reports.push_back(report);
         }
@@ -814,6 +843,29 @@ fn stream_report(stream: u8, state: StreamState, position_ms: u32, duration_ms: 
 }
 
 impl Feeder {
+    /// The next report of the stream's peaks (event 26): the spans the
+    /// receiver decoded since, then the first run of them in order, at most
+    /// [`STREAM_PEAKS_PER_REPORT`]; `None` when none waits.
+    fn peaks_report(&mut self, engine: &mut Engine, head: &Head) -> Option<SoundReport> {
+        let room = usize::try_from(STREAM_PEAK_SPANS).unwrap_or(usize::MAX);
+        for span in engine.take_script_stream_peaks() {
+            if self.peaks.len() < room {
+                self.peaks.push_back(span);
+            }
+        }
+        let (first, _) = *self.peaks.front()?;
+        let mut peaks = Vec::new();
+        while let Some(&(span, peak)) = self.peaks.front() {
+            if peaks.len() >= STREAM_PEAKS_PER_REPORT || span != first.saturating_add(u32::try_from(peaks.len()).unwrap_or(u32::MAX)) {
+                break;
+            }
+            peaks.push(peak);
+            self.peaks.pop_front();
+        }
+        let span_ms = head.peak_blocks().saturating_mul(BLOCK_MILLISECONDS);
+        Some(SoundReport::StreamPeaks(StreamPeaks { stream: self.stream, first, span_ms, peaks }))
+    }
+
     /// The blocks from the next that the bytes held give whole.
     fn available(&self, head: &Head) -> u32 {
         let stream = head.stream();

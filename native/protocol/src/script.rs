@@ -673,6 +673,8 @@ pub enum SoundReport {
     },
     /// A stream's state (version 2, event 24).
     Stream(sound::StreamReport),
+    /// A stream's decoded peaks (event 26; DEC-8300 item 7).
+    StreamPeaks(sound::StreamPeaks),
     /// Something the browser refused of a script's sound after its call
     /// (version 3, event 25; script-api.md section 3.5.9).
     Refused {
@@ -716,7 +718,7 @@ const SOUND_CUE: u8 = 1;
 const SOUND_ENDED: u8 = 2;
 /// After [`sound::REPORT_LOADED`] and [`sound::REPORT_STREAM`].
 const SOUND_REFUSED: u8 = 5;
-const _: () = assert!(SOUND_REFUSED != sound::REPORT_LOADED && SOUND_REFUSED != sound::REPORT_STREAM);
+const _: () = assert!(SOUND_REFUSED != sound::REPORT_LOADED && SOUND_REFUSED != sound::REPORT_STREAM && SOUND_REFUSED != sound::REPORT_PEAKS);
 
 /// The most values a context watches (script-api.md section 3.5.7): the
 /// rule table's own bound on watched values (RULE-33,
@@ -865,6 +867,10 @@ impl Step {
                     payload.push(sound::REPORT_STREAM);
                     stream.write(payload)?;
                 }
+                SoundReport::StreamPeaks(peaks) => {
+                    payload.push(sound::REPORT_PEAKS);
+                    peaks.write(payload)?;
+                }
                 SoundReport::Refused { channel, local, what } => {
                     payload.extend_from_slice(&[SOUND_REFUSED, *channel]);
                     payload.extend_from_slice(&local.to_be_bytes());
@@ -922,6 +928,7 @@ impl Step {
                     SoundReport::Loaded { load, outcome }
                 }
                 sound::REPORT_STREAM => SoundReport::Stream(sound::StreamReport::read(fields)?),
+                sound::REPORT_PEAKS => SoundReport::StreamPeaks(sound::StreamPeaks::read(fields)?),
                 SOUND_REFUSED => SoundReport::Refused { channel: fields.u8()?, local: fields.u16()?, what: Refusal::of(fields.u8()?)? },
                 _ => return Err(ProtocolError::BadValue("sound report")),
             });

@@ -1242,6 +1242,7 @@ impl Host {
                 }
                 Some(context)
             }
+            SoundReport::StreamPeaks(peaks) => self.stream.filter(|(_, open)| *open == peaks.stream).map(|(context, _)| context),
             SoundReport::Stream(state) => {
                 let (context, _) = self.stream.filter(|(_, open)| *open == state.stream)?;
                 if matches!(state.state, StreamState::Failed | StreamState::Stopped) {

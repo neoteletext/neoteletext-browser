@@ -152,6 +152,18 @@ pub const MAX_STREAM_RATE: u16 = 200;
 /// `STRETCH_RATE_UNIT`, at which it passes the samples as they are.
 pub const STREAM_RATE_UNIT: u16 = 100;
 const _: () = assert!(MIN_STREAM_RATE < STREAM_RATE_UNIT && STREAM_RATE_UNIT < MAX_STREAM_RATE);
+/// The milliseconds of decoded stream one peak covers (script-api.md
+/// section 10.6; DEC-8300 item 7, DEC-8301 item 4): two of the engine's
+/// 20-millisecond Opus frames.
+pub const STREAM_PEAK_MS: u32 = 40;
+/// The most peaks kept of one stream: a longer stream's span is the least
+/// whole number of blocks that keeps it within them.
+pub const STREAM_PEAK_SPANS: u32 = 16_384;
+/// The most spans one report of peaks carries (event 26); the rest follow.
+pub const STREAM_PEAKS_PER_REPORT: usize = 512;
+/// The most values one `SoundStream.peaks` call answers.
+pub const MAX_STREAM_PEAKS: u32 = 4_096;
+const _: () = assert!(STREAM_PEAK_MS.is_multiple_of(BLOCK_MILLISECONDS));
 
 coded! {
     /// What became of a load (event 23's result).
@@ -303,9 +315,11 @@ pub struct StreamReport {
     pub label: String,
 }
 
-/// The reports' forms, beside a voice's cue (1) and end (2).
+/// The reports' forms, beside a voice's cue (1) and end (2) and a refusal
+/// (5).
 pub(super) const REPORT_LOADED: u8 = 3;
 pub(super) const REPORT_STREAM: u8 = 4;
+pub(super) const REPORT_PEAKS: u8 = 6;
 /// The bytes of a report at its longest, for the step's own bound.
 pub(super) const MAX_REPORT_BYTES: usize = 1 + 2 + 1 + 2 + MAX_SOUNDS_PER_FILE * (1 + 4 + 3 + 4 + MAX_SOUND_LABEL_BYTES) + 4 + MAX_BOUND_NAME_BYTES;
 /// Event 24 gives a stream's duration as −1 while it is unknown: a length
@@ -413,6 +427,52 @@ impl StreamReport {
         Ok(report)
     }
 }
+
+/// The peaks of a run of a stream's spans, as the decoder decoded them
+/// (event 26; script-api.md section 3.5.9, DEC-8300 item 7): each the
+/// largest magnitude of the span's samples before any time stretching, 0
+/// to 255 on RULE-32's scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamPeaks {
+    /// The stream.
+    pub stream: u8,
+    /// The first span's index from the stream's start.
+    pub first: u32,
+    /// The milliseconds a span covers: [`STREAM_PEAK_MS`], or a longer
+    /// whole number of blocks for a stream of more than
+    /// [`STREAM_PEAK_SPANS`] of those.
+    pub span_ms: u32,
+    /// The spans' peaks, 1 to [`STREAM_PEAKS_PER_REPORT`], within the
+    /// first [`STREAM_PEAK_SPANS`].
+    pub peaks: Vec<u8>,
+}
+
+impl StreamPeaks {
+    fn check(&self) -> Result<(), ProtocolError> {
+        let count = u32::try_from(self.peaks.len()).unwrap_or(u32::MAX);
+        hold(!self.peaks.is_empty() && self.peaks.len() <= STREAM_PEAKS_PER_REPORT, "stream peaks")?;
+        hold(self.first.checked_add(count).is_some_and(|end| end <= STREAM_PEAK_SPANS), "stream peaks' spans")?;
+        hold(self.span_ms >= STREAM_PEAK_MS && self.span_ms <= MAX_STREAM_MILLISECONDS && self.span_ms.is_multiple_of(BLOCK_MILLISECONDS), "stream peaks' span")
+    }
+
+    pub(super) fn write(&self, payload: &mut Vec<u8>) -> Result<(), ProtocolError> {
+        self.check()?;
+        payload.push(self.stream);
+        payload.extend_from_slice(&self.first.to_be_bytes());
+        payload.extend_from_slice(&self.span_ms.to_be_bytes());
+        push_bytes(payload, &self.peaks)
+    }
+
+    pub(super) fn read(fields: &mut Fields<'_>) -> Result<Self, ProtocolError> {
+        let report =
+            Self { stream: fields.u8()?, first: fields.u32()?, span_ms: fields.u32()?, peaks: fields.bytes(STREAM_PEAKS_PER_REPORT, "stream peaks")?.to_vec() };
+        report.check()?;
+        Ok(report)
+    }
+}
+
+// A report of peaks is no longer than the longest report a step bounds.
+const _: () = assert!(1 + 1 + 4 + 4 + 2 + STREAM_PEAKS_PER_REPORT <= MAX_REPORT_BYTES);
 
 /// Writes a sound file's name.
 pub(crate) fn push_name(payload: &mut Vec<u8>, name: &SoundName) -> Result<(), ProtocolError> {

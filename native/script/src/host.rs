@@ -697,6 +697,7 @@ impl Host {
             | EventKind::UI
             | EventKind::SOUND_LOADED
             | EventKind::STREAM_STATE
+            | EventKind::STREAM_PEAKS
             | EventKind::SOUND_REFUSED
             | EventKind::RG_COMMIT_FAILED
             | EventKind::ANIMATION_END

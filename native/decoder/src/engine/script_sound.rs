@@ -212,6 +212,19 @@ impl Engine {
         self.heard.set_stream_rate(rate);
     }
 
+    /// The script's stream's next generation begins at block `first` of
+    /// the file; a span of its peaks covers `span_blocks` blocks
+    /// (section 3.5.9's `peaks`; DEC-8300 item 7).
+    pub fn script_stream_peaks_from(&mut self, first: u32, span_blocks: u32) {
+        self.heard.stream_peaks_from(first, span_blocks);
+    }
+
+    /// The script's stream's spans decoded whole since last taken, by
+    /// index, in the order decoded.
+    pub fn take_script_stream_peaks(&mut self) -> Vec<(u32, u8)> {
+        self.heard.take_stream_peaks()
+    }
+
     /// The stream's live sound of generation `generation` ends after block
     /// `last`.
     pub fn script_stream_end(&mut self, generation: u16, last: u16) {

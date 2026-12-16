@@ -28,9 +28,10 @@ use neoteletext_audio::{CHANNELS, MOST_BANKS};
 use neoteletext_audio_instruments::midi::Banks;
 use neoteletext_audio_instruments::midi::status::SYSTEM_EXCLUSIVE;
 use neoteletext_audio_instruments::watch::{self, Watched};
+use neoteletext_audio_mix::meter_level;
 use neoteletext_audio_mix::stretch::{STRETCH_RATE_LEAST, STRETCH_RATE_MOST, STRETCH_RATE_UNIT, Stretch};
 use protocol::audio::{AT_UNITS_PER_MS, Audio, MAX_MESSAGE_SAMPLES, MAX_SOUND_SAMPLES, MIDI_KIND_MASK, MOST_SCHEDULED_BYTES, Sound, hold_bank};
-use protocol::script::sound::{MAX_STREAM_RATE, MIN_STREAM_RATE, SCRIPT_STREAM_HANDLE, STREAM_RATE_UNIT};
+use protocol::script::sound::{BLOCK_MILLISECONDS, MAX_STREAM_RATE, MIN_STREAM_RATE, SCRIPT_STREAM_HANDLE, STREAM_PEAK_SPANS, STREAM_RATE_UNIT};
 
 /// Milliseconds in a second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
@@ -150,6 +151,52 @@ const _: () = assert!(MIN_STREAM_RATE == STRETCH_RATE_LEAST && MAX_STREAM_RATE =
 /// stream at the slowest rate, twice its 960 samples, with room to spare.
 const STRETCH_PIECE: usize = 2_048;
 
+/// The peaks of the script's stream as the receiver decodes it, before
+/// any stretching (section 3.5.9's `peaks`; DEC-8300 item 7, DEC-8301
+/// item 4): each span's largest magnitude, on RULE-32's scale.
+#[derive(Debug, Default)]
+struct Peaks {
+    /// The samples a span covers at the stream's rate; 0 before the
+    /// stream's first generation says where it begins.
+    span_samples: usize,
+    /// The span the next sample falls in, and how many of its samples
+    /// have been heard.
+    span: u32,
+    heard: usize,
+    /// The largest magnitude of the span so far.
+    peak: u16,
+    /// Spans whole, by index, waiting for the feeder's next report: at
+    /// most [`STREAM_PEAK_SPANS`].
+    whole: Vec<(u32, u8)>,
+}
+
+impl Peaks {
+    /// Hears `pcm`, the next samples decoded.
+    fn hear(&mut self, pcm: &[i16]) {
+        if self.span_samples == 0 {
+            return;
+        }
+        for sample in pcm {
+            self.peak = self.peak.max(sample.unsigned_abs());
+            self.heard = self.heard.saturating_add(1);
+            if self.heard >= self.span_samples {
+                self.close();
+            }
+        }
+    }
+
+    /// Ends the span heard so far, if any of it was.
+    fn close(&mut self) {
+        let room = usize::try_from(STREAM_PEAK_SPANS).unwrap_or(usize::MAX);
+        if self.heard > 0 && self.span < STREAM_PEAK_SPANS && self.whole.len() < room {
+            self.whole.push((self.span, meter_level(self.peak)));
+        }
+        self.span = self.span.saturating_add(1);
+        self.heard = 0;
+        self.peak = 0;
+    }
+}
+
 /// What a page's rules read of the four audio channels.
 #[derive(Debug)]
 pub(crate) struct Heard {
@@ -186,6 +233,12 @@ pub(crate) struct Heard {
     /// of its generations: the samples the receiver decodes pass through it
     /// before they go to the sound helper (DEC-8301 item 1.4).
     stretch: Option<Stretch>,
+    /// The script's stream's peaks as decoded.
+    peaks: Peaks,
+    /// Where the script's stream's generation begins, in blocks of the
+    /// file, and the blocks a span of its peaks covers: told before the
+    /// generation's first block is given.
+    peaks_from: (u32, u32),
 }
 
 impl Default for Heard {
@@ -203,6 +256,8 @@ impl Default for Heard {
             scheduled_bytes: 0,
             stream_rate: STREAM_RATE_UNIT,
             stretch: None,
+            peaks: Peaks::default(),
+            peaks_from: (0, 0),
         }
     }
 }
@@ -234,6 +289,18 @@ impl Heard {
         if let Some(stretch) = self.stretch.as_mut() {
             stretch.set_rate(self.stream_rate);
         }
+    }
+
+    /// The script's stream's next generation begins at block `first` of
+    /// the file, and a span of its peaks covers `span_blocks` blocks.
+    pub(crate) fn stream_peaks_from(&mut self, first: u32, span_blocks: u32) {
+        self.peaks_from = (first, span_blocks);
+    }
+
+    /// The script's stream's spans heard whole since last taken, by index,
+    /// in the order decoded.
+    pub(crate) fn take_stream_peaks(&mut self) -> Vec<(u32, u8)> {
+        core::mem::take(&mut self.peaks.whole)
     }
 
     fn channel(&mut self, channel: u8) -> Option<&mut ChannelSound> {
@@ -558,6 +625,19 @@ impl VoiceSink for Outbox<'_> {
 
     fn stream(&mut self, channel: u8, id: SoundId, rate_hz: u32) {
         if id.handle == SCRIPT_STREAM_HANDLE {
+            // The peaks start again where the generation begins, a span
+            // of whole blocks at the stream's rate.
+            let (first, span_blocks) = self.heard.peaks_from;
+            let block_samples = u64::from(rate_hz).saturating_mul(u64::from(BLOCK_MILLISECONDS)).checked_div(MILLISECONDS_PER_SECOND).unwrap_or(0);
+            let span_samples = usize::try_from(block_samples.saturating_mul(u64::from(span_blocks))).unwrap_or(0);
+            let whole = core::mem::take(&mut self.heard.peaks.whole);
+            self.heard.peaks = Peaks {
+                span_samples,
+                span: first.checked_div(span_blocks).unwrap_or(0),
+                heard: usize::try_from(u64::from(first.checked_rem(span_blocks).unwrap_or(0)).saturating_mul(block_samples)).unwrap_or(0),
+                peak: 0,
+                whole,
+            };
             let mut stretch = Stretch::new(rate_hz);
             stretch.set_rate(self.heard.stream_rate);
             self.heard.stretch = Some(stretch);
@@ -566,6 +646,9 @@ impl VoiceSink for Outbox<'_> {
     }
 
     fn stream_samples(&mut self, channel: u8, id: SoundId, pcm: &[i16]) {
+        if id.handle == SCRIPT_STREAM_HANDLE {
+            self.heard.peaks.hear(pcm);
+        }
         let stretched = match self.heard.stretch.as_mut() {
             Some(stretch) if id.handle == SCRIPT_STREAM_HANDLE => Some(stretched(stretch, pcm)),
             _ => None,
@@ -578,6 +661,10 @@ impl VoiceSink for Outbox<'_> {
     fn end_stream(&mut self, channel: u8, id: SoundId) {
         // What the stretcher holds of the stream's last frame is played out
         // before the end.
+        if id.handle == SCRIPT_STREAM_HANDLE {
+            // The last span, though short.
+            self.heard.peaks.close();
+        }
         if id.handle == SCRIPT_STREAM_HANDLE
             && let Some(mut stretch) = self.heard.stretch.take()
         {

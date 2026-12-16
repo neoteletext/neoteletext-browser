@@ -398,6 +398,10 @@ numbered! {
     /// the budget (refused), 4 voices halved, 5 rendered ahead, 6 stopped,
     /// 7 restored (degraded; DEC-7888 as DEC-7904 item 7 adopts it).
     SOUND_REFUSED = 25,
+    /// A stream's decoded peaks: its number, the first span's index and
+    /// the span in milliseconds; the spans' peaks, a byte each (DEC-8300
+    /// item 7). It fires the stream's `progress`.
+    STREAM_PEAKS = 26,
     /// An answer's head: the request, the status, the response type and whether redirected; the address, status text and headers.
     FETCH_HEAD = 30,
     /// A piece of an answer's body.
@@ -490,7 +494,14 @@ mod tests {
         // The network's events are the host's own too: it makes them from the web client's answers.
         assert_eq!(
             own.iter().copied().filter(|kind| !kind.is_network()).collect::<Vec<_>>(),
-            vec![EventKind::SOUND_LOADED, EventKind::STREAM_STATE, EventKind::SOUND_REFUSED, EventKind::ANIMATION_END, EventKind::RG_COMMIT_FAILED]
+            vec![
+                EventKind::SOUND_LOADED,
+                EventKind::STREAM_STATE,
+                EventKind::SOUND_REFUSED,
+                EventKind::STREAM_PEAKS,
+                EventKind::ANIMATION_END,
+                EventKind::RG_COMMIT_FAILED
+            ]
         );
         assert!(own.iter().filter(|kind| kind.is_network()).all(|kind| Carried::of(u8::try_from(kind.number()).unwrap()).is_err()));
         assert!(Carried::of(22).is_err(), "event 22 is withdrawn");
@@ -789,7 +800,7 @@ pub fn prelude_of(parts: Parts) -> String {
     // The bounds the prelude itself needs: to round delays to ticks, to
     // cut a log line before it is sent, and to give the standard's errors
     // where a standard names one.
-    let bounds: [(&str, i64); 22] = [
+    let bounds: [(&str, i64); 24] = [
         ("TICKS_PER_SECOND", i64::try_from(limits::TICKS_PER_SECOND).unwrap_or(i64::MAX)),
         ("MAX_TIMER_TICKS", i64::from(limits::MAX_TIMER_TICKS)),
         ("MAX_LOG_CHARS", i64::try_from(limits::MAX_LOG_CHARS).unwrap_or(i64::MAX)),
@@ -812,6 +823,8 @@ pub fn prelude_of(parts: Parts) -> String {
         ("STREAM_RATE_UNIT", i64::from(protocol::script::sound::STREAM_RATE_UNIT)),
         ("SPACE_BANDS", i64::from(protocol::script::batch::SPACE_BANDS)),
         ("SPECTRUM_BANDS", i64::try_from(protocol::audio::SPECTRUM_BANDS).unwrap_or(i64::MAX)),
+        ("MAX_STREAM_PEAKS", i64::from(protocol::script::sound::MAX_STREAM_PEAKS)),
+        ("STREAM_PEAK_SPANS", i64::from(protocol::script::sound::STREAM_PEAK_SPANS)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
     out.push_str(include_str!("prelude.js"));

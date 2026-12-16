@@ -695,9 +695,15 @@ impl Container {
         // end: the prelude's own `finished` it resolves (section 3.9). A
         // context's components hear keys, text and the pointer whether or
         // not the script listens for them (section 8).
-        let answers_own =
-            matches!(kind, EventKind::TIMER | EventKind::SOUND_LOADED | EventKind::STREAM_STATE | EventKind::SOUND_REFUSED | EventKind::ANIMATION_END)
-                || kind.is_network();
+        let answers_own = matches!(
+            kind,
+            EventKind::TIMER
+                | EventKind::SOUND_LOADED
+                | EventKind::STREAM_STATE
+                | EventKind::STREAM_PEAKS
+                | EventKind::SOUND_REFUSED
+                | EventKind::ANIMATION_END
+        ) || kind.is_network();
         if !host.runs(context) || (!answers_own && !host.listens(context, kind) && !host.ui_hears(context, kind)) {
             return Ok(None);
         }
@@ -939,6 +945,13 @@ impl Container {
                     }
                     SoundReport::Loaded { load, outcome } => loaded_event(*load, outcome),
                     SoundReport::Stream(state) => stream_event(state),
+                    // Event 26: the stream, the first span, the span's
+                    // milliseconds; the peaks (DEC-8300 item 7).
+                    SoundReport::StreamPeaks(peaks) => (
+                        EventKind::STREAM_PEAKS,
+                        [i32::from(peaks.stream), i32::try_from(peaks.first).unwrap_or(i32::MAX), i32::try_from(peaks.span_ms).unwrap_or(i32::MAX), 0],
+                        InputPayload::Bytes(peaks.peaks.clone()),
+                    ),
                 };
                 (kind, ints, payload, owed)
             }))

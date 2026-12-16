@@ -209,6 +209,35 @@ fn a_stream_at_twice_its_speed_is_given_in_half_the_samples_with_its_lead_held_i
     assert_eq!(changed.ended_ms, None, "at half speed the rest takes sixteen seconds");
 }
 
+/// DEC-8300 item 7 (script-api.md section 3.5.9, `peaks`; REQ-8309): the
+/// decoder reports a stream's peaks as it decodes them, every span of
+/// `STREAM_PEAK_MS` from the first, in reports of at most
+/// `STREAM_PEAKS_PER_REPORT` that follow one another, each the largest
+/// magnitude of the span's samples on RULE-32's scale, the last span's
+/// before the end is reported. Before it the decoder reported no peaks.
+#[test]
+fn a_streams_peaks_are_its_decoded_spans_largest_magnitudes() {
+    let played = played_at(STREAM_RATE_UNIT, None);
+    assert!(played.ended_ms.is_some(), "the stream ended");
+    let span_samples = usize::try_from(STREAM_PEAK_MS / BLOCK_MILLISECONDS).unwrap() * OPUS_FRAME_SAMPLES;
+    let expected: Vec<u8> = played
+        .samples
+        .chunks(span_samples)
+        .map(|span| neoteletext_audio_mix::meter_level(span.iter().map(|sample| sample.unsigned_abs()).max().unwrap()))
+        .collect();
+    assert_eq!(expected.len(), PLAYED_BLOCKS * usize::try_from(BLOCK_MILLISECONDS).unwrap() / usize::try_from(STREAM_PEAK_MS).unwrap());
+    let mut next = 0_u32;
+    let mut reported = Vec::new();
+    for (first, span_ms, peaks) in &played.peaks {
+        assert_eq!((*first, *span_ms), (next, STREAM_PEAK_MS), "the reports follow one another, at the span of {STREAM_PEAK_MS} ms");
+        assert!(peaks.len() <= STREAM_PEAKS_PER_REPORT);
+        next += u32::try_from(peaks.len()).unwrap();
+        reported.extend_from_slice(peaks);
+    }
+    assert_eq!(reported, expected, "each span's peak is its samples' largest magnitude");
+    assert!(expected.iter().any(|peak| *peak > 0), "the stream is not silent");
+}
+
 /// Ten seconds of blocks, the stream the tests of its lead play.
 const PLAYED_BLOCKS: usize = 10 * FRAMES_PER_SECOND;
 /// Samples a millisecond at the Opus rate, 48 kHz.
@@ -227,6 +256,11 @@ struct Played {
     ended_ms: Option<i64>,
     /// When each `RateChanged` was reported.
     rate_changes: Vec<i64>,
+    /// The samples given, in order.
+    samples: Vec<i16>,
+    /// Each report of peaks: its first span, its span's milliseconds and
+    /// its peaks.
+    peaks: Vec<(u32, u32, Vec<u8>)>,
 }
 
 /// Plays [`PLAYED_BLOCKS`] of a stream opened at `rate` hundredths, for
@@ -253,6 +287,7 @@ fn played_at(rate: u16, change: Option<(u64, u16)>) -> Played {
     keeper.answered(SoundAnswer::StreamPiece { stream: STREAM, request, bytes: file }, &mut engine, &mut out).unwrap();
 
     let (mut given, mut started_ms, mut leads, mut ended_ms, mut rate_changes) = (0_i64, None, Vec::new(), None, Vec::new());
+    let (mut samples, mut peaks) = (Vec::new(), Vec::new());
     let mut due = 0_u64;
     let mut played_ms = None;
     for now_ms in 0..RUN_MS {
@@ -272,18 +307,20 @@ fn played_at(rate: u16, change: Option<(u64, u16)>) -> Played {
         }
         for audio in engine.take_sounds() {
             match audio {
-                Audio::StreamSamples { channel: VOICE, pcm, .. } => given += i64::try_from(pcm.len()).unwrap(),
+                Audio::StreamSamples { channel: VOICE, pcm, .. } => {
+                    given += i64::try_from(pcm.len()).unwrap();
+                    samples.extend_from_slice(&pcm);
+                }
                 Audio::Start { channel: VOICE, .. } if started_ms.is_none() => started_ms = Some(i64::try_from(now_ms).unwrap()),
                 _ => {}
             }
         }
         for report in keeper.take_reports(usize::MAX) {
-            if let SoundReport::Stream(state) = report {
-                match state.state {
-                    StreamState::Ended => ended_ms = Some(i64::try_from(now_ms).unwrap()),
-                    StreamState::RateChanged => rate_changes.push(i64::try_from(now_ms).unwrap()),
-                    _ => {}
-                }
+            match report {
+                SoundReport::Stream(state) if state.state == StreamState::Ended => ended_ms = Some(i64::try_from(now_ms).unwrap()),
+                SoundReport::Stream(state) if state.state == StreamState::RateChanged => rate_changes.push(i64::try_from(now_ms).unwrap()),
+                SoundReport::StreamPeaks(report) => peaks.push((report.first, report.span_ms, report.peaks)),
+                _ => {}
             }
         }
         if let Some(started) = started_ms
@@ -297,7 +334,7 @@ fn played_at(rate: u16, change: Option<(u64, u16)>) -> Played {
     let last_ms = played_ms.unwrap_or(0);
     let held: Vec<i64> = leads.iter().filter(|(ms, _)| *ms >= 1_000 && *ms < last_ms - 1_000).map(|(_, lead)| *lead).collect();
     let average_lead_ms = held.iter().sum::<i64>() / i64::try_from(held.len().max(1)).unwrap() / SAMPLES_PER_MS;
-    Played { started_ms, given, average_lead_ms, ended_ms, rate_changes }
+    Played { started_ms, given, average_lead_ms, ended_ms, rate_changes, samples, peaks }
 }
 
 /// TODO-6446 and TODO-7650 item 6: a script's play that starts nothing is

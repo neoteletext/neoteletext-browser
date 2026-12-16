@@ -664,6 +664,11 @@ class SoundStream extends EventTarget {
   #closed = false;
   #gain;
   #rate;
+  // The decoded spans' peaks the decoder reported (event 26), -1 where
+  // none was, and the milliseconds a span covers (section 3.5.9; DEC-8300
+  // item 7): at most STREAM_PEAK_SPANS, in the script's own memory.
+  #peaks = null;
+  #spanMs = 0;
   #seekTo = null;
   #state = { label: "", duration: NaN, currentTime: 0, buffered: 0, paused: true, ended: false };
   constructor(id, name, gain, paused, rate) {
@@ -688,6 +693,30 @@ class SoundStream extends EventTarget {
     this.#gain = gain;
   }
   get playbackRate() { return this.#rate / BOUND.STREAM_RATE_UNIT; }
+  // Section 3.5.9: count values for the span from `from` to `to`, each the
+  // highest decoded peak in its share, -1 where none of it was decoded; a
+  // share narrower than a span reads its span's.
+  peaks(from, to, count) {
+    const duration = this.#state.duration;
+    if (Number.isNaN(duration)) throw domException("the stream's duration is not known until loadedmetadata", "InvalidStateError");
+    const start = whole(from, undefined, "from");
+    const end = whole(to, undefined, "to");
+    const shares = whole(count, undefined, "count");
+    if (shares < 1 || shares > BOUND.MAX_STREAM_PEAKS) throw new RangeError("MAX_STREAM_PEAKS: peaks gives 1 to " + BOUND.MAX_STREAM_PEAKS + " values, not " + shares);
+    if (start < 0 || start >= end || end > duration) throw new RangeError("a span of peaks is from 0 to before its end, which is at most the duration " + duration + ", not " + start + " to " + end);
+    const out = new Int16Array(shares).fill(-1);
+    const held = this.#peaks;
+    if (held === null) return out;
+    const width = (end - start) / shares;
+    for (let share = 0; share < shares; share += 1) {
+      const first = Math.floor((start + share * width) / this.#spanMs);
+      const last = Math.max(first, Math.ceil((start + (share + 1) * width) / this.#spanMs) - 1);
+      let best = -1;
+      for (let span = first; span <= last && span < held.length; span += 1) best = Math.max(best, held[span]);
+      out[share] = best;
+    }
+    return out;
+  }
   set playbackRate(value) {
     const rate = streamRate(value);
     this.#open();
@@ -721,6 +750,20 @@ class SoundStream extends EventTarget {
     this.#closed = true;
     streamsOpen.delete(this.#id);
     host(OP.STREAM_CONTROL, this.#id, STREAM_CONTROL.STOP, 0);
+  }
+  // The decoder's peaks of the stream (event 26): kept, the higher of two
+  // reports of one span, then the stream's progress.
+  static fed(stream, first, spanMs, bytes) {
+    const duration = stream.#state.duration;
+    if (stream.#peaks === null || stream.#spanMs !== spanMs) {
+      const spans = Number.isNaN(duration) ? BOUND.STREAM_PEAK_SPANS : Math.ceil(duration / spanMs);
+      stream.#peaks = new Int16Array(Math.min(BOUND.STREAM_PEAK_SPANS, Math.max(1, spans))).fill(-1);
+      stream.#spanMs = spanMs;
+    }
+    const held = stream.#peaks;
+    for (let index = 0; index < bytes.length && first + index < held.length; index += 1) {
+      held[first + index] = Math.max(held[first + index], bytes[index]);
+    }
   }
   // The decoder's report of the stream (event 24).
   static reported(stream, state, position, duration, buffered, label) {
@@ -793,6 +836,15 @@ function soundLoaded(load, result, count, payload) {
     pending.reject(new TypeError("the sound file " + pending.name + " could not be loaded"));
   }
   return DISPATCH.HANDLED;
+}
+
+function streamPeaks(id, first, spanMs, payload) {
+  const stream = streamsOpen.get(id);
+  if (!stream || spanMs <= 0) return 0;
+  SoundStream.fed(stream, first, spanMs, payload ? new Uint8Array(payload) : new Uint8Array(0));
+  dispatching = { handled: false, threw: false };
+  fire(stream, trusted(new Event("progress")), false);
+  return (dispatching.handled ? DISPATCH.HANDLED : 0) | (dispatching.threw ? DISPATCH.THREW : 0);
 }
 
 function streamState(first, position, duration, buffered, label) {
@@ -1198,6 +1250,8 @@ function dispatch(kind, a, b, c, d, payload) {
       return soundLoaded(a, b, c, payload);
     case EV.STREAM_STATE:
       return streamState(a, b, c, d, payload);
+    case EV.STREAM_PEAKS:
+      return streamPeaks(a, b, c, payload);
     case EV.FAULT:
       event = withFields(new Event("fault"), { code: a, bound: payload || "" });
       break;
