@@ -917,7 +917,6 @@ impl Scripts {
             return Ok(());
         }
         self.epoch = self.epoch.wrapping_add(1);
-        self.rates.page_ended();
         self.reports.page_left();
         self.sound.context_closing(ContextId::Page);
         match self.link.close(out, ContextId::Page) {

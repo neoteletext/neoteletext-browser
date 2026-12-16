@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use common::{Opens as _, all_lines, assert_checks, container, ints_event, key, lines, opening, run, script, tick, timed, view, with_events};
 use neoteletext_script::limits::{MAX_HOST_STATE_BYTES, TICKS_PER_SECOND};
 use neoteletext_script::ops::PointerAction;
-use neoteletext_script::teletext::limits::{LOCAL_TRIPLETS, MAX_COLOUR_SETS_PER_SECOND};
+use neoteletext_script::teletext::limits::LOCAL_TRIPLETS;
 use protocol::script::batch::Label;
 use protocol::script::teletext::control_handle;
 use protocol::script::{Batch, ContextFlags, ContextId, EventKind};
@@ -142,25 +142,20 @@ fn nt_teletext_is_the_teletext_pages_and_the_channel_context_draws_nothing() {
     assert_eq!(batch.teletext_rows.map(|rows| rows.len()), Some(1));
 }
 
-/// The security review's finding S-10 (TODO-7276; script-api.md section
-/// 10.5): a page that redefines a colour on every tick, flashing
-/// everything drawn in it thirty times a second in the spike, changes the
-/// entry at most `MAX_COLOUR_SETS_PER_SECOND` times in any second here,
-/// and is not stopped for it: nothing throws.
+/// DEC-7724 and DEC-7729: a page that redefines a colour on every tick
+/// (the security review's flashing page, `hostile_flash.js`) changes the
+/// entry in every step, and is not stopped for it. Before, six changes a
+/// second went through.
 #[test]
-fn a_hostile_page_cannot_flash_a_colour_faster_than_three_times_a_second() {
+fn a_page_may_change_a_colour_every_tick() {
     let mut container = container();
     let mut open = opening(ContextId::Page);
     open.tick_divisor = 1;
     container.open_with(open, include_bytes!("teletext/hostile_flash.js")).unwrap();
     let batches: Vec<Batch> = run(&mut container, 0, 3 * TICKS_PER_SECOND).into_iter().map(Result::unwrap).collect();
     assert_eq!(batches.iter().flat_map(lines).collect::<Vec<_>>(), Vec::<String>::new());
-    let changes: Vec<u64> = (0..).zip(&batches).filter(|(_, batch)| batch.teletext_settings.is_some()).map(|(at, _)| at).collect();
-    for (at, tick) in changes.iter().enumerate() {
-        let within = changes[at..].iter().filter(|later| **later < tick + TICKS_PER_SECOND).count();
-        assert!(within <= MAX_COLOUR_SETS_PER_SECOND, "{within} changes in the second from tick {tick}: {changes:?}");
-    }
-    assert!(changes.len() > MAX_COLOUR_SETS_PER_SECOND, "the page was not held still either: {changes:?}");
+    let changes = batches.iter().filter(|batch| batch.teletext_settings.is_some()).count();
+    assert!(u64::try_from(changes).unwrap() + 1 >= 3 * TICKS_PER_SECOND, "a change a tick: {changes} in {} ticks", 3 * TICKS_PER_SECOND);
     assert!(container.stopped().is_none());
 }
 

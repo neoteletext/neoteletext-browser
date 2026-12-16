@@ -56,9 +56,6 @@ pub const FIRST_DEFINABLE: i32 = FIRST_DEFINABLE_ENTRY as i32;
 pub const TELETEXT_DEFINABLE_COLOURS: usize = MAX_DEFINABLE_COLOURS;
 /// The greatest colour: four bits each of red, green and blue.
 pub const LAST_RGB12: i32 = MAX_RGB12 as i32;
-/// The colour rule of section 10.5, which every renderer holds: the script
-/// library's one definition.
-pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
 /// The most characters of a text a script gives: the library's one bound.
 pub use crate::limits::MAX_TEXT_CHARS;
 /// The bytes of an id a script names a thing by, and of a thing's classes

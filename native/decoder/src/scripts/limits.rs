@@ -88,10 +88,6 @@ const NAPLPS_WORK_CAP_CENTISECONDS: u64 = 233;
 /// longer than a second's share, as the repaint meter holds a second's.
 pub const NAPLPS_DRAWING_WORK_HELD: u64 = NAPLPS_DRAWING_WORK_PER_SECOND;
 const _: () = assert!(NAPLPS_DRAWING_WORK_PER_SECOND > 0 && NAPLPS_DRAWING_WORK_PER_SECOND < naplps::limits::WORK_CAP);
-/// The most redefinitions of one colour entry in any second of ticks
-/// (`MAX_COLOUR_SETS_PER_SECOND`): three flashes, the most that is safe
-/// for a viewer (the security review's finding S-10).
-pub const MAX_COLOUR_SETS_PER_SECOND: usize = 6;
 /// The most navigations a script may ask in any second of ticks
 /// (`MAX_NAVIGATIONS_PER_SECOND`).
 pub const MAX_NAVIGATIONS_PER_SECOND: usize = 2;

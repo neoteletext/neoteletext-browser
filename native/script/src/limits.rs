@@ -420,29 +420,6 @@ const _: () = assert!(MAX_WASM_STACK_BYTES < SCRIPT_STACK_BYTES);
 // memory at its largest.
 const _: () = assert!(SCRIPT_STACK_BYTES + WASM_MEMORY_BYTES + MAX_HOST_STATE_BYTES < SCRIPT_PROCESS_MEMORY_BYTES);
 
-/// The most redefinitions of one colour entry in a second: three flashes
-/// (section 10.5; the security review's finding S-10, TODO-7276: more
-/// than three flashes a second is unsafe for viewers).
-pub const MAX_COLOUR_SETS_PER_SECOND: usize = 6;
-/// The most flashes in any second (WCAG 2.2 success criterion 2.3.1), the
-/// protocol's one definition, which the trusted core also holds every
-/// page's frames to.
-pub use protocol::frame::MAX_FLASHES_PER_SECOND;
-// A flash is two opposing changes (WCAG 2.2, definition "flash"): the
-// colour rule's six changes are its three flashes.
-const _: () = assert!(MAX_COLOUR_SETS_PER_SECOND == 2 * MAX_FLASHES_PER_SECOND as usize);
-/// Tenths of a second in a second, the unit of a NAPLPS blink's times
-/// (ANSI X3.110-1983 section 5.3.2.7).
-const TENTHS_PER_SECOND: u32 = 10;
-/// The shortest whole cycle of a NAPLPS blink that flashes, its on time
-/// and off time together, in tenths of a second: a cycle is one flash, at
-/// most [`MAX_FLASHES_PER_SECOND`] a second, so a cycle lasts at least a
-/// third of a second, 3.33 tenths, taken up to the next whole tenth, 4.
-/// A blink of one tenth on and one off flashed five times a second before
-/// (the security review of 3 December 2026, finding P02-1, TODO-7276
-/// step 1).
-pub const MIN_BLINK_CYCLE_TENTHS: u32 = TENTHS_PER_SECOND.div_ceil(MAX_FLASHES_PER_SECOND);
-
 /// The most random bytes one call gives: the Web Cryptography standard's
 /// quota for `getRandomValues`.
 pub const MAX_RANDOM_BYTES: usize = 65_536;

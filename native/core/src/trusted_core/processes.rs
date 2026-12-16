@@ -858,7 +858,7 @@ fn interface_said(message: protocol::ToCore) -> Event {
 }
 
 /// The timed test's hops (page-rules.md RULE-66): when the reader of the
-/// decoder's pipe read a repaint or a `LocalMidi`, before the core's
+/// decoder's pipe read a repaint, a teletext frame or a `LocalMidi`, before the core's
 /// thread takes it.
 #[cfg(feature = "timed-test")]
 fn read_decoder_output(input: &mut dyn Read) -> Result<Option<DecoderOutput>, ProtocolError> {
@@ -866,6 +866,9 @@ fn read_decoder_output(input: &mut dyn Read) -> Result<Option<DecoderOutput>, Pr
     match &message {
         Ok(Some(DecoderOutput::Core(FromDecoder::Regis { .. }))) => {
             protocol::timed_test::mark("core", "regis-arrived", std::time::Instant::now(), format_args!(""));
+        }
+        Ok(Some(DecoderOutput::Core(FromDecoder::Frame { .. } | FromDecoder::FrameAreas { .. }))) => {
+            protocol::timed_test::mark("core", "teletext-arrived", std::time::Instant::now(), format_args!(""));
         }
         Ok(Some(DecoderOutput::Core(FromDecoder::Audio(protocol::audio::Audio::LocalMidi { .. })))) => {
             protocol::timed_test::mark("core", "local-midi-arrived", std::time::Instant::now(), format_args!(""));

@@ -60,8 +60,7 @@ const fn refused_control0(code: u8) -> Option<&'static str> {
     }
 }
 /// The C1 controls a fragment may not hold (rules 2 and 3): the
-/// definitions and END (8/0 to 8/5, section 6.2.2 to 6.2.4), and BLINK
-/// START and STOP (8/14, 9/14, section 6.2.8).
+/// definitions and END (8/0 to 8/5, section 6.2.2 to 6.2.4).
 const fn refused_control1(code: u8) -> Option<&'static str> {
     match code {
         0x80 => Some("DEF MACRO"),
@@ -70,8 +69,6 @@ const fn refused_control1(code: u8) -> Option<&'static str> {
         0x83 => Some("DEF DRCS"),
         0x84 => Some("DEF TEXTURE"),
         0x85 => Some("END"),
-        0x8E => Some("BLINK START"),
-        0x9E => Some("BLINK STOP"),
         _ => None,
     }
 }
@@ -81,6 +78,9 @@ const RESET: u8 = 0x20;
 const SET_COLOR: u8 = 0x3C;
 const WAIT: u8 = 0x3D;
 const BLINK: u8 = 0x3F;
+/// BLINK START and BLINK STOP (C1 8/14 and 9/14, section 6.2.8).
+const BLINK_START: u8 = 0x8E;
+const BLINK_STOP: u8 = 0x9E;
 
 /// DOMAIN's opcode and NSR: what changes the operand lengths (section
 /// 5.3.2.2; section 6.1.6.5).
@@ -114,20 +114,23 @@ fn refuse(what: &str, why: &str) -> Fault {
 fn judge(act: Act, backdrop: bool, calls: Calls<'_>) -> Option<Fault> {
     match act {
         Act::Control0(code) => refused_control0(code).map(|name| refuse(&format!("{name} (0x{code:02X})"), "is not written raw")),
-        Act::Control1(code) => refused_control1(code).map(|name| {
-            refuse(
-                name,
-                if code <= 0x85 {
-                    "is not written raw: definitions are made with symbol, drcs and texture"
-                } else {
-                    "is not written raw: blinks are made with colours.blink"
-                },
-            )
-        }),
+        // A blink, by the PDI or by BLINK START and STOP, acts on the
+        // picture's colour map, so it is the picture stream's alone, as
+        // SET COLOR is (rule 5; ANIM-11: in a macro BLINK does nothing).
+        // The renderer pays for its processes by work (DEC-7745); no count
+        // or shortest cycle holds it (DEC-7729).
+        Act::Control1(code @ (BLINK_START | BLINK_STOP)) if !backdrop => Some(refuse(
+            if code == BLINK_START { "BLINK START" } else { "BLINK STOP" },
+            "is written in the picture stream only (script-api.md section 7.12 rule 5)",
+        )),
+        Act::Control1(code) => refused_control1(code).map(|name| refuse(name, "is not written raw: definitions are made with symbol, drcs and texture")),
         Act::Opcode(RESET) => Some(refuse("RESET", "is not written raw")),
-        Act::Opcode(BLINK) => Some(refuse("BLINK", "is not written raw: blinks are made with colours.blink")),
-        Act::Opcode(code @ (SET_COLOR | WAIT)) if !backdrop => Some(refuse(
-            if code == WAIT { "WAIT" } else { "SET COLOR" },
+        Act::Opcode(code @ (SET_COLOR | WAIT | BLINK)) if !backdrop => Some(refuse(
+            match code {
+                WAIT => "WAIT",
+                BLINK => "BLINK",
+                _ => "SET COLOR",
+            },
             "is written in the picture stream only: a macro, a DRCS character or a texture cannot change the colour map or wait (script-api.md section 7.12 rule 5)",
         )),
         Act::Designation { set: CharSet::Null, slot } => Some(refuse(&format!("ESC designating G{slot}"), "names a set the renderer does not hold")),
@@ -195,7 +198,7 @@ pub fn check(bytes: &[u8], stream: bool, lengths: Lengths, calls: Calls<'_>) -> 
         }
         match act {
             Act::Opcode(DOMAIN) | Act::Control0(NSR) => read.lengths_changed = true,
-            Act::Opcode(SET_COLOR) => read.colour_map = true,
+            Act::Opcode(SET_COLOR | BLINK) | Act::Control1(BLINK_START | BLINK_STOP) => read.colour_map = true,
             Act::MacroCall(_) => {
                 read.lengths_changed = true;
                 read.colour_map = true;

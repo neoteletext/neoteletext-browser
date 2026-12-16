@@ -4,13 +4,15 @@
 
 use std::io::Write;
 
-use super::kinds::{KIND_FRAME, KIND_FRAME_AREA, KIND_REGIS};
-use crate::frame::{MAX_COLOURS, PAGE_DOTS, RGB_BYTES};
+use super::kinds::{KIND_FRAME, KIND_FRAME_AREAS, KIND_REGIS};
+use crate::frame::{MAX_AREAS, MAX_COLOURS, PAGE_DOTS, RGB_BYTES, areas_sent};
 use crate::{Fields, ProtocolError, write_frame};
 
 /// A frame's page number and its count of colours, before the palette,
 /// and its screen colour after it.
 const FRAME_HEADER_BYTES: usize = 2 + 1 + 1;
+/// An area's left column, top row, width and height, two bytes each.
+const AREA_BYTES: usize = 8;
 
 /// Writes a page's frame, [`FromDecoder::Frame`], from the decoder's own
 /// palette and indices: a frame is 240 KB, and this way it is not copied
@@ -55,7 +57,7 @@ pub(super) fn read_frame(fields: &mut Fields<'_>) -> Result<(u16, Vec<[u8; 3]>, 
 }
 
 /// A rectangle of a teletext page, in its dots (animation.md ANIM-5): one
-/// definition, with the trusted core's area form for the interface.
+/// definition, with the trusted core's areas form for the interface.
 pub use crate::frame::PageArea;
 
 /// Checks a frame's palette, screen colour and indices.
@@ -72,40 +74,47 @@ fn check_frame(palette_len: usize, screen: u8, indices: &[u8]) -> Result<(), Pro
     Ok(())
 }
 
-/// Writes the rectangle of a page that changed, [`FromDecoder::FrameArea`].
+/// Writes the rectangles of a page that changed,
+/// [`FromDecoder::FrameAreas`] (DEC-8358).
 ///
 /// # Errors
-/// When writing fails, or the area is outside the page or its dots are
-/// not the area's.
-pub(super) fn write_frame_area_to_core(
+/// When writing fails, or the areas are not a change as sent
+/// (`frame::areas_sent`) or their dots are not theirs.
+pub(super) fn write_frame_areas_to_core(
     out: &mut dyn Write,
     page: u16,
     palette: &[[u8; 3]],
     screen: u8,
-    area: PageArea,
+    areas: &[PageArea],
     indices: &[u8],
 ) -> Result<(), ProtocolError> {
-    if !area.fits() || indices.len() != area.dots() {
-        return Err(ProtocolError::BadValue("frame area"));
+    if !areas_sent(areas) || indices.len() != areas.iter().map(|area| area.dots()).sum::<usize>() {
+        return Err(ProtocolError::BadValue("frame areas"));
     }
     check_frame(palette.len(), screen, indices)?;
+    let headers = areas.len().saturating_mul(AREA_BYTES).saturating_add(1);
     let mut payload =
-        Vec::with_capacity(FRAME_HEADER_BYTES.saturating_add(palette.len().saturating_mul(RGB_BYTES)).saturating_add(8).saturating_add(indices.len()));
+        Vec::with_capacity(FRAME_HEADER_BYTES.saturating_add(palette.len().saturating_mul(RGB_BYTES)).saturating_add(headers).saturating_add(indices.len()));
     payload.extend_from_slice(&page.to_be_bytes());
     payload.push(u8::try_from(palette.len()).unwrap_or(0));
     for colour in palette {
         payload.extend_from_slice(colour);
     }
     payload.push(screen);
-    for field in [area.x, area.y, area.width, area.height] {
-        payload.extend_from_slice(&field.to_be_bytes());
+    payload.push(u8::try_from(areas.len()).map_err(|_| ProtocolError::BadValue("frame areas"))?);
+    for area in areas {
+        for field in [area.x, area.y, area.width, area.height] {
+            payload.extend_from_slice(&field.to_be_bytes());
+        }
     }
     payload.extend_from_slice(indices);
-    write_frame(out, KIND_FRAME_AREA, &payload)
+    write_frame(out, KIND_FRAME_AREAS, &payload)
 }
 
-/// Reads what [`write_frame_area_to_core`] wrote, every field checked.
-pub(super) fn read_frame_area(fields: &mut Fields<'_>) -> Result<super::FromDecoder, ProtocolError> {
+/// Reads what [`write_frame_areas_to_core`] wrote, every field checked:
+/// the count before any area is read, each area in the page and its band,
+/// the bands rising, and the dots exactly theirs (DEC-8358).
+pub(super) fn read_frame_areas(fields: &mut Fields<'_>) -> Result<super::FromDecoder, ProtocolError> {
     let page = fields.channel_page()?;
     let colours = usize::from(fields.u8()?);
     if colours == 0 || colours > MAX_COLOURS {
@@ -113,14 +122,20 @@ pub(super) fn read_frame_area(fields: &mut Fields<'_>) -> Result<super::FromDeco
     }
     let palette = fields.take(colours.saturating_mul(RGB_BYTES))?.as_chunks::<RGB_BYTES>().0.to_vec();
     let screen = fields.u8()?;
-    let area = PageArea { x: fields.u16()?, y: fields.u16()?, width: fields.u16()?, height: fields.u16()? };
-    if !area.fits() {
-        return Err(ProtocolError::BadValue("frame area"));
+    let count = usize::from(fields.u8()?);
+    if count == 0 || count > MAX_AREAS {
+        return Err(ProtocolError::BadValue("frame areas"));
     }
-    let indices = fields.take(area.dots())?.to_vec();
+    let areas = (0..count)
+        .map(|_| Ok(PageArea { x: fields.u16()?, y: fields.u16()?, width: fields.u16()?, height: fields.u16()? }))
+        .collect::<Result<Vec<_>, ProtocolError>>()?;
+    if !areas_sent(&areas) {
+        return Err(ProtocolError::BadValue("frame areas"));
+    }
+    let indices = fields.take(areas.iter().map(|area| area.dots()).sum())?.to_vec();
     check_frame(colours, screen, &indices)?;
     fields.end()?;
-    Ok(super::FromDecoder::FrameArea { page, palette, screen, area, indices })
+    Ok(super::FromDecoder::FrameAreas { page, palette, screen, areas, indices })
 }
 
 /// Writes the picture of a sub-page drawn in ReGIS and its pick record,

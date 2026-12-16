@@ -515,7 +515,7 @@ fn a_page_area_is_the_page_set_whole() {
     whole.set_page(key, &palette, 0, &after).unwrap();
     part.set_page_area(key, &palette, 0, &after, area).unwrap();
     assert_eq!(part.changed.get(&key), whole.changed.get(&key), "the dots that changed, and no more");
-    assert_eq!(part.changed.get(&key), Some(&DeviceBox { x0: 38, y0: 42, x1: 46, y1: 58 }));
+    assert_eq!(part.changed.get(&key).map(Damage::boxes), Some([DeviceBox { x0: 38, y0: 42, x1: 46, y1: 58 }].as_slice()));
     assert!(drawn(&mut part) == drawn(&mut whole), "drawn alike");
     let outside = DeviceBox { x0: PAGE_WIDTH - 4, y0: 0, x1: PAGE_WIDTH + 8, y1: 20 };
     assert_eq!(part.set_page_area(key, &palette, 0, &after, outside), Err(PageError::Size));

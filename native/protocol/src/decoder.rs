@@ -317,19 +317,22 @@ pub enum FromDecoder {
         /// One palette index per dot, row by row.
         indices: Vec<u8>,
     },
-    /// The rectangle of a teletext page that changed since the frame the
-    /// decoder last sent of it (animation.md ANIM-5): laid over that
-    /// frame, whose palette and screen colour it has.
-    FrameArea {
+    /// The rectangles of a teletext page that changed since the frame the
+    /// decoder last sent of it (animation.md ANIM-5), at most one in each
+    /// band of a text row (DEC-8358): laid over that frame, whose palette
+    /// and screen colour they have.
+    FrameAreas {
         /// The page number.
         page: u16,
         /// Red, green and blue of each colour the page uses, as the frame's.
         palette: Vec<[u8; 3]>,
         /// The screen colour's index, as the frame's.
         screen: u8,
-        /// Where, in dots of the page.
-        area: PageArea,
-        /// One palette index per dot of the area, row by row.
+        /// Where, in dots of the page: 1 to `frame::MAX_AREAS`, each within
+        /// one band, their bands rising (`frame::areas_sent`).
+        areas: Vec<PageArea>,
+        /// One palette index per dot of each area, row by row, the areas in
+        /// turn.
         indices: Vec<u8>,
     },
     /// A sub-page drawn by the ReGIS renderer (DEC-6335), which is shown in
@@ -943,8 +946,8 @@ pub fn write_to_core(out: &mut dyn Write, message: &FromDecoder) -> Result<(), P
             kinds::KIND_PICTURE_TITLE
         }
         FromDecoder::Frame { page, palette, screen, indices } => return write_frame_to_core(out, *page, palette, *screen, indices),
-        FromDecoder::FrameArea { page, palette, screen, area, indices } => {
-            return frame::write_frame_area_to_core(out, *page, palette, *screen, *area, indices);
+        FromDecoder::FrameAreas { page, palette, screen, areas, indices } => {
+            return frame::write_frame_areas_to_core(out, *page, palette, *screen, areas, indices);
         }
         FromDecoder::Updated { page } => page_alone(&mut payload, *page, KIND_UPDATED),
         FromDecoder::Regis { page, sub, picture, pick } => return frame::write_regis_to_core(out, *page, *sub, picture, pick.as_ref()),
@@ -1091,7 +1094,7 @@ pub fn read_from_decoder(input: &mut dyn Read) -> Result<Option<FromDecoder>, Pr
             let offset = payload.len().saturating_sub(PAGE_DOTS);
             return Ok(Some(FromDecoder::Frame { page, palette, screen, indices: crate::tail(payload, offset) }));
         }
-        kinds::KIND_FRAME_AREA => frame::read_frame_area(&mut fields)?,
+        kinds::KIND_FRAME_AREAS => frame::read_frame_areas(&mut fields)?,
         KIND_UPDATED => FromDecoder::Updated { page: fields.channel_page()? },
         KIND_REGIS => {
             let page = fields.channel_page()?;

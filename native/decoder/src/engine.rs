@@ -153,9 +153,10 @@ pub struct Rendered {
     /// One palette index per dot, row by row.
     pub indices: Vec<u8>,
     /// The only dots that may differ from the last frame it was drawn over
-    /// (the engine's damage rectangle, in dots): none when none may, the
-    /// whole page when it was drawn over no frame.
-    pub damage: Option<protocol::frame::PageArea>,
+    /// (the span of each row the engine reports changed, in dots, a
+    /// rectangle in each band; TODO-8375): empty when none may, the whole
+    /// page when it was drawn over no frame.
+    pub damage: protocol::frame::Bands,
     /// The flash phase it was drawn in and the rates its cells flash at,
     /// when the page has flashing cells: it is drawn again only when the
     /// phase of a rate it uses changes.

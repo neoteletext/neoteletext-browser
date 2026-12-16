@@ -327,22 +327,22 @@ fn a_frame_drawn_over_the_last_is_the_frame_drawn_whole() {
 #[allow(clippy::arithmetic_side_effects, reason = "a test places a cell on the page")]
 fn a_one_character_change_is_drawn_and_reported_as_its_cell() {
     use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH};
-    use protocol::frame::PageArea;
+    use protocol::frame::{Bands, PageArea};
     const PAGE: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,1,HEADLINES\nOL,12,STEADY\n";
     // Column 5 of row 12: the "Y" becomes a "Z".
     const CHANGED: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,1,HEADLINES\nOL,12,STEADZ\n";
     let mut engine = engine_with(PAGE);
     let first = engine.render_at(0x100, 0).unwrap();
-    assert_eq!(first.damage, Some(PageArea::WHOLE), "drawn over no frame: the whole page");
+    assert_eq!(first.damage, Bands::whole(), "drawn over no frame: the whole page");
     let again = engine.render_over(0x100, 0, Some(&first.indices), Vec::new()).unwrap();
-    assert_eq!(again.damage, None, "nothing changed");
+    assert!(again.damage.is_empty(), "nothing changed");
     assert!(again.indices.eq(&first.indices), "the frame drawn again is the same");
     engine.feed(CHANGED);
     engine.finish();
     let over = engine.render_over(0x100, 0, Some(&first.indices), Vec::new()).unwrap();
     let (width, height) = (CELL_WIDTH, CELL_HEIGHT);
     let cell = PageArea { x: 5 * width, y: 12 * height, width, height };
-    assert_eq!(over.damage, Some(cell));
+    assert_eq!(over.damage.areas().collect::<Vec<_>>(), [cell]);
     let page_width = usize::from(PAGE_WIDTH);
     let outside = (0..over.indices.len()).filter(|&dot| {
         let (x, y) = (dot % page_width, dot / page_width);
@@ -350,6 +350,30 @@ fn a_one_character_change_is_drawn_and_reported_as_its_cell() {
     });
     assert!(outside.into_iter().all(|dot| over.indices[dot] == first.indices[dot]), "nothing outside the cell differs");
     assert!(over.indices != first.indices, "the cell was drawn again");
+    assert!(over.indices == engine.render_into(0x100, 0, Vec::new()).unwrap().indices, "the page drawn whole");
+}
+
+/// TODO-8375: two characters changed in distant rows are drawn over the
+/// last frame as their two cells, and the frame says those two cells may
+/// differ, not the rectangle from one to the other: the rows between
+/// them are neither drawn nor compared.
+#[test]
+#[allow(clippy::arithmetic_side_effects, reason = "a test places cells on the page")]
+fn changes_in_distant_rows_are_drawn_and_reported_as_their_cells() {
+    use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH};
+    use protocol::frame::PageArea;
+    const PAGE: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,2,TOP\nOL,20,FOOT\n";
+    // Column 2 of row 2 and column 3 of row 20 change.
+    const CHANGED: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,2,TOX\nOL,20,FOOX\n";
+    let mut engine = engine_with(PAGE);
+    let first = engine.render_at(0x100, 0).unwrap();
+    engine.feed(CHANGED);
+    engine.finish();
+    let over = engine.render_over(0x100, 0, Some(&first.indices), Vec::new()).unwrap();
+    let (width, height) = (CELL_WIDTH, CELL_HEIGHT);
+    let top = PageArea { x: 2 * width, y: 2 * height, width, height };
+    let foot = PageArea { x: 3 * width, y: 20 * height, width, height };
+    assert_eq!(over.damage.areas().collect::<Vec<_>>(), [top, foot]);
     assert!(over.indices == engine.render_into(0x100, 0, Vec::new()).unwrap().indices, "the page drawn whole");
 }
 

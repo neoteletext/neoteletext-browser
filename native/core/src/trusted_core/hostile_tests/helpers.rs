@@ -64,7 +64,8 @@ const FRAME_PALETTE: [[u8; 3]; 2] = [[0, 0, 0], [255, 255, 255]];
 
 /// The rectangle of the decoder's sample of a changed rectangle: small, so
 /// that a byte changed in it often falls in its area's fields.
-const FRAME_AREA: protocol::frame::PageArea = protocol::frame::PageArea { x: 36, y: 40, width: 4, height: 3 };
+const FRAME_AREAS: [protocol::frame::PageArea; 2] =
+    [protocol::frame::PageArea { x: 36, y: 40, width: 4, height: 3 }, protocol::frame::PageArea { x: 400, y: 460, width: 8, height: 20 }];
 /// The web channels whose tabs the rounds' helpers serve.
 const CHANNELS: [&str; 3] = ["https://news.invalid/teletext/", "https://sport.invalid/teletext/", "https://weather.invalid/teletext/"];
 
@@ -158,11 +159,18 @@ fn samples(helper: Helper, channel: u32) -> Vec<Vec<u8>> {
             FromDecoder::PictureTitle { page: PAGE, title: "Hostile picture".into() },
             FromDecoder::Updated { page: PAGE },
             FromDecoder::StoreFull,
-            // A whole frame and a rectangle of it changed (TODO-6563 item
-            // 3): sent as they are, the rectangle is laid over the frame;
-            // with a byte changed, its area or dots may be anything.
+            // A whole frame and two rectangles of it changed, in two bands
+            // (TODO-6563 item 3, DEC-8358): sent as they are, they are laid
+            // over the frame; with a byte changed, their count, areas or
+            // dots may be anything.
             FromDecoder::Frame { page: PAGE, palette: FRAME_PALETTE.to_vec(), screen: 0, indices: vec![0; protocol::frame::PAGE_DOTS] },
-            FromDecoder::FrameArea { page: PAGE, palette: FRAME_PALETTE.to_vec(), screen: 0, area: FRAME_AREA, indices: vec![1; FRAME_AREA.dots()] },
+            FromDecoder::FrameAreas {
+                page: PAGE,
+                palette: FRAME_PALETTE.to_vec(),
+                screen: 0,
+                areas: FRAME_AREAS.to_vec(),
+                indices: vec![1; FRAME_AREAS[0].dots() + FRAME_AREAS[1].dots()],
+            },
         ]
         .iter()
         .map(|message| encoded(|bytes| protocol::decoder::write_to_core(bytes, message)))

@@ -40,12 +40,6 @@ pub const NAPLPS_COLOURS: i32 = 1 << PALETTE_BITS;
 /// for each of the colour map's 16 entries and charged to the host's
 /// state, so the longest names together are 16 times 255 bytes, 4,080.
 pub const MAX_COLOUR_NAME_BYTES: usize = crate::limits::MAX_LABEL_BYTES;
-/// The most redefinitions of one colour entry in a second (section 10.5),
-/// which every renderer holds: the script library's one definition.
-pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
-/// The shortest cycle of a blink that flashes (section 10.5): the script
-/// library's one definition.
-pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 
 // A callback's NAPLPS has no bound of its own (DEC-8338): it withdrew
 // `NAPLPS_MAX_BYTES_PER_CALLBACK`, 65,536 bytes, a figure from the first

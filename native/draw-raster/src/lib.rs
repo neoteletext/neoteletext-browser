@@ -125,8 +125,9 @@ pub struct Painter {
     /// The number the next new page image takes.
     next_image: u64,
     /// The dots of each page that changed since the last frame was drawn,
-    /// in the page's own dots.
-    changed: HashMap<PageKey, DeviceBox>,
+    /// in the page's own dots: a box for each rectangle laid (DEC-8358), so
+    /// changes far apart are drawn again apart.
+    changed: HashMap<PageKey, Damage>,
     /// The pixels of each ReGIS picture that changed since the last frame
     /// was drawn, in the picture's own pixels (REQ-6399): a box for each
     /// part apart from the others, so that two changes far apart (a key

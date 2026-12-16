@@ -23,7 +23,12 @@ pub fn read_core(proxy: &EventLoopProxy<Incoming>) {
             Ok(Some(ToInterface::SubPageCount { channel, page, count })) => Incoming::SubPageCount { channel, page, count },
             Ok(Some(ToInterface::SubPageRows { channel, page, request, rows })) => Incoming::SubPageRows { channel, page, request, rows },
             Ok(Some(ToInterface::Updated { channel, page })) => Incoming::Updated { channel, page },
-            Ok(Some(ToInterface::Frame { key, version, image })) => Incoming::Page { key, version, image },
+            Ok(Some(ToInterface::Frame { key, version, image })) => {
+                // RULE-66's hops for a teletext frame (TODO-8342 step 5).
+                #[cfg(feature = "timed-test")]
+                protocol::timed_test::mark("interface", "teletext-read", std::time::Instant::now(), format_args!(""));
+                Incoming::Page { key, version, image }
+            }
             Ok(Some(ToInterface::Regis { key, picture })) => {
                 // RULE-66's hops: when the interface read the repaint.
                 #[cfg(feature = "timed-test")]

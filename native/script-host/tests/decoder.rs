@@ -636,7 +636,6 @@ fn a_regis_drawings_coming_and_going_say_where_the_pointer_is_as_its_presses_do(
 fn the_decoders_bounds_and_event_packing_are_the_script_librarys() {
     use neoteletext_script::limits as library;
     assert_eq!(limits::MAX_NAVIGATIONS_PER_SECOND, usize::try_from(library::MAX_NAVIGATIONS_PER_SECOND).unwrap());
-    assert_eq!(limits::MAX_COLOUR_SETS_PER_SECOND, library::MAX_COLOUR_SETS_PER_SECOND);
     assert_eq!(limits::MAX_QUEUED_EVENTS, library::MAX_QUEUED_EVENTS);
     // The NAPLPS drawing the decoder holds a channel's scripts to is the
     // renderer's work, which the decoder alone measures (DEC-8009 item 2),
