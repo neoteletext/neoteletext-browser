@@ -459,7 +459,10 @@ fn a_script_hosts_start_and_memory_are_measured_and_its_limit_is_the_kernels() {
     let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
     let data = limits.lines().find(|line| line.starts_with("Max data size")).unwrap();
     let held: Vec<&str> = data.split_whitespace().collect();
-    assert_eq!(held.get(3..5), Some(&["134217728", "134217728"][..]), "{data}");
+    // SCRIPT_PROCESS_MEMORY_BYTES, by name: 268,435,456 since DEC-8357
+    // (DEC-8338 item 4; it was 134,217,728).
+    let limit = neoteletext_script::limits::SCRIPT_PROCESS_MEMORY_BYTES.to_string();
+    assert_eq!(held.get(3..5), Some(&[limit.as_str(), limit.as_str()][..]), "{data}");
     first.unwrap();
     for sequence in 2..62 {
         link.step(tick(sequence, u64::from(sequence))).unwrap();
