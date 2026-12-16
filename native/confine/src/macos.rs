@@ -83,6 +83,23 @@ fn system_reads(parameters: &mut Parameters) -> Result<String, String> {
     ))
 }
 
+/// The rules of `GLOBAL_PREFERENCES`, for `home`.
+fn preference_reads(parameters: &mut Parameters, home: &Path) -> String {
+    let mut rules = String::from(
+        "(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\"))\n(allow user-preference-read)\n(allow file-read-data",
+    );
+    for (index, file) in GLOBAL_PREFERENCES.iter().enumerate() {
+        let token = parameters.path(&format!("PREFERENCES_{index}"), &home.join(file));
+        let _ = write!(rules, " (literal {token})");
+    }
+    let by_host = parameters.path("PREFERENCES_BY_HOST", &home.join("Library/Preferences/ByHost/.GlobalPreferences"));
+    let _ = writeln!(
+        rules,
+        " (prefix {by_host}) (literal \"/Library/Preferences/.GlobalPreferences.plist\") (literal \"/Library/Managed Preferences/.GlobalPreferences.plist\") (regex #\"^/Library/Managed Preferences/[^/]+/\\.GlobalPreferences\\.plist$\"))"
+    );
+    rules
+}
+
 /// The listings of the folders the interface's program lies in, and in
 /// `NeoTeletext.app` the bundle's `Info.plist`, where the version is.
 /// `AppKit` finds the main bundle by listing them; without them it has no
@@ -167,9 +184,13 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
                     let token = parameters.path(name, &home.join(folder));
                     let _ = writeln!(profile, "(allow file-read* (subpath {token}))");
                 }
-                let (name, file) = INTERFACE_PREFERENCES;
-                let token = parameters.path(name, &home.join(file));
-                let _ = writeln!(profile, "(allow file-read* (literal {token}))");
+                profile.push_str(&preference_reads(&mut parameters, &home));
+                // The accessibility settings `AppKit` reads at the window's
+                // start, the one other domain it asked for (measured 16
+                // December 2026, macOS 15.6, the sandbox's denial log):
+                // Apple's own settings, which the window honours.
+                let token = parameters.path("ACCESSIBILITY_PREFERENCES", &home.join(INTERFACE_PREFERENCES));
+                let _ = writeln!(profile, "(allow file-read-data (literal {token}))");
             }
         }
         // The sound output: Core Audio's services, which the interface
@@ -178,6 +199,9 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
         Role::Sound => {
             profile.push_str(&system_reads(&mut parameters)?);
             profile.push_str(SOUND_SERVICES);
+            if let Some(home) = home() {
+                profile.push_str(&preference_reads(&mut parameters, &home));
+            }
         }
         // The trusted core: its settings folder, read and written, and
         // nothing else (decision 56). The updater: its staging folder
@@ -227,8 +251,6 @@ const INTERFACE_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.pasteboard.1\")
   (global-name \"com.apple.distributed_notifications@Uv3\")
   (global-name \"com.apple.system.notification_center\")
-  (global-name \"com.apple.cfprefsd.daemon\")
-  (global-name \"com.apple.cfprefsd.agent\")
   (global-name \"com.apple.dock.server\")
   (global-name \"com.apple.dock.fullscreen\")
   (global-name \"com.apple.windowmanager.server\"))
@@ -237,22 +259,25 @@ const INTERFACE_SERVICES: &str = "(allow mach-lookup
 /// as the named parameter.
 const INTERFACE_HOME: [(&str, &str); 3] =
     [("FONTS", "Library/Fonts"), ("KEYBOARD_LAYOUTS", "Library/Keyboard Layouts"), ("INPUT_METHODS", "Library/Input Methods")];
-/// The one preference file the interface may read directly: the global
-/// domain, which every application reads. Every other preference reaches
-/// `AppKit` through the `cfprefsd` services (`INTERFACE_SERVICES`), never by
-/// a read of the file: the whole `Library/Preferences` it was granted
-/// held every application's settings, recent items and the tokens some
-/// keep there (P04-2 of the security review of 3 December 2026,
-/// TODO-7533).
-const INTERFACE_PREFERENCES: (&str, &str) = ("GLOBAL_PREFERENCES", "Library/Preferences/.GlobalPreferences.plist");
+/// The preference files the interface and the sound helper read, and no
+/// other (P04-2 of the security review of 3 December 2026, TODO-7533).
+/// Neither may reach the `cfprefsd` services, so `CFPreferences` reads the
+/// files itself ("direct mode") and these file rules decide which domains
+/// it can read: through the daemon, which reads any domain on its client's
+/// behalf, file rules would limit nothing. Reading a domain is then
+/// allowed (`user-preference-read`) because only these files can be read.
+/// The global domain, as every process reads it: the user's, by host and
+/// for the machine, and the managed copies a profile installs; and the
+/// text encoding file `CFString` reads at start.
+/// The interface's one preference file beyond `GLOBAL_PREFERENCES`.
+const INTERFACE_PREFERENCES: &str = "Library/Preferences/com.apple.Accessibility.plist";
+const GLOBAL_PREFERENCES: [&str; 3] = ["Library/Preferences/.GlobalPreferences.plist", "Library/Preferences/.GlobalPreferences_m.plist", ".CFUserTextEncoding"];
 /// Core Audio's services the sound helper reaches.
 const SOUND_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.audio.coreaudiod\")
   (global-name \"com.apple.audio.audiohald\")
   (global-name \"com.apple.audio.AudioComponentRegistrar\")
-  (global-name \"com.apple.audio.SandboxHelper\")
-  (global-name \"com.apple.cfprefsd.daemon\")
-  (global-name \"com.apple.cfprefsd.agent\"))
+  (global-name \"com.apple.audio.SandboxHelper\"))
 ";
 
 /// A process's own side: the broker confined it at its start. A script
