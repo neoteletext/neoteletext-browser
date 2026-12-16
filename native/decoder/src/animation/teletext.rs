@@ -15,8 +15,13 @@ use super::Counters;
 
 /// The most teletext sub-pages whose sprites and animation state are
 /// kept: one more, and the one touched longest ago is forgotten, as the
-/// ReGIS and NAPLPS sub-pages kept are bounded. Each is about three
-/// kilobytes.
+/// ReGIS and NAPLPS sub-pages kept are bounded. Each holds the engine's
+/// `Sprites` (127 sprites and the pool of `MAX_POOLED_FRAMES` two-byte
+/// frames) and `Animation` with the `Placements` drawn from them: 9,808,
+/// 5,096 and 2,036 bytes measured on Cortex-M0 (REQ-6529 version 4, item
+/// 6), about 17 KB a sub-page and 271 KB for all sixteen; it was about
+/// three kilobytes before DEC-8009 and DEC-8017 gave a page 127 sprites
+/// and 255 frames each.
 pub const MAX_ANIMATED_SUB_PAGES: usize = 16;
 
 /// The layer of the page itself, which a control lies in (ANIM-12).
