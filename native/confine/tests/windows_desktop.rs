@@ -240,3 +240,44 @@ fn by_hand_c3_what_the_interface_sees_of_the_desktop() {
     let _ = process.wait();
     println!("unconfined: CAPTURE {}", capture_screen());
 }
+
+/// The probe run under `role`'s full confinement in `mode`: its process and
+/// its output's lines.
+fn probe_as(role: Role, mode: &str) -> (Process, Lines<BufReader<Output>>) {
+    let program = std::env::current_exe().unwrap();
+    let arguments = [OsString::from("--exact"), OsString::from("desktop_probe"), OsString::from("--nocapture")];
+    let mut environment = environment(role);
+    environment.push((OsString::from(PROBE), OsString::from(mode)));
+    let mut process = spawn(&Spawn { program: &program, arguments: &arguments, role, environment: &environment, writable: None, image: None })
+        .unwrap_or_else(|error| panic!("{role:?} did not start: {error}"));
+    let output = process.stdout.take().unwrap();
+    (process, BufReader::new(output).lines())
+}
+
+/// TODO-7642, DEC-8329 (`sandboxing.md` section 14.2: parity with the reference model, whose content processes run
+/// with no window system): no role but the interface can capture the
+/// screen. Each windowless role runs with the window system's calls
+/// disabled (`PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE`,
+/// `windows/attributes.rs`), so the probe, which needs the window system's
+/// libraries to capture, cannot even start, and nothing is captured. By
+/// hand, beside check C3, in the desktop session where a capture would
+/// otherwise succeed (`by_hand_c3_what_the_interface_sees_of_the_desktop`
+/// shows the interface's does). Run on 16 December 2026: each of the six
+/// ended at its start with `STATUS_DLL_INIT_FAILED` and captured nothing.
+/// The sound helper, which keeps the window system, captured the whole
+/// screen in the same run, and is TODO-8331's.
+#[test]
+#[ignore = "by hand: TODO-7642, in a desktop session of the Windows virtual machine (desktop-run.ps1)"]
+fn by_hand_c3_no_windowless_role_captures_the_screen() {
+    let mut captured = Vec::new();
+    for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Core, Role::Updater] {
+        let (mut process, lines) = probe_as(role, MODE_DESKTOP);
+        let said: Vec<String> = lines.map_while(Result::ok).filter(|line| line.starts_with("CAPTURE ")).collect();
+        let exit = process.wait();
+        println!("{role:?}: {said:?}, {exit:?}");
+        if said.iter().any(|line| line.contains("copied=true")) {
+            captured.push(format!("{role:?}: {said:?}"));
+        }
+    }
+    assert!(captured.is_empty(), "a windowless role captured the screen: {captured:?}");
+}
