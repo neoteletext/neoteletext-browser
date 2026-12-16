@@ -1055,3 +1055,27 @@ fn the_arpeggios_clock_and_a_synth7_bank_reach_their_devices() {
     past.push(0xF7);
     refuses(&mut host, "MOST_MESSAGE_BYTES", |host| call_bytes(host, Op::SYNTH_SYSEX, &[synth8, 0, 1, 0], &past));
 }
+
+/// A page may hold tens of mebibytes in the host (DEC-8338 item 4: memory
+/// bounds sized for machines with gigabytes): 48 MiB of shared values,
+/// twice the 24 MiB the bound was, are taken, and the store is still held
+/// to `MAX_HOST_STATE_BYTES` past them.
+#[test]
+fn a_page_holds_tens_of_mebibytes_in_the_host() {
+    /// One value, a little under one host call's payload.
+    const VALUE_BYTES: usize = 200_000;
+    /// The values set: 48 MiB of them.
+    const VALUES: usize = 48 * 1024 * 1024 / VALUE_BYTES;
+    let mut host = host();
+    let value = "1".repeat(VALUE_BYTES);
+    let set = |host: &mut Host, key: &str| call_text(host, Op::SHARED_SET, &[i32::try_from(key.len()).unwrap()], &format!("{key}{value}"));
+    for index in 0..VALUES {
+        assert_eq!(set(&mut host, &format!("k{index}")), Reply::Undefined, "value {index} of {VALUES} refused at {} bytes", host.state_bytes());
+    }
+    let mut more = VALUES;
+    while matches!(set(&mut host, &format!("k{more}")), Reply::Undefined) {
+        more += 1;
+    }
+    assert!(host.state_bytes() <= MAX_HOST_STATE_BYTES);
+    refuses(&mut host, "MAX_HOST_STATE_BYTES", |host| set(host, "one-more"));
+}

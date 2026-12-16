@@ -53,9 +53,10 @@ pub(crate) fn limit_memory(bytes: usize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// Section 10.6: the figure is the specification's 134,217,728.
+    /// Section 10.6: the figure is the specification's 268,435,456
+    /// (DEC-8338 item 4; it was 134,217,728).
     #[test]
     fn the_script_hosts_memory_is_the_specifications_figure() {
-        assert_eq!(crate::SCRIPT_MEMORY_BYTES, 134_217_728);
+        assert_eq!(crate::SCRIPT_MEMORY_BYTES, 268_435_456);
     }
 }

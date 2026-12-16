@@ -556,7 +556,7 @@ fn the_standard_globals_work_within_their_bounds() {
         equal("a host bound's", JSON.stringify([budget.failures.unit, budget.failures.source]), '["failures",{"kind":"host","reference":"MAX_CONSECUTIVE_FAILURES"}]');
         check("heap is counted", budget.heapBytes.used > 100000 && budget.heapBytes.limit === 48 * 1024 * 1024);
         check("script bytes", budget.scriptBytes.used > 1000 && budget.scriptBytes.limit === 1048576);
-        check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 24 * 1024 * 1024);
+        check("host bytes", budget.hostBytes.used > 0 && budget.hostBytes.limit === 64 * 1024 * 1024);
         check("a fresh object each call", nt.budget() !== nt.budget());
         done();
         "#,
