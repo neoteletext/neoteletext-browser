@@ -39,12 +39,14 @@ pub fn make_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Makes a kept file that already exists the user's alone: one written
-/// before its mode was set, or by another program.
+/// before its mode was set, or by another program. By the open file, never
+/// by its path: the trusted core's filter refuses a mode set by path
+/// (TODO-8324), so that no path it can name but not open is changed.
 /// Windows keeps a file's access by the folder's, the user's own.
 #[cfg(unix)]
-pub(crate) fn keep_private(path: &Path) -> std::io::Result<()> {
+pub(crate) fn keep_private(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
 }
 
 /// Writes `bytes` to `name` in `folder` whole, through `temporary`: a new

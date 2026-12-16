@@ -47,6 +47,7 @@ use std::fs::File;
 use std::io;
 use std::os::windows::io::FromRawHandle as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
@@ -71,6 +72,7 @@ mod job;
 mod machine_memory;
 mod process;
 pub mod realtime;
+mod station;
 mod time;
 
 pub(crate) use channel::Channel;
@@ -104,15 +106,6 @@ pub fn grant_packages_read(folder: &Path) -> io::Result<()> {
 /// (requirement 13.20).
 pub fn remove_containers() {
     container::remove_containers();
-}
-
-/// The SID of the fetcher's `AppContainer` as text, which the
-/// administrator's loopback exemption names (decision 78).
-///
-/// # Errors
-/// When Windows cannot derive it.
-pub fn fetcher_container_sid() -> io::Result<String> {
-    container::fetcher_sid()
 }
 
 /// A process's own side: its parent started it with the token, job and
@@ -150,6 +143,45 @@ pub(crate) fn start_beside_helpers(command: &mut std::process::Command) -> io::R
     command.spawn()
 }
 
+/// What the first sub-authority of each helper's own capability is, after
+/// the capability authority's `S-1-15-3`: the letters `NTTX` as a 32-bit
+/// number, so that it is told apart from the system's capabilities, each
+/// `S-1-15-3-` and one number (`winnt.h`, `SECURITY_CAPABILITY_*`), and
+/// from the named ones, `S-1-15-3-1024-` and eight more.
+const OWN_CAPABILITY_MARK: u32 = u32::from_be_bytes(*b"NTTX");
+
+/// A capability that this helper process alone holds, `S-1-15-3-` then
+/// [`OWN_CAPABILITY_MARK`], the broker's process number and a count of the
+/// broker's starts: unique among the live processes, since every helper
+/// ends with its broker's job (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+///
+/// Its process's access list grants it (`UserAndSystem::new`), so a helper
+/// can open its own process, which its siblings, who hold other ones,
+/// cannot (finding P04-1). An `AppContainer` process passes an access check
+/// only when the list grants its package, a capability it holds or `ALL
+/// APPLICATION PACKAGES`, and a list naming the user and SYSTEM alone let
+/// the helper not even open itself: Winsock's `WSADuplicateSocketW`, which
+/// the standard library's `TcpStream::try_clone` calls with the process's
+/// own number, then failed (`WSAEINVAL`, 10022), and the engine's HTTP
+/// connection, which clones its socket for reading, never sent its request,
+/// so a confined fetcher reached no channel (measured in the Windows
+/// virtual machine on 16 December 2026, TODO-8330).
+fn own_capability() -> io::Result<Sid> {
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    let start = STARTED.fetch_add(1, Ordering::Relaxed);
+    Sid::parse(&format!("S-1-15-3-{OWN_CAPABILITY_MARK}-{}-{start}", std::process::id()))
+}
+
+/// The window station and desktop of its own `role` starts on, if any: the
+/// sound helper keeps the window system, so it starts where no screen of
+/// the user's is to be read (TODO-8331, DEC-8329).
+fn own_station(role: Role, sid: &ContainerSid) -> io::Result<Option<station::Station>> {
+    if role != Role::Sound {
+        return Ok(None);
+    }
+    station::Station::new(sid).map(Some).map_err(|error| io::Error::new(error.kind(), format!("cannot make its window station: {error}")))
+}
+
 /// Starts a helper confined as its role says, in the container `sid`.
 fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let (their_stdin, our_stdin) = pipe()?;
@@ -183,10 +215,9 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let job = job(spawn.role, spawn.role.memory_limit(spawn.arguments))?;
     let mut report = Report { layers: vec![String::from("job object"), String::from("mitigation policies"), String::from("no child processes")] };
     // No container has a network capability: the network processes use
-    // the sockets the broker shares with them (DEC-7502 item 8). Not yet
-    // run on Windows: if a shared socket needs the capability, DEC-7469
-    // item 5 keeps it as an added layer (TODO-7525).
-    let capabilities: Vec<Sid> = Vec::new();
+    // the sockets the broker shares with them (DEC-7502 item 8). Each
+    // process holds one capability of its own instead (`own_capability`).
+    let capabilities: Vec<Sid> = vec![own_capability()?];
     if matches!(spawn.role, Role::Core | Role::Updater)
         && let Some(folder) = spawn.writable
     {
@@ -195,16 +226,21 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let their_stderr = errors.as_ref().map_or(0, |(_, theirs)| theirs.raw());
     // The new process and its first thread open to this user and SYSTEM
     // alone, never to the container they run in (finding P04-1).
-    let access = UserAndSystem::new().map_err(|error| io::Error::new(error.kind(), format!("cannot make its access list: {error}")))?;
+    let access = UserAndSystem::new(capabilities.first()).map_err(|error| io::Error::new(error.kind(), format!("cannot make its access list: {error}")))?;
     let information = {
         // The helper's handles are inheritable for this one call, and no
         // other start of the broker's runs meanwhile (finding P07-2). The
         // handles are cleared, then the turn given up, in that order.
         let _turn = starting();
+        let station = own_station(spawn.role, sid)?;
         let _inheritable = Inheritable::make(&inherited)?;
-        start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access)
-            .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?
+        let desktop = station.as_ref().map(|station| station.name.as_slice());
+        let information = start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access, desktop)
+            .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?;
+        (information, station)
     };
+    let (information, station) = information;
+    report.layers.extend(station.as_ref().map(|_| String::from("own window station")));
     report.layers.push(String::from(if matches!(spawn.role, Role::Decoder | Role::Script | Role::Instruments | Role::Core) {
         "less privileged AppContainer"
     } else {
@@ -269,7 +305,7 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let stdout = unsafe { File::from_raw_handle(our_stdout.raw() as _) };
     std::mem::forget(our_stdin);
     std::mem::forget(our_stdout);
-    let inner = Inner::new(process.raw(), job.raw());
+    let inner = Inner::new(process.raw(), job.raw(), station);
     std::mem::forget(process);
     std::mem::forget(job);
     let role = spawn.role;

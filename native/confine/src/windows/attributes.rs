@@ -54,6 +54,11 @@ mod mitigation {
     /// their compatibility mode (Windows 10 version 2004, on a processor
     /// with Control-flow Enforcement Technology).
     pub const CET_USER_SHADOW_STACKS_ALWAYS_ON: u64 = 0x1 << 28;
+
+    /// `PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`,
+    /// `(0x00000001ui64 << 8)`: no image without Control Flow Guard is
+    /// loaded in the process, its own program included.
+    pub const STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON: u64 = 0x1 << 8;
 }
 
 /// Whether this Windows and this processor give a process user-mode
@@ -96,17 +101,19 @@ fn user_shadow_stacks_available() -> bool {
 /// audio drivers, which may break under shadow stacks.
 ///
 /// Strict Control Flow Guard
-/// (`PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`)
-/// is not set. Windows applies it to the helper's own program, which is
-/// not built with Control Flow Guard, and refused every start with system
-/// error 1657; built with `-C control-flow-guard`, the script library's own
-/// tests ended in a fast fail (`0xc0000409`) unconfined. Both measured in
-/// the Windows virtual machine on 3 December 2026; TODO-7641.
+/// (`PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`,
+/// TODO-7641) for the same roles: every image they load is built with
+/// Control Flow Guard, their own programs by the release's build
+/// (`scripts/release/build-windows.ps1`), the script host's included, whose
+/// entries into the script engine's compiled code are valid call targets
+/// (TODO-8332, `script-code/build.rs`). Not for the interface and the sound
+/// helper, which load other makers' libraries.
 fn second_policy(role: Role) -> u64 {
     if matches!(role, Role::Interface | Role::Sound) {
         return 0;
     }
-    if user_shadow_stacks_available() { mitigation::CET_USER_SHADOW_STACKS_ALWAYS_ON } else { 0 }
+    let stacks = if user_shadow_stacks_available() { mitigation::CET_USER_SHADOW_STACKS_ALWAYS_ON } else { 0 };
+    stacks | mitigation::STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON
 }
 
 /// How many attributes a start carries at most.
@@ -169,6 +176,7 @@ pub(super) fn start(
     sid: &ContainerSid,
     capability_sids: &[Sid],
     access: &UserAndSystem,
+    desktop: Option<&[u16]>,
 ) -> io::Result<PROCESS_INFORMATION> {
     let [stdin, stdout, stderr] = standard;
     let attributes = attributes(ATTRIBUTES)?;
@@ -186,7 +194,9 @@ pub(super) fn start(
         | mitigation::IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
         | mitigation::IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
     // No window system for those without a window. The sound helper keeps
-    // it: Core Audio's COM apartments may need it.
+    // it, Core Audio's COM apartments perhaps needing it, but on a window
+    // station of its own (`station`, TODO-8331), as the reference model's
+    // audio service runs.
     if matches!(spawn.role, Role::Decoder | Role::Script | Role::Instruments | Role::Network | Role::Core | Role::Updater) {
         policy |= mitigation::WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
     }
@@ -221,6 +231,9 @@ pub(super) fn start(
     // browser started from the Start menu (measured in the Windows virtual
     // machine on 4 November 2026).
     startup.StartupInfo.hStdError = stderr;
+    // `station\desktop`, NUL-terminated, alive for the call; none for the
+    // caller's own.
+    startup.StartupInfo.lpDesktop = desktop.map_or(ptr::null_mut(), |name| name.as_ptr().cast_mut());
     startup.lpAttributeList = attributes.list;
     let program = wide(spawn.program);
     let mut line = command_line(spawn.program.as_os_str(), spawn.arguments);

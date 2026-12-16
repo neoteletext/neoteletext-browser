@@ -247,7 +247,6 @@ fn every_message_to_the_interface_round_trips() {
             regis_font: String::new(),
             naplps_font: String::new(),
             refusal: None,
-            loopback_exemption: None,
             proxy_address: None,
         }),
         ToInterface::Update(settings::UpdateView { version: "0.1.0".into(), status: "NeoTeletext is up to date".into(), offer: None, checking: true }),

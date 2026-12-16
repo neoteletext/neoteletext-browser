@@ -1,6 +1,6 @@
-//! The interface's and the sound helper's own process namespace (DEC-7471
-//! item 6, REQ-7508): in it they are alone, and the `/proc` mounted for
-//! them shows no other process. Without it either could read every
+//! Every helper's own process namespace (DEC-7471 item 6, REQ-7508; for
+//! every role since TODO-8326): in it the helper is alone, and the `/proc`
+//! mounted for the interface and the sound helper shows no other process. Without it either could read every
 //! process's command line under `/proc/<pid>/cmdline`, which the kernel
 //! gives any reader (`proc_pid_cmdline(5)`), and list every process the
 //! user runs. A process namespace takes effect only for the children of the
@@ -13,8 +13,6 @@
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
-
-use crate::Role;
 
 /// Where the new namespace's process file system is mounted, over the
 /// system's (`proc(5)`).
@@ -138,11 +136,4 @@ fn wait_for(child: libc::pid_t) -> ! {
     }
     // SAFETY: _exit takes an integer and ends the process.
     unsafe { libc::_exit(libc::WEXITSTATUS(status)) }
-}
-
-/// Whether `role` runs in a process namespace of its own: the two helpers
-/// that read the system's folders and `/proc` at all (REQ-7508). The other
-/// roles may read nothing under `/proc` (`paths`).
-pub(super) fn has_own_processes(role: Role) -> bool {
-    matches!(role, Role::Interface | Role::Sound)
 }

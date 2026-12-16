@@ -58,6 +58,9 @@ use reference_channel::{Killed, Site, build, cargo};
 /// The programs timed, built with the marks: the broker and trusted core,
 /// the decoder, the sound helper and its instrument process, and the
 /// stand-in for the interface.
+/// The environment variable of the test's settings, the timed build's
+/// `protocol::timed_test::SETTINGS_VARIABLE`.
+const SETTINGS_VARIABLE: &str = "NEOTELETEXT_TIMED_TEST";
 const TIMED_PACKAGES: [&str; 4] = ["neoteletext", "neoteletext-decoder", "neoteletext-sound", "neoteletext-instruments"];
 const TIMED_FEATURES: &str = "neoteletext/timed-test,neoteletext-decoder/timed-test,neoteletext-sound/timed-test";
 const STAND_IN: &str = "timed_interface";
@@ -186,6 +189,10 @@ impl Folders {
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("XDG_STATE_HOME", self.home.join(".local/state"))
             .env("XDG_RUNTIME_DIR", &self.runtime.0)
+            // The test's settings, as `scripts/timed-test.sh` gives them
+            // (`protocol::timed_test::SETTINGS_VARIABLE`, compiled only into
+            // the timed build).
+            .envs(std::env::var_os(SETTINGS_VARIABLE).map(|settings| (SETTINGS_VARIABLE, settings)))
     }
 }
 

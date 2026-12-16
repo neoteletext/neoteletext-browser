@@ -9,7 +9,7 @@ use super::*;
 use protocol::decoder::script::SourcePiece;
 use protocol::script::batch::{ContextState, NaplpsAppend, TeletextRow, TeletextSettings, Verdict};
 use protocol::script::relay::{DecoderOutput, HostInput, START_HUNG_AFTER, STEP_DEADLINE, STEP_HUNG_AFTER, read_decoder_output, read_host_input};
-use protocol::script::{LINK_VERSION, ToScriptHost};
+use protocol::script::{ClaimedControl, LINK_VERSION, ToScriptHost};
 
 const TTI: &[u8] = b"PN,10000\nSC,0000\nPS,8000\nOL,1,FILE ROW ONE\n\nPN,10100\nSC,0000\nPS,8000\nOL,1,Sport results\n";
 const CHANNEL: &[u8] = b"/*! nt {\"api\":1,\"keys\":[\"i\"],\"network\":true} */";
@@ -348,38 +348,48 @@ fn a_claimed_key_takes_its_verdict_and_every_other_keeps_its_default() {
     assert_eq!((reports, link.len()), (vec![ScriptReport::Verdict { sequence: 15, cancelled: false, handled: false }], 0));
 }
 
-/// Sections 4.2 and 4.6 (DEC-8267, TODO-8268): the viewer's Reveal
-/// control reaches a page whose manifest claims "Reveal" as a `keydown`
-/// and a `keyup` of that key, the `keydown` answered by the batch's
-/// verdict; on a page whose manifests do not claim it, it is answered at
-/// once as not cancelled and never reaches the script host.
+/// Sections 4.2 and 4.6 (DEC-8267, TODO-8268; DEC-8300 item 2,
+/// TODO-8272): each of the viewer's Reveal and Hold controls reaches a
+/// page whose manifest claims its name as a `keydown` and a `keyup` of
+/// that key, the `keydown` answered by the batch's verdict; on a page
+/// whose manifests do not claim it, it is answered at once as not
+/// cancelled and never reaches the script host.
 #[test]
-fn the_reveal_control_reaches_a_script_that_claims_it_as_the_key_reveal() {
-    let (mut fixture, _, _) = Fixture::started();
-    fixture.answer(Batch::new(0));
-    written(&mut fixture.out);
-    fixture.order(ScriptOrder::Reveal { sequence: 21 });
-    let (reports, link) = written(&mut fixture.out);
-    assert_eq!(reports, vec![ScriptReport::Verdict { sequence: 21, cancelled: false, handled: false }]);
-    assert!(link.is_empty(), "an unclaimed Reveal is not sent");
+fn a_claimed_control_reaches_a_script_that_claims_it_as_the_key_of_its_name() {
+    for (number, control) in (21..).step_by(2).zip(ClaimedControl::ALL) {
+        let name = control.key();
+        let (mut fixture, _, _) = Fixture::started();
+        fixture.answer(Batch::new(0));
+        written(&mut fixture.out);
+        fixture.order(ScriptOrder::Control { control, sequence: number });
+        let (reports, link) = written(&mut fixture.out);
+        assert_eq!(reports, vec![ScriptReport::Verdict { sequence: number, cancelled: false, handled: false }], "{name}");
+        assert!(link.is_empty(), "an unclaimed {name} is not sent");
 
-    // Page 300 has no page file: a JavaScript page, drawn in ReGIS.
-    let mut fixture = Fixture::new();
-    fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
-    fixture.order(source(ContextId::Page, 0x300, "300.js", b"/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"Reveal\"]} */"));
-    fixture.show(Some(0x300));
-    fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
-    written(&mut fixture.out);
-    fixture.answer(Batch::new(0));
-    written(&mut fixture.out);
-    fixture.order(ScriptOrder::Reveal { sequence: 22 });
-    let (reports, link) = written(&mut fixture.out);
-    assert!(reports.is_empty(), "the verdict waits for the script");
-    let [ToScriptHost::Step(step)] = link.as_slice() else { panic!("one step: {link:?}") };
-    let events: Vec<(EventKind, i32, &[u8])> = step.events.iter().map(|event| (event.kind, event.numbers[0], event.payload.as_slice())).collect();
-    assert_eq!(events, vec![(EventKind::KeyDown, 0, &b"Reveal"[..]), (EventKind::KeyUp, 0, &b"Reveal"[..])]);
-    fixture.answer(Batch { verdicts: Some(vec![Verdict { cancelled: true, handled: true }, Verdict::default()]), ..Batch::new(1) });
-    assert_eq!(written(&mut fixture.out).0, vec![ScriptReport::Verdict { sequence: 22, cancelled: true, handled: true }]);
+        // Page 300 has no page file: a JavaScript page, drawn in ReGIS.
+        let mut fixture = Fixture::new();
+        fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+        let manifest = format!("/*! nt {{\"api\":1,\"renderer\":\"regis\",\"keys\":[\"{name}\"]}} */");
+        fixture.order(source(ContextId::Page, 0x300, "300.js", manifest.as_bytes()));
+        fixture.show(Some(0x300));
+        fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+        written(&mut fixture.out);
+        fixture.answer(Batch::new(0));
+        written(&mut fixture.out);
+        let other = ClaimedControl::ALL.into_iter().find(|other| *other != control).unwrap();
+        fixture.order(ScriptOrder::Control { control: other, sequence: number + 1 });
+        let (reports, link) = written(&mut fixture.out);
+        assert_eq!(reports, vec![ScriptReport::Verdict { sequence: number + 1, cancelled: false, handled: false }], "{name} claims not {other:?}");
+        assert!(link.is_empty(), "{name} claims not {other:?}");
+        fixture.order(ScriptOrder::Control { control, sequence: number });
+        let (reports, link) = written(&mut fixture.out);
+        assert!(reports.is_empty(), "the verdict waits for the script");
+        let [ToScriptHost::Step(step)] = link.as_slice() else { panic!("one step: {link:?}") };
+        let events: Vec<(EventKind, i32, &[u8])> = step.events.iter().map(|event| (event.kind, event.numbers[0], event.payload.as_slice())).collect();
+        assert_eq!(events, vec![(EventKind::KeyDown, 0, name.as_bytes()), (EventKind::KeyUp, 0, name.as_bytes())]);
+        fixture.answer(Batch { verdicts: Some(vec![Verdict { cancelled: true, handled: true }, Verdict::default()]), ..Batch::new(1) });
+        assert_eq!(written(&mut fixture.out).0, vec![ScriptReport::Verdict { sequence: number, cancelled: true, handled: true }]);
+    }
 }
 
 /// Section 10.5 (TODO-7293 step 5): the decoder's rates are the

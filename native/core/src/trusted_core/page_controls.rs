@@ -160,14 +160,22 @@ impl Core {
         if self.controls.open == key {
             return Ok(());
         }
-        if let (Some(old), Some(view)) = (self.controls.open, self.controls.view.take()) {
+        let left = self.controls.open;
+        if let (Some(old), Some(view)) = (left, self.controls.view.take()) {
             self.tell(old.channel, ToDecoder::View(View { page: view.page, ..View::default() }));
         }
         self.controls.open = key;
         // The page a sub-page was named for opens, or another does.
         let pending = self.controls.choice.filter(|_| self.controls.selection == SelectionState::Pending);
         let opened_it = pending.is_some_and(|(pending, _)| Some(pending) == key);
-        let show = self.select_event(if opened_it { SelectionEvent::OpenedIt } else { SelectionEvent::OpenedOther }) == SelectionAction::Show;
+        // The page of the channel the tab left going, as a reload or
+        // another channel's address replaces it, opens no other page: the
+        // sub-page named for the new channel's page waits for that page
+        // (requirement 11.6, REQ-1690; TODO-8303). Taken as another page
+        // opening, it was dropped, and a reload of `302/0002` drew the page
+        // without its sub-page.
+        let channel_left = key.is_none() && pending.is_some_and(|(pending, _)| left.is_some_and(|left| left.channel != pending.channel));
+        let show = !channel_left && self.select_event(if opened_it { SelectionEvent::OpenedIt } else { SelectionEvent::OpenedOther }) == SelectionAction::Show;
         self.controls.fetched.clear();
         self.controls.scripts_asked.clear();
         self.controls.catalogue_asked = false;
@@ -277,7 +285,7 @@ impl Core {
         self.typing.adopt(key.channel, key.page, shown);
         let view = View { subpage: Some(shown), ..self.controls.view_of(key) };
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
     }
 
     #[cfg(not(feature = "interaction"))]
@@ -476,6 +484,18 @@ impl Core {
         self.session.all_tabs_mut().find(|tab| tab.channel.id == channel).map(|tab| &mut tab.channel.subpages)
     }
 
+    /// Tells `key`'s decoder how its page is drawn, with the chosen
+    /// sub-page's place in the channel's list, from 1, when the part of the
+    /// list holding it is held (TODO-8317): the decoder holds only the
+    /// sub-pages fetched (decision 112 item 3), so its own count would name
+    /// the wrong place in row 0. The view kept is without it; a part of the
+    /// list that arrives later tells the view again (`catalogue_arrived`).
+    fn tell_view(&mut self, key: PageKey, view: View) {
+        let place =
+            view.subpage.and_then(|subpage| self.with_catalogue(key, |catalogue| catalogue.place_of(subpage)).flatten()).and_then(|place| place.checked_add(1));
+        self.tell(key.channel, ToDecoder::View(View { place, ..view }));
+    }
+
     /// What `read` makes of the catalogue of `key`'s page, when its channel
     /// holds one.
     fn with_catalogue<T>(&mut self, key: PageKey, read: impl FnOnce(&Catalogue) -> T) -> Option<T> {
@@ -532,7 +552,7 @@ impl Core {
     /// and they were not asked for since it opened.
     fn show_subpage(&mut self, key: PageKey, view: View) -> Result<(), String> {
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         let Some(subpage) = view.subpage else { return Ok(()) };
         // On a live channel a step or a choice is a sub-page selection,
         // which brings that sub-page alone (neoteletext-common's REQ-1502,
@@ -595,7 +615,7 @@ impl Core {
             self.show_subpage(key, view)?;
         } else {
             self.controls.view = Some(view);
-            self.tell(key.channel, ToDecoder::View(view));
+            self.tell_view(key, view);
             self.select_view(key, SUBCODE_ANY)?;
         }
         self.send_controls()
@@ -761,11 +781,21 @@ impl Core {
             return self.send_controls();
         }
         let Some(key) = self.controls.open else { return Ok(()) };
-        // Reveal on a page whose scripts claim it is theirs first, and its
-        // default waits for their answer (DEC-8267).
+        // Reveal or Hold on a page whose scripts claim it is theirs first,
+        // and its default waits for their answer (DEC-8267, DEC-8300 item
+        // 2).
         #[cfg(feature = "interaction")]
-        if control == PageControl::Reveal && self.script_reveal(key)? {
-            return Ok(());
+        {
+            let claimable = match control {
+                PageControl::Reveal => Some(protocol::script::ClaimedControl::Reveal),
+                PageControl::Hold => Some(protocol::script::ClaimedControl::Hold),
+                _ => None,
+            };
+            if let Some(claimable) = claimable
+                && self.script_control(claimable, key)?
+            {
+                return Ok(());
+            }
         }
         let mut view = self.controls.view_of(key);
         match control {
@@ -813,26 +843,31 @@ impl Core {
             PageControl::SubPageOf { .. } => return Ok(()),
         }
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         self.send_controls()
     }
 
-    /// The default of the Reveal control the scripts of `key` were given
-    /// and did not cancel (DEC-8267 item 1): on a teletext page the
+    /// The default of a control the scripts of `key` were given and did
+    /// not cancel. Reveal's (DEC-8267 item 1): on a teletext page the
     /// decoder's reveal, as with no program; on a page drawn as a picture
     /// nothing, since the program's drawing is not teletext's concealed
-    /// text (renderer parity PAR-32). Taken only while `key` is still the
-    /// open page, so that what the viewer asked on a page never acts on
-    /// another.
+    /// text (renderer parity PAR-32). Hold's (DEC-8300 item 2): the page's
+    /// hold, as with no program, on any page. Taken only while `key` is
+    /// still the open page, so that what the viewer asked on a page never
+    /// acts on another.
     #[cfg(feature = "interaction")]
-    pub(super) fn reveal_default(&mut self, key: PageKey) -> Result<(), String> {
-        if self.controls.open != Some(key) || self.regis.has(key) {
+    pub(super) fn control_default(&mut self, control: protocol::script::ClaimedControl, key: PageKey) -> Result<(), String> {
+        use protocol::script::ClaimedControl;
+        if self.controls.open != Some(key) || (control == ClaimedControl::Reveal && self.regis.has(key)) {
             return Ok(());
         }
         let mut view = self.controls.view_of(key);
-        view.reveal = !view.reveal;
+        match control {
+            ClaimedControl::Reveal => view.reveal = !view.reveal,
+            ClaimedControl::Hold => view.hold = !view.hold,
+        }
         self.controls.view = Some(view);
-        self.tell(key.channel, ToDecoder::View(view));
+        self.tell_view(key, view);
         self.send_controls()
     }
 

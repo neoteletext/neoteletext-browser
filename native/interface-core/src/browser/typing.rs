@@ -201,17 +201,25 @@ impl Browser {
     /// The page a key goes to, if it is the page's and not the viewer's
     /// (REQ-7037): the page some of the keyboard goes to, when its table
     /// names the key, or asks for text and the key types. A repeat or a
-    /// release follows its press: a key the page was given going down is
-    /// the page's until it comes up, so the page never holds a key whose
-    /// release the viewer took. Every other key is the browser's own
+    /// release follows its press, and only its press: a key the page was
+    /// given going down is the page's until it comes up, so the page never
+    /// holds a key whose release the viewer took, and a key whose press
+    /// went elsewhere (the address field, another page, another channel)
+    /// never reaches the page at all (TODO-8315). A press is the page's
+    /// only while it can be followed to its release: not beyond
+    /// `MAX_HELD_KEYS` keys down. Every other key is the browser's own
     /// viewer's, which then acts on it; no key goes to both.
     #[must_use]
     pub fn key_target(&self, action: Action, key: KeyCode, mods: u8, text: Option<&str>, base: Option<char>) -> Option<PageKey> {
         let state = &self.typing;
-        let held = action != Action::Press && state.page_keys.contains(&key);
+        let held = state.page_keys.contains(&key);
+        if action != Action::Press {
+            return self.keyboard_target().filter(|_| held);
+        }
+        let followed = held || state.page_keys.len() < MAX_HELD_KEYS;
         // A key no script is ever given stays the browser's on a script's
         // page, whatever the page asks for (script-api.md section 4.6).
-        self.keyboard_target().filter(|_| held || (state.asked.takes(key, mods, text, base) && !self.kept_from_script(key, mods)))
+        self.keyboard_target().filter(|_| followed && state.asked.takes(key, mods, text, base) && !self.kept_from_script(key, mods))
     }
 
     /// Whether Escape, pressed alone, is the page's key and not the

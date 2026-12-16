@@ -298,6 +298,34 @@ impl Core {
         self.deliver(sends);
         if broke {
             self.helper_broke(channel, Failed::Decoder);
+        } else if heard {
+            // A decoder that said it was confined and then ended of its
+            // own accord, an error of its own (a message the protocol
+            // refuses, which a page's content can cause) or its memory
+            // bound, is replaced as a stuck one is, and as often: a page
+            // made one exit and be started again 24 times a second without
+            // end (TODO-8056).
+            self.decoder_replaced(channel, std::time::Instant::now(), "ended");
+        }
+    }
+
+    /// `channel`'s decoder is to be replaced, for `why`: counted, and past
+    /// [`MAX_DECODER_RESTARTS`] in [`DECODER_RESTART_WINDOW`] the channel
+    /// is given up until it is reloaded, which makes a new channel
+    /// (finding F-30, TODO-8056).
+    fn decoder_replaced(&mut self, channel: u32, now: std::time::Instant, why: &str) {
+        let restarts = self.restarts.entry(channel).or_default();
+        restarts.retain(|at| now.saturating_duration_since(*at) < DECODER_RESTART_WINDOW);
+        restarts.push_back(now);
+        if restarts.len() > MAX_DECODER_RESTARTS {
+            self.given_up.insert(channel);
+            self.log(
+                Level::Error,
+                Some(channel),
+                &format!("the decoder for channel {channel} {why} too often and the channel is given up until it is reloaded"),
+            );
+        } else {
+            self.log(Level::Error, None, &format!("the decoder for channel {channel} {why} and is replaced"));
         }
     }
 
@@ -353,19 +381,7 @@ impl Core {
             // A decoder its channel's data keeps overwhelming is replaced
             // a few times, then the channel is given up until it is
             // reloaded, which makes a new channel (finding F-30).
-            let restarts = self.restarts.entry(id).or_default();
-            restarts.retain(|at| now.saturating_duration_since(*at) < DECODER_RESTART_WINDOW);
-            restarts.push_back(now);
-            if restarts.len() > MAX_DECODER_RESTARTS {
-                self.given_up.insert(id);
-                self.log(
-                    Level::Error,
-                    Some(id),
-                    &format!("the decoder for channel {id} stopped reading too often and the channel is given up until it is reloaded"),
-                );
-            } else {
-                self.log(Level::Error, None, &format!("the decoder for channel {id} stopped reading and is replaced"));
-            }
+            self.decoder_replaced(id, now, "stopped reading");
             self.put_to_sleep(id, false);
         }
         for fetcher in self.fetchers.values_mut() {
@@ -469,6 +485,28 @@ mod tests {
             lines.contains(&"decoder: audio receiver: a store of 4,194,304 bytes, 256 objects, 8 records in flight".to_owned()),
             "the receiver's figures in the channel's log: {lines:?}"
         );
+    }
+
+    /// TODO-8056: a channel whose decoder says it is confined and then ends
+    /// of its own accord more than `MAX_DECODER_RESTARTS` times in
+    /// `DECODER_RESTART_WINDOW` is given up until it is reloaded. Before
+    /// this, a page whose decoder failed on it had it started again
+    /// without end, 24 times a second.
+    #[test]
+    fn a_decoder_that_keeps_ending_leaves_its_channel_failed() {
+        let mut core = test_core();
+        core.session.open("/nowhere/news.t42").unwrap();
+        let channel = core.session.tabs.last().unwrap().channel.id;
+        for generation in 1..=u64::try_from(MAX_DECODER_RESTARTS).unwrap() + 1 {
+            assert!(!core.given_up.contains(&channel), "given up before end {generation}");
+            let child = stand_in("/bin/true", &[], Role::Decoder);
+            let mut decoder = Decoder::new(child, Outbox::new(std::io::sink()), generation);
+            decoder.hear();
+            core.decoders.insert(channel, decoder);
+            core.decoder_ended(channel, generation, None);
+        }
+        assert!(core.given_up.contains(&channel), "given up after {} ends", MAX_DECODER_RESTARTS + 1);
+        assert_eq!(core.match_decoders(), Ok(()), "no decoder is started for a channel given up");
     }
 
     /// Finding F-30: a channel whose decoder stops reading more than

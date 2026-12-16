@@ -35,7 +35,7 @@ From the top:
 
 Every button has its tip (requirement 12.12), naming it, what it does and its key.
 
-**While keys go to a channel** (REQ-1373), the digits, the four coloured keys, the arrows (the sub-page steps being left and right), OK and page up and down go to the channel instead, each as KEY with the keyboard's same key, a press then a release, so a page that takes input hears the remote as it hears the keyboard. Index, Reveal, Hold, Mix, the sub-page count and the title row stay the browser's; Reveal, like `?`, goes to a page's program that claims the key `Reveal` (DEC-8267).
+**While keys go to a channel** (REQ-1373), the digits, the four coloured keys, the arrows (the sub-page steps being left and right), OK and page up and down go to the channel instead, each as KEY with the keyboard's same key, a press then a release, so a page that takes input hears the remote as it hears the keyboard. Index, Reveal, Hold, Mix, the sub-page count and the title row stay the browser's; Reveal, like `?`, goes to a page's program that claims the key `Reveal` (DEC-8267), and Hold, like `H`, to one that claims the key `Hold` (DEC-8300 item 2); Index and Mix never do.
 
 ## 4. Keys
 

@@ -358,7 +358,7 @@ impl History {
         let mut file = private_options().append(true).create(true).open(&path)?;
         #[cfg(unix)]
         if !new {
-            keep_private(&path)?;
+            keep_private(&file)?;
         }
         if new {
             writeln!(file, "{VERSION_LINE}")?;

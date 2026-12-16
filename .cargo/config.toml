@@ -8,5 +8,16 @@
 # on a computer that installed it: the installer would not start on one
 # that never did. Statically linked, no program imports VCRUNTIME140.dll
 # or the universal C runtime's api-ms-win-crt libraries.
+#
+# Every Windows program is built with Control Flow Guard, the script host
+# included, whose entries into the script engine's compiled code are named
+# valid call targets by `native/script-code/build.rs` (TODO-8332): the
+# decoder, the script host, the instrument process, the network helpers,
+# the trusted core and the updater run under strict Control Flow Guard,
+# which loads no image built without it, their own programs included
+# (TODO-7641; system error 1657 otherwise). Here and not in the release
+# script, so that every build of the programs and of their tests, which
+# start them confined, has it. A `RUSTFLAGS` variable replaces these
+# flags whole, so none is set for a Windows build.
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard"]

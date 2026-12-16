@@ -301,7 +301,11 @@ impl Engine {
         // number, and the latest clock of any header (the engine's
         // decisions E.10, E.11 and E.121).
         let options = DisplayOptions {
-            status: self.status_area(page, view.subpage.map(|_| stored.key.subcode.value())),
+            status: self.status_area(
+                page,
+                view.subpage.map(|_| stored.key.subcode.value()),
+                view.place.filter(|_| view.subpage == Some(stored.key.subcode.value())),
+            ),
             clock: self.latest_clock(),
             mix: view.mix,
             row24: receiver.map(ReceiverRow::codes),
@@ -334,15 +338,19 @@ impl Engine {
 
     /// Row 0's columns 0 to 6, as the SAA5246A writes them and the engine's
     /// viewer does (decision E.10): "P" and the page's number, and with a
-    /// sub-page chosen, "/" and its place among those stored.
-    fn status_area(&self, page: u16, chosen: Option<u16>) -> [u8; STATUS_COLUMNS] {
+    /// sub-page chosen, "/" and its place: in the channel's list when the
+    /// trusted core gave it (`listed`), else among those stored. A channel's
+    /// sub-pages are fetched only when shown or beside the one shown
+    /// (decision 112 item 3), so the store's count alone named the third of
+    /// three "/02" when only the second and third were held (TODO-8317).
+    fn status_area(&self, page: u16, chosen: Option<u16>, listed: Option<u16>) -> [u8; STATUS_COLUMNS] {
         let mut status = [SPACE; STATUS_COLUMNS];
         let text = match chosen {
             Some(subcode) => {
-                // Counted by the store, as the engine's viewer counts it: a
-                // place of three digits gives up the "P", one of four does
+                // A place of three digits gives up the "P", one of four does
                 // not fit seven columns (decision E.10).
-                let place = PageAddress::from_mpp(page).and_then(|address| self.decoder.store().subpage_place(address, SubCode::new(subcode))).unwrap_or(0);
+                let stored = || PageAddress::from_mpp(page).and_then(|address| self.decoder.store().subpage_place(address, SubCode::new(subcode)));
+                let place = listed.map(usize::from).or_else(stored).unwrap_or(0);
                 if place <= TWO_DIGIT_PLACE {
                     format!("P{page:03X}/{place:02}")
                 } else if place <= THREE_DIGIT_PLACE {

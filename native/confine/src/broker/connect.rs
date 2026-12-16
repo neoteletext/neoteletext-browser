@@ -25,7 +25,7 @@ pub use client::serve_this_process;
 pub use client::{Connector, Failed, connector};
 pub(super) use server::proxy_address;
 pub use server::{
-    BROKER_LOG_WINDOW, CONNECT_DEADLINE, Grant, Judge, LOOKUP_WINDOW, MAX_BROKER_CONNECTS_UNDER_WAY, MAX_BROKER_LOG_LINES, MAX_CONNECTS_UNDER_WAY,
+    BROKER_LOG_WINDOW, CONNECT_DEADLINE, Grant, HANDS_UDP, Judge, LOOKUP_WINDOW, MAX_BROKER_CONNECTS_UNDER_WAY, MAX_BROKER_LOG_LINES, MAX_CONNECTS_UNDER_WAY,
     MAX_NEW_NAMES_PER_WINDOW, Verdict, serve_connector,
 };
 

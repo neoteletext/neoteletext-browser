@@ -327,3 +327,30 @@ fn a_pictures_late_title_reaches_the_page_list_unless_the_index_titles_the_page(
     test.core.decoded(channel, FromDecoder::PictureTitle { page: 0x200, title: "Picture".into() }).unwrap();
     assert_eq!(test.sent(), [], "page 200's title is the index's");
 }
+
+/// TODO-8317: the view the decoder is told names the chosen sub-page's
+/// place in the channel's list, which the decoder's row 0 shows: it holds
+/// only the sub-pages fetched, and counted the third of three "/02" with
+/// only the second and third held.
+#[cfg(unix)]
+#[test]
+fn the_decoder_is_told_the_chosen_sub_pages_place_in_the_channels_list() {
+    use protocol::decoder::{ToDecoder, View, read_from_core};
+    let (mut test, channel) = arrived("place");
+    let written = super::test_support::decoder_watched(&mut test.core, channel);
+    open(&mut test, channel, 0x200);
+    test.core.intent(ToCore::PageControl(PageControl::SubPageOf { channel, page: 0x200, subcode: 3 })).unwrap();
+    test.core.flush().unwrap();
+    let mut bytes = Vec::new();
+    while let Ok(chunk) = written.recv_timeout(std::time::Duration::from_millis(100)) {
+        bytes.extend(chunk);
+    }
+    let mut input = bytes.as_slice();
+    let mut views = Vec::new();
+    while let Some(message) = read_from_core(&mut input).unwrap() {
+        if let ToDecoder::View(view) = message {
+            views.push(view);
+        }
+    }
+    assert_eq!(views.last().copied(), Some(View { page: 0x200, subpage: Some(3), place: Some(3), ..View::default() }), "{views:?}");
+}

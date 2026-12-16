@@ -181,10 +181,11 @@ fn two_script_hosts_sharing_one_image_draw_different_numbers() {
     for _ in 0..2 {
         let (process, mut link) = linked_sharing(&image);
         let run = link.open(opening_of(ContextId::Page, source), source).and_then(|()| link.step(tick(1, 0)));
-        let maps = std::fs::read_to_string(format!("/proc/{}/maps", process.id())).unwrap();
+        // The script host is not dumpable (TODO-8325), so its mappings cannot
+        // be read from outside; confine's `a_script_host_cannot_change_the_shared_image`
+        // shows a confined script host taking and mapping the image.
         link.shutdown();
         let _ = ended(process);
-        assert!(maps.contains("memfd:neoteletext-shared-image"), "the script host did not map the shared image");
         drawn.push(lines(&run.unwrap()));
     }
     assert!(drawn[0].len() == 1 && drawn[1].len() == 1, "{drawn:?}");
@@ -467,29 +468,45 @@ fn a_script_hosts_start_and_memory_are_measured_and_its_limit_is_the_kernels() {
     for sequence in 2..62 {
         link.step(tick(sequence, u64::from(sequence))).unwrap();
     }
-    let private = kibibytes(pid, "smaps_rollup", "Private_Dirty:") + kibibytes(pid, "smaps_rollup", "Private_Clean:");
+    // The script host proper is the waiter's child in its own process
+    // namespace (TODO-8326), and not dumpable (TODO-8325): its `status`,
+    // which needs no tracing right, is read, not its `smaps_rollup`.
+    let helper = helper_of(pid);
     println!(
-        "script host ({}): start to first batch {:?}, of which the opening to its batch {:?}; private {} KiB (dirty {} KiB), resident {} KiB, \
+        "script host ({}): start to first batch {:?}, of which the opening to its batch {:?}; anonymous resident {} KiB, resident {} KiB, \
          writable data counted against the 131072 KiB limit {} KiB, page tables {} KiB; DEC-7263's spike: about 4300 KiB private, 300 KiB kernel",
         if cfg!(debug_assertions) { "unoptimised" } else { "release" },
         answered.duration_since(began),
         answered.duration_since(opened),
-        private,
-        kibibytes(pid, "smaps_rollup", "Private_Dirty:"),
-        kibibytes(pid, "status", "VmRSS:"),
-        kibibytes(pid, "status", "VmData:"),
-        kibibytes(pid, "status", "VmPTE:"),
+        kibibytes(helper, "status", "RssAnon:"),
+        kibibytes(helper, "status", "VmRSS:"),
+        kibibytes(helper, "status", "VmData:"),
+        kibibytes(helper, "status", "VmPTE:"),
     );
     link.shutdown();
     assert!(child.wait().unwrap().success());
 }
 
-/// The proportional set size, private memory and anonymous memory of the
-/// process `pid` in KiB, from its `smaps_rollup`.
+/// The resident, the private (anonymous and file) and the anonymous memory
+/// of the helper started as `pid` in KiB, from its `status`: the helper is
+/// the waiter's child (TODO-8326) and not dumpable (TODO-8325), so its
+/// `smaps_rollup`, which needs the right to trace it, cannot be read.
 #[cfg(target_os = "linux")]
 fn memory_of(pid: u32) -> (u64, u64, u64) {
-    let private = kibibytes(pid, "smaps_rollup", "Private_Dirty:") + kibibytes(pid, "smaps_rollup", "Private_Clean:");
-    (kibibytes(pid, "smaps_rollup", "Pss:"), private, kibibytes(pid, "smaps_rollup", "Anonymous:"))
+    let helper = helper_of(pid);
+    let anonymous = kibibytes(helper, "status", "RssAnon:");
+    (kibibytes(helper, "status", "VmRSS:"), anonymous + kibibytes(helper, "status", "RssFile:"), anonymous)
+}
+
+/// The helper a confined program started as `pid` became: the one child of
+/// the waiter in its own process namespace (TODO-8326), or `pid` itself
+/// before it has one.
+#[cfg(target_os = "linux")]
+fn helper_of(pid: u32) -> u32 {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .ok()
+        .and_then(|children| children.split_whitespace().next().and_then(|child| child.parse().ok()))
+        .unwrap_or(pid)
 }
 
 /// The kernel's memory charged to this test's cgroup in KiB (cgroup v2's
@@ -568,7 +585,7 @@ fn what_a_tab_costs_in_memory() {
         }
         let starts: Vec<Duration> = hosts.iter().map(|host| host.3).collect();
         println!(
-            "{count} script hosts: PSS {pss} KiB in all, private {} KiB and anonymous {} KiB each on average, kernel {kernel:?} KiB in the cgroup; \
+            "{count} script hosts: resident {pss} KiB in all, private {} KiB and anonymous {} KiB each on average, kernel {kernel:?} KiB in the cgroup; \
              open to first batch {starts:?}",
             private / count,
             anonymous / count
@@ -581,7 +598,7 @@ fn what_a_tab_costs_in_memory() {
     }
     let (first, last) = (totals[0], totals[3]);
     println!(
-        "a tab costs {} KiB of PSS (from one script host to eight, divided by seven); kernel {:?} KiB",
+        "a tab costs {} KiB resident (from one script host to eight, divided by seven); kernel {:?} KiB",
         (last.0 - first.0) / 7,
         last.1.zip(first.1).map(|(eight, one)| (eight.saturating_sub(one)) / 7)
     );

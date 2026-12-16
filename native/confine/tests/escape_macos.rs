@@ -69,6 +69,12 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
         if writes(role) && !line.contains("own-folder=wrote") {
             escapes.push(format!("{} did not write its folder: {line}", role.name()));
         }
+        // P06-1 (TODO-7592): a role that writes a folder makes no FIFO in
+        // it, which hung every launcher start when the updater left one
+        // in its staging folder.
+        if writes(role) && !line.contains("fifo=refused") {
+            escapes.push(format!("{} made a FIFO in its folder: {line}", role.name()));
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
     assert!(escapes.is_empty(), "{}", escapes.join("\n"));
@@ -103,4 +109,27 @@ fn no_role_reads_or_lists_another_process() {
     let _ = other.kill();
     let _ = other.wait();
     assert!(seen.is_empty(), "another process seen: {}", seen.join("\n"));
+}
+
+/// P04-2 of the security review of 3 December 2026 (TODO-7533): the
+/// interface reads no other application's preference file. Its profile
+/// granted the whole of `~/Library/Preferences`, every application's
+/// settings, recent items and the tokens some keep there; preferences
+/// reach `AppKit` through the `cfprefsd` services, which the profile allows.
+#[test]
+fn the_interface_reads_no_other_applications_preferences() {
+    // The profile is made for the home folder of the process that starts
+    // the helper, as the broker's is: a folder of its own under that
+    // home's preferences stands for another application's, removed after.
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let preferences = home.join("Library/Preferences").join(format!("org.example.not-neoteletext-{}", std::process::id()));
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("preferences-{}", std::process::id()));
+    let writable = base.join("writable");
+    std::fs::create_dir_all(&preferences).unwrap();
+    std::fs::create_dir_all(&writable).unwrap();
+    std::fs::write(preferences.join("escape-test.txt"), b"another application's licence key").unwrap();
+    let line = probe(Role::Interface, &base, &preferences, &writable, None);
+    std::fs::remove_dir_all(&preferences).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(line.contains("outside=refused/refused/refused;"), "the preferences folder read, written or listed: {line}");
 }

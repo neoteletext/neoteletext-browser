@@ -51,6 +51,16 @@ fn regis_part(area: crate::regis::RegisArea) -> crate::regis::RegisPicture {
     crate::regis::RegisPicture { number: 2, base: 1, area, packed: vec![0x3A; area.pixels() / 2], ..regis_picture() }
 }
 
+/// TODO-8317: a view's place in the channel's list of sub-pages is sent
+/// only within its bounds, and only with a sub-page chosen.
+#[test]
+fn a_sub_page_place_outside_its_bounds_or_without_a_sub_page_is_refused() {
+    let refused = |view: View| write_to_decoder(&mut Vec::new(), &ToDecoder::View(view)).is_err();
+    assert!(refused(View { page: 0x852, subpage: Some(3), place: Some(0), ..View::default() }), "places count from 1");
+    assert!(refused(View { page: 0x852, subpage: Some(3), place: Some(8_191), ..View::default() }), "past the most sub-pages a page has");
+    assert!(refused(View { page: 0x852, place: Some(1), ..View::default() }), "a place with no sub-page chosen");
+}
+
 /// REQ-6399 item 2: a part outside the picture, on an odd column, of the
 /// wrong length, or a whole picture that is not the whole area, is refused.
 #[test]
@@ -154,7 +164,10 @@ fn every_kind_round_trips() {
         ToDecoder::RenderShare(crate::sound::RenderShare { used_percent: crate::sound::MOST_PERCENT, fair_percent: 70 }),
         ToDecoder::PictureFont(FontPart { language: interface_core::canvas::PictureLanguage::Regis, total: 0, offset: 0, bytes: Vec::new() }),
         ToDecoder::PictureFont(FontPart { language: interface_core::canvas::PictureLanguage::Naplps, total: 9, offset: 4, bytes: b"glyph".to_vec() }),
-        ToDecoder::View(View { page: 0x302, reveal: true, hold: false, mix: true, subpage: Some(2) }),
+        ToDecoder::View(View { page: 0x302, reveal: true, hold: false, mix: true, subpage: Some(2), place: None }),
+        // TODO-8317: the place in the channel's list, at both its bounds.
+        ToDecoder::View(View { page: 0x852, subpage: Some(3), place: Some(1), ..View::default() }),
+        ToDecoder::View(View { page: 0x852, subpage: Some(0x3F7E), place: Some(8_190), ..View::default() }),
         ToDecoder::View(View { page: 0x100, ..View::default() }),
         ToDecoder::SubPageRows { page: 0x210, range: SubPageRange { first: 8_126, count: 64 } },
         ToDecoder::Picture(interface_core::picture::PictureChoice { level: 0, fit: 1, align: 8, background: 7, hold_mosaics: true }),

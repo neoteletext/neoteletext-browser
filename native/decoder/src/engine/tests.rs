@@ -417,6 +417,26 @@ fn the_page_open_is_never_evicted() {
 /// more sub-pages than the 64 the browser once listed is counted, stepped
 /// and listed by range in full, and row 0 shows a place of three digits
 /// as the engine's viewer does, "100/201".
+/// TODO-8317: row 0 names a chosen sub-page by its place in the channel's
+/// list when the trusted core gave it: holding only the second and third
+/// of a page's three sub-pages, the third read "P852/02" by the store's
+/// count; it reads "P852/03". Without a place it is counted as before.
+#[test]
+fn row_0_names_the_place_in_the_channels_list_when_given() {
+    let tti = "PN,85202\nSC,0002\nPS,8000\nOL,1,Two\n\nPN,85203\nSC,0003\nPS,8000\nOL,1,Three\n\n";
+    let mut engine = Engine::with_store(8);
+    engine.feed(tti.as_bytes());
+    engine.finish();
+    let status = |engine: &Engine| -> String {
+        let (grid, _) = engine.grid(0x852).unwrap();
+        grid.cells[0].iter().take(7).map(|cell| if let Glyph::Char(character) = cell.glyph { to_unicode(character).base } else { ' ' }).collect()
+    };
+    engine.set_view(View { page: 0x852, subpage: Some(3), ..View::default() });
+    assert_eq!(status(&engine), "P852/02", "no list: its place among those held");
+    engine.set_view(View { page: 0x852, subpage: Some(3), place: Some(3), ..View::default() });
+    assert_eq!(status(&engine), "P852/03", "its place in the channel's list");
+}
+
 #[test]
 fn every_sub_page_of_a_page_is_counted_stepped_and_listed() {
     use neoteletext_core::limits::sub_code_of;

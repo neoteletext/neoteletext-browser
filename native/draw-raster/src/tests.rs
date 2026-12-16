@@ -351,7 +351,6 @@ fn the_aspect_correction_stretches_the_drawn_page_and_keeps_its_screen() {
             regis_font: String::new(),
             naplps_font: String::new(),
             refusal: None,
-            loopback_exemption: None,
             proxy_address: None,
         });
         for _ in 0..2 {

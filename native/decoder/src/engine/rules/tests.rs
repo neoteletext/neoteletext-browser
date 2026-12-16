@@ -1346,7 +1346,6 @@ mod key_asks {
     // and the table's rules accept it; the decoder must still tell what
     // the table asks for, not fail its message. Recorded as TODO-7207.
     #[test]
-    #[ignore = "fault: a key trigger whose modifier value has a bit outside its mask, which the table's checks accept, makes the decoder's RulesOpen message unsendable (the protocol's reader refuses it), reported for a Fable fix"]
     fn a_modifier_value_outside_its_mask_is_still_told() {
         let builder = Builder::new(OPEN);
         let said = builder.report(None);
@@ -1357,6 +1356,7 @@ mod key_asks {
         let mut bytes = Vec::new();
         let sent = protocol::decoder::write_to_core(&mut bytes, &FromDecoder::RulesOpen(told[0].clone()));
         assert!(sent.is_ok(), "the decoder's message is sent: {sent:?}");
+        assert_eq!(told[0].keys, [], "a trigger no key can match (RULE-9) names no key");
     }
 }
 

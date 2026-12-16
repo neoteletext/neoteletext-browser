@@ -11,7 +11,7 @@ use interface_core::browser::scripts::{BROWSER_CHORD_MODIFIER_OF_NAMED_KEYS, BRO
 use neoteletext_input::event::KeyCode;
 use protocol::decoder::script::ScriptClaims;
 use protocol::rules::{Key, KeyAsk, KeyAsks, KeyKind, MAX_KEY_ASKS};
-use protocol::script::REVEAL_KEY;
+use protocol::script::{ClaimedControl, ClaimedControls};
 
 /// The key a manifest's name is: one character names the key that types
 /// it without Shift, as the input protocol's KEY event and RULE-10 name a
@@ -29,14 +29,15 @@ fn key_of(name: &str) -> Option<Key> {
 
 /// The key asks of what a channel's scripts claim, and the names that
 /// became none: a name no script is ever given, and a name that is no
-/// key. There is no "any key" ask (section 4.6). [`REVEAL_KEY`] is
-/// neither: it claims the viewer's Reveal control, which is no key of the
-/// keyboard ([`claims_reveal`]).
+/// key. There is no "any key" ask (section 4.6). The names of the
+/// viewer's Reveal and Hold controls ([`ClaimedControl::key`]) are
+/// neither: each claims the control, which is no key of the keyboard
+/// ([`claimed_controls`]).
 #[must_use]
 pub fn asks_of(claims: &ScriptClaims) -> (KeyAsks, Vec<&str>) {
     let mut keys = Vec::new();
     let mut ignored = Vec::new();
-    for name in claims.keys.iter().take(MAX_KEY_ASKS).filter(|name| *name != REVEAL_KEY) {
+    for name in claims.keys.iter().take(MAX_KEY_ASKS).filter(|name| ClaimedControl::named(name).is_none()) {
         let Some(key) = key_of(name) else {
             ignored.push(name.as_str());
             continue;
@@ -52,14 +53,15 @@ pub fn asks_of(claims: &ScriptClaims) -> (KeyAsks, Vec<&str>) {
     (KeyAsks { text: claims.text, keys }, ignored)
 }
 
-/// Whether what a channel's scripts claim includes the viewer's Reveal
-/// control, by the name [`REVEAL_KEY`] (sections 4.2 and 4.6; DEC-8267):
-/// the control, from the keyboard's "?" or the remote's button, is then
-/// given to them as a key of that name, on a picture page as on a
-/// teletext page.
+/// Which of the viewer's controls what a channel's scripts claim names,
+/// by their key values (sections 4.2 and 4.6): Reveal (DEC-8267), from
+/// the keyboard's "?" or the remote's button, and Hold (DEC-8300 item 2),
+/// from the keyboard's "H" or the remote's button. Each claimed is then
+/// given to them as a key of its name, on a picture page as on a teletext
+/// page.
 #[must_use]
-pub fn claims_reveal(claims: &ScriptClaims) -> bool {
-    claims.keys.iter().take(MAX_KEY_ASKS).any(|name| name == REVEAL_KEY)
+pub fn claimed_controls(claims: &ScriptClaims) -> ClaimedControls {
+    ClaimedControls::of_names(claims.keys.iter().take(MAX_KEY_ASKS).map(String::as_str))
 }
 
 /// Whether `asks` names the key of an event, as the interface matches it

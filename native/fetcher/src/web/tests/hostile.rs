@@ -7,8 +7,9 @@
 //! frame by frame can make it. Each must end within its named bound, with
 //! no panic and with the process's memory bounded (TODO-7323 item 5).
 //!
-//! Memory is the process's resident size, sampled while a test runs, so
-//! it counts every test running beside it: the bound asserted is loose
+//! Memory is the process's resident size, sampled while a test runs. A
+//! test that measures it runs in a process of its own ([`alone`]), so no
+//! other test's memory counts; the bound asserted is still loose
 //! ([`MEMORY_SLACK`]), enough to catch a buffer that grows with what a
 //! server sends, which over this computer's loopback would pass it in
 //! well under a second.
@@ -19,7 +20,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protocol::web::{
@@ -52,12 +53,31 @@ fn resident() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kib| kib * 1024)
 }
 
-/// Held while a measurement of the process's memory lives, so that two
-/// floods never run at once in one process: `cargo test`, which the Linux
-/// host's gate runs, keeps a crate's tests in one process, where three
-/// floods side by side each saw the others' memory (about 300 MiB, against
-/// a third of that alone).
-static MEASURING: Mutex<()> = Mutex::new(());
+/// Names the one test a copy of this test program runs to measure the
+/// process's memory alone.
+const ALONE: &str = "NEOTELETEXT_FETCHER_MEASURED_TEST";
+
+/// Whether this process is the copy that runs `test` alone; when it is
+/// not, starts that copy, with one test thread and only `test`, and fails
+/// if it fails. `cargo test`, which the gates run, keeps a crate's tests in
+/// one process, where every other test's memory counted in a measurement:
+/// `an_event_stream_without_end_fails_at_its_bound` failed in full runs
+/// at about 290 MiB against 6 MiB alone (TODO-7873), and three floods side
+/// by side each saw the others'.
+fn alone(test: &str) -> bool {
+    if std::env::var_os(ALONE).is_some_and(|named| named == test) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads", "1", "--nocapture"])
+        .env(ALONE, test)
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && said.contains("1 passed"), "{test} alone: {said}");
+    eprint!("{said}");
+    false
+}
 
 /// The most resident memory seen while it lives, sampled every few
 /// milliseconds on a thread of its own.
@@ -65,14 +85,10 @@ struct Peak {
     before: Option<u64>,
     most: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    _turn: MutexGuard<'static, ()>,
 }
 
 impl Peak {
     fn start() -> Self {
-        // A test that panicked while measuring leaves the lock poisoned;
-        // the next measurement still takes its turn.
-        let turn = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
         let (most, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let (seen, stopped) = (Arc::clone(&most), Arc::clone(&stop));
         std::thread::spawn(move || {
@@ -83,7 +99,7 @@ impl Peak {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        Self { before: resident(), most, stop, _turn: turn }
+        Self { before: resident(), most, stop }
     }
 
     /// Asserts the memory grew by no more than the slack, and says by how
@@ -168,6 +184,9 @@ type Endless = (&'static str, Vec<u8>, Vec<u8>, Duration, Duration, &'static [Re
 /// a time, or a flood of interim answers, fails at the time limit.
 #[test]
 fn heads_that_never_end_fail_within_their_bounds() {
+    if !alone("web::tests::hostile::heads_that_never_end_fail_within_their_bounds") {
+        return;
+    }
     let cases: Vec<Endless> = vec![
         (
             "endless header lines",
@@ -283,6 +302,9 @@ fn a_body_that_ends_early_fails_in_each_framing() {
 /// the abort's answer, so what came before it is all that came.
 #[test]
 fn an_endless_body_fills_no_more_than_its_room() {
+    if !alone("web::tests::hostile::an_endless_body_fills_no_more_than_its_room") {
+        return;
+    }
     let peak = Peak::start();
     let port = raw_server(|mut socket| {
         read_head(&mut socket);
@@ -447,6 +469,9 @@ fn a_body_that_decodes_past_the_ratio_fails_past_the_floor() {
 /// memory flat: gzip, deflate and brotli.
 #[test]
 fn a_decompression_bomb_fails_in_each_coding() {
+    if !alone("web::tests::hostile::a_decompression_bomb_fails_in_each_coding") {
+        return;
+    }
     const { assert!(BROTLI_BOMB_BYTES > MAX_DECODED_BODY, "the bomb decodes past the bound") };
     let past = vec![0_u8; usize::try_from(MAX_DECODED_BODY).unwrap() + 1024 * 1024];
     let bombs = [("gzip", gzip(&past)), ("deflate", zlib(&past)), ("br", BROTLI_BOMB.to_vec())];
@@ -470,6 +495,9 @@ fn a_decompression_bomb_fails_in_each_coding() {
 /// as too large at its bound and is not opened again.
 #[test]
 fn an_event_stream_without_end_fails_at_its_bound() {
+    if !alone("web::tests::hostile::an_event_stream_without_end_fails_at_its_bound") {
+        return;
+    }
     let flooded = [("a line without end", vec![b'a'; FLOOD_PIECE]), ("data without a blank line", b"data: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(512))];
     for (what, again) in flooded {
         let peak = Peak::start();
@@ -586,6 +614,9 @@ fn records(mut jar: &[u8]) -> usize {
 /// than the jar holds.
 #[test]
 fn a_set_cookie_flood_keeps_the_jar_to_its_bounds() {
+    if !alone("web::tests::hostile::a_set_cookie_flood_keeps_the_jar_to_its_bounds") {
+        return;
+    }
     let peak = Peak::start();
     let server = serve(|asked| {
         let round: usize = asked.target.rsplit('/').next().unwrap().parse().unwrap_or(0);
@@ -848,6 +879,9 @@ fn abuses() -> Vec<Abuse> {
 /// sends on regardless breaks flow control (RFC 9113 section 6.9.1).
 #[test]
 fn http2_abuse_ends_within_its_bounds() {
+    if !alone("web::tests::hostile::http2_abuse_ends_within_its_bounds") {
+        return;
+    }
     for abuse in abuses() {
         let peak = Peak::start();
         let (first, again) = (abuse.first.clone(), abuse.again.clone());

@@ -25,6 +25,9 @@ enum Wake {
     /// or the device's trouble (page-rules.md RULE-33, RULE-62, RULE-97,
     /// RULE-109; TODO-7757 step 5).
     Told(audio::Told),
+    /// The device opened again with a buffer of `size` (RULE-97), off the
+    /// loop (TODO-8275): the stream to put in place, or why it did not.
+    Opened { size: audio::buffer::Size, stream: Result<sound_output::Output, String> },
 }
 
 /// The most instrument processes this helper holds links to: one for each
@@ -165,7 +168,10 @@ pub fn run() -> Result<(), String> {
             }
         });
     }
-    drop(wakes);
+    // Kept for the device's openings again (RULE-97), each on a thread of
+    // its own; the loop ends on the trusted core's end, not on this.
+    let opened = wakes;
+    let mut reopen = Reopen::default();
     let mut output = BufWriter::new(io::stdout().lock());
     tell_output_thread(&speaker, &mut output)?;
     // The device's buffer (page-rules.md RULE-97): what it grants, and the
@@ -200,8 +206,12 @@ pub fn run() -> Result<(), String> {
             }
             Some(_) => audio::buffer::Change::None,
         };
-        resize(&mut speaker, &mut output, change, small, trace)?;
+        resize(&mut speaker, &mut output, &mut reopen, &opened, change, small)?;
         let Some(wake) = wake else { continue };
+        if let Wake::Opened { size, stream } = wake {
+            reopen.opened(&mut speaker, &mut output, &opened, size, stream, trace)?;
+            continue;
+        }
         if take(&mut speaker, &mut links, &mut output, wake, trace)? {
             return Ok(());
         }
@@ -209,15 +219,87 @@ pub fn run() -> Result<(), String> {
         if now_open != open_locals {
             open_locals = now_open;
             let change = policy.locals(now_open, Instant::now());
-            resize(&mut speaker, &mut output, change, small, trace)?;
+            resize(&mut speaker, &mut output, &mut reopen, &opened, change, small)?;
         }
     }
 }
 
-/// Opens the device again at the size `change` asks for (RULE-97), and on
-/// a fallback reports fault 7 with count 0 once to each view with a local
-/// sound open, whose sounds go on playing.
-fn resize(speaker: &mut Speaker, output: &mut impl io::Write, change: audio::buffer::Change, small: Option<u32>, trace: bool) -> Result<(), String> {
+/// The device's opening again with another buffer (RULE-97), done off the
+/// loop: on a busy machine the sound server took seconds to make the new
+/// stream, and a loop that waited for it applied none of the views'
+/// operations meanwhile, so a page's first notes came past their time and
+/// were dropped, never played late (TODO-8275). The stream playing goes on
+/// meanwhile, at the buffer it has.
+#[derive(Default)]
+struct Reopen {
+    /// The size an opening under way asked for.
+    opening: Option<audio::buffer::Size>,
+    /// The size asked for since, to open once that one is done.
+    next: Option<audio::buffer::Size>,
+}
+
+impl Reopen {
+    /// Opens the device at `size` unless it is that size or opening at it;
+    /// while another opening is under way, after it.
+    fn ask(&mut self, speaker: &Speaker, opened: &mpsc::Sender<Wake>, size: audio::buffer::Size) {
+        match self.opening {
+            Some(opening) => self.next = (size != opening).then_some(size),
+            None if size == speaker.size() => {}
+            None => {
+                self.opening = Some(size);
+                let open = speaker.opener(size);
+                let to_loop = opened.clone();
+                std::thread::spawn(move || drop(to_loop.send(Wake::Opened { size, stream: open() })));
+            }
+        }
+    }
+
+    /// The opening at `size` is done: its stream put in place, and the next
+    /// size asked meanwhile opened.
+    fn opened(
+        &mut self,
+        speaker: &mut Speaker,
+        output: &mut impl io::Write,
+        opened: &mpsc::Sender<Wake>,
+        size: audio::buffer::Size,
+        stream: Result<sound_output::Output, String>,
+        trace: bool,
+    ) -> Result<(), String> {
+        self.opening = None;
+        let thread_before = speaker.output_thread();
+        if let Err(error) = stream.and_then(|stream| speaker.install(stream, size)) {
+            eprintln!("neoteletext-sound: the audio output's buffer: {error}");
+        } else {
+            // When the device's buffer changed (RULE-97; TODO-8275).
+            #[cfg(feature = "timed-test")]
+            protocol::timed_test::mark("sound", "device-resized", Instant::now(), format_args!("{size:?}"));
+            if trace {
+                eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size());
+            }
+            // A stream opened again has a thread of its own; one left as it
+            // was keeps its thread, already named.
+            if speaker.output_thread() != thread_before {
+                tell_output_thread(speaker, output)?;
+            }
+        }
+        if let Some(next) = self.next.take() {
+            self.ask(speaker, opened, next);
+        }
+        Ok(())
+    }
+}
+
+/// Asks for the device at the size `change` asks for (RULE-97), opened off
+/// the loop ([`Reopen`]), and on a fallback reports fault 7 with count 0
+/// once to each view with a local sound open, whose sounds go on playing.
+fn resize(
+    speaker: &mut Speaker,
+    output: &mut impl io::Write,
+    reopen: &mut Reopen,
+    opened: &mpsc::Sender<Wake>,
+    change: audio::buffer::Change,
+    small: Option<u32>,
+) -> Result<(), String> {
     use audio::buffer::{Change, Size};
     let (offered, rate_hz) = speaker.offered();
     let size = match (change, small) {
@@ -225,19 +307,7 @@ fn resize(speaker: &mut Speaker, output: &mut impl io::Write, change: audio::buf
         (Change::Small, Some(frames)) => Size::Frames(frames),
         (Change::Usual | Change::FallBack, _) => audio::buffer::usual(offered, rate_hz),
     };
-    let thread_before = speaker.output_thread();
-    if let Err(error) = speaker.reopen(size) {
-        eprintln!("neoteletext-sound: the audio output's buffer: {error}");
-    } else {
-        if trace {
-            eprintln!("neoteletext-sound: the output device's buffer is {:?}", speaker.size());
-        }
-        // A stream opened again has a thread of its own; one left as it
-        // was keeps its thread, already named.
-        if speaker.output_thread() != thread_before {
-            tell_output_thread(speaker, output)?;
-        }
-    }
+    reopen.ask(speaker, opened, size);
     if change == Change::FallBack {
         let views = speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views_with_locals();
         for channel in views {
@@ -285,8 +355,13 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
                 mixers.report_silence();
             }
             drop(mixers);
-            if speaker.set_playing(playing) && trace {
+            let changed = speaker.set_playing(playing);
+            if changed && trace {
                 eprintln!("neoteletext-sound: the output device {}", if playing { "started" } else { "stopped" });
+            }
+            #[cfg(feature = "timed-test")]
+            if changed && playing {
+                protocol::timed_test::mark("sound", "device-started", Instant::now(), format_args!(""));
             }
             tell(output, &FromSound::Sounding(sounding.into_iter().collect()))?;
         }
@@ -315,8 +390,9 @@ fn take(speaker: &mut Speaker, links: &mut Links, output: &mut impl io::Write, w
             }
             tell(output, &FromSound::LocalRefused { channel, audio_channel: voice, device, what })?;
         }
-        // Taken by the loop's buffer policy (RULE-97).
-        Wake::Told(audio::Told::DeviceTrouble) => {}
+        // Taken by the loop's buffer policy (RULE-97), and by its opening
+        // again (`Reopen::opened`).
+        Wake::Told(audio::Told::DeviceTrouble) | Wake::Opened { .. } => {}
     }
     Ok(false)
 }

@@ -194,20 +194,6 @@ fn a_confined_helper_cannot_type_into_its_console() {
     }
 }
 
-/// REQ-2402, decision 78, TODO-1251: the SID the browser gives for the administrator's
-/// loopback exemption is the fetcher's container's, as the profile made for
-/// it names it, in its text form: `S-1-15-2-` and seven sub-authorities.
-#[test]
-fn the_fetcher_container_is_named_by_the_sid_of_its_profile() {
-    let derived = crate::fetcher_container().unwrap();
-    let profile = container(Role::Network).unwrap();
-    assert_eq!(derived, handles::sid_text(profile.raw()).unwrap());
-    let parts: Vec<&str> = derived.split('-').collect();
-    assert_eq!(parts[..4], ["S", "1", "15", "2"], "{derived}");
-    assert_eq!(parts.len(), 4 + 7, "{derived}");
-    assert!(parts[4..].iter().all(|part| part.parse::<u32>().is_ok()), "{derived}");
-}
-
 /// What a copy of this test binary does as the interface: says whether its
 /// standard error is one of the two handles of its channel to the broker.
 const STANDARD_ERROR_PROBE: &str = "NEOTELETEXT_CONFINE_STANDARD_ERROR_PROBE";
@@ -255,4 +241,108 @@ fn an_interface_started_with_no_standard_error_keeps_its_channel_apart() {
     let line = BufReader::new(output).lines().map_while(Result::ok).find(|line| line.starts_with("STDERR")).unwrap_or_default();
     let _ = process.wait();
     assert_eq!(line, "STDERR apart");
+}
+
+/// What a copy of this test binary does as the interface: says the window
+/// station and desktop it started on (TODO-8335).
+const DESKTOP_PROBE: &str = "NEOTELETEXT_CONFINE_DESKTOP_PROBE";
+
+/// The name of a window station or desktop, through `user32.dll`'s
+/// `GetUserObjectInformationW` found at `information`.
+fn object_name(information: unsafe extern "system" fn() -> isize, object: isize) -> String {
+    type Information = unsafe extern "system" fn(isize, i32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
+    // SAFETY: the address is `GetUserObjectInformationW`'s, whose declaration this type
+    // is (`windows-sys`), with the system's calling convention.
+    let information = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Information>(information) };
+    let mut name = [0_u16; 256];
+    let mut needed = 0_u32;
+    // SAFETY: the buffer is 512 bytes and alive; UOI_NAME (2) writes a NUL-terminated name.
+    let read = unsafe { information(object, 2, name.as_mut_ptr().cast(), 512, &raw mut needed) };
+    if read == 0 {
+        return format!("unnamed {}", io::Error::last_os_error());
+    }
+    String::from_utf16_lossy(&name[..name.iter().position(|&character| character == 0).unwrap_or(name.len())])
+}
+
+/// The probe: loads `user32.dll` at run time, as nothing of this program
+/// imports it, and prints `DESKTOP <station>\<desktop>`, or why it could
+/// not.
+#[test]
+fn desktop_probe() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    if std::env::var_os(DESKTOP_PROBE).is_none() {
+        return;
+    }
+    // SAFETY: the name is NUL-terminated and alive; no file; System32 only.
+    let library = unsafe { LoadLibraryExW(wide("user32.dll").as_ptr(), 0, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if library == 0 {
+        println!("DESKTOP failed {}", io::Error::last_os_error());
+        return;
+    }
+    // SAFETY: the module is loaded and kept; the names are NUL-terminated.
+    let (station, desktop, information) = unsafe {
+        (
+            GetProcAddress(library, c"GetProcessWindowStation".as_ptr().cast()).unwrap(),
+            GetProcAddress(library, c"GetThreadDesktop".as_ptr().cast()).unwrap(),
+            GetProcAddress(library, c"GetUserObjectInformationW".as_ptr().cast()).unwrap(),
+        )
+    };
+    // SAFETY: each address is the function of that name, `HWINSTA GetProcessWindowStation()`
+    // and `HDESK GetThreadDesktop(DWORD)`, with the system's calling convention.
+    let (station, desktop) = unsafe {
+        (station(), std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(u32) -> isize>(desktop)(GetCurrentThreadId()))
+    };
+    println!("DESKTOP {}\\{}", object_name(information, station), object_name(information, desktop));
+}
+
+/// TODO-8335: a helper started while the broker makes a sound helper's
+/// window station starts on the broker's own desktop, never on the sound
+/// helper's. Making that station's desktop needs the broker standing on the
+/// station (`SetProcessWindowStation`), which changes the whole process's,
+/// and a helper started meanwhile with no desktop named takes its parent's.
+/// One thread makes stations without pause while this one starts
+/// interfaces; each says the desktop it started on.
+#[test]
+#[ignore = "needs a desktop session: a service session, as over ssh, may not make a window station (run with --ignored in the logged-in session)"]
+fn a_helper_started_while_a_sound_station_is_made_starts_on_the_broker_s_desktop() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const STARTS: usize = 60;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stations = Arc::new(AtomicUsize::new(0));
+    let maker = {
+        let (stop, stations) = (Arc::clone(&stop), Arc::clone(&stations));
+        std::thread::spawn(move || {
+            let sid = container::profile(TEST_PROFILE).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                drop(station::Station::new(&sid).unwrap());
+                stations.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    let program = std::env::current_exe().unwrap();
+    let arguments = [OsString::from("--exact"), OsString::from("windows::tests::desktop_probe"), OsString::from("--nocapture")];
+    let mut environment = environment(Role::Interface);
+    environment.push((OsString::from(DESKTOP_PROBE), OsString::from("1")));
+    let mut seen = BTreeMap::<String, usize>::new();
+    for _ in 0..STARTS {
+        let spawn = Spawn { program: &program, arguments: &arguments, role: Role::Interface, environment: &environment, writable: None, image: None };
+        let said = match crate::spawn(&spawn) {
+            Ok(mut process) => {
+                let output = process.stdout.take().unwrap();
+                let line = BufReader::new(output).lines().map_while(Result::ok).find(|line| line.starts_with("DESKTOP")).unwrap_or_default();
+                let status = process.wait();
+                if line.is_empty() { format!("no line, ended {status:?}") } else { line }
+            }
+            Err(error) => format!("not started: {error}"),
+        };
+        *seen.entry(said).or_default() += 1;
+    }
+    stop.store(true, Ordering::SeqCst);
+    maker.join().unwrap();
+    println!("{} stations made beside {STARTS} starts: {seen:?}", stations.load(Ordering::SeqCst));
+    assert_eq!(seen.len(), 1, "every start on one desktop: {seen:?}");
+    assert!(seen.keys().all(|said| said.starts_with("DESKTOP ") && !said.contains("NeoTeletextSound")), "{seen:?}");
 }

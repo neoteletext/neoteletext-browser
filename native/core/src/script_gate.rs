@@ -18,8 +18,9 @@
 //! - a key down given to a script takes its default action unless a
 //!   script cancelled it, and no later than [`VERDICT_DEADLINE`] after it
 //!   was given; at most [`MAX_PENDING_VERDICTS`] answers are waited for;
-//! - the viewer's Reveal control is given only when a manifest claims it
-//!   (DEC-8267), and is answered as a key down is;
+//! - the viewer's Reveal and Hold controls are each given only when a
+//!   manifest claims it (DEC-8267, DEC-8300 item 2), and are answered as
+//!   a key down is;
 //! - an answer that names nothing waited for changes nothing;
 //! - a script's navigation is the viewer's own action only within
 //!   [`ACTIVATION_WINDOW`] of a script hearing the viewer's key press or
@@ -37,8 +38,8 @@ use protocol::decoder::script::{MAX_POINTERS, PointerClaim, PointerKind, ScriptO
 use protocol::interaction::script::KeyDefault;
 use protocol::interaction::{Intent, TouchPhase};
 use protocol::rules::{KeyAction, KeyAsks, PageSub, PointerAction, RuleInput};
-use protocol::script::MAX_EVENT_PAYLOAD_BYTES;
 use protocol::script::relay::STEP_DEADLINE;
+use protocol::script::{ClaimedControl, ClaimedControls, MAX_EVENT_PAYLOAD_BYTES};
 
 use crate::script_keys as keys;
 
@@ -105,10 +106,11 @@ pub enum Awaited {
     /// A pointer's release: nothing is owed for it, and with a key down
     /// it is what lets a script leave its channel.
     Release,
-    /// The viewer's Reveal control, given as the key "Reveal" (DEC-8267):
-    /// its default is taken unless a script cancelled it, and it lets a
-    /// script leave its channel as a key down does.
-    Reveal,
+    /// A control of the viewer's, given as the key of its name (Reveal
+    /// by DEC-8267, Hold by DEC-8300 item 2): its default is taken unless
+    /// a script cancelled it, and it lets a script leave its channel as a
+    /// key down does.
+    Control(ClaimedControl),
 }
 
 /// A default action owed for an event no script cancelled.
@@ -117,10 +119,11 @@ pub enum Owed {
     /// A key's, which the interface acts on as on a page with no program
     /// (section 4.2).
     Key(KeyDefault),
-    /// The Reveal control's on the page it was asked on, which the trusted
-    /// core takes itself: the decoder's reveal on a teletext page, nothing
-    /// on a picture page (DEC-8267 item 1).
-    Reveal(PageKey),
+    /// A claimed control's on the page it was asked on, which the trusted
+    /// core takes itself: for Reveal the decoder's reveal on a teletext
+    /// page and nothing on a picture page (DEC-8267 item 1), for Hold the
+    /// page's hold, on any page (DEC-8300 item 2).
+    Control(ClaimedControl, PageKey),
 }
 
 /// An event given to a script whose answer has not come.
@@ -139,7 +142,7 @@ pub struct Pending {
 impl Pending {
     /// The default action owed for the event when no script cancelled
     /// it: a key's, which the interface acts on as on a page with no
-    /// program (section 4.2), and the Reveal control's. The pointer's
+    /// program (section 4.2), and a claimed control's. The pointer's
     /// press and release have none here: a link or a control of the page
     /// is the browser's own and is never given to a script (RULE-51 item
     /// 3).
@@ -147,7 +150,7 @@ impl Pending {
     pub const fn default_owed(&self) -> Option<Owed> {
         match self.awaited {
             Awaited::Key { code, typed } => Some(Owed::Key(KeyDefault { key: self.key, code, typed })),
-            Awaited::Reveal => Some(Owed::Reveal(self.key)),
+            Awaited::Control(control) => Some(Owed::Control(control, self.key)),
             Awaited::Press | Awaited::Release => None,
         }
     }
@@ -166,9 +169,9 @@ pub struct Claimed<'a> {
     pub pointer: PointerClaim,
     /// Whether the wheel is claimed.
     pub wheel: bool,
-    /// Whether the viewer's Reveal control is claimed, by the name
-    /// "Reveal" (`script_keys::claims_reveal`, DEC-8267).
-    pub reveal: bool,
+    /// Which of the viewer's controls are claimed, by their key values
+    /// (`script_keys::claimed_controls`; DEC-8267, DEC-8300 item 2).
+    pub controls: ClaimedControls,
 }
 
 /// What the gate decided of one input, in the order it is to be done.
@@ -322,19 +325,20 @@ impl Gate {
         given
     }
 
-    /// The viewer's Reveal control on `key`, the open page of the active
-    /// tab, whose scripts run and claim `claimed` (sections 4.2 and 4.6;
-    /// DEC-8267): when a manifest claims it, its decoder is told it for
-    /// its scripts and its answer is waited for, as a key down's is;
-    /// otherwise nothing is given, and the control is not the scripts'.
-    pub fn reveal(&mut self, claimed: &Claimed<'_>, key: PageKey, now: Instant) -> Vec<Given> {
+    /// The viewer's `control` on `key`, the open page of the active tab,
+    /// whose scripts run and claim `claimed` (sections 4.2 and 4.6;
+    /// DEC-8267, DEC-8300 item 2): when a manifest claims it, its decoder
+    /// is told it for its scripts and its answer is waited for, as a key
+    /// down's is; otherwise nothing is given, and the control is not the
+    /// scripts'.
+    pub fn control(&mut self, claimed: &Claimed<'_>, control: ClaimedControl, key: PageKey, now: Instant) -> Vec<Given> {
         let mut given = Vec::new();
-        if !claimed.reveal {
+        if !claimed.controls.claims(control) {
             return given;
         }
         let sequence = self.next_sequence();
-        self.awaits(sequence, key, Awaited::Reveal, now, &mut given);
-        given.push(Given::Decoder(ToDecoder::Script(ScriptOrder::Reveal { sequence })));
+        self.awaits(sequence, key, Awaited::Control(control), now, &mut given);
+        given.push(Given::Decoder(ToDecoder::Script(ScriptOrder::Control { control, sequence })));
         given
     }
 
@@ -461,7 +465,7 @@ impl Gate {
         let escape = neoteletext_input::keys::code("Escape").map(KeyCode::Functional);
         let acted = match pending.awaited {
             Awaited::Key { code, .. } => Some(code) != escape,
-            Awaited::Release | Awaited::Reveal => true,
+            Awaited::Release | Awaited::Control(_) => true,
             Awaited::Press => false,
         };
         if handled && acted {
@@ -586,7 +590,7 @@ mod tests {
         let back = KeyCode::Functional(neoteletext_input::keys::code("BrowserBack").unwrap());
         let a = KeyCode::Character('a');
         let asks = asks_naming(&[back, a]);
-        let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, reveal: false };
+        let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, controls: ClaimedControls::default() };
         let began = Instant::now();
         let mut gate = Gate::default();
         // The decoder is told nothing of a key that is the browser's, not
@@ -631,7 +635,7 @@ mod tests {
     fn a_navigation_is_the_viewers_action_once_and_only_soon_after_a_script_heard_it() {
         let (a, escape) = (KeyCode::Character('a'), KeyCode::Functional(neoteletext_input::keys::code("Escape").unwrap()));
         let asks = asks_naming(&[a, escape]);
-        let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, reveal: false };
+        let claimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, controls: ClaimedControls::default() };
         let began = Instant::now();
         let mut gate = Gate::default();
         let heard = |gate: &mut Gate, code: KeyCode, handled: bool, at: Instant| {
@@ -657,31 +661,41 @@ mod tests {
         assert!(!gate.keeps_channels());
     }
 
-    /// DEC-8267 (TODO-8268): the viewer's Reveal control is given to the
-    /// scripts only when a manifest claims it, as the order that makes
-    /// the key "Reveal"; its default is owed on the page it was asked on
-    /// unless a script cancelled it, and no later than the deadline; and
-    /// a script that heard it may leave its channel, as after a key down.
+    /// DEC-8267 (TODO-8268) and DEC-8300 item 2 (TODO-8272): each of the
+    /// viewer's Reveal and Hold controls is given to the scripts only when
+    /// a manifest claims it, as the order that makes the key of its name;
+    /// its default is owed on the page it was asked on unless a script
+    /// cancelled it, and no later than the deadline; and a script that
+    /// heard it may leave its channel, as after a key down. A claim of one
+    /// is no claim of the other.
     #[test]
-    fn the_reveal_control_is_given_only_when_claimed_and_its_default_is_owed_unless_cancelled() {
+    fn a_claimed_control_is_given_only_when_claimed_and_its_default_is_owed_unless_cancelled() {
         let asks = asks_naming(&[]);
-        let unclaimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, reveal: false };
-        let claimed = Claimed { reveal: true, ..unclaimed };
-        let began = Instant::now();
-        let mut gate = Gate::default();
-        assert_eq!(gate.reveal(&unclaimed, PAGE, began), Vec::new());
-        assert!(gate.pending.is_empty());
+        let unclaimed = Claimed { page: PageSub::new(0x100, 0), asks: &asks, pointer: PointerClaim::None, wheel: false, controls: ClaimedControls::default() };
+        for control in ClaimedControl::ALL {
+            let claimed = Claimed { controls: ClaimedControls::of_names([control.key()]), ..unclaimed };
+            let other = ClaimedControl::ALL.into_iter().find(|other| *other != control).unwrap();
+            let began = Instant::now();
+            let mut gate = Gate::default();
+            assert_eq!(gate.control(&unclaimed, control, PAGE, began), Vec::new(), "{control:?}");
+            assert_eq!(gate.control(&claimed, other, PAGE, began), Vec::new(), "{control:?} claims not {other:?}");
+            assert!(gate.pending.is_empty());
 
-        let given = gate.reveal(&claimed, PAGE, began);
-        let sequence = gate.sequence;
-        assert_eq!(given, vec![Given::Decoder(ToDecoder::Script(ScriptOrder::Reveal { sequence }))]);
-        assert_eq!(gate.verdict(PAGE.channel, sequence, false, true, began), Some(Owed::Reveal(PAGE)), "let through: the default is owed");
-        assert_eq!(gate.navigation_asked(PAGE.channel, began), Navigation::Asked { activated: true }, "heard: the viewer's own action");
+            let given = gate.control(&claimed, control, PAGE, began);
+            let sequence = gate.sequence;
+            assert_eq!(given, vec![Given::Decoder(ToDecoder::Script(ScriptOrder::Control { control, sequence }))]);
+            assert_eq!(
+                gate.verdict(PAGE.channel, sequence, false, true, began),
+                Some(Owed::Control(control, PAGE)),
+                "{control:?} let through: the default is owed"
+            );
+            assert_eq!(gate.navigation_asked(PAGE.channel, began), Navigation::Asked { activated: true }, "{control:?} heard: the viewer's own action");
 
-        gate.reveal(&claimed, PAGE, began);
-        assert_eq!(gate.verdict(PAGE.channel, gate.sequence, true, true, began), None, "cancelled: no default");
+            gate.control(&claimed, control, PAGE, began);
+            assert_eq!(gate.verdict(PAGE.channel, gate.sequence, true, true, began), None, "{control:?} cancelled: no default");
 
-        gate.reveal(&claimed, PAGE, began);
-        assert_eq!(gate.expire(began + VERDICT_DEADLINE, |_| true), vec![Owed::Reveal(PAGE)], "not answered in time: the default");
+            gate.control(&claimed, control, PAGE, began);
+            assert_eq!(gate.expire(began + VERDICT_DEADLINE, |_| true), vec![Owed::Control(control, PAGE)], "{control:?} not answered in time: the default");
+        }
     }
 }

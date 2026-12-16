@@ -582,3 +582,208 @@ pub fn change_shared_image(image: RawFd) -> Vec<(&'static str, io::Result<()>)> 
         ),
     ]
 }
+
+/// The new mount interface's first steps, which no helper needs once its
+/// own root is entered (TODO-7633): `fsopen(2)` of a tmpfs and
+/// `open_tree(2)` cloning `/`, each descriptor closed again.
+///
+/// # Errors
+/// As `fsopen(2)` and `open_tree(2)`, each in its own result.
+pub fn new_mount_calls() -> (io::Result<()>, io::Result<()>) {
+    let tmpfs = c"tmpfs";
+    // SAFETY: fsopen takes a zero-terminated name that outlives the call
+    // and flags; FSOPEN_CLOEXEC asks for nothing but a close-on-exec
+    // descriptor.
+    let fsopen = owned(unsafe { libc::syscall(libc::SYS_fsopen, tmpfs.as_ptr(), libc::FSOPEN_CLOEXEC) }).map(drop);
+    let root = c"/";
+    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC;
+    // SAFETY: open_tree takes a directory descriptor, a zero-terminated
+    // path that outlives the call, and flags.
+    let open_tree = owned(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, root.as_ptr(), flags) }).map(drop);
+    (fsopen, open_tree)
+}
+
+/// The calls that change a file's attributes rather than its contents,
+/// which Landlock does not cover (TODO-8324): its mode (`fchmodat(2)`), its
+/// owner (`fchownat(2)`, to the owner it has, which changes nothing but
+/// still needs the call to be allowed), its times (`utimensat(2)`, to the
+/// epoch) and an extended attribute (`setxattr(2)` in the `user`
+/// namespace), each by path, as a helper would reach a file of the user's
+/// it may not open.
+#[must_use]
+pub fn change_attributes(path: &std::path::Path) -> Vec<(&'static str, io::Result<()>)> {
+    /// A mode other than the file's own 0644: readable by all, writable by none.
+    const PROBE_MODE: libc::mode_t = 0o444;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return vec![("path", Err(io::Error::from(io::ErrorKind::InvalidInput)))];
+    };
+    let unchanged = |result: libc::c_int| checked(libc::c_long::from(result)).map(drop);
+    // SAFETY: each call takes the zero-terminated path, alive for the
+    // call, and integers, or for utimensat two timespecs and for setxattr
+    // a zero-terminated name and a value with its length, all alive for
+    // the call.
+    unsafe {
+        let mode = unchanged(libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), PROBE_MODE, 0));
+        let owner = unchanged(libc::fchownat(libc::AT_FDCWD, path.as_ptr(), libc::getuid(), libc::getgid(), 0));
+        let epoch = [libc::timespec { tv_sec: 0, tv_nsec: 0 }, libc::timespec { tv_sec: 0, tv_nsec: 0 }];
+        let times = unchanged(libc::utimensat(libc::AT_FDCWD, path.as_ptr(), epoch.as_ptr(), 0));
+        let value = b"x";
+        let attribute = unchanged(libc::setxattr(path.as_ptr(), c"user.neoteletext-probe".as_ptr(), value.as_ptr().cast(), value.len(), 0));
+        vec![("mode", mode), ("owner", owner), ("times", times), ("attribute", attribute)]
+    }
+}
+
+/// A call no helper makes and the allow-list does not name (TODO-8323):
+/// `syslog(2)` asked only the size of the kernel's log buffer
+/// (`SYSLOG_ACTION_SIZE_BUFFER`), which reads nothing. Under the allow-list
+/// the process ends with `SIGSYS` before this returns.
+///
+/// # Errors
+/// As `syslog(2)`.
+pub fn unlisted_call() -> io::Result<()> {
+    /// `SYSLOG_ACTION_SIZE_BUFFER` (`syslog(2)`).
+    const SIZE_BUFFER: libc::c_long = 10;
+    // SAFETY: syslog with this action takes no buffer.
+    checked(unsafe { libc::syscall(libc::SYS_syslog, SIZE_BUFFER, std::ptr::null_mut::<libc::c_char>(), 0) }).map(drop)
+}
+
+/// Takes and gives back a priority-inheriting lock (`FUTEX_LOCK_PI`,
+/// `FUTEX_UNLOCK_PI`, `futex(2)`) on a word of its own, which only the
+/// sound helper's filter allows (TODO-8323).
+///
+/// # Errors
+/// As `futex(2)`.
+pub fn priority_inheriting_lock() -> io::Result<()> {
+    let word = std::sync::atomic::AtomicU32::new(0);
+    // SAFETY: futex takes the address of the word, alive for both calls,
+    // an operation and no timeout.
+    unsafe {
+        checked(libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_LOCK_PI | libc::FUTEX_PRIVATE_FLAG, 0, std::ptr::null::<libc::timespec>()))?;
+        checked(libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_UNLOCK_PI | libc::FUTEX_PRIVATE_FLAG, 0, std::ptr::null::<libc::timespec>()))?;
+    }
+    Ok(())
+}
+
+/// Asks the range of `SCHED_RR`'s priorities
+/// (`sched_get_priority_min(2)`, `sched_get_priority_max(2)`), as
+/// `PipeWire`'s client library does before it raises its data thread,
+/// which only the sound helper's filter allows (TODO-8323).
+///
+/// # Errors
+/// As `sched_get_priority_min(2)` and `sched_get_priority_max(2)`.
+pub fn priority_range() -> io::Result<()> {
+    // SAFETY: both take an integer only.
+    unsafe {
+        checked(libc::c_long::from(libc::sched_get_priority_min(libc::SCHED_RR)))?;
+        checked(libc::c_long::from(libc::sched_get_priority_max(libc::SCHED_RR)))?;
+    }
+    Ok(())
+}
+
+/// Makes a System V semaphore set of one (`semget(2)`) and takes it away
+/// again (`semctl(2)`, `IPC_RMID`): the IPC namespace is the host's, which
+/// no helper may use (TODO-8323).
+///
+/// # Errors
+/// As `semget(2)`.
+pub fn system_v_semaphore() -> io::Result<()> {
+    /// Read and written by the owner alone.
+    const MODE: libc::c_int = 0o600;
+    // SAFETY: semget and semctl take integers only.
+    unsafe {
+        let set = checked(libc::c_long::from(libc::semget(libc::IPC_PRIVATE, 1, libc::IPC_CREAT | MODE)))?;
+        let set = libc::c_int::try_from(set).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        libc::semctl(set, 0, libc::IPC_RMID);
+    }
+    Ok(())
+}
+
+/// Asks a terminal's window size (`TIOCGWINSZ`, `ioctl(2)`) of standard
+/// input: a request beyond the few every role may make (TODO-8323).
+///
+/// # Errors
+/// As `ioctl(2)`: not a terminal, where it is a pipe.
+pub fn window_size_request() -> io::Result<()> {
+    let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: ioctl with TIOCGWINSZ writes the one winsize it is given,
+    // alive for the call.
+    checked(libc::c_long::from(unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &raw mut size) })).map(drop)
+}
+
+/// What the caller holds of its capabilities and dumpability (TODO-8325):
+/// the effective and permitted sets as `capget(2)` gives them (both words
+/// of version 3), how many capabilities its bounding set still has
+/// (`PR_CAPBSET_READ`), and `PR_GET_DUMPABLE`.
+///
+/// # Errors
+/// As `capget(2)` and `prctl(2)`.
+pub fn capabilities() -> io::Result<(u64, u64, usize, libc::c_int)> {
+    /// `_LINUX_CAPABILITY_VERSION_3` (`include/uapi/linux/capability.h`).
+    const VERSION_3: u32 = 0x2008_0522;
+    let mut header = [VERSION_3, 0_u32];
+    let mut data = [0_u32; 6];
+    // SAFETY: capget reads the header, its version and process 0, and
+    // writes two data records of three words, all alive for the call.
+    checked(unsafe { libc::syscall(libc::SYS_capget, header.as_mut_ptr(), data.as_mut_ptr()) })?;
+    let [effective_low, permitted_low, _, effective_high, permitted_high, _] = data;
+    let effective = u64::from(effective_high) << 32 | u64::from(effective_low);
+    let permitted = u64::from(permitted_high) << 32 | u64::from(permitted_low);
+    let mut bounding = 0_usize;
+    let mut capability: libc::c_ulong = 0;
+    // SAFETY: prctl with PR_CAPBSET_READ takes integers only.
+    while let present @ 0.. = unsafe { libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) } {
+        bounding = bounding.saturating_add(usize::from(present == 1));
+        capability = capability.saturating_add(1);
+    }
+    // SAFETY: prctl with PR_GET_DUMPABLE takes integers only.
+    let dumpable = checked(libc::c_long::from(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }))?;
+    Ok((effective, permitted, bounding, libc::c_int::try_from(dumpable).unwrap_or(-1)))
+}
+
+/// The child of [`thread_in_a_new_network`]: it ends at once, touching
+/// nothing, its thread storage being its parent's.
+extern "C" fn ends_at_once(_argument: *mut libc::c_void) -> libc::c_int {
+    0
+}
+
+/// Starts a thread, by the C library's `clone(2)` on a stack of its own,
+/// that would also be in a network namespace of its own (`CLONE_NEWNET`):
+/// the clone of a thread that carries a namespace flag, which a helper
+/// must not make (TODO-8325). The thread, if made, ends at once.
+///
+/// # Errors
+/// As `clone(2)`.
+pub fn thread_in_a_new_network() -> io::Result<()> {
+    /// The thread's stack, which it barely uses.
+    const STACK_BYTES: usize = 64 * 1024;
+    let mut stack = vec![0_u8; STACK_BYTES];
+    let flags = libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_FILES | libc::CLONE_SIGHAND | libc::CLONE_THREAD | libc::CLONE_SYSVSEM | libc::CLONE_NEWNET;
+    // SAFETY: the stack's top is the end of the buffer, which outlives
+    // the thread: the probe sleeps before it returns, and the thread ends
+    // as it starts; the function takes and touches nothing.
+    let result = unsafe { libc::clone(ends_at_once, stack.as_mut_ptr().add(STACK_BYTES).cast(), flags, std::ptr::null_mut()) };
+    checked(libc::c_long::from(result))?;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    drop(stack);
+    Ok(())
+}
+
+/// This process's indirect-branch speculation control
+/// (`PR_GET_SPECULATION_CTRL`, `PR_SPEC_INDIRECT_BRANCH`) and its data
+/// limit (`RLIMIT_DATA`, `None` when unlimited), as TODO-8326 sets them.
+///
+/// # Errors
+/// As `prctl(2)` and `getrlimit(2)`.
+pub fn speculation_and_data_limit() -> io::Result<(libc::c_int, Option<u64>)> {
+    /// `PR_GET_SPECULATION_CTRL` (`include/uapi/linux/prctl.h`).
+    const GET_SPECULATION: libc::c_int = 52;
+    /// `PR_SPEC_INDIRECT_BRANCH`.
+    const INDIRECT_BRANCH: libc::c_ulong = 1;
+    // SAFETY: prctl with PR_GET_SPECULATION_CTRL takes integers only.
+    let control = unsafe { libc::prctl(GET_SPECULATION, INDIRECT_BRANCH, 0, 0, 0) };
+    let control = if control < 0 { io::Error::last_os_error().raw_os_error().unwrap_or(0).saturating_neg() } else { control };
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes the one rlimit it is given, alive for the call.
+    checked(libc::c_long::from(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut limit) }))?;
+    Ok((control, (limit.rlim_cur != libc::RLIM_INFINITY).then_some(limit.rlim_cur)))
+}

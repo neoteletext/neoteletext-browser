@@ -294,11 +294,22 @@ impl Wall {
 
     /// The page the area shows alone among `keys`, the wall's pages: the
     /// open page, or else the one `selected`, or else the first (decision
-    /// 126).
+    /// 126), but none while the page the trusted core opened is awaited.
     #[must_use]
     pub fn alone_page(&self, keys: &[PageKey], selected: Option<PageKey>) -> Option<PageKey> {
         let on_wall = |key: &PageKey| keys.contains(key);
-        self.zoomed().filter(on_wall).or_else(|| selected.filter(on_wall)).or_else(|| keys.first().copied())
+        let first = || keys.first().copied().filter(|_| self.awaited.is_none());
+        self.zoomed().filter(on_wall).or_else(|| selected.filter(on_wall)).or_else(first)
+    }
+
+    /// The page the trusted core opened that is awaited, not yet listed,
+    /// if there is one. The first page opened by itself in its place would
+    /// be reported as the viewer's choice and move the tab's address, so a
+    /// reload, an address opened or a step back to another channel would
+    /// land on the first page and lose the sub-page named (requirement
+    /// 11.6, REQ-1690; TODO-8303).
+    pub const fn await_listing(&mut self, awaited: Option<PageKey>) {
+        self.awaited = awaited;
     }
 
     /// The page area with only the open page (decision 126): the chosen
@@ -314,7 +325,8 @@ impl Wall {
             *control = Rect::ZERO;
         }
         let Some(key) = self.alone_page(&self.page_keys, selected) else {
-            // Nothing to show: the bank has no pages yet.
+            // Nothing to show: the bank has no pages yet, or the page the
+            // trusted core opened is not listed yet.
             self.to_top();
             canvas.fill(area, 0.0, PANEL);
             return;

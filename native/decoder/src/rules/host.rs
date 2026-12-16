@@ -30,7 +30,7 @@ use neoteletext_rules::evaluator::{
 use neoteletext_rules::limits::{MAX_POINTER_OBJECTS, MAX_RECTS, MAX_STATE_BYTES, TICKS_PER_SECOND};
 use neoteletext_rules::state::PageState;
 use neoteletext_rules::table::{
-    INPUT_BUTTON, INPUT_CHARACTER, INPUT_NAMED, INPUT_PHYSICAL, INPUT_POINTER, Index, Key, KeyKind, SPACE_INPUT, SPACE_SYNTH, Table, Target,
+    INPUT_BUTTON, INPUT_CHARACTER, INPUT_NAMED, INPUT_PHYSICAL, INPUT_POINTER, Index, Key, KeyKind, KeyMatch, SPACE_INPUT, SPACE_SYNTH, Table, Target,
 };
 use neoteletext_rules::{Evaluator, World};
 use neoteletext_web::records::rules::{Assembled, Assembler, RulesRecord};
@@ -373,7 +373,11 @@ const fn nothing_asked(page: PageSub) -> RulesOpen {
 /// condition and whether it is enabled do not change it, so the keys a
 /// page has do not move while it is open.
 fn key_asks(table: &Table, index: &Index) -> Vec<KeyAsk> {
-    let named = table.rules.iter().flat_map(|rule| rule.triggers.iter()).filter_map(|trigger| trigger.keys().copied()).flat_map(|keys| {
+    // A trigger whose modifier value has a bit its mask does not compare
+    // matches no key (RULE-9), so it names none; told, it would make the
+    // message one the protocol refuses (TODO-7207).
+    let matchable = |keys: &KeyMatch| keys.mods_value & !keys.mods_mask == 0;
+    let named = table.rules.iter().flat_map(|rule| rule.triggers.iter()).filter_map(|trigger| trigger.keys().copied()).filter(matchable).flat_map(|keys| {
         let ask = move |key| KeyAsk { key, mods_mask: keys.mods_mask, mods_value: keys.mods_value };
         // A set with no key is any key (RULE-10).
         let any = keys.keys.is_empty().then(|| ask(None));

@@ -3,7 +3,7 @@
 
 use alloc::format;
 
-use super::{Field, Kind, MAX_VOLUME, PANEL_WIDTH, VOLUME_FINE_STEP};
+use super::{Field, Kind, MAX_VOLUME, PANEL_HEIGHT, PANEL_WIDTH, VOLUME_FINE_STEP};
 use crate::browser::widgets::panel_rect;
 use crate::browser::{Browser, Key, Modifiers, OpenKind, Output};
 use crate::canvas::PictureLanguage;
@@ -55,7 +55,7 @@ impl Browser {
     /// A press on the panel; returns whether it was the panel's.
     /// Whether `point` is on the open settings panel.
     pub(in crate::browser) fn over_settings(&self, point: Point) -> bool {
-        self.settings.open && panel_rect(self.settings_area(), PANEL_WIDTH, self.settings_height()).contains(point)
+        self.settings.open && panel_rect(self.settings_area(), PANEL_WIDTH, PANEL_HEIGHT).contains(point)
     }
 
     pub(in crate::browser) fn settings_press(&mut self, point: Point) -> bool {
@@ -123,11 +123,6 @@ impl Browser {
         } else if controls.manage_known.contains(point) {
             self.manage_known();
             return true;
-        } else if controls.copy_exemption.contains(point) {
-            if let Some(command) = view.as_ref().and_then(|view| view.loopback_exemption.clone()) {
-                self.outputs.push(Output::Copy(command));
-            }
-            return true;
         } else if controls.install.contains(point) {
             self.outputs.push(Output::InstallUpdate);
             return true;
@@ -157,7 +152,7 @@ impl Browser {
             self.change(change);
         }
         // The panel takes every press on it.
-        panel_rect(self.settings_area(), PANEL_WIDTH, self.settings_height()).contains(point)
+        panel_rect(self.settings_area(), PANEL_WIDTH, PANEL_HEIGHT).contains(point)
     }
 }
 

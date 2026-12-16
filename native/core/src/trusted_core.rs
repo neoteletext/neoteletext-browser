@@ -20,7 +20,6 @@ mod library;
 #[cfg(feature = "links")]
 mod links;
 mod local_access;
-mod loopback;
 mod navigating;
 mod numbers;
 mod outside;
@@ -34,6 +33,8 @@ mod proxy_address;
 mod recording;
 mod redirects;
 mod regis_pointer;
+#[cfg(all(test, unix))]
+mod reload_tests;
 mod rules;
 mod run;
 #[cfg(feature = "interaction")]
@@ -227,9 +228,6 @@ struct Core {
     recording_sent: Option<protocol::console::RecordingView>,
     /// Why the last change the panel asked for was refused.
     refusal: Option<String>,
-    /// On Windows, the administrator's command that lets the fetchers
-    /// reach this computer (decision 78, TODO-1251); none elsewhere.
-    loopback_exemption: Option<String>,
     /// The configured proxy's name, resolved (DEC-637 version 4 item 3).
     proxy_address: proxy_address::ProxyAddress,
     /// What the strip says, until when (requirements 19.3, 19.10).
@@ -462,7 +460,6 @@ impl Core {
             recording: recording::Slot::Off,
             recording_sent: None,
             refusal: None,
-            loopback_exemption: loopback::this_computers_exemption(),
             proxy_address: proxy_address::ProxyAddress::None,
             notice: None,
             invalid: BTreeMap::new(),

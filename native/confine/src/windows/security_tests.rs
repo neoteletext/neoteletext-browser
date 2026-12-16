@@ -43,7 +43,8 @@ use windows_sys::Win32::System::SystemInformation::{IsUserCetAvailableInEnvironm
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessId, GetProcessMitigationPolicy, OpenProcess, OpenProcessToken, OpenThread,
-    PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessDynamicCodePolicy, ProcessUserShadowStackPolicy, THREAD_SET_CONTEXT,
+    PROCESS_DUP_HANDLE, PROCESS_MITIGATION_POLICY, PROCESS_VM_READ, ProcessControlFlowGuardPolicy, ProcessDynamicCodePolicy, ProcessUserShadowStackPolicy,
+    THREAD_SET_CONTEXT,
 };
 
 use super::handles::{Owned, pipe, sid_text, wide};
@@ -78,6 +79,7 @@ const MODE_WRITE: &str = "write";
 /// (DEC-7699 item 1, TODO-7703), says what became of each, then waits for
 /// its input to close, so its policy can be read meanwhile.
 const MODE_DYNAMIC_CODE: &str = "dynamic-code";
+const MODE_SELF: &str = "self";
 /// The process a probe opens.
 const TARGET_PROCESS: &str = "NEOTELETEXT_SECURITY_TARGET_PROCESS";
 /// The thread a probe opens.
@@ -131,6 +133,11 @@ fn security_probe() {
     match mode.to_string_lossy().as_ref() {
         MODE_WAIT => wait(),
         MODE_OPEN => open_sibling(),
+        MODE_SELF => {
+            // SAFETY: OpenProcess takes constants and a number, and returns a handle or none;
+            // GetCurrentProcessId takes nothing.
+            println!("SELF {}", opened(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, GetCurrentProcessId()) }));
+        }
 
         MODE_JUNCTION => {
             let folder = PathBuf::from(std::env::var_os(FOLDER).unwrap());
@@ -430,11 +437,36 @@ fn user_and_system() -> BTreeSet<String> {
     BTreeSet::from([own_user(), String::from(SYSTEM_ALIAS)])
 }
 
+/// The first part of every helper's own capability (`own_capability`).
+fn own_capability_prefix() -> String {
+    format!("S-1-15-3-{}-{}-", OWN_CAPABILITY_MARK, std::process::id())
+}
+
+/// TODO-8330: every helper can open its own process to duplicate a handle
+/// into it, as Winsock's `WSADuplicateSocketW` does for the standard
+/// library's `TcpStream::try_clone`, through the capability it alone holds.
+/// Before, the access list named the user and SYSTEM alone, the helper's
+/// own open was denied (measured in the fetcher: `WSAEINVAL` from
+/// `try_clone`), and a confined fetcher reached no channel.
+#[test]
+fn every_helper_opens_its_own_process() {
+    let mut refused = Vec::new();
+    for role in ALL_ROLES {
+        let (mut process, mut lines) = probe(role, MODE_SELF, &[], None);
+        let said = said(&mut lines, "SELF ").unwrap_or_default();
+        if said != "granted" {
+            refused.push(format!("{role:?}: {said}"));
+        }
+        let _ = process.wait();
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
 /// Finding P04-1, check C1 as a test: a helper's process has an access
-/// list that allows this user and SYSTEM alone, never its container's
-/// package (`S-1-15-2-...`) nor `ALL APPLICATION PACKAGES`. Each role's
-/// list is printed, which is check C1's step 3. Before, the process took
-/// a default list.
+/// list that allows this user, SYSTEM and its own capability alone
+/// (TODO-8330), never its container's package (`S-1-15-2-...`) nor `ALL
+/// APPLICATION PACKAGES`. Each role's list is printed, which is check C1's
+/// step 3. Before, the process took a default list.
 #[test]
 fn a_helper_process_access_list_names_this_user_and_system_alone() {
     let expected = user_and_system();
@@ -443,7 +475,12 @@ fn a_helper_process_access_list_names_this_user_and_system_alone() {
         let (mut process, _, _output) = waiting(role);
         let list = access_list_of(process.raw_process());
         println!("{role:?}: {list}");
-        if allowed_trustees(&list) != expected {
+        let mut others = allowed_trustees(&list);
+        let own = others.iter().filter(|trustee| trustee.starts_with(&own_capability_prefix())).cloned().collect::<Vec<_>>();
+        for trustee in &own {
+            others.remove(trustee);
+        }
+        if others != expected || own.len() != 1 {
             wrong.push(format!("{role:?}: {list}"));
         }
         end(&mut process);
@@ -480,6 +517,34 @@ fn a_helper_runs_with_shadow_stacks_where_available() {
         end(&mut process);
     }
     assert!(wrong.is_empty(), "{wrong:?} (shadow stacks available: {shadow_stacks})");
+}
+
+/// `PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY`'s `StrictMode` bit.
+const CONTROL_FLOW_GUARD_STRICT: u32 = 0x4;
+
+/// TODO-7641 (finding P04-4) and TODO-8332: every role without a window
+/// of its own (the decoder, the script host, the instrument process, the
+/// network helpers, the trusted core and the updater) runs under strict
+/// Control Flow Guard, as the broker reads it back from the process handle
+/// it holds. Run in a build with `-C control-flow-guard`, as the release is
+/// built, without which no such role starts at all (system error 1657). On
+/// the code before, no role had the bit.
+#[test]
+fn every_windowless_helper_runs_under_strict_control_flow_guard() {
+    let mut wrong = Vec::new();
+    for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Core, Role::Updater] {
+        let (mut process, _, _output) = waiting(role);
+        let mut flags = 0_u32;
+        // SAFETY: the process handle is the test's own, open with full access; the policy
+        // is one 32-bit field, written to a live local of that size.
+        let read = unsafe { GetProcessMitigationPolicy(process.raw_process(), ProcessControlFlowGuardPolicy, (&raw mut flags).cast(), size_of::<u32>()) };
+        assert_ne!(read, 0, "{}", io::Error::last_os_error());
+        if flags & CONTROL_FLOW_GUARD_STRICT == 0 {
+            wrong.push(format!("{role:?}: flags {flags:#x}"));
+        }
+        end(&mut process);
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// DEC-7699 item 1 (TODO-7703): a script host runs under Arbitrary Code

@@ -6,8 +6,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    BUTTON_WIDTH, Controls, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, PADDING, PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON, VOLUME_FIELD_WIDTH,
-    WIDE_BUTTON,
+    BUTTON_WIDTH, Controls, Field, GAP, HEADING_HEIGHT, Kind, LABEL_WIDTH, PADDING, PANEL_HEIGHT, PANEL_WIDTH, PORT_WIDTH, ROW, ROW_GAP, SMALL_BUTTON,
+    VOLUME_FIELD_WIDTH, WIDE_BUTTON,
 };
 use crate::browser::Browser;
 use crate::browser::widgets::{button, field, panel, panel_rect};
@@ -36,7 +36,7 @@ impl Browser {
             self.settings.controls = controls;
             return;
         }
-        let panel_area = panel_rect(self.settings_area(), PANEL_WIDTH, self.settings_height());
+        let panel_area = panel_rect(self.settings_area(), PANEL_WIDTH, PANEL_HEIGHT);
         panel(canvas, panel_area);
         let panel = panel_area;
         let left = panel.x0 + PADDING;
@@ -73,12 +73,7 @@ impl Browser {
         y = draw_settings_font(canvas, view.as_ref(), &mut controls, row(y), field_left, true);
         y = draw_settings_known(canvas, view.as_ref(), &mut controls, row(y), field_left);
         y = self.draw_settings_updates(canvas, &mut controls, row(y), field_left);
-        y = draw_settings_local(canvas, row(y), field_left);
-        // Below the local network it concerns, across the panel's whole
-        // width, which the container's SID needs.
-        if let Some(command) = view.as_ref().and_then(|view| view.loopback_exemption.as_deref()) {
-            controls.copy_exemption = draw_exemption(canvas, command, Rect::new(left, y + GAP, right, y + GAP + 3.0 * ROW));
-        }
+        draw_settings_local(canvas, row(y), field_left);
         draw_refusal_line(canvas, view.as_ref(), Rect::new(left, panel.y1 - PADDING - ROW, right, panel.y1 - PADDING));
         self.settings.controls = controls;
     }
@@ -200,14 +195,13 @@ impl Browser {
 
 /// The local network: no setting reaches it, only the flag the browser is
 /// started with (the browser's DEC-7466 item 2), which the line says, in
-/// `line`. Returns where what follows starts.
-fn draw_settings_local<C: Canvas + ?Sized>(canvas: &mut C, line: Rect, field_left: f64) -> f64 {
+/// `line`, the panel's last row.
+fn draw_settings_local<C: Canvas + ?Sized>(canvas: &mut C, line: Rect, field_left: f64) {
     left_centred(canvas, line, 0.0, "Local network", ROW_TITLE, WHITE);
     let said = Rect::new(field_left, line.y0, line.x1, line.y1);
     canvas.push_clip(said);
     left_centred(canvas, said, 0.0, crate::browser::local_access::LOCAL_NETWORK_SETTING, ROW_STATUS, MUTED);
     canvas.pop_clip();
-    line.y1 + ROW_GAP
 }
 
 /// At start, the last session restored or the home address (requirement
@@ -353,31 +347,6 @@ fn draw_settings_known<C: Canvas + ?Sized>(canvas: &mut C, view: Option<&Setting
 }
 
 /// The trusted core's word on the last change, in `line`.
-/// The administrator's loopback exemption, on Windows (decision 78,
-/// TODO-1251): why a channel on this computer needs it, a Copy button, and
-/// the command, broken before its container's SID, in `area`, three rows
-/// high. Returns the Copy button.
-fn draw_exemption<C: Canvas + ?Sized>(canvas: &mut C, command: &str, area: Rect) -> Rect {
-    let row = |index: f64| Rect::new(area.x0, area.y0 + index * ROW, area.x1, area.y0 + (index + 1.0) * ROW);
-    let copy = Rect::new(area.x1 - BUTTON_WIDTH, area.y0, area.x1, area.y0 + ROW);
-    button(canvas, copy, "Copy", false);
-    let first = row(0.0);
-    canvas.push_clip(Rect::new(first.x0, first.y0, copy.x0 - GAP, first.y1));
-    left_centred(canvas, first, 0.0, EXEMPTION_NOTE, ROW_STATUS, MUTED);
-    canvas.pop_clip();
-    let (before, sid) = command.find(" -p=").map_or((command, ""), |at| command.split_at(at));
-    for (index, line) in [(1.0, before), (2.0, sid.trim_start())] {
-        let line_rect = row(index);
-        canvas.push_clip(line_rect);
-        left_centred(canvas, line_rect, 0.0, line, ROW_STATUS, WHITE);
-        canvas.pop_clip();
-    }
-    copy
-}
-
-/// What the panel says of the loopback exemption, before the command.
-const EXEMPTION_NOTE: &str = "This computer's channels need an administrator to run once:";
-
 fn draw_refusal_line<C: Canvas + ?Sized>(canvas: &mut C, view: Option<&SettingsView>, line: Rect) {
     if let Some(refusal) = view.and_then(|view| view.refusal.as_deref()) {
         canvas.push_clip(line);

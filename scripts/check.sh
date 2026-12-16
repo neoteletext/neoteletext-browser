@@ -82,6 +82,7 @@ readonly FILE_ALLOWANCES=(
     native/confine/src/linux/namespace.rs
     native/confine/src/linux/paths.rs
     native/confine/src/linux/probe.rs
+    native/confine/src/macos/probe.rs
     native/confine/src/linux/runtime.rs
     native/confine/src/linux/scheduling.rs
     native/confine/src/process.rs

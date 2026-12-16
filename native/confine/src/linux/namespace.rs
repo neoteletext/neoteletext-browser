@@ -24,19 +24,18 @@ pub(super) fn no_new_privileges() -> Result<(), String> {
 /// The user namespace that makes that possible maps the user to
 /// themselves, so the sound server and the display still see who is
 /// connecting; unmapped, the process would be "nobody" to them, and
-/// `PipeWire` drops such a client. With `own_processes`, a process
-/// namespace too, which the caller's next child is the first process of
+/// `PipeWire` drops such a client. A process namespace too, for every role
+/// (TODO-8326), which the caller's next child is the first process of
 /// (`processes`, DEC-7471 item 6).
-pub(super) fn network_namespace(own_processes: bool) -> Result<(), String> {
+pub(super) fn network_namespace() -> Result<(), String> {
     // SAFETY: these take no pointers and read the process's own ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     // In one call, so the new user namespace owns the others and the
     // process may then mount a `/proc` of its process namespace
     // (`user_namespaces(7)`).
-    let processes = if own_processes { libc::CLONE_NEWPID } else { 0 };
     // SAFETY: unshare takes flags only; the process has one thread here,
     // which CLONE_NEWUSER requires.
-    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | processes) };
+    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWPID) };
     if result != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
@@ -46,6 +45,104 @@ pub(super) fn network_namespace(own_processes: bool) -> Result<(), String> {
     std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1")).map_err(|error| format!("uid_map: {error}"))?;
     std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1")).map_err(|error| format!("gid_map: {error}"))?;
     Ok(())
+}
+
+/// `_LINUX_CAPABILITY_VERSION_3` (`include/uapi/linux/capability.h`): the
+/// version of `capget(2)` and `capset(2)` with two 32-bit words per set.
+const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+/// `struct __user_cap_header_struct` (`include/uapi/linux/capability.h`).
+#[repr(C)]
+struct CapabilityHeader {
+    /// [`CAPABILITY_VERSION_3`].
+    version: u32,
+    /// The process, 0 for the caller.
+    pid: libc::c_int,
+}
+
+/// `struct __user_cap_data_struct` (`include/uapi/linux/capability.h`):
+/// one 32-bit word of each set; version 3 takes two.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilityData {
+    /// The effective set's word.
+    effective: u32,
+    /// The permitted set's word.
+    permitted: u32,
+    /// The inheritable set's word.
+    inheritable: u32,
+}
+
+/// Drops every capability the helper holds in its own user namespace
+/// (TODO-8325, DEC-8322; `sandboxing.md` section 9.13): the bounding set,
+/// the ambient set, and the effective, permitted and inheritable sets, so
+/// that nothing the helper does from here on is privileged even within its
+/// own namespaces: no mount, no namespace, no change of identity, no raw
+/// socket. Called once the namespaces and the own root are made, which
+/// need them, and before Landlock and seccomp.
+pub(super) fn drop_capabilities() -> Result<(), String> {
+    // The bounding set, each capability from the first until the kernel
+    // knows no more (`PR_CAPBSET_READ` fails with EINVAL past the last).
+    let mut capability: libc::c_ulong = 0;
+    loop {
+        // SAFETY: prctl with PR_CAPBSET_READ takes integers only.
+        let present = unsafe { libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) };
+        if present < 0 {
+            break;
+        }
+        // SAFETY: as above, with PR_CAPBSET_DROP.
+        if present == 1 && unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) } != 0 {
+            return Err(format!("cannot drop capability {capability} from its bounding set: {}", std::io::Error::last_os_error()));
+        }
+        capability = capability.checked_add(1).ok_or("more capabilities than a number holds")?;
+    }
+    // SAFETY: prctl with PR_CAP_AMBIENT takes integers only.
+    if unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) } != 0 {
+        return Err(format!("cannot clear its ambient capabilities: {}", std::io::Error::last_os_error()));
+    }
+    let mut header = CapabilityHeader { version: CAPABILITY_VERSION_3, pid: 0 };
+    let empty = [CapabilityData::default(); 2];
+    // SAFETY: capset reads the header and the two data records, alive for
+    // the call.
+    if unsafe { libc::syscall(libc::SYS_capset, &raw mut header, empty.as_ptr()) } != 0 {
+        return Err(format!("cannot drop its capabilities: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// The helper is not dumpable (TODO-8325): no core file of its memory is
+/// written when it crashes, which would hold what it read of a channel,
+/// and the processes of other users cannot attach to it; the broker, which
+/// owns the helper's user namespace, still reads its `/proc` entries.
+pub(super) fn not_dumpable() -> Result<(), String> {
+    // SAFETY: prctl with PR_SET_DUMPABLE takes integers only.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
+}
+
+/// `PR_SET_SPECULATION_CTRL` and `PR_GET_SPECULATION_CTRL`
+/// (`include/uapi/linux/prctl.h`), `PR_SPEC_INDIRECT_BRANCH`, and
+/// `PR_SPEC_FORCE_DISABLE`, which a later call cannot undo.
+const SET_SPECULATION: libc::c_int = 53;
+/// See [`SET_SPECULATION`].
+const INDIRECT_BRANCH: libc::c_ulong = 1;
+/// See [`SET_SPECULATION`].
+const FORCE_DISABLE: libc::c_ulong = 1 << 3;
+
+/// No speculation of indirect branches in this process from now on, for
+/// good (TODO-8326; `Documentation/userspace-api/spec_ctrl.rst`): another
+/// process on the same core cannot then steer this one's speculative
+/// execution to leak what it holds. A processor that is not affected, or a
+/// kernel that offers no control (EINVAL, ENXIO), has nothing to disable.
+pub(super) fn no_indirect_branch_speculation() -> Result<(), String> {
+    // SAFETY: prctl with PR_SET_SPECULATION_CTRL takes integers only.
+    if unsafe { libc::prctl(SET_SPECULATION, INDIRECT_BRANCH, FORCE_DISABLE, 0, 0) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENXIO) => Ok(()),
+        _ => Err(error.to_string()),
+    }
 }
 
 /// The helper is killed when its parent, the broker, ends, however it

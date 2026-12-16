@@ -19,12 +19,16 @@ use super::handles::wide;
 pub struct Inner {
     process: HANDLE,
     job: HANDLE,
+    /// The sound helper's own window station and desktop, kept while it
+    /// lives (TODO-8331); dropped after the job that ends it.
+    _station: Option<super::station::Station>,
 }
 
 impl Inner {
-    /// A helper's process and the job it runs in, both owned from here on.
-    pub(super) fn new(process: HANDLE, job: HANDLE) -> Self {
-        Self { process, job }
+    /// A helper's process, the job it runs in and its own window station
+    /// if it has one, all owned from here on.
+    pub(super) fn new(process: HANDLE, job: HANDLE, station: Option<super::station::Station>) -> Self {
+        Self { process, job, _station: station }
     }
 
     /// The process, for duplicating handles into it.

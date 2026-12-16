@@ -51,7 +51,7 @@ fn create(name: &[u16], first: bool) -> io::Result<Owned> {
     // and anonymous logons read (Microsoft, `CreateNamedPipeW`: "If
     // lpSecurityAttributes is NULL, the named pipe gets a default security
     // descriptor").
-    let descriptor = UserAndSystem::new()?;
+    let descriptor = UserAndSystem::new(None)?;
     let attributes = descriptor.attributes();
     // SAFETY: the name is a live, NUL-terminated wide string, and the security attributes
     // a live local naming the descriptor, alive for the call.

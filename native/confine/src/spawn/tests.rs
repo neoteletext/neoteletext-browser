@@ -211,14 +211,20 @@ fn handed_probe() {
     let handed_tcp = refused(
         connector.tcp("127.0.0.1", tcp_port, until).map_err(|error| io::Error::other(error.to_string())).and_then(|(mut socket, _)| socket.write_all(b"ping")),
     );
-    let (udp, _) = connector.udp("127.0.0.1", udp_port, until).unwrap();
-    // An answer that never comes is a failure, not a probe that waits for
-    // ever and a test that waits on it.
-    udp.set_read_timeout(Some(CONNECT_WAIT)).unwrap();
-    let handed_udp = refused(udp.send(b"quic").map(drop));
-    let mut answer = [0_u8; 8];
-    let heard = refused(udp.recv(&mut answer).map(drop));
-    let redirected = refused(udp.send_to(b"elsewhere", ("127.0.0.1", elsewhere_port)).map(drop));
+    let (handed_udp, heard, redirected) = match connector.udp("127.0.0.1", udp_port, until) {
+        Ok((udp, _)) => {
+            // An answer that never comes is a failure, not a probe that
+            // waits for ever and a test that waits on it.
+            udp.set_read_timeout(Some(CONNECT_WAIT)).unwrap();
+            let handed_udp = refused(udp.send(b"quic").map(drop));
+            let mut answer = [0_u8; 8];
+            let heard = refused(udp.recv(&mut answer).map(drop));
+            let redirected = refused(udp.send_to(b"elsewhere", ("127.0.0.1", elsewhere_port)).map(drop));
+            (handed_udp, heard, redirected)
+        }
+        // Where the broker hands none (Windows, TODO-7525).
+        Err(error) => (format!("refused ({error})"), String::from("none"), String::from("none")),
+    };
     println!("HANDED own-tcp={own_tcp}; own-udp={own_udp}; handed-tcp={handed_tcp}; handed-udp={handed_udp}; heard={heard}; redirected={redirected}");
 }
 
@@ -299,9 +305,13 @@ fn a_fetcher_has_no_network_but_the_sockets_the_broker_hands_it() {
     // not what its send said: Windows's AppContainer firewall drops them
     // after the send has succeeded (measured in the Windows virtual machine
     // on 3 December 2026), where macOS's sandbox refuses the send.
-    assert_eq!(echo.join().unwrap(), [b"quic".to_vec()], "the handed UDP socket alone reached its peer: {line}");
+    // Where the broker hands no UDP socket (Windows, TODO-7525), none
+    // reaches anything: a socket it handed could be pointed anywhere there.
+    let echoed: &[&[u8]] = if crate::broker::connect::HANDS_UDP { &[b"quic"] } else { &[] };
+    assert_eq!(echo.join().unwrap(), echoed, "the handed UDP socket alone reached its peer: {line}");
     assert_eq!(redirected, Vec::<Vec<u8>>::new(), "the handed UDP socket was pointed elsewhere: {line}");
-    for expected in ["own-tcp=refused", "handed-tcp=done", "handed-udp=done", "heard=done"] {
+    let udp_expected: &[&str] = if crate::broker::connect::HANDS_UDP { &["handed-udp=done", "heard=done"] } else { &["handed-udp=refused"] };
+    for expected in ["own-tcp=refused", "handed-tcp=done"].iter().chain(udp_expected) {
         assert!(line.contains(expected), "{expected}: {line} ({})", process.report);
     }
 }

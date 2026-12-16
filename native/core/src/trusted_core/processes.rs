@@ -403,7 +403,9 @@ impl Reach {
     /// (requirement 19.10), or when the channel is not served over TLS,
     /// which QUIC always is.
     fn udp_port(&self, address: &str) -> Option<u16> {
-        if !self.shares() {
+        // Where the broker hands no UDP socket (Windows, TODO-7525), the
+        // channel's connection is made over TCP, as with sharing off.
+        if !self.shares() || !confine::broker::connect::HANDS_UDP {
             return None;
         }
         neoteletext_web::url::Url::parse(address).ok().filter(neoteletext_web::url::Url::is_secure).map(|url| url.port())

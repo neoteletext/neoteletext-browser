@@ -71,6 +71,16 @@ fn darwin_user_folders() -> Result<[PathBuf; 2], String> {
 /// The system's folders and the metadata of any path, which the window
 /// system's and Core Audio's libraries read, with the two user folders
 /// named as parameters (finding F-52).
+/// What of `/Library` the interface and the sound helper read: the
+/// machine's fonts, keyboard layouts, input methods, Core Audio's plug-ins
+/// and its global preferences, and nothing else of `/Library` or of
+/// `/private/var/db` (P04-2 of the security review of 3 December 2026,
+/// TODO-7533). Measured on 16 December 2026 (macOS 15.6): with these
+/// alone, the browser ran its helpers for 40 seconds on a channel with
+/// sound and the sandbox's log showed no read denied under either.
+const LIBRARY_READS: &str = "(subpath \"/Library/Fonts\") (subpath \"/Library/Keyboard Layouts\") (subpath \"/Library/Input Methods\") \
+(subpath \"/Library/Audio\") (literal \"/Library/Preferences/.GlobalPreferences.plist\")";
+
 fn system_reads(parameters: &mut Parameters) -> Result<String, String> {
     let [cache, temp] = darwin_user_folders()?;
     let cache = parameters.path("USER_CACHE", &cache);
@@ -78,9 +88,26 @@ fn system_reads(parameters: &mut Parameters) -> Result<String, String> {
     Ok(format!(
         "(deny network*)
 (allow file-read-metadata)
-(allow file-read* (subpath \"/System\") (subpath \"/Library\") (subpath \"/usr\") (subpath \"/private/var/db\") (subpath {cache}) (subpath {temp}) (subpath \"/private/etc\") (subpath \"/dev\"))
+(allow file-read* (subpath \"/System\") {LIBRARY_READS} (subpath \"/usr\") (subpath {cache}) (subpath {temp}) (subpath \"/private/etc\") (subpath \"/dev\"))
 "
     ))
+}
+
+/// The rules of `GLOBAL_PREFERENCES`, for `home`.
+fn preference_reads(parameters: &mut Parameters, home: &Path) -> String {
+    let mut rules = String::from(
+        "(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\"))\n(allow user-preference-read)\n(allow file-read-data",
+    );
+    for (index, file) in GLOBAL_PREFERENCES.iter().enumerate() {
+        let token = parameters.path(&format!("PREFERENCES_{index}"), &home.join(file));
+        let _ = write!(rules, " (literal {token})");
+    }
+    let by_host = parameters.path("PREFERENCES_BY_HOST", &home.join("Library/Preferences/ByHost/.GlobalPreferences"));
+    let _ = writeln!(
+        rules,
+        " (prefix {by_host}) (literal \"/Library/Preferences/.GlobalPreferences.plist\") (literal \"/Library/Managed Preferences/.GlobalPreferences.plist\") (regex #\"^/Library/Managed Preferences/[^/]+/\\.GlobalPreferences\\.plist$\"))"
+    );
+    rules
 }
 
 /// The listings of the folders the interface's program lies in, and in
@@ -167,6 +194,13 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
                     let token = parameters.path(name, &home.join(folder));
                     let _ = writeln!(profile, "(allow file-read* (subpath {token}))");
                 }
+                profile.push_str(&preference_reads(&mut parameters, &home));
+                // The accessibility settings `AppKit` reads at the window's
+                // start, the one other domain it asked for (measured 16
+                // December 2026, macOS 15.6, the sandbox's denial log):
+                // Apple's own settings, which the window honours.
+                let token = parameters.path("ACCESSIBILITY_PREFERENCES", &home.join(INTERFACE_PREFERENCES));
+                let _ = writeln!(profile, "(allow file-read-data (literal {token}))");
             }
         }
         // The sound output: Core Audio's services, which the interface
@@ -175,6 +209,9 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
         Role::Sound => {
             profile.push_str(&system_reads(&mut parameters)?);
             profile.push_str(SOUND_SERVICES);
+            if let Some(home) = home() {
+                profile.push_str(&preference_reads(&mut parameters, &home));
+            }
         }
         // The trusted core: its settings folder, read and written, and
         // nothing else (decision 56). The updater: its staging folder
@@ -194,6 +231,15 @@ fn writable_folder(profile: &mut String, parameters: &mut Parameters, folder: Op
     if let Some(folder) = folder {
         let token = parameters.path("WRITABLE", folder);
         let _ = writeln!(profile, "(allow file-read* file-write* (subpath {token}))");
+        // No FIFO, socket or device made there (P06-1 of the security
+        // review of 3 December 2026, TODO-7592): a FIFO the updater left
+        // in its staging folder hung every launcher start. The Linux
+        // profiles deny the same (Landlock without MakeFifo, MakeSock,
+        // MakeChar and MakeBlock; seccomp refuses mknodat).
+        // A rule's filters are any one of them; `require-all` makes both.
+        for kind in ["FIFO", "SOCKET", "CHARACTER-DEVICE", "BLOCK-DEVICE"] {
+            let _ = writeln!(profile, "(deny file-write-create (require-all (subpath {token}) (vnode-type {kind})))");
+        }
     }
 }
 
@@ -215,28 +261,33 @@ const INTERFACE_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.pasteboard.1\")
   (global-name \"com.apple.distributed_notifications@Uv3\")
   (global-name \"com.apple.system.notification_center\")
-  (global-name \"com.apple.cfprefsd.daemon\")
-  (global-name \"com.apple.cfprefsd.agent\")
   (global-name \"com.apple.dock.server\")
   (global-name \"com.apple.dock.fullscreen\")
   (global-name \"com.apple.windowmanager.server\"))
 ";
 /// The folders under the user's home the interface may read, each passed
 /// as the named parameter.
-const INTERFACE_HOME: [(&str, &str); 4] = [
-    ("FONTS", "Library/Fonts"),
-    ("PREFERENCES", "Library/Preferences"),
-    ("KEYBOARD_LAYOUTS", "Library/Keyboard Layouts"),
-    ("INPUT_METHODS", "Library/Input Methods"),
-];
+const INTERFACE_HOME: [(&str, &str); 3] =
+    [("FONTS", "Library/Fonts"), ("KEYBOARD_LAYOUTS", "Library/Keyboard Layouts"), ("INPUT_METHODS", "Library/Input Methods")];
+/// The preference files the interface and the sound helper read, and no
+/// other (P04-2 of the security review of 3 December 2026, TODO-7533).
+/// Neither may reach the `cfprefsd` services, so `CFPreferences` reads the
+/// files itself ("direct mode") and these file rules decide which domains
+/// it can read: through the daemon, which reads any domain on its client's
+/// behalf, file rules would limit nothing. Reading a domain is then
+/// allowed (`user-preference-read`) because only these files can be read.
+/// The global domain, as every process reads it: the user's, by host and
+/// for the machine, and the managed copies a profile installs; and the
+/// text encoding file `CFString` reads at start.
+/// The interface's one preference file beyond `GLOBAL_PREFERENCES`.
+const INTERFACE_PREFERENCES: &str = "Library/Preferences/com.apple.Accessibility.plist";
+const GLOBAL_PREFERENCES: [&str; 3] = ["Library/Preferences/.GlobalPreferences.plist", "Library/Preferences/.GlobalPreferences_m.plist", ".CFUserTextEncoding"];
 /// Core Audio's services the sound helper reaches.
 const SOUND_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.audio.coreaudiod\")
   (global-name \"com.apple.audio.audiohald\")
   (global-name \"com.apple.audio.AudioComponentRegistrar\")
-  (global-name \"com.apple.audio.SandboxHelper\")
-  (global-name \"com.apple.cfprefsd.daemon\")
-  (global-name \"com.apple.cfprefsd.agent\"))
+  (global-name \"com.apple.audio.SandboxHelper\"))
 ";
 
 /// A process's own side: the broker confined it at its start. A script
@@ -372,6 +423,20 @@ mod tests {
         for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Core, Role::Sound] {
             let (rules, _) = profile(bundled, role, None).unwrap();
             assert!(!rules.contains("BUNDLE") && !rules.contains("PROGRAM_FOLDER"), "{role:?}");
+        }
+    }
+
+    /// P04-2 (TODO-7533): neither the interface nor the sound helper
+    /// reads `/Library` whole or `/private/var/db`, where other programs'
+    /// machine-wide settings and the system's databases are.
+    #[test]
+    fn the_interface_and_the_sound_helper_read_only_their_parts_of_library() {
+        let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-interface");
+        for role in [Role::Interface, Role::Sound] {
+            let (text, _) = profile(program, role, None).unwrap();
+            assert!(!text.contains("(subpath \"/Library\")"), "{role:?} reads /Library whole: {text}");
+            assert!(!text.contains("/private/var/db"), "{role:?} reads /private/var/db: {text}");
+            assert!(text.contains("(subpath \"/Library/Fonts\")"), "{role:?} reads the machine's fonts");
         }
     }
 

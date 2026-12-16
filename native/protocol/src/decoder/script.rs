@@ -19,8 +19,8 @@ use neoteletext_core::consts::MAX_SCRIPT_NAME;
 
 use crate::rules::PageSub;
 use crate::script::{
-    ContextId, FailReason, MAX_EVENT_PAYLOAD_BYTES, MAX_KEY_ASKS, MAX_KEY_NAME_BYTES, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_SCRIPT_BYTES, MAX_SOURCE_PIECE_BYTES,
-    MAX_TITLE_BYTES, MAX_ZONE_MINUTES, check_address, check_log, check_plain,
+    ClaimedControl, ContextId, FailReason, MAX_EVENT_PAYLOAD_BYTES, MAX_KEY_ASKS, MAX_KEY_NAME_BYTES, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_SCRIPT_BYTES,
+    MAX_SOURCE_PIECE_BYTES, MAX_TITLE_BYTES, MAX_ZONE_MINUTES, check_address, check_log, check_plain,
 };
 use crate::web::MAX_URL_BYTES;
 use crate::{Fields, ProtocolError, push_bytes, push_count};
@@ -42,7 +42,11 @@ const ORDER_TAB_SHOWN: u8 = 9;
 const ORDER_SOUND: u8 = 10;
 const ORDER_PAGE_QUERY: u8 = 11;
 const ORDER_NETWORK_ANSWERED: u8 = 12;
-const ORDER_REVEAL: u8 = 13;
+const ORDER_CONTROL: u8 = 13;
+
+// The controls a [`ScriptOrder::Control`] names.
+const CONTROL_REVEAL: u8 = 1;
+const CONTROL_HOLD: u8 = 2;
 
 // The forms of [`ScriptReport`].
 const REPORT_CLAIMS: u8 = 1;
@@ -199,11 +203,14 @@ pub enum ScriptOrder {
     /// contexts next (DEC-7939). The answer follows the same pipe ahead
     /// of the step, so the step finds it.
     NetworkAnswered,
-    /// The viewer asked for the Reveal control on the open page, whose
-    /// scripts' manifests claim [`crate::script::REVEAL_KEY`] (sections
-    /// 4.2 and 4.6; DEC-8267): the scripts hear a `keydown` and a `keyup`
-    /// of that key, and the `keydown` is answered as a key's is.
-    Reveal {
+    /// The viewer asked for a control on the open page whose scripts'
+    /// manifests claim it by its key value (sections 4.2 and 4.6; Reveal
+    /// by DEC-8267, Hold by DEC-8300 item 2): the scripts hear a `keydown`
+    /// and a `keyup` of that key, and the `keydown` is answered as a key's
+    /// is.
+    Control {
+        /// The control.
+        control: ClaimedControl,
         /// The trusted core's number for the `keydown`, which a verdict
         /// names.
         sequence: u32,
@@ -598,8 +605,12 @@ pub(super) fn push_order(payload: &mut Vec<u8>, order: &ScriptOrder) -> Result<(
             push_bytes(payload, query.as_bytes())?;
         }
         ScriptOrder::NetworkAnswered => payload.push(ORDER_NETWORK_ANSWERED),
-        ScriptOrder::Reveal { sequence } => {
-            payload.push(ORDER_REVEAL);
+        ScriptOrder::Control { control, sequence } => {
+            payload.push(ORDER_CONTROL);
+            payload.push(match control {
+                ClaimedControl::Reveal => CONTROL_REVEAL,
+                ClaimedControl::Hold => CONTROL_HOLD,
+            });
             payload.extend_from_slice(&sequence.to_be_bytes());
         }
     }
@@ -655,7 +666,14 @@ pub(super) fn read_order(fields: &mut Fields<'_>) -> Result<ScriptOrder, Protoco
             ScriptOrder::PageQuery(query)
         }
         ORDER_NETWORK_ANSWERED => ScriptOrder::NetworkAnswered,
-        ORDER_REVEAL => ScriptOrder::Reveal { sequence: fields.u32()? },
+        ORDER_CONTROL => {
+            let control = match fields.u8()? {
+                CONTROL_REVEAL => ClaimedControl::Reveal,
+                CONTROL_HOLD => ClaimedControl::Hold,
+                _ => return Err(ProtocolError::BadValue("script order control")),
+            };
+            ScriptOrder::Control { control, sequence: fields.u32()? }
+        }
         _ => return Err(ProtocolError::BadValue("script order")),
     })
 }
@@ -822,7 +840,8 @@ mod tests {
             ScriptOrder::PageQuery("language=ru".into()),
             ScriptOrder::PageQuery(String::new()),
             ScriptOrder::NetworkAnswered,
-            ScriptOrder::Reveal { sequence: 12 },
+            ScriptOrder::Control { control: ClaimedControl::Reveal, sequence: 12 },
+            ScriptOrder::Control { control: ClaimedControl::Hold, sequence: u32::MAX },
         ]
     }
 

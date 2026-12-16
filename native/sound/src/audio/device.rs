@@ -95,19 +95,32 @@ impl Speaker {
         self.size
     }
 
-    /// Opens the device again with a buffer of `size` (RULE-97 item 2):
-    /// between two buffers, the mixers and every voice in them kept as they
-    /// are, so no stream restarts and no instrument is reset, and the next
-    /// buffer goes on from where the last ended. Running again if it ran.
+    /// What opens the device again with a buffer of `size` (RULE-97 item
+    /// 2), to be run off the helper's loop: opening a device can take
+    /// seconds on a busy machine, as the sound server makes the new stream,
+    /// and the loop goes on applying the views' operations meanwhile, so a
+    /// page's first notes are not held back past their time and dropped
+    /// (TODO-8275). The stream it makes is stopped until [`Self::install`].
+    pub fn opener(&self, size: Size) -> impl FnOnce() -> Result<Output, String> + Send + 'static {
+        let (described, mixers, peak, trouble) = (self.described, Arc::clone(&self.mixers), Arc::clone(&self.peak), self.trouble.clone());
+        move || {
+            #[cfg(feature = "timed-test")]
+            if protocol::timed_test::setting(protocol::timed_test::SLOW_DEVICE_REOPEN) {
+                std::thread::sleep(std::time::Duration::from_millis(protocol::timed_test::SLOW_DEVICE_REOPEN_MS));
+            }
+            build(&described, size, &mixers, &peak, &trouble)
+        }
+    }
+
+    /// Puts `stream`, opened by [`Self::opener`] with a buffer of `size`, in
+    /// place of the one playing: between two buffers, the mixers and every
+    /// voice in them kept as they are, so no instrument is reset, and the
+    /// next buffer goes on from where the last ended. Running if the device
+    /// ran.
     ///
     /// # Errors
-    /// When the device will not open at that size; the stream it had then
-    /// plays on.
-    pub fn reopen(&mut self, size: Size) -> Result<(), String> {
-        if size == self.size {
-            return Ok(());
-        }
-        let stream = build(&self.described, size, &self.mixers, &self.peak, &self.trouble)?;
+    /// When the new stream will not start; the device is then stopped.
+    pub fn install(&mut self, stream: Output, size: Size) -> Result<(), String> {
         // The old stream goes before the new one plays: one buffer is never
         // filled by both.
         self.stream = stream;

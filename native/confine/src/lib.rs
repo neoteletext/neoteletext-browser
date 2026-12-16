@@ -66,6 +66,8 @@ pub use identity::opened_path;
 pub use identity::{FileIdentity, file_identity, file_links};
 pub use image::{SHARED_IMAGE_VARIABLE, SharedImage};
 #[cfg(target_os = "linux")]
+pub use linux::REFUSED_EXIT;
+#[cfg(target_os = "linux")]
 pub use linux::display;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
@@ -99,7 +101,8 @@ pub fn raise_render_thread(period: std::time::Duration) -> Result<String, String
 pub use macos::{probe, probe_command};
 pub use process::{Input, MemoryStop, Output, Process};
 pub use role::{
-    DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, WEB_CLIENT_ARGUMENT, WEB_CLIENT_MEMORY_BYTES,
+    DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, SERVICE_MEMORY_BYTES, WEB_CLIENT_ARGUMENT,
+    WEB_CLIENT_MEMORY_BYTES,
 };
 pub use spawn::{Spawn, apply, spawn, start_beside_helpers};
 pub use time::{LocalTime, MAX_OFFSET, local_time, processor_time};
@@ -111,16 +114,3 @@ pub use unix::{DESCRIPTORS_NEEDED, TERMINATION_SIGNALS, raise_descriptor_limit, 
 pub use unix::{Opening, create_in, open_without_links, opened_path};
 #[cfg(windows)]
 pub use windows::{grant_packages_read, pointer_in_window, remove_containers};
-
-/// On Windows, the security identifier of the fetcher's `AppContainer` as
-/// text (`S-1-15-2-...`): a fetcher reaches this computer's own addresses
-/// only once an administrator exempts that container from Windows'
-/// loopback isolation, a command that names it (decision 78). Elsewhere,
-/// and when Windows cannot derive it, none.
-#[must_use]
-pub fn fetcher_container() -> Option<String> {
-    #[cfg(windows)]
-    return windows::fetcher_container_sid().ok();
-    #[cfg(not(windows))]
-    None
-}
