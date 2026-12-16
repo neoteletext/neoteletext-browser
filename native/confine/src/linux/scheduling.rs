@@ -414,15 +414,24 @@ mod tests {
     /// DEC-8106: the bound on a process's real-time running is set on
     /// another process of the user's, soft and hard, as the kernel
     /// reports it (`/proc/PID/limits`, "Max realtime timeout").
+    ///
+    /// The child starts with the bound this process has, which is not
+    /// always none: a GNOME session's shell is given 200,000 microseconds
+    /// by RealtimeKit, soft and hard, and every program started from the
+    /// desktop inherits it. The bound set is below that, as lowering a
+    /// hard limit needs no privilege.
     #[test]
     fn the_real_time_bound_is_set_on_another_process() {
+        const BOUND_US: u64 = 100_000;
+        let inherited = realtime_limit(std::process::id()).unwrap();
+        assert!(BOUND_US < inherited, "the bound set must differ from the {inherited} inherited");
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        assert_eq!(realtime_limit(other.id()).unwrap(), libc::RLIM_INFINITY, "none before");
-        limit_realtime(other.id(), 200_000).unwrap();
-        assert_eq!(realtime_limit(other.id()).unwrap(), 200_000);
+        assert_eq!(realtime_limit(other.id()).unwrap(), inherited, "only what it inherited before");
+        limit_realtime(other.id(), BOUND_US).unwrap();
+        assert_eq!(realtime_limit(other.id()).unwrap(), BOUND_US);
         let limits = std::fs::read_to_string(format!("/proc/{}/limits", other.id())).unwrap();
         let line = limits.lines().find(|line| line.starts_with("Max realtime timeout")).unwrap();
-        assert_eq!(line.split_whitespace().skip(3).take(2).collect::<Vec<_>>(), ["200000", "200000"], "{line}");
+        assert_eq!(line.split_whitespace().skip(3).take(2).collect::<Vec<_>>(), [BOUND_US.to_string(), BOUND_US.to_string()], "{line}");
         other.kill().unwrap();
         other.wait().unwrap();
     }

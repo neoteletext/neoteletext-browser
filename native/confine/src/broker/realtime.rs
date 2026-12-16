@@ -340,10 +340,14 @@ mod tests {
     /// DEC-8106: a thread of another process is refused, though the sound
     /// helper names its number, and nothing is raised: here this test's
     /// process is the waiter, a shell its only child, and the number named
-    /// is a thread of this process, not of the shell.
+    /// is a thread of this process, not of the shell. The shell's child
+    /// keeps the bound it inherited from this process, which in a GNOME
+    /// session is already RealtimeKit's 200,000 microseconds and elsewhere
+    /// none.
     #[test]
     fn a_thread_of_another_process_is_refused() {
         static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let inherited = scheduling::realtime_limit(std::process::id()).unwrap();
         let mut shell = std::process::Command::new("sh").args(["-c", "sleep 30 & wait"]).spawn().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         while scheduling::only_child(shell.id()).is_err() && std::time::Instant::now() < deadline {
@@ -357,7 +361,7 @@ mod tests {
         let refused = raise_sound_output(shell.id(), std::process::id(), None, &kit).unwrap_err();
         assert!(refused.contains("no thread of the sound helper"), "{refused}");
         assert!(!ASKED.load(std::sync::atomic::Ordering::Relaxed), "nothing was asked for");
-        assert_eq!(scheduling::realtime_limit(sleep).unwrap(), libc::RLIM_INFINITY, "no bound was set");
+        assert_eq!(scheduling::realtime_limit(sleep).unwrap(), inherited, "no bound was set");
         shell.kill().unwrap();
         shell.wait().unwrap();
         let _ = std::process::Command::new("kill").arg(sleep.to_string()).status();
