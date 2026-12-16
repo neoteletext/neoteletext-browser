@@ -1119,18 +1119,21 @@ fn a_painted_event_sends_nothing_to_the_server_unless_a_rule_reports() {
 // Hostile records
 // ---------------------------------------------------------------------------
 
-/// DEC-7031 item 1: at most four PAINT records wait, one a sub-page; a
-/// fifth for another sub-page drops the lowest sub-page's, whose stream is
-/// then painted at once, and the other four are paced. The same for
-/// NAPLPS.
+/// DEC-7031 item 1: PAINT records wait, one a sub-page, as many as the
+/// sub-pages kept at most (`MOST_REGIS_PAGES`, `MOST_NAPLPS_PAGES`, the
+/// kept bytes over the least a sub-page holds; TODO-7754 step 8); one
+/// more for another sub-page drops the lowest sub-page's, whose stream is
+/// then painted at once, and the others are paced. The same for NAPLPS.
 #[test]
-fn more_than_four_pending_paint_records_drop_the_lowest_sub_pages() {
+fn more_pending_paint_records_than_sub_pages_kept_drop_the_lowest_sub_pages() {
+    let regis_subs = u16::try_from(crate::regis::MOST_REGIS_PAGES).unwrap() + 1;
+    let naplps_subs = u16::try_from(crate::naplps::MOST_NAPLPS_PAGES).unwrap() + 1;
     let stream = v1_lines(20);
     let mut engine = Engine::new();
-    for sub in 1..=5 {
+    for sub in 1..=regis_subs {
         feed(&mut engine, START, &paint_of(PAGE, sub, SheetKind::Regis, 1, Some(SPEED), None));
     }
-    for sub in 1..=5 {
+    for sub in 1..=regis_subs {
         feed(&mut engine, START, &regis_of(PAGE, sub, 1, 0, &stream));
         let paced = regis_shown_of(&mut engine, PAGE, sub, START).count(3) == 0;
         assert_eq!(paced, sub != 1, "ReGIS sub-page {sub}");
@@ -1138,10 +1141,10 @@ fn more_than_four_pending_paint_records_drop_the_lowest_sub_pages() {
 
     let stream = naplps_rectangles(12);
     let mut engine = Engine::new();
-    for sub in 1..=5 {
+    for sub in 1..=naplps_subs {
         feed(&mut engine, START, &paint_of(PAGE, sub, SheetKind::Naplps, 1, Some(SPEED), None));
     }
-    for sub in 1..=5 {
+    for sub in 1..=naplps_subs {
         feed(&mut engine, START, &naplps_of(PAGE, sub, 1, 0, &stream));
         engine.show_pictures_again(PAGE);
         let paced = shown_of(engine.naplps().take(PAGE, Some(sub))).count(3) == 0;

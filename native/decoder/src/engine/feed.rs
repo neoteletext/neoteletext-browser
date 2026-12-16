@@ -48,9 +48,10 @@ pub(super) const MAX_LOGS_HELD: usize = 64;
 pub(super) const MAX_SCRIPT_NAMES_HELD: usize = neoteletext_web::scripts::MAX_SCRIPT_PAGES;
 
 /// The most streams a fetched file is noted as carrying, to be ended with
-/// it (TODO-7945): as many sub-pages as the ReGIS and NAPLPS stores keep
-/// between them, since a stream fed before those has been forgotten there.
-const MAX_FETCHED_STREAMS: usize = crate::regis::MAX_REGIS_PAGES + crate::naplps::MAX_NAPLPS_PAGES;
+/// it (TODO-7945): as many sub-pages as the ReGIS and NAPLPS stores may
+/// keep between them, each store's bytes over the least a sub-page holds,
+/// since a stream fed before those has been forgotten there.
+const MAX_FETCHED_STREAMS: usize = crate::regis::MOST_REGIS_PAGES + crate::naplps::MOST_NAPLPS_PAGES;
 
 /// Tells the developer console, once for each retired type, that a
 /// picture record of a type retired with the screens before 960 by 540

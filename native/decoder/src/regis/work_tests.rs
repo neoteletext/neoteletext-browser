@@ -12,7 +12,7 @@ use neoteletext_core::types::{PageAddress, SubCode};
 use neoteletext_web::records::regis::RegisRecord;
 use regis::limits::{WORK_CAP, WORK_PER_BYTE};
 
-use super::{MAX_REGIS_PAGES, RegisPages};
+use super::{MAX_REGIS_KEPT_BYTES, MOST_PAGE_BYTES, MOST_REGIS_PAGES, REBUILD_HELD_TERMINALS, RegisPages};
 
 /// The stream that spends a whole `WORK_CAP` in 233 bytes: doubling
 /// macrographs of shaded vectors, the ReGIS input of Appendix B.1 in
@@ -40,7 +40,7 @@ fn record(page: u16, sub: u16, generation: u16, offset: u32, data: &[u8]) -> Reg
 /// `WORK_PER_BYTE` for each byte. Written from the renderer's figures so
 /// that the test reads the same on the code before the fix.
 fn bound(bytes: usize) -> u64 {
-    let held = u64::try_from(MAX_REGIS_PAGES).unwrap() * WORK_CAP;
+    let held = REBUILD_HELD_TERMINALS * WORK_CAP;
     held + WORK_CAP + WORK_PER_BYTE * u64::try_from(bytes).unwrap()
 }
 
@@ -78,10 +78,33 @@ fn the_sub_page_on_screen_is_not_forgotten_for_another() {
     let mut pages = RegisPages::default();
     pages.read(&record(0x100, 0, 1, 0, b"P[1,1]V[5,5]"));
     assert!(pages.take(0x100, Some(0), 0).is_some(), "on screen");
-    for other in 1..=u16::try_from(MAX_REGIS_PAGES).unwrap() {
+    for other in 1..=u16::try_from(MOST_REGIS_PAGES).unwrap() {
         pages.read(&record(0x200 + other, 0, 1, 0, b"P[1,1]"));
     }
     assert!(pages.has(0x100), "the sub-page on screen is kept");
+    assert!(!pages.has(0x201), "one fed longest ago, not on screen, was forgotten");
+    assert!(pages.kept_bytes() <= MAX_REGIS_KEPT_BYTES);
+}
+
+/// TODO-7754 step 8, DEC-8338: the sub-pages kept are bounded by the bytes
+/// they hold, not by a count of four, so a carousel of five small
+/// pictures turns without a picture being forgotten and rebuilt. Before,
+/// the fifth made the decoder forget the first.
+#[test]
+fn a_five_picture_carousel_is_kept_whole() {
+    /// The pictures of the carousel: one more than the count of four
+    /// that was withdrawn.
+    const CAROUSEL: u16 = 5;
+    let mut pages = RegisPages::default();
+    for page in 0x101..=0x100 + CAROUSEL {
+        pages.read(&record(page, 0, 1, 0, b"P[1,1]V[5,5]"));
+    }
+    for page in 0x101..=0x100 + CAROUSEL {
+        assert!(pages.has(page), "{page:03X} is kept");
+    }
+    // The measurement behind `MAX_REGIS_KEPT_BYTES`: what one small
+    // picture's sub-page holds.
+    println!("one small picture's sub-page holds {} bytes; one at every bound at most {MOST_PAGE_BYTES}", pages.kept_bytes() / usize::from(CAROUSEL));
 }
 
 /// A REGIS record as the packets of a pushed message.

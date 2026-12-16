@@ -16,7 +16,7 @@ use naplps::{Object, ObjectKind};
 use neoteletext_core::types::{PageAddress, SubCode};
 use neoteletext_web::records::regis::RegisRecord;
 
-use super::{MAX_NAPLPS_PAGES, NaplpsPages, Scope};
+use super::{MAX_NAPLPS_KEPT_BYTES, MOST_NAPLPS_PAGES, MOST_PAGE_BYTES, NaplpsPages, REBUILD_HELD_TERMINALS, Scope};
 
 fn record(page: u16, generation: u16, offset: u32, data: &[u8]) -> RegisRecord<'_> {
     RegisRecord { page: PageAddress::from_mpp(page).unwrap(), subcode: SubCode::new(0), generation, offset, data }
@@ -52,12 +52,12 @@ fn whole_screen_fills(fills: usize) -> Vec<u8> {
 
 /// The most work the decoder may let a channel's NAPLPS terminals spend
 /// when no time passes, for `bytes` received: the rebuild meter's whole
-/// holding (one `WORK_CAP` for each sub-page kept), the one terminal
+/// holding (`REBUILD_HELD_TERMINALS` whole `WORK_CAP`s), the one terminal
 /// begun last, which may spend a whole `WORK_CAP` past it, and
 /// `WORK_PER_BYTE` for each byte. Written from the renderer's figures so
 /// that the test reads the same on the code before the fix.
 fn bound(bytes: usize) -> u64 {
-    let held = u64::try_from(MAX_NAPLPS_PAGES).unwrap() * WORK_CAP;
+    let held = REBUILD_HELD_TERMINALS * WORK_CAP;
     held + WORK_CAP + WORK_PER_BYTE * u64::try_from(bytes).unwrap()
 }
 
@@ -93,10 +93,35 @@ fn the_sub_page_on_screen_is_not_forgotten_for_another() {
     let mut pages = NaplpsPages::default();
     pages.read(&record(0x100, 1, 0, b"A"));
     assert!(pages.take(0x100, Some(0)).is_some(), "on screen");
-    for other in 1..=u16::try_from(MAX_NAPLPS_PAGES).unwrap() {
+    for other in 1..=u16::try_from(MOST_NAPLPS_PAGES).unwrap() {
         pages.read(&record(0x200 + other, 1, 0, b"A"));
     }
     assert!(pages.has(0x100), "the sub-page on screen is kept");
+    assert!(!pages.has(0x201), "one fed longest ago, not on screen, was forgotten");
+    assert!(pages.kept_bytes() <= MAX_NAPLPS_KEPT_BYTES);
+}
+
+/// TODO-7754 step 8, DEC-8338: the sub-pages kept are bounded by the bytes
+/// they hold, not by a count of four, so a carousel of five small
+/// pictures turns without a picture being forgotten and rebuilt. Before,
+/// the fifth made the decoder forget the first.
+#[test]
+fn a_five_picture_carousel_is_kept_whole() {
+    /// The pictures of the carousel: one more than the count of four
+    /// that was withdrawn.
+    const CAROUSEL: u16 = 5;
+    let mut pages = NaplpsPages::default();
+    let mut picture = vec![0x0e];
+    picture.extend(rectangle(64, 64, 32));
+    for page in 0x101..=0x100 + CAROUSEL {
+        pages.read(&record(page, 1, 0, &picture));
+    }
+    for page in 0x101..=0x100 + CAROUSEL {
+        assert!(pages.has(page), "{page:03X} is kept");
+    }
+    // The measurement behind `MAX_NAPLPS_KEPT_BYTES`: what one small
+    // picture's sub-page holds.
+    println!("one small picture's sub-page holds {} bytes; one at every bound at most {MOST_PAGE_BYTES}", pages.kept_bytes() / usize::from(CAROUSEL));
 }
 
 /// The bytes of the macro of Appendix B.2 in TODO-7599: 4,096, what one
