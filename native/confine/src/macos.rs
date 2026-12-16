@@ -167,6 +167,9 @@ fn profile(program: &Path, role: Role, writable: Option<&Path>) -> Result<(Strin
                     let token = parameters.path(name, &home.join(folder));
                     let _ = writeln!(profile, "(allow file-read* (subpath {token}))");
                 }
+                let (name, file) = INTERFACE_PREFERENCES;
+                let token = parameters.path(name, &home.join(file));
+                let _ = writeln!(profile, "(allow file-read* (literal {token}))");
             }
         }
         // The sound output: Core Audio's services, which the interface
@@ -194,6 +197,15 @@ fn writable_folder(profile: &mut String, parameters: &mut Parameters, folder: Op
     if let Some(folder) = folder {
         let token = parameters.path("WRITABLE", folder);
         let _ = writeln!(profile, "(allow file-read* file-write* (subpath {token}))");
+        // No FIFO, socket or device made there (P06-1 of the security
+        // review of 3 December 2026, TODO-7592): a FIFO the updater left
+        // in its staging folder hung every launcher start. The Linux
+        // profiles deny the same (Landlock without MakeFifo, MakeSock,
+        // MakeChar and MakeBlock; seccomp refuses mknodat).
+        // A rule's filters are any one of them; `require-all` makes both.
+        for kind in ["FIFO", "SOCKET", "CHARACTER-DEVICE", "BLOCK-DEVICE"] {
+            let _ = writeln!(profile, "(deny file-write-create (require-all (subpath {token}) (vnode-type {kind})))");
+        }
     }
 }
 
@@ -223,12 +235,16 @@ const INTERFACE_SERVICES: &str = "(allow mach-lookup
 ";
 /// The folders under the user's home the interface may read, each passed
 /// as the named parameter.
-const INTERFACE_HOME: [(&str, &str); 4] = [
-    ("FONTS", "Library/Fonts"),
-    ("PREFERENCES", "Library/Preferences"),
-    ("KEYBOARD_LAYOUTS", "Library/Keyboard Layouts"),
-    ("INPUT_METHODS", "Library/Input Methods"),
-];
+const INTERFACE_HOME: [(&str, &str); 3] =
+    [("FONTS", "Library/Fonts"), ("KEYBOARD_LAYOUTS", "Library/Keyboard Layouts"), ("INPUT_METHODS", "Library/Input Methods")];
+/// The one preference file the interface may read directly: the global
+/// domain, which every application reads. Every other preference reaches
+/// `AppKit` through the `cfprefsd` services (`INTERFACE_SERVICES`), never by
+/// a read of the file: the whole `Library/Preferences` it was granted
+/// held every application's settings, recent items and the tokens some
+/// keep there (P04-2 of the security review of 3 December 2026,
+/// TODO-7533).
+const INTERFACE_PREFERENCES: (&str, &str) = ("GLOBAL_PREFERENCES", "Library/Preferences/.GlobalPreferences.plist");
 /// Core Audio's services the sound helper reaches.
 const SOUND_SERVICES: &str = "(allow mach-lookup
   (global-name \"com.apple.audio.coreaudiod\")

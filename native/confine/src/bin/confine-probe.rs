@@ -155,10 +155,11 @@ mod macos {
         let outside = std::env::var_os(super::OUTSIDE).map(PathBuf::from);
         let own = std::env::current_exe().ok().into_iter().collect::<Vec<_>>();
         let writable = std::env::var_os(WRITABLE).map(PathBuf::from);
-        let written = writable.map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        let written = writable.as_ref().map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        let fifo = writable.as_ref().map_or("none", |folder| confine::probe::make_fifo(&folder.join(format!("probe-fifo-{}", std::process::id()))));
         let other = std::env::var(OTHER_PROCESS).ok().and_then(|pid| pid.parse().ok()).map_or_else(|| String::from("none"), confine::probe::other_process);
         println!(
-            "PROBE home={}; outside={}; allowed={}; own-folder={written}; other-process={other}",
+            "PROBE home={}; outside={}; allowed={}; own-folder={written}; fifo={fifo}; other-process={other}",
             super::escape(home.as_deref()),
             super::escape(outside.as_deref()),
             super::allowed(&own)

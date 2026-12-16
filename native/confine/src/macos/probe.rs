@@ -204,3 +204,21 @@ pub fn make_own_code_writable() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Makes a FIFO at `path` and removes it again: whether the profile lets
+/// the helper make a special file in the folder it writes (P06-1 of the
+/// security review of 3 December 2026, TODO-7592): `made` or `refused`.
+#[must_use]
+#[allow(clippy::disallowed_methods, reason = "file access: the sandbox tests' probe removes the FIFO it made, never called by the browser (DEC-7471 item 1)")]
+pub fn make_fifo(path: &std::path::Path) -> &'static str {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return "refused" };
+    // SAFETY: the name is zero-terminated and outlives the call.
+    let result = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    if result == 0 {
+        let _ = std::fs::remove_file(path);
+        "made"
+    } else {
+        "refused"
+    }
+}
