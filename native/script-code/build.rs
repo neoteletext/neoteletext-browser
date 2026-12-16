@@ -11,6 +11,9 @@
 //!   would refuse it.
 //! - The image is refused unless its sections fit the alignment of the
 //!   static that holds it on the target's system.
+//! - On Windows the image is placed by assembly this script writes, which
+//!   names each entry wasmtime calls into from the program as a valid
+//!   Control Flow Guard call target (TODO-8332): see [`windows_image`].
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a build script (DEC-7471 item 1)")]
 
@@ -22,7 +25,7 @@ mod config;
 mod snapshot;
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use wasmtime::{Caller, Linker, Module, Store, TypedFunc};
@@ -103,7 +106,12 @@ fn build() {
     );
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo names the output folder"));
-    fs::write(out.join("nt-quickjs.cwasm"), &image).expect("the image is written");
+    let image_path = out.join("nt-quickjs.cwasm");
+    fs::write(&image_path, &image).expect("the image is written");
+    // Written on every system, so that the crate's `include_str!` of it
+    // resolves; assembled only on Windows.
+    let assembly = if system == "windows" { windows_image(&image_path, &image, alignment) } else { String::new() };
+    fs::write(out.join("nt-quickjs-image.s"), assembly).expect("the image's assembly is written");
     // For the test that compiles the module again for the same target.
     println!("cargo:rustc-env=NT_QUICKJS_TARGET={target}");
 
@@ -133,6 +141,134 @@ fn build() {
 
 /// Whether the program is built with the address sanitizer: Cargo gives the
 /// target's `sanitize` cfg values, comma-separated, to build scripts.
+/// Where the program calls into the image: the entries wasmtime's own code
+/// calls through a function pointer, which are the array-call trampolines
+/// (`wasm[0]::array_to_wasm_trampoline[n]`, one for each function the
+/// program may call) and the start function's (`module_start[0]::Array`).
+/// Every other function of the image is reached only from the image's own
+/// code, whose calls Control Flow Guard does not check, so it is not named
+/// a target.
+fn is_program_entry(name: &str) -> bool {
+    name.contains("::array_to_wasm_trampoline[") || name.ends_with("::Array")
+}
+
+/// `ELF64` (System V gABI, "Sections" and "Symbol Table"): the field
+/// offsets read from the file header, a section header and a symbol.
+mod elf {
+    /// `e_shoff`, `e_shentsize`, `e_shnum`.
+    pub const SECTION_HEADERS_AT: usize = 0x28;
+    pub const SECTION_HEADER_BYTES_AT: usize = 0x3A;
+    pub const SECTION_COUNT_AT: usize = 0x3C;
+    /// `sh_type`, `sh_flags`, `sh_offset`, `sh_size`, `sh_link`, `sh_entsize`.
+    pub const SECTION_TYPE_AT: usize = 4;
+    pub const SECTION_FLAGS_AT: usize = 8;
+    pub const SECTION_OFFSET_AT: usize = 24;
+    pub const SECTION_SIZE_AT: usize = 32;
+    pub const SECTION_LINK_AT: usize = 40;
+    pub const SECTION_ENTRY_BYTES_AT: usize = 56;
+    /// `SHT_SYMTAB`.
+    pub const SYMBOL_TABLE: u32 = 2;
+    /// `SHF_EXECINSTR`.
+    pub const EXECUTABLE: usize = 0x4;
+    /// `st_name`, `st_info`, `st_shndx`, `st_value`.
+    pub const SYMBOL_NAME_AT: usize = 0;
+    pub const SYMBOL_INFO_AT: usize = 4;
+    pub const SYMBOL_SECTION_AT: usize = 6;
+    pub const SYMBOL_VALUE_AT: usize = 8;
+    /// `STT_FUNC`, in the low four bits of `st_info`.
+    pub const FUNCTION: u8 = 2;
+    pub const TYPE_MASK: u8 = 0xF;
+}
+
+/// The file offsets of the image's program entries ([`is_program_entry`]):
+/// each function symbol of its symbol table that names one, at its
+/// section's offset in the file plus its value, in an executable section.
+/// The image is wasmtime's own output, made just above; a malformed one
+/// stops the build.
+fn program_entries(image: &[u8]) -> Vec<usize> {
+    let word = |at: usize| -> usize {
+        let bytes = image.get(at..at + 8).and_then(|bytes| <[u8; 8]>::try_from(bytes).ok()).expect("the image's ELF fields lie inside it");
+        usize::try_from(u64::from_le_bytes(bytes)).expect("an ELF offset fits a usize")
+    };
+    let long =
+        |at: usize| -> u32 { u32::from_le_bytes(image.get(at..at + 4).and_then(|bytes| bytes.try_into().ok()).expect("the image's ELF fields lie inside it")) };
+    let half = |at: usize| -> usize {
+        usize::from(u16::from_le_bytes(image.get(at..at + 2).and_then(|bytes| bytes.try_into().ok()).expect("the image's ELF fields lie inside it")))
+    };
+    let headers = word(elf::SECTION_HEADERS_AT);
+    let header_bytes = half(elf::SECTION_HEADER_BYTES_AT);
+    let section = |index: usize| headers + index * header_bytes;
+    let count = half(elf::SECTION_COUNT_AT);
+    let table = (0..count).map(section).find(|&at| long(at + elf::SECTION_TYPE_AT) == elf::SYMBOL_TABLE).expect("the image has a symbol table");
+    let names = word(section(usize::try_from(long(table + elf::SECTION_LINK_AT)).expect("a section index fits a usize")) + elf::SECTION_OFFSET_AT);
+    let symbol_bytes = word(table + elf::SECTION_ENTRY_BYTES_AT);
+    let first = word(table + elf::SECTION_OFFSET_AT);
+    let symbols = word(table + elf::SECTION_SIZE_AT) / symbol_bytes;
+    let name = |at: usize| -> &str {
+        let start = names + usize::try_from(long(at + elf::SYMBOL_NAME_AT)).expect("a name's offset fits a usize");
+        let rest = image.get(start..).expect("a symbol's name lies inside the image");
+        let end = rest.iter().position(|&byte| byte == 0).expect("a symbol's name ends");
+        std::str::from_utf8(&rest[..end]).expect("wasmtime's symbol names are text")
+    };
+    let mut entries: Vec<usize> = (0..symbols)
+        .map(|index| first + index * symbol_bytes)
+        .filter(|&at| image[at + elf::SYMBOL_INFO_AT] & elf::TYPE_MASK == elf::FUNCTION && is_program_entry(name(at)))
+        .map(|at| {
+            let holder = section(half(at + elf::SYMBOL_SECTION_AT));
+            assert!(word(holder + elf::SECTION_FLAGS_AT) & elf::EXECUTABLE != 0, "{} is not in an executable section", name(at));
+            let offset = word(holder + elf::SECTION_OFFSET_AT) + word(at + elf::SYMBOL_VALUE_AT);
+            assert!(offset < image.len(), "{} lies outside the image", name(at));
+            offset
+        })
+        .collect();
+    entries.sort_unstable();
+    entries.dedup();
+    assert!(!entries.is_empty(), "the image names no array-call trampoline, so the program could call none of its functions");
+    entries
+}
+
+/// The assembly that places the image in the program's code section on
+/// Windows, in place of the `static` other systems use, so that the
+/// program's entries into it are valid Control Flow Guard call targets
+/// (TODO-8332, DEC-8322).
+///
+/// Built with Control Flow Guard (`-C control-flow-guard`), the program
+/// checks every call through a function pointer against the table of valid
+/// targets the linker writes from each object's `.gfids$y` section, and
+/// ends at a call to any other address (`STATUS_STACK_BUFFER_OVERRUN`,
+/// 0xC0000409, a fast fail). wasmtime enters the image through such calls,
+/// and bytes in a `static` are no function the compiler knows, so every
+/// script ended so. Here each entry gets a label, and the `.gfids$y`
+/// section lists each by `.symidx`, as the compiler lists the functions
+/// whose address the program takes. Measured in the Windows virtual
+/// machine on 16 December 2026: a label listed so was called; one not
+/// listed ended the program in 0xC0000409. Without Control Flow Guard the
+/// linker ignores the section.
+fn windows_image(path: &Path, image: &[u8], alignment: usize) -> String {
+    let file = path.display().to_string().replace('\\', "/");
+    let mut text = String::new();
+    let _ = writeln!(text, ".section .text$nt_quickjs,\"xr\"");
+    let _ = writeln!(text, ".p2align {}", alignment.trailing_zeros());
+    let _ = writeln!(text, ".globl nt_quickjs_image");
+    let _ = writeln!(text, "nt_quickjs_image:");
+    let entries = program_entries(image);
+    let mut placed = 0;
+    for (index, &entry) in entries.iter().enumerate() {
+        if entry > placed {
+            let _ = writeln!(text, ".incbin \"{file}\", {placed}, {}", entry - placed);
+        }
+        let _ = writeln!(text, "nt_quickjs_entry_{index}:");
+        placed = entry;
+    }
+    let _ = writeln!(text, ".incbin \"{file}\", {placed}, {}", image.len() - placed);
+    let _ = writeln!(text, ".section .gfids$y,\"dr\"");
+    for index in 0..entries.len() {
+        let _ = writeln!(text, ".symidx nt_quickjs_entry_{index}");
+    }
+    let _ = writeln!(text, ".text");
+    text
+}
+
 fn target_has_address_sanitizer() -> bool {
     env::var("CARGO_CFG_SANITIZE").is_ok_and(|sanitizers| sanitizers.split(',').any(|sanitizer| sanitizer == "address"))
 }

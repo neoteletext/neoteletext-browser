@@ -59,13 +59,34 @@ fn alignment() -> Option<usize> {
 // process's own mappings (`tests/image.rs`).
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".text.nt_quickjs"))]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__nt_quickjs"))]
-#[cfg_attr(windows, unsafe(link_section = ".text$nt_quickjs"))]
+#[cfg(not(windows))]
 static IMAGE: Aligned = Aligned(*compiled_image!());
+
+// On Windows the build script's assembly places the same bytes in `.text$*`
+// (grouped into `.text`), with each entry wasmtime calls into named a valid
+// Control Flow Guard call target (TODO-8332): `windows_image` in `build.rs`.
+#[cfg(windows)]
+std::arch::global_asm!(include_str!(concat!(env!("OUT_DIR"), "/nt-quickjs-image.s")));
+
+#[cfg(windows)]
+unsafe extern "C" {
+    /// The image the build script's assembly places, at the alignment it
+    /// was checked against.
+    static nt_quickjs_image: Aligned;
+}
 
 /// The image's bytes, where the program holds them.
 #[must_use]
 pub fn image() -> &'static [u8] {
-    &IMAGE.0
+    #[cfg(not(windows))]
+    let image = &IMAGE;
+    // SAFETY: the symbol is the image's first byte, defined by the build
+    // script's assembly with `IMAGE_BYTES` bytes after it from the same file
+    // `compiled_image!` reads, aligned as `Aligned` asks (`load` checks it);
+    // nothing writes it.
+    #[cfg(windows)]
+    let image = unsafe { &nt_quickjs_image };
+    &image.0
 }
 
 /// The alignment native `AArch64` code needs of its text: `adrp`'s
