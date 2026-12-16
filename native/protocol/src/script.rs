@@ -65,6 +65,18 @@ pub(crate) const KINDS: &[u8] =
 /// version 2 (DEC-7649).
 pub const LINK_VERSION: u16 = 2;
 /// The longest script, in bytes (the specification's `MAX_SCRIPT_BYTES`).
+///
+/// Measured on 16 December 2026 (limits audit T-8, DEC-8338), by the
+/// script library's ignored test `script_size_measurement`, a release
+/// build on chunko: 1 MiB of small functions evaluates in 87 ms and
+/// leaves 8 MB more of QuickJS heap and 24 MB of the WebAssembly memory
+/// in use (a string literal 9 ms and 1 MB; an array of numbers 92 ms and
+/// 2 MB); 2 MiB of functions 166 ms, 16 MB and 43 MB; 4 MiB of functions
+/// or numbers is stopped for memory, the 64 MiB WebAssembly memory
+/// passed before the 48 MiB heap. One container holds both contexts, so
+/// two scripts at this bound take about 48 of the 64 MiB, and their
+/// evaluation is time before the first picture: it binds before the
+/// heap and stays 1 MiB.
 pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// The most bytes of a script's source in one message.
 pub const MAX_SOURCE_PIECE_BYTES: usize = 128 * 1024;
@@ -127,8 +139,15 @@ pub const MAX_WATCHED_PAINTINGS: usize = 32;
 /// ([`STEP_CYCLE_END_BYTES`]).
 pub const MAX_CYCLE_ENDS: usize = 12_157;
 const _: () = assert!(neoteletext_core::limits::MAX_SPRITES + neoteletext_core::controls::MAX_CONTROLS <= MAX_CYCLE_ENDS);
-/// The most drawings whose bounds a step reports.
-pub const MAX_TRACKED_DRAWINGS: usize = 64;
+// A step reports no drawing's bounds: the tracked-bounds report
+// (`MAX_TRACKED_DRAWINGS`, 64) was withdrawn on 16 December 2026 (limits
+// audit R-4, DEC-8338). No script host asked for it (a ReGIS drawing's
+// bounds are the host's own, script-api.md section 6.13), and a subverted
+// host could make the decoder walk the whole page for each of 64 drawings
+// every step: 2.0 seconds a step, measured on foundintelquiet4060 in a
+// release build of the ReGIS renderer at 4f00e05 (a group of 1,000
+// drawings reused by 270 others under a chain of 64, about 276,000 visits
+// a walk, 116 nanoseconds a visit), with no meter on it.
 pub use sound::MAX_SOUND_REPORTS;
 /// The most faults a step reports.
 pub const MAX_STEP_FAULTS: usize = 8;
@@ -187,7 +206,6 @@ const _: () = assert!(MAX_SOURCE_PIECE_BYTES + 16 <= MAX_PAYLOAD);
 const _: () = assert!(STEP_FIXED + STEP_EVENT_BYTES + STEP_CYCLE_END_BYTES + MAX_AUDIO_VALUE_LISTS * MAX_WATCH_ITEMS * WATCHED_VALUE_BYTES <= MAX_PAYLOAD);
 const _: () = assert!(
     4 + MAX_WATCHED_PAINTINGS * 4
-        + MAX_TRACKED_DRAWINGS * 20
         + MAX_SOUND_REPORTS * sound::MAX_REPORT_BYTES
         + MAX_STEP_FAULTS * (8 + MAX_BOUND_NAME_BYTES)
         + 2
@@ -634,21 +652,6 @@ pub struct Event {
     pub payload: Vec<u8>,
 }
 
-/// Where a tracked drawing is, from the renderer's last painting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bounds {
-    /// The drawing's handle.
-    pub handle: i32,
-    /// Its left.
-    pub x: i32,
-    /// Its top.
-    pub y: i32,
-    /// Its width.
-    pub width: i32,
-    /// Its height.
-    pub height: i32,
-}
-
 /// What a voice, a load or a stream did since the last step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundReport {
@@ -763,8 +766,6 @@ pub struct Step {
     pub painted: Vec<i32>,
     /// The things whose cycle ended, at most [`MAX_CYCLE_ENDS`].
     pub cycle_ended: Vec<i32>,
-    /// The tracked drawings' bounds, at most [`MAX_TRACKED_DRAWINGS`].
-    pub bounds: Vec<Bounds>,
     /// The voices' cues and ends, and the loads' and streams' reports, at
     /// most [`MAX_SOUND_REPORTS`].
     pub sound: Vec<SoundReport>,
@@ -810,7 +811,6 @@ impl Step {
             (self.events.len(), MAX_STEP_EVENTS, "too many events"),
             (self.painted.len(), MAX_WATCHED_PAINTINGS, "too many painted"),
             (self.cycle_ended.len(), MAX_CYCLE_ENDS, "too many cycle ends"),
-            (self.bounds.len(), MAX_TRACKED_DRAWINGS, "too many bounds"),
             (self.sound.len(), MAX_SOUND_REPORTS, "too many sound reports"),
             (self.faults.len(), MAX_STEP_FAULTS, "too many faults"),
         ];
@@ -845,12 +845,6 @@ impl Step {
         }
         push_handles(payload, &self.painted, MAX_WATCHED_PAINTINGS, "too many painted")?;
         push_handles(payload, &self.cycle_ended, MAX_CYCLE_ENDS, "too many cycle ends")?;
-        push_count(payload, self.bounds.len(), MAX_TRACKED_DRAWINGS, "too many bounds")?;
-        for bounds in &self.bounds {
-            for number in [bounds.handle, bounds.x, bounds.y, bounds.width, bounds.height] {
-                payload.extend_from_slice(&number.to_be_bytes());
-            }
-        }
         push_count(payload, self.sound.len(), MAX_SOUND_REPORTS, "too many sound reports")?;
         for report in &self.sound {
             match report {
@@ -912,11 +906,6 @@ impl Step {
         }
         let painted = take_handles(fields, MAX_WATCHED_PAINTINGS, "too many painted")?;
         let cycle_ended = take_handles(fields, MAX_CYCLE_ENDS, "too many cycle ends")?;
-        let count = fields.count_u16(MAX_TRACKED_DRAWINGS, "too many bounds")?;
-        let mut bounds = Vec::with_capacity(count);
-        for _ in 0..count {
-            bounds.push(Bounds { handle: fields.i32()?, x: fields.i32()?, y: fields.i32()?, width: fields.i32()?, height: fields.i32()? });
-        }
         let count = fields.count_u16(MAX_SOUND_REPORTS, "too many sound reports")?;
         let mut sound = Vec::with_capacity(count);
         for _ in 0..count {
@@ -946,7 +935,7 @@ impl Step {
             audio_values.push(AudioValues { context, values });
         }
         let render_share = if fields.flag("render share")? { Some(crate::sound::RenderShare::read(fields)?) } else { None };
-        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, bounds, sound, faults, audio_values, render_share };
+        let step = Self { sequence, tick, missed, flags, events, painted, cycle_ended, sound, faults, audio_values, render_share };
         step.check()?;
         Ok(step)
     }

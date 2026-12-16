@@ -14,6 +14,7 @@ use super::limits::{DEFAULT_SPRITE_LAYER, KEEP_LAYER, MAX_OBJECT_FRAMES};
 use crate::host::{Host, Input, InputPayload, Payload, Reply};
 use crate::ops::{EventKind, Op};
 use crate::random::SEED_BYTES;
+use crate::teletext::limits::MAX_ID_BYTES;
 
 const PAGE: i32 = 2;
 /// A Passive Local Object of one character, as the page defines it.
@@ -284,7 +285,7 @@ fn an_unknown_id_and_a_value_out_of_range_change_nothing() {
     ] {
         refused(&sprite(&mut host, "t", made), bound);
     }
-    let long_class = format!(r#","class":"{}""#, "c".repeat(65));
+    let long_class = format!(r#","class":"{}""#, "c".repeat(MAX_ID_BYTES + 1));
     refused(&sprite(&mut host, "t", &of_public(1, 1, 1, &long_class)), "MAX_ID_BYTES");
     for made in [
         r#"{"frames":["nothing"],"row":1,"column":1,"rows":1,"columns":1}"#,

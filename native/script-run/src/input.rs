@@ -36,7 +36,6 @@
 //! | `cycleend H` | `cycleend` on the thing `H` |
 //! | `cue VOICE CUE`, `ended VOICE` | `cue` and `ended` on `nt.sound` |
 //! | `fault CODE BOUND` | `fault` |
-//! | `bounds H X Y WIDTH HEIGHT` | a tracked drawing's bounds |
 //!
 //! A thing is named by its handle number, as the developer view writes
 //! it; `x` and `y` are in the renderer's own units (section 4.4). The
@@ -47,7 +46,7 @@ use core::fmt::Write as _;
 use decoder::scripts::manifest::Manifest;
 use neoteletext_script::limits::{MAX_KEY_NAME_BYTES, MAX_POINTER_OBJECTS, MAX_TEXT_EVENT_BYTES, MAX_URL_BYTES};
 use neoteletext_script::ops::{KeyBit, NavigateCause, PointerAction};
-use protocol::script::{Bounds, Event, EventKind, FaultReport, MAX_BOUND_NAME_BYTES, MAX_EVENT_PAYLOAD_BYTES, SoundReport};
+use protocol::script::{Event, EventKind, FaultReport, MAX_BOUND_NAME_BYTES, MAX_EVENT_PAYLOAD_BYTES, SoundReport};
 
 use crate::limits::{KEY_HOLD_TICKS, KEY_SPACING_TICKS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS, MAX_INPUT_LINE_BYTES, MAX_TICKS};
 
@@ -107,8 +106,6 @@ pub enum Item {
     Sound(SoundReport),
     /// A bound the decoder held the script to.
     Fault(FaultReport),
-    /// A tracked drawing's bounds.
-    Bounds(Bounds),
 }
 
 /// How `render --keys` names the space bar.
@@ -422,16 +419,6 @@ fn items(kind: &str, rest: &str) -> Result<Vec<Item>, String> {
                 return Err(format!("the bound `{bound}` is not a name in capitals of at most {MAX_BOUND_NAME_BYTES} bytes"));
             }
             Ok(vec![Item::Fault(FaultReport { code: whole(code, "the fault's code")?, bound: (*bound).to_owned() })])
-        }
-        "bounds" => {
-            let [handle, x, y, width, height] = words.as_slice() else { return Err("a bounds line is `bounds H X Y WIDTH HEIGHT`".into()) };
-            Ok(vec![Item::Bounds(Bounds {
-                handle: whole(handle, "the drawing's handle")?,
-                x: whole(x, "x")?,
-                y: whole(y, "y")?,
-                width: whole(width, "the width")?,
-                height: whole(height, "the height")?,
-            })])
         }
         other => Err(format!("`{other}` is not a kind of input line")),
     }

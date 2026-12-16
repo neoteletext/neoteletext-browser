@@ -12,7 +12,7 @@ use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::limits::AUDIO_CHANNELS;
 use neoteletext_rules::table::TargetKind;
 use protocol::script::batch::{Batch, MAX_WHEEL_THINGS, SoundOperation};
-use protocol::script::{Bounds, FaultReport, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_FAULTS, MAX_TRACKED_DRAWINGS, SoundReport};
+use protocol::script::{FaultReport, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_FAULTS, SoundReport};
 
 use super::limits::{FAULT_ANIMATION_SKIPPED, FAULT_ANIMATION_SLOWED};
 use crate::Engine;
@@ -34,9 +34,6 @@ enum Voice {
 /// found since the last step.
 #[derive(Debug, Default)]
 pub(super) struct Reports {
-    /// The drawings whose bounds a script tracks (the batch's section
-    /// WATCH), by handle.
-    tracked: Vec<i32>,
     /// The things that take the wheel, by handle.
     wheel: Vec<i32>,
     /// The cycles that run once and have not ended: the thing's handle
@@ -84,7 +81,6 @@ impl Hovered {
 #[derive(Default)]
 pub(super) struct Told {
     pub(super) cycle_ended: Vec<i32>,
-    pub(super) bounds: Vec<Bounds>,
     pub(super) sound: Vec<SoundReport>,
     pub(super) faults: Vec<FaultReport>,
 }
@@ -105,13 +101,8 @@ impl Reports {
     /// A batch was applied to the page `at`: what it asks to have watched,
     /// the cycles its operations start and end, and the sounds it starts.
     pub(super) fn applied(&mut self, at: ScriptPage, batch: &Batch) {
-        if let Some(watch) = &batch.watch {
-            if let Some(tracked) = &watch.tracked {
-                self.tracked = tracked.iter().copied().take(MAX_TRACKED_DRAWINGS).collect();
-            }
-            if let Some(wheel) = &watch.wheel {
-                self.wheel = wheel.iter().copied().take(MAX_WHEEL_THINGS).collect();
-            }
+        if let Some(wheel) = batch.watch.as_ref().and_then(|watch| watch.wheel.as_ref()) {
+            self.wheel = wheel.iter().copied().take(MAX_WHEEL_THINGS).collect();
         }
         // Sprites declared again, and a record of every object, forget
         // every cycle; the script host says each again after it
@@ -257,23 +248,9 @@ impl Reports {
         !(self.cycle_ended.is_empty() && self.sound.is_empty() && self.faults.is_empty())
     }
 
-    /// What the next step tells, with the tracked drawings' bounds as
-    /// they stand; a drawing that has none is left out.
-    pub(super) fn take(&mut self, at: Option<ScriptPage>, engine: &Engine) -> Told {
-        let bounds = at.map_or_else(Vec::new, |at| {
-            let of = |handle: &i32| {
-                let bounds = engine.script_thing(at, *handle)?.bounds?;
-                Some(Bounds {
-                    handle: *handle,
-                    x: bounds.left,
-                    y: bounds.top,
-                    width: bounds.right.saturating_sub(bounds.left),
-                    height: bounds.bottom.saturating_sub(bounds.top),
-                })
-            };
-            self.tracked.iter().filter_map(of).collect()
-        });
-        Told { cycle_ended: core::mem::take(&mut self.cycle_ended), bounds, sound: core::mem::take(&mut self.sound), faults: core::mem::take(&mut self.faults) }
+    /// What the next step tells.
+    pub(super) fn take(&mut self) -> Told {
+        Told { cycle_ended: core::mem::take(&mut self.cycle_ended), sound: core::mem::take(&mut self.sound), faults: core::mem::take(&mut self.faults) }
     }
 
     /// The things that take the wheel, by handle, as the script host

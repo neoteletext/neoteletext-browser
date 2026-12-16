@@ -21,8 +21,13 @@ const _: () = assert!(regis::SCREEN_HEIGHT <= i16::MAX as u32);
 /// (script-api.md section 6.3; DEC-7732 version 5 item 3).
 pub const DEFINABLE_LOCATIONS: usize = 7;
 /// The longest id of a drawing or macrograph, in bytes (`NtId`,
-/// script-api.md section 3.9).
-pub const MAX_ID_BYTES: usize = 64;
+/// script-api.md section 3.9): `MAX_UI_ID_BYTES` by name, one bound for
+/// every renderer and the components. 255 since limits audit R-10
+/// (DEC-8338), from 64: the full page of `MOST_DRAWINGS` drawings with
+/// ids this long was measured within `MAX_HOST_STATE_BYTES`
+/// (`MEASURED_FULL_REGIS_PAGE_BYTES`). An id is the host's own, never
+/// sent to the renderer.
+pub const MAX_ID_BYTES: usize = crate::ui::limits::MAX_UI_ID_BYTES;
 /// The entries of the ReGIS colour map (the VT340's sixteen; `S(M n(…))`,
 /// the manual's chapter 2, "Output Mapping").
 pub const REGIS_COLOURS: usize = 16;
@@ -65,11 +70,12 @@ pub const OVERLAY_LAYER: i32 = LAYERS - 1;
 pub const MIN_COORDINATE: i32 = regis::limits::MIN_COORDINATE;
 /// See [`MIN_COORDINATE`].
 pub const MAX_COORDINATE: i32 = regis::limits::MAX_COORDINATE;
-/// The most entries of a frame list: the frames the rule table's
-/// animation operations can name, 0 to its `MAX_FRAME` (the engine's, by
-/// name). The renderer holds lists of up to `MAX_FRAME_ENTRIES`; a longer
-/// list here would hold entries no operation can show.
-pub const MAX_OBJECT_FRAMES: usize = neoteletext_rules::limits::MAX_FRAME as usize + 1;
+/// The most entries of a frame list: the renderer's `MAX_FRAME_ENTRIES`,
+/// by the name the specification and the limits card give it (section
+/// 10.6; TODO-8127: the host refused under the teletext and NAPLPS name
+/// `MAX_OBJECT_FRAMES`). Every entry is one the rule table's animation
+/// operations can name, frames 0 to its `MAX_FRAME` (asserted below).
+pub const MAX_FRAME_ENTRIES: usize = regis::limits::MAX_FRAME_ENTRIES;
 /// The highest frame an animation operation names (the rule table's).
 pub const MAX_FRAME: i32 = neoteletext_rules::limits::MAX_FRAME as i32;
 /// The longest period of a cycle, in ticks (the rule table's).
@@ -82,8 +88,6 @@ pub const MAX_LOOK: i32 = neoteletext_rules::limits::MAX_LOOK as i32;
 /// The most drawings whose painting is watched (the link's bound, which
 /// is the renderer's).
 pub const MAX_WATCHED_PAINTINGS: usize = protocol::script::MAX_WATCHED_PAINTINGS;
-/// The most drawings whose bounds are reported with each step (the link's).
-pub const MAX_TRACKED_DRAWINGS: usize = protocol::script::MAX_TRACKED_DRAWINGS;
 /// The most drawings that take the wheel (the link's).
 pub const MAX_WHEEL_THINGS: usize = protocol::script::batch::MAX_WHEEL_THINGS;
 /// The most points of one `polyline` or `polygon`: the library's one bound.
@@ -115,9 +119,16 @@ pub const MAX_PATTERN_MULTIPLIER: i32 = regis::limits::MAX_PATTERN_MULTIPLIER.ca
 pub const MACROGRAPHS: usize = regis::limits::MACROGRAPHS;
 /// The bytes all macrographs hold together (the renderer's cap, by name).
 pub const MAX_MACROGRAPH_BYTES: usize = regis::limits::MAX_MACROGRAPH_BYTES;
-/// The longest name `colours.define` takes, in bytes (this work package's
-/// choice: the specification bounds no name).
-pub const MAX_COLOUR_NAME_BYTES: usize = 32;
+/// The longest name `outputMap.define` takes, in bytes: the longest label,
+/// `MAX_LABEL_BYTES` (255), by name, as the NAPLPS host holds its colour
+/// names (limits audit R-6, 16 December 2026, DEC-8338). It was 32, this
+/// work package's choice, unpublished. A name is the host's own
+/// bookkeeping, never sent to the renderer, held at most once for each of
+/// the seven definable locations and charged its bytes to
+/// `MAX_HOST_STATE_BYTES` when defined, so 255 bytes costs at most 1,785
+/// bytes a context; the label's figure gives one length for every short
+/// name a script gives a thing.
+pub const MAX_COLOUR_NAME_BYTES: usize = super::MAX_LABEL_BYTES;
 /// The greatest hue, lightness and saturation ReGIS takes (the manual's
 /// chapter 2: hue in degrees, the others in percent).
 pub const MAX_HUE: i32 = 360;
@@ -140,4 +151,5 @@ const _: () = assert!(super::MAX_BATCH_BYTES <= regis::limits::MAX_STAGED_BYTES)
 const _: () = assert!(MAX_WATCHED_PAINTINGS == regis::limits::MAX_WATCHED_PAINTINGS);
 // A label the link carries is one the renderer takes (its string bound).
 const _: () = assert!(super::MAX_LABEL_BYTES <= regis::limits::MAX_STRING_BYTES);
-const _: () = assert!(MAX_OBJECT_FRAMES <= regis::limits::MAX_FRAME_ENTRIES);
+// Every entry of a frame list can be shown by an animation operation.
+const _: () = assert!(MAX_FRAME_ENTRIES <= neoteletext_rules::limits::MAX_FRAME as usize + 1);

@@ -325,32 +325,47 @@ fn plain(text: &str, language: Option<&str>) -> bool {
 /// has no set for that, as a page's is.
 ///
 /// # Errors
-/// A `RangeError` for a string past `MAX_TEXT_CHARS` or
-/// `MAX_STRING_BYTES`; a `TypeError` for a language the engine does not
-/// write, or a character none of its sets shows.
+/// A `RangeError` for text in the provided sets past `MAX_TEXT_CHARS`;
+/// a `TypeError` for a language the engine does not write, or a
+/// character none of its sets shows.
 pub(in crate::host) fn written(text: &str, language: Option<&str>, own: &str) -> Result<(Vec<u8>, i64), Reply> {
-    if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(range("MAX_TEXT_CHARS", &format!("a string is at most {MAX_TEXT_CHARS} characters")));
-    }
     if plain(text, language) {
-        // VT section 1.3.2.3: a quote inside the string is doubled, so
-        // that no text can end the string it is in.
+        // Printable ASCII in alphabet 0 never becomes picture text, so the
+        // engine's run of picture text (`MAX_TEXT_CHARS`) does not bind it
+        // (TODO-8119 option 2, limits audit R-8): it is written as quoted
+        // strings each within `MAX_STRING_BYTES`, the receiver's string
+        // (VT section 7.2), which one text command draws one after
+        // another, so that only the call's own bound (`MAX_HOST_BYTES`)
+        // and the drawing's contents bound how long it is.
         let mut bytes = Vec::with_capacity(text.len().saturating_add(2));
-        bytes.push(QUOTE);
-        for byte in text.bytes() {
-            if byte == QUOTE {
-                bytes.push(QUOTE);
-            }
-            bytes.push(byte);
-        }
-        bytes.push(QUOTE);
-        if bytes.len().saturating_sub(2) > MAX_STRING_BYTES {
-            return Err(range("MAX_STRING_BYTES", &format!("a quoted string is at most {MAX_STRING_BYTES} bytes after encoding (VT section 7.2)")));
-        }
+        quoted_strings(text.as_bytes(), &mut bytes);
         let cells = i64::try_from(text.len()).unwrap_or(i64::MAX);
         return Ok((bytes, cells));
     }
     provided(text, language.unwrap_or(""), own)
+}
+
+/// Appends `codes`, printable ASCII, as quoted strings of a text command,
+/// each within `MAX_STRING_BYTES` with its quotes doubled (VT section
+/// 1.3.2.3: a quote inside the string is doubled, so that no text can end
+/// the string it is in), a space between two so that the second's
+/// opening quote is not read as a doubled quote of the first.
+fn quoted_strings(codes: &[u8], out: &mut Vec<u8>) {
+    let mut length = 0_usize;
+    out.push(QUOTE);
+    for &code in codes {
+        let width = if code == QUOTE { 2 } else { 1 };
+        if length.saturating_add(width) > MAX_STRING_BYTES {
+            out.extend_from_slice(&[QUOTE, b' ', QUOTE]);
+            length = 0;
+        }
+        out.push(code);
+        if code == QUOTE {
+            out.push(code);
+        }
+        length = length.saturating_add(width);
+    }
+    out.push(QUOTE);
 }
 
 /// `text` in NeoTeletext's provided sets (alphabets 100 to 154), and the
@@ -502,35 +517,17 @@ pub(in crate::host) fn with_write(written: &[u8], controls: &[u8]) -> Vec<u8> {
 /// doubled one, so that the receiver draws it then, and leaves alphabet 0
 /// selected.
 const SELECT_ALPHABET_ZERO: &[u8] = b"T(A0)";
-/// The characters of one quoted string in alphabet 0: half the string's
-/// bound, since a quote inside it is written twice (VT section 1.3.2.3).
-const ALPHABET_ZERO_STRING_CHARS: usize = MAX_STRING_BYTES / 2;
-
 /// Appends `codes`, printable ASCII, as a text command in alphabet 0,
 /// which is selected between strings (a fresh drawing context selects
 /// it, `picture_text::regis` ends with it, and the raw escape may not
 /// select another): the codes as quoted strings, each within
-/// `MAX_STRING_BYTES` and a space between two so that the second's
-/// opening quote is not read as a doubled quote of the first, then
-/// `T(A0)`.
+/// `MAX_STRING_BYTES`, then `T(A0)`.
 fn in_alphabet_zero(codes: &[u8], out: &mut Vec<u8>) {
     if codes.is_empty() {
         return;
     }
     out.push(TEXT_COMMAND);
-    for (index, string) in codes.chunks(ALPHABET_ZERO_STRING_CHARS).enumerate() {
-        if index > 0 {
-            out.push(b' ');
-        }
-        out.push(QUOTE);
-        for &code in string {
-            out.push(code);
-            if code == QUOTE {
-                out.push(code);
-            }
-        }
-        out.push(QUOTE);
-    }
+    quoted_strings(codes, out);
     out.extend_from_slice(SELECT_ALPHABET_ZERO);
 }
 

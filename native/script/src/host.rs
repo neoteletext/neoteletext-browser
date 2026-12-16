@@ -929,7 +929,7 @@ impl Host {
             let painted = self.watched_paintings();
             if painted != self.painted_told {
                 self.painted_told.clone_from(&painted);
-                batch.watch = Some(Watch { painted: Some(painted), tracked: None, wheel: None });
+                batch.watch = Some(Watch { painted: Some(painted), wheel: None });
             }
         }
         self.naplps_take(&mut batch);

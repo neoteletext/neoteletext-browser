@@ -348,15 +348,17 @@ const _: () = assert!(MAX_BATCH_BYTES == neoteletext_web::consts::MAX_FRAME_BYTE
 /// one step, and `MAX_DRAWING_CONTENT_BYTES` of contents among them.
 /// Measured on 16 December 2026 by the test
 /// `the_most_drawings_and_their_most_contents_are_reached_together`
-/// (`tests/regis.rs`), which holds the host to it: 12,084,245 bytes with
-/// the drawings made, 12,190,063 while they all moved, 16,384,367 with
-/// the contents. The process's resident anonymous memory less its
-/// WebAssembly memory's growth was 16.26 MB at the same point, so the
-/// host's count is its real memory (rdm TODO-8142, DEC-8338). The
+/// (`tests/regis.rs`), which holds the host to it, with ids of 255 bytes
+/// (`MAX_ID_BYTES` since limits audit R-10): 14,376,245 bytes with the
+/// drawings made, 14,512,050 while they all moved, 18,706,354 with the
+/// contents. With ids of 64 bytes it was 12,084,245, 12,190,063 and
+/// 16,384,367, and the process's resident anonymous memory less its
+/// WebAssembly memory's growth was then 16.26 MB, so the host's count is
+/// its real memory (rdm TODO-8142, DEC-8338). The
 /// heaviest page of any renderer: a NAPLPS page's tables are at most
 /// 65,536 and 65,360 bytes, and a teletext page's are fixed (script-api.md
 /// section 10.6, "Host state by table").
-pub const MEASURED_FULL_REGIS_PAGE_BYTES: usize = 16_384_367;
+pub const MEASURED_FULL_REGIS_PAGE_BYTES: usize = 18_706_354;
 /// The most bytes the host holds for one container outside the
 /// WebAssembly memory: tables, staged output, the log, the shared store
 /// (script-api.md section 10.1 rule 7; the security review's finding
@@ -365,7 +367,7 @@ pub const MEASURED_FULL_REGIS_PAGE_BYTES: usize = 16_384_367;
 /// with gigabytes, with generous headroom over the largest measured
 /// legitimate use, never trimmed to it): the heaviest page measured, a
 /// ReGIS page with its drawings and their contents full
-/// ([`MEASURED_FULL_REGIS_PAGE_BYTES`], 16.4 MB), about four times over,
+/// ([`MEASURED_FULL_REGIS_PAGE_BYTES`], 18.7 MB), about 3.6 times over,
 /// so that a page may hold its renderer's tables full and as much again
 /// in timers, listeners, scopes, the shared store, the log and running
 /// animations (asserted below with the network buffers and the

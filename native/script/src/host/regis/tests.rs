@@ -227,11 +227,10 @@ fn ascii_the_sets_lack_is_written_in_alphabet_zero() {
     assert!(text("x[1]", "de").unwrap().contains("T'['T(A0)"));
     // The sets keep what they hold, an apostrophe among it.
     assert_eq!(text("~'", "en").unwrap(), "T'~'T(A0)T(A101)\"'\"T(A0)");
-    // A long string in alphabet 0 is split within the renderer's string
-    // bound, a space between two strings.
+    // The longest string in the sets' path is one string within the
+    // renderer's string bound (plain text past it is split: R-8's test).
     let long = text(&"|".repeat(crate::limits::MAX_TEXT_CHARS), "en").unwrap();
-    assert_eq!(long.matches('\'').count(), 4, "{long}");
-    assert!(long.contains("' '"), "{long}");
+    assert_eq!(long, format!("T'{}'T(A0)", "|".repeat(crate::limits::MAX_TEXT_CHARS)));
     read_back(&long);
     // Measured as drawn: a{b} is four cells of nine pixels (VT table 7-3),
     // every stretch in alphabet 0 counted.
@@ -473,4 +472,172 @@ fn a_step_of_base_commands_alone_ends_with_a_semicolon() {
     assert_eq!(sent(&mut host), "P[100,100]T(S4)'MMMM'D(S1(X0))D(C)", "the commit ends the step");
     host.begin_step(2);
     assert_eq!(sent(&mut host), "");
+}
+
+/// The message of a refusal, with whether it was a `RangeError`.
+fn refusal(reply: &Reply) -> (bool, &str) {
+    match reply {
+        Reply::Range(text) => (true, text),
+        Reply::Type(text) => (false, text),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// TODO-8129: a fault found inside an expanded macrograph call is kept,
+/// so a call seventeen deep is a `RangeError` naming
+/// `MAX_MACROGRAPH_DEPTH` (sixteen deep is taken), and a macrograph that
+/// calls itself is refused where it is defined (section 6.8; VT section
+/// 9.1). Before, the inner reading's fault was overwritten by the call's
+/// own verdict and both were accepted.
+#[test]
+fn a_macrograph_past_its_depth_or_calling_itself_is_refused() {
+    let mut host = host();
+    let define = |host: &mut Host, id: &str, body: &str| call(host, Op::RG_MACROGRAPH, &[], &format!(r#"{{ "id": "{id}", "contents": {body} }}"#));
+    assert!(matches!(define(&mut host, "depth-0", r#"[{ "position": [[1, 1]] }]"#), Reply::Int(_)));
+    for level in 1..=regis::limits::MAX_MACROGRAPH_DEPTH {
+        let made = define(&mut host, &format!("depth-{level}"), &format!(r#"[{{ "call": "depth-{}" }}]"#, level - 1));
+        assert!(matches!(made, Reply::Int(_)), "{level}: {made:?}");
+    }
+    let calling = |host: &mut Host, id: &str, deepest: usize| {
+        call(host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}", "drawing": {{ "contents": [{{ "call": "depth-{deepest}" }}] }} }}"#))
+    };
+    let deepest = regis::limits::MAX_MACROGRAPH_DEPTH - 1;
+    assert!(matches!(calling(&mut host, "at", deepest), Reply::Int(_)), "{} levels are taken", deepest + 1);
+    let past = calling(&mut host, "past", deepest + 1);
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_MACROGRAPH_DEPTH"), "{past:?}");
+    // A body that calls its own macrograph, once it is defined.
+    assert!(matches!(define(&mut host, "loop", r#"[{ "position": [[1, 1]] }]"#), Reply::Int(_)));
+    let itself = define(&mut host, "loop", r#"[{ "call": "loop" }]"#);
+    let (range, message) = refusal(&itself);
+    assert!(!range && message.contains("never calls the macrograph itself"), "{itself:?}");
+    // A body whose expansion breaks a rule where it is called: an open
+    // position stack inside it is still counted there.
+    assert!(matches!(define(&mut host, "push", r#"{ "regisText": "P(B)" }"#), Reply::Int(_)));
+    let opened = call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "open", "drawing": { "contents": [{ "call": "push" }] } }"#);
+    let (_, message) = refusal(&opened);
+    assert!(message.contains("UNBALANCED_STACK"), "{opened:?}");
+}
+
+/// TODO-8123, limits audit R-9: the text controls saved by T(B) are
+/// counted against the renderer's `MAX_TEXT_STACK`, so the save past it
+/// is a `RangeError` naming it, at the call, through typed commands and
+/// ReGIS text alike. Before, seventeen saves were accepted and the
+/// receiver dropped the seventeenth.
+#[test]
+fn the_text_controls_are_saved_at_most_max_text_stack_deep() {
+    let mut host = host();
+    let most = regis::limits::MAX_TEXT_STACK;
+    let typed = |saves: usize| {
+        let mut contents: Vec<&str> = vec![r#"{ "textControls": "save" }"#; saves];
+        contents.extend(vec![r#"{ "textControls": "restore" }"#; saves]);
+        format!("[{}]", contents.join(", "))
+    };
+    let at = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "at", "drawing": {{ "contents": {} }} }}"#, typed(most)));
+    assert!(matches!(at, Reply::Int(_)), "{at:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "past", "drawing": {{ "contents": {} }} }}"#, typed(most + 1)));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_TEXT_STACK"), "{past:?}");
+    let text = format!(r#"{{ "id": "text", "drawing": {{ "contents": {{ "regisText": "{}{}" }} }} }}"#, "T(B)".repeat(most + 1), "T(E)".repeat(most + 1));
+    let refused = call(&mut host, Op::RG_DRAWING, &[], &text);
+    let (range, message) = refusal(&refused);
+    assert!(range && message.starts_with("MAX_TEXT_STACK"), "{message}");
+    // Saves restored as they go never pass it.
+    let paired = format!(r#"{{ "id": "paired", "drawing": {{ "contents": {{ "regisText": "{}" }} }} }}"#, "T(B)T(E)".repeat(most + 1));
+    assert!(matches!(call(&mut host, Op::RG_DRAWING, &[], &paired), Reply::Int(_)));
+}
+
+/// TODO-8127: a frame list past its bound is a `RangeError` naming the
+/// renderer's `MAX_FRAME_ENTRIES`, the name the specification and the
+/// limits card give it, not the teletext and NAPLPS `MAX_OBJECT_FRAMES`.
+#[test]
+fn a_frame_list_past_its_bound_names_max_frame_entries() {
+    let mut host = host();
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "f" }"#);
+    let list = |entries: usize| vec![r#""f""#; entries].join(",");
+    let most = regis::limits::MAX_FRAME_ENTRIES;
+    let at = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "at", "drawing": {{ "frames": [{}] }} }}"#, list(most)));
+    assert!(matches!(at, Reply::Int(_)), "{at:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "past", "drawing": {{ "frames": [{}] }} }}"#, list(most + 1)));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_FRAME_ENTRIES"), "{past:?}");
+}
+
+/// Limits audit R-6: a colour's name is held to `MAX_LABEL_BYTES` (255),
+/// by name; it was 32, unpublished.
+#[test]
+fn a_colour_name_is_held_to_the_label_bound() {
+    let mut host = host();
+    let most = MAX_LABEL_BYTES;
+    let define = |host: &mut Host, name: &str| call(host, Op::RG_OUTPUT_MAP_DEFINE, &[], &format!(r#"{{ "name": "{name}", "color": {{ "l": 50 }} }}"#));
+    assert_eq!(define(&mut host, &"n".repeat(most)), Reply::Int(8));
+    let past = define(&mut host, &"m".repeat(most + 1));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_COLOUR_NAME_BYTES"), "{past:?}");
+}
+
+/// Limits audit R-7: a drawing's class names are bounded by the call and
+/// the host's state alone, charged their bytes; 1,024 bytes of them were
+/// refused naming `MAX_STRING_BYTES`, a bound of a string they never
+/// become.
+#[test]
+fn a_drawings_class_names_are_bounded_by_memory_alone() {
+    let mut host = host();
+    let names: Vec<String> = (0..400).map(|index| format!("class-{index:04}")).collect();
+    let class = names.join(" ");
+    assert!(class.len() > regis::limits::MAX_STRING_BYTES);
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "many", "drawing": {{ "class": "{class}" }} }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    assert_eq!(call(&mut host, Op::RG_SET, &[], r#"{ "target": ".class-0399", "attributes": { "x": 5 } }"#), Reply::Int(1));
+}
+
+/// TODO-8119 option 2, limits audit R-8: plain printable ASCII, written
+/// in alphabet 0, never becomes the engine's picture text, so it is not
+/// held to `MAX_TEXT_CHARS`: a long text is written as strings each
+/// within `MAX_STRING_BYTES`, quotes doubled, in one text command, and
+/// read back whole. Before, 1,001 characters were refused naming
+/// `MAX_TEXT_CHARS`.
+#[test]
+fn plain_text_past_max_text_chars_is_written_as_strings_within_the_string_bound() {
+    let mut host = host();
+    let text = format!("{}{}", "a".repeat(3_000), "'".repeat(700));
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "long", "drawing": {{ "contents": [{{ "text": "{text}" }}] }} }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    let written = encoded(&format!(r#"[{{ "text": "{text}" }}]"#), false).unwrap();
+    read_back(&written);
+    let mut reader = Reader::new();
+    let mut strings = Vec::new();
+    let mut text_of = |part: Part| {
+        if let Part::Text { bytes } = part {
+            strings.push(bytes);
+        }
+    };
+    reader.read(written.as_bytes(), &mut text_of);
+    // The last string's closing quote is told at the end, when no quote
+    // can follow it.
+    reader.finish(&mut text_of);
+    assert!(strings.len() > 1 && strings.iter().all(|bytes| *bytes <= regis::limits::MAX_STRING_BYTES), "{strings:?}");
+    // The reader counts a doubled quote once, as the receiver keeps it.
+    assert_eq!(strings.iter().sum::<usize>(), 3_000 + 700, "nothing lost");
+    assert_eq!(written.matches('T').count(), 1, "one text command: {written:.40}");
+}
+
+/// Limits audit R-10 (DEC-8338): an id is 1 to `MAX_LABEL_BYTES` (255)
+/// bytes in every renderer and the components, one grammar (section
+/// 3.9); the id past it is a `RangeError` naming `MAX_ID_BYTES`. It was
+/// 64 bytes, a starting value.
+#[test]
+fn an_id_is_as_long_as_a_label_in_every_renderer() {
+    let mut host = host();
+    let id = "i".repeat(MAX_LABEL_BYTES);
+    let made = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}" }}"#));
+    assert!(matches!(made, Reply::Int(_)), "{made:?}");
+    let past = call(&mut host, Op::RG_DRAWING, &[], &format!(r#"{{ "id": "{id}i" }}"#));
+    let (range, message) = refusal(&past);
+    assert!(range && message.starts_with("MAX_ID_BYTES"), "{past:?}");
+    assert_eq!(
+        [crate::teletext::limits::MAX_ID_BYTES, crate::ui::limits::MAX_UI_ID_BYTES, MAX_ID_BYTES],
+        [MAX_LABEL_BYTES; 3],
+        "teletext's ids, the components' and ReGIS's are one bound"
+    );
 }

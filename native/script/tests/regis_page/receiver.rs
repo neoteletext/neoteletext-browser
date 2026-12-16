@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use neoteletext_rules::animate::OperationKind;
 use neoteletext_script::limits::MAX_BATCH_BYTES;
-use protocol::script::{Batch, Bounds};
+use protocol::script::Batch;
 use regis::{Event as RegisEvent, ForcedLook, Picture, SCREEN_HEIGHT, SCREEN_WIDTH, Screen, Terminal};
 
 use super::common::view;
@@ -79,16 +79,10 @@ impl Receiver {
         picture
     }
 
-    /// The bounds of the drawings `numbers`, as a step reports them.
-    pub fn bounds(&self, numbers: &[u16]) -> Vec<Bounds> {
-        numbers
-            .iter()
-            .filter_map(|number| {
-                let found = self.terminal.bounds(*number)?;
-                let int = |value: u32| i32::try_from(value).unwrap();
-                Some(Bounds { handle: i32::from(*number), x: int(found.x), y: int(found.y), width: int(found.width), height: int(found.height) })
-            })
-            .collect()
+    /// The bounds of the drawing `number` in the picture: left, top,
+    /// width and height.
+    pub fn bounds(&self, number: u16) -> Option<(u32, u32, u32, u32)> {
+        self.terminal.bounds(number).map(|found| (found.x, found.y, found.width, found.height))
     }
 }
 

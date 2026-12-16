@@ -1525,4 +1525,76 @@ mod tests {
             assert_eq!(&*engine.prelude(parts).unwrap(), held);
         }
     }
+
+    /// Limits audit T-8 (DEC-8338, DEC-8220): the time to evaluate a script
+    /// of `MAX_SCRIPT_BYTES` and of larger sizes, and the QuickJS heap it
+    /// leaves held, for three shapes of source (many small functions, one
+    /// long string literal, one large array of numbers), to say whether
+    /// the size binds before the heap (`QUICKJS_HEAP_BYTES`). A script
+    /// past `MAX_SCRIPT_BYTES` is given here as `eval` gives one, without
+    /// its size check. Printed, not asserted.
+    #[test]
+    #[ignore = "a measurement, run by hand in a release build: cargo test --release -p neoteletext-script --lib script_size -- --ignored --nocapture"]
+    fn script_size_measurement() {
+        use core::fmt::Write as _;
+        const KIB: usize = 1024;
+        fn functions(size: usize) -> String {
+            let mut source = String::with_capacity(size + 64);
+            let mut index = 0_usize;
+            while source.len() < size {
+                let _ = writeln!(source, "function f{index}(a) {{ return a * {index} + 1; }}");
+                index += 1;
+            }
+            source
+        }
+        fn string(size: usize) -> String {
+            format!("var s = \"{}\";", "x".repeat(size.saturating_sub(12)))
+        }
+        fn numbers(size: usize) -> String {
+            let mut source = String::from("var a = [");
+            let mut index = 0_usize;
+            while source.len() < size {
+                let _ = write!(source, "{},", index % 100_000);
+                index += 1;
+            }
+            source.push_str("0];");
+            source
+        }
+        type Shape = (&'static str, fn(usize) -> String);
+        let shapes: [Shape; 3] = [("functions", functions), ("string", string), ("numbers", numbers)];
+        for size in [256 * KIB, 512 * KIB, MAX_SCRIPT_BYTES, 2 * MAX_SCRIPT_BYTES, 4 * MAX_SCRIPT_BYTES, 8 * MAX_SCRIPT_BYTES] {
+            for (name, make) in shapes {
+                let source = make(size);
+                let mut machine = opened();
+                let before = machine.heap_bytes();
+                let backstop = crate::clock::after(Duration::from_secs(60));
+                let deadline: Deadlines = backstop.into();
+                let length = i32::try_from(source.len()).unwrap();
+                let began = Instant::now();
+                let code = machine.enter(&machine.exports.alloc.clone(), length + 1, backstop).unwrap();
+                let label = machine.enter(&machine.exports.alloc.clone(), 2, backstop).unwrap();
+                let outcome = if code == 0 || label == 0 {
+                    "no room in the module".to_owned()
+                } else {
+                    machine.put(code, source.as_bytes()).unwrap();
+                    machine.put(code + length, &[0]).unwrap();
+                    machine.put(label, b"m\0").unwrap();
+                    let (bits, interrupted) = machine.enter_script(&machine.exports.eval.clone(), (ContextId::Page.number(), code, length, label, 1), deadline);
+                    match bits.and_then(|bits| machine.finish(bits, began, interrupted, backstop)) {
+                        Ok(entry) => entry.error.map_or_else(|| "ran".to_owned(), |error| format!("threw: {error:.60}")),
+                        Err(stop) => format!("stopped: {stop:?}"),
+                    }
+                };
+                let took = began.elapsed();
+                println!(
+                    "T-8 {name} {} KiB: {:.1} ms, heap {} KiB before, {} KiB after, linear memory {} KiB: {outcome}",
+                    source.len() / KIB,
+                    took.as_secs_f64() * 1e3,
+                    before / KIB,
+                    machine.heap_bytes() / KIB,
+                    machine.linear_bytes() / KIB
+                );
+            }
+        }
+    }
 }

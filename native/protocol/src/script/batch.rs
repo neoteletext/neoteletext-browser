@@ -25,8 +25,8 @@ use neoteletext_rules::limits::{AUDIO_CHANNELS, BANK_CODEC, FIRST_FAMILY, LAST_F
 
 use super::sound::{MAX_STREAM_MILLISECONDS, MAX_STREAM_RATE, MIN_STREAM_RATE, PLAY_AFTER, PLAY_LOOP, STREAM_PAUSED, StreamControl, push_name, read_name};
 use super::{
-    CONTEXTS, ContextId, FailReason, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_STEP_EVENTS, MAX_TITLE_BYTES, MAX_TRACKED_DRAWINGS,
-    MAX_WATCHED_PAINTINGS, check_log, check_plain, pack, push_handles, take_handles, unpack,
+    CONTEXTS, ContextId, FailReason, MAX_LABEL_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_STEP_EVENTS, MAX_TITLE_BYTES, MAX_WATCHED_PAINTINGS, check_log,
+    check_plain, pack, push_handles, take_handles, unpack,
 };
 use crate::web::MAX_URL_BYTES;
 use crate::{Fields, MAX_PAYLOAD, ProtocolError, push_bytes, push_count};
@@ -669,16 +669,18 @@ pub struct Watch {
     /// The things whose painting is reported, at most
     /// [`MAX_WATCHED_PAINTINGS`].
     pub painted: Option<Vec<i32>>,
-    /// The drawings whose bounds are reported, at most
-    /// [`MAX_TRACKED_DRAWINGS`].
-    pub tracked: Option<Vec<i32>>,
     /// The things that take the wheel, at most [`MAX_WHEEL_THINGS`].
     pub wheel: Option<Vec<i32>>,
 }
 
-/// The bits that say which of [`Watch`]'s lists a section holds, in its
-/// fields' order from bit 0.
+/// The bits that say which of [`Watch`]'s lists a section holds: the
+/// things painted at bit 0 and the wheel's at bit 2. Bit 1 named the
+/// drawings whose bounds a step reported, withdrawn (limits audit R-4,
+/// DEC-8338: `MAX_TRACKED_DRAWINGS` in `script.rs`), and a section that
+/// sets it is refused.
 const WATCH_LISTS: usize = 3;
+/// The bit of the withdrawn tracked list.
+const WATCH_WITHDRAWN: usize = 1;
 
 /// A label for a thing whose record carries none: a teletext sprite or
 /// control.
@@ -1343,7 +1345,7 @@ impl Watch {
     /// The lists with their bounds, in the order of the bits that say
     /// which are held.
     fn lists(&self) -> [(&Option<Vec<i32>>, usize); WATCH_LISTS] {
-        [(&self.painted, MAX_WATCHED_PAINTINGS), (&self.tracked, MAX_TRACKED_DRAWINGS), (&self.wheel, MAX_WHEEL_THINGS)]
+        [(&self.painted, MAX_WATCHED_PAINTINGS), (&None, 0), (&self.wheel, MAX_WHEEL_THINGS)]
     }
 
     fn write(&self, body: &mut Vec<u8>) -> Result<(), ProtocolError> {
@@ -1361,10 +1363,11 @@ impl Watch {
 
     fn read(section: &mut Fields<'_>) -> Result<Self, ProtocolError> {
         let held: [bool; WATCH_LISTS] = unpack(section.u8()?, "watch lists")?;
-        hold(held.contains(&true), "watch lists")?;
+        hold(held.contains(&true) && !held.get(WATCH_WITHDRAWN).copied().unwrap_or(false), "watch lists")?;
         let mut watch = Self::default();
         let bounds = watch.lists().map(|(_, most)| most);
-        for ((list, held), most) in [&mut watch.painted, &mut watch.tracked, &mut watch.wheel].into_iter().zip(held).zip(bounds) {
+        let mut withdrawn = None;
+        for ((list, held), most) in [&mut watch.painted, &mut withdrawn, &mut watch.wheel].into_iter().zip(held).zip(bounds) {
             if held {
                 *list = Some(take_handles(section, most, "too many watched")?);
             }

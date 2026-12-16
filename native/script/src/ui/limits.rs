@@ -16,8 +16,13 @@ pub const MAX_COMPONENTS: usize = 64;
 pub const MAX_UI_ITEMS: usize = 256;
 /// The most bytes of the options one call gives, as JSON text.
 pub const MAX_UI_OPTION_BYTES: usize = 16_384;
-/// The most bytes of a component's `id`.
-pub const MAX_UI_ID_BYTES: usize = 64;
+/// The most bytes of a component's `id`, and of an id a NAPLPS script
+/// gives a thing (script-api.md section 3.9, `NtId`): the longest label,
+/// `MAX_LABEL_BYTES` (255), by name, as every renderer's id (limits audit
+/// R-10, DEC-8338; it was 64, a starting value). The full ReGIS page
+/// with ids this long was measured within `MAX_HOST_STATE_BYTES`
+/// (`MEASURED_FULL_REGIS_PAGE_BYTES`, `crate::limits`).
+pub const MAX_UI_ID_BYTES: usize = crate::limits::MAX_LABEL_BYTES;
 /// The most bytes the host holds for every component's options together
 /// (section 10.6's `MAX_UI_STATE_BYTES`).
 pub const MAX_UI_STATE_BYTES: usize = 262_144;

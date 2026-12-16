@@ -971,16 +971,16 @@ fn a_pointer_on_a_sprite_is_told_its_cell_within_it_and_its_coming_and_going() {
 
 /// Section 11.2 (TODO-7379 item 3; TODO-7382 step 2(f) and (g)): a step
 /// reports what the decoder's own renderers say of the things a script
-/// asked about: the bounds of a tracked thing as it stands, a cycle that
-/// ran once and has ended, by the thing's handle, and an animation
-/// operation that did nothing as a fault; and the wheel is a script's
-/// only over a thing its batch named to take it.
+/// asked about: a cycle that ran once and has ended, by the thing's
+/// handle, and an animation operation that did nothing as a fault; and
+/// the wheel is a script's only over a thing its batch named to take it.
+/// (The bounds of tracked things were withdrawn: limits audit R-4.)
 #[test]
-fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_its_things() {
+fn a_step_reports_an_ended_cycle_a_fault_and_the_wheel_only_on_its_things() {
     use neoteletext_rules::animate::{Operation, OperationKind};
     use neoteletext_rules::table::Target;
+    use protocol::script::FaultReport;
     use protocol::script::batch::Watch;
-    use protocol::script::{Bounds, FaultReport};
     let (mut fixture, _, _) = Fixture::started();
     fixture.answer(sprite_batch(0));
     written(&mut fixture.out);
@@ -988,23 +988,15 @@ fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_it
     // PAGE claims no wheel and the batch named no thing: nothing is sent.
     fixture.order(wheel(50));
     assert_eq!(fixture.steps(), vec![], "no wheel event off a thing that takes it");
-    // The script tracks sprite 1, cycles it once and animates a sprite
+    // The script cycles sprite 1 once and animates a sprite
     // that does not exist.
     fixture.at_tick(2);
     let asked = fixture.steps();
     assert_eq!(asked.len(), 1);
-    assert_eq!(
-        (asked[0].bounds.as_slice(), asked[0].cycle_ended.as_slice(), asked[0].faults.as_slice()),
-        (&[][..], &[][..], &[][..]),
-        "nothing asked about yet"
-    );
+    assert_eq!((asked[0].cycle_ended.as_slice(), asked[0].faults.as_slice()), (&[][..], &[][..]), "nothing asked about yet");
     let cycle = Operation { target: Target::object(1), kind: OperationKind::Cycle { first: 0, last: 1, period: 2, once: true } };
     let nothing = Operation { target: Target::object(9), kind: OperationKind::Show };
-    fixture.answer(Batch {
-        animate: Some(vec![cycle, nothing]),
-        watch: Some(Watch { painted: None, tracked: Some(vec![1, 9]), wheel: Some(vec![1]) }),
-        ..Batch::new(asked[0].sequence)
-    });
+    fixture.answer(Batch { animate: Some(vec![cycle, nothing]), watch: Some(Watch { painted: None, wheel: Some(vec![1]) }), ..Batch::new(asked[0].sequence) });
     written(&mut fixture.out);
     assert!(fixture.scripts.due_us(&fixture.engine).is_some(), "the loop wakes to see the cycle end");
     // The decoder's animation runs on to the cycle's last frame.
@@ -1016,15 +1008,10 @@ fn a_step_reports_tracked_bounds_an_ended_cycle_a_fault_and_the_wheel_only_on_it
     let told = fixture.steps();
     assert_eq!(told.len(), 1, "a step is owed for what there is to report");
     assert_eq!(told[0].cycle_ended, vec![1]);
-    assert_eq!(
-        told[0].bounds,
-        vec![Bounds { handle: 1, x: 120, y: 140, width: 36, height: 40 }],
-        "the sprite's cells in the picture's pixels; a thing that is not there has none"
-    );
     assert_eq!(told[0].faults, vec![FaultReport { code: limits::FAULT_ANIMATION_SKIPPED.0, bound: limits::FAULT_ANIMATION_SKIPPED.1.to_owned() }]);
     fixture.answer(Batch::new(told[0].sequence));
     written(&mut fixture.out);
-    // Told once: the next step says the bounds again and nothing else.
+    // Told once: the next step says nothing more.
     fixture.at_tick(60);
     let later = fixture.steps();
     assert!(later.iter().all(|step| step.cycle_ended.is_empty() && step.faults.is_empty()), "{later:?}");
@@ -1062,7 +1049,7 @@ fn a_wheel_sprite_that_is_not_detectable_takes_the_wheel_and_leaves_the_pointer_
     fixture.answer(Batch {
         teletext_enhancement: Some(body),
         sprites: Some(vec![sprite]),
-        watch: Some(Watch { painted: None, tracked: None, wheel: Some(vec![1]) }),
+        watch: Some(Watch { painted: None, wheel: Some(vec![1]) }),
         ..Batch::new(0)
     });
     written(&mut fixture.out);
@@ -1287,4 +1274,75 @@ fn a_bare_numbers_script_makes_no_blank_page_of_a_page_of_sub_pages() {
     assert_eq!(fixture.engine.script_renderer(0x102, 1), Some(Renderer::Teletext));
     fixture.order(source(ContextId::Page, 0x103, "103.js", PAGE));
     assert_eq!(fixture.engine.script_renderer(0x103, 0), Some(Renderer::Teletext), "a page with no file is a JavaScript page, made blank");
+}
+
+/// Limits audit R-5 (DEC-8338, DEC-8220): what the decoder's time to
+/// apply a second's script output at `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`
+/// is, for each renderer, as `answer` applies it (parsing, checking and
+/// staging, a ReGIS commit's measuring of its drawings, NAPLPS drawing,
+/// teletext rows): four batches of nearly `MAX_BATCH_BYTES` each, each
+/// on a fresh decoder so that no meter holds one back. Printed, not
+/// asserted: the figures set the rate (`limits.rs`).
+#[test]
+#[ignore = "a measurement, run by hand in a release build: cargo test --release -p neoteletext-decoder --lib a_second_of_output -- --ignored --nocapture"]
+fn a_second_of_output_at_the_rate_is_applied_in_the_time_measured() {
+    use protocol::script::batch::MAX_BATCH_BYTES;
+    use std::time::Instant;
+    const REGIS_PAGE: &[u8] = b"/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"1\"]} */";
+    const NAPLPS_PAGE: &[u8] = b"/*! nt {\"api\":1,\"renderer\":\"naplps\",\"keys\":[\"1\"]} */";
+    let batches = limits::MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND / MAX_BATCH_BYTES;
+    // The room a batch keeps for its own fields.
+    let output = MAX_BATCH_BYTES - 1024;
+    let script_page = |page: &[u8]| {
+        let mut fixture = Fixture::new();
+        fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+        fixture.order(source(ContextId::Page, 0x300, "300.js", page));
+        fixture.show(Some(0x300));
+        fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+        written(&mut fixture.out);
+        fixture
+    };
+    let timed = |name: &str, make: &dyn Fn() -> Fixture, batch: &dyn Fn(u32) -> Batch| {
+        let mut total = 0.0_f64;
+        let mut applied = 0;
+        for index in 0..batches {
+            let mut fixture = make();
+            // Each on a fresh decoder, as the answer to its first step.
+            let batch = batch(0);
+            let start = Instant::now();
+            applied += usize::from(fixture.answer(batch).applied);
+            total += start.elapsed().as_secs_f64();
+            assert_eq!(fixture.scripts.stopped(), None, "{name} {index}");
+        }
+        println!("R-5 {name}: {batches} batches ({applied} applied) of about {output} bytes: {:.2} ms a MiB", total * 1e3);
+    };
+    let rows = output / (1 + neoteletext_core::consts::COLUMNS);
+    timed("teletext rows", &|| Fixture::started().0, &|sequence| Batch {
+        teletext_rows: Some(vec![TeletextRow { row: 1, codes: [b'Z'; 40] }; rows]),
+        ..Batch::new(sequence)
+    });
+    // ReGIS: drawings of 4 KiB of short lines each, then one commit.
+    let regis = |piece: &str| {
+        let mut bytes = Vec::new();
+        let mut number = 1_u32;
+        while bytes.len() + 4200 < output {
+            bytes.extend_from_slice(format!("D(B{number})P[{},{}]", number % 900, number % 500).as_bytes());
+            while bytes.len() % 4096 < 4000 {
+                bytes.extend_from_slice(piece.as_bytes());
+            }
+            bytes.extend_from_slice(b"D(E)");
+            number += 1;
+        }
+        bytes.extend_from_slice(b"D(C)");
+        bytes
+    };
+    let lines = regis("V[+9,+9]V[-9,-9]");
+    timed("regis lines", &|| script_page(REGIS_PAGE), &|sequence| Batch { regis: Some(lines.clone()), ..Batch::new(sequence) });
+    let text = regis("T'ABCDEFGHIJ'");
+    timed("regis text", &|| script_page(REGIS_PAGE), &|sequence| Batch { regis: Some(text.clone()), ..Batch::new(sequence) });
+    // NAPLPS: text characters, each drawn in the unit screen.
+    timed("naplps text", &|| script_page(NAPLPS_PAGE), &|sequence| Batch {
+        naplps: Some(NaplpsAppend { new_generation: true, bytes: vec![b'A'; output] }),
+        ..Batch::new(sequence)
+    });
 }

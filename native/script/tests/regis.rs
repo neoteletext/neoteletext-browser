@@ -26,7 +26,7 @@ use neoteletext_script::Container;
 use neoteletext_script::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MOST_DRAWINGS};
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, MEASURED_FULL_REGIS_PAGE_BYTES, WASM_MEMORY_BYTES};
 use neoteletext_script::ops::PointerAction;
-use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer};
+use protocol::script::{ContextId, ContextOpen, EventKind, Renderer};
 use receiver::{GOLDEN_FORMAT, Receiver, keep};
 use regis::ViewerState;
 
@@ -504,7 +504,7 @@ setInterval(() => {
 }
 
 /// A page makes `MOST_DRAWINGS` drawings (12,157), each with the
-/// longest id a script may give (`MAX_ID_BYTES`, 64 bytes), 500 a step
+/// longest id a script may give (`MAX_ID_BYTES`, 255 bytes), 500 a step
 /// as neoteletext-common's conformance pages 207 and 2F2 make them; one
 /// more is refused naming `MOST_DRAWINGS`; it then moves every one of
 /// them in one step, and fills them with contents to exactly
@@ -525,7 +525,7 @@ const drawings = () => nt.budget().renderer.drawings;
 const contents = () => nt.budget().renderer.contentsBytes;
 const hostBytes = () => nt.budget().hostBytes;
 // The longest id a script may give (MAX_ID_BYTES, section 3.9).
-const id = (n) => ("d" + n).padEnd(64, "-");
+const id = (n) => ("d" + n).padEnd(g.limits.maxIdBytes, "-");
 const sized = (bytes) => {
   const extents = Math.min(g.limits.maxPoints, 2 * Math.floor((bytes - 1) / 8));
   const text = "P" + "[+1][-1]".repeat(extents / 2);
@@ -850,7 +850,7 @@ fn the_game_example_runs_and_matches_its_kept_picture() {
     assert_eq!(log, Vec::<String>::new());
     // The boat is drawing 4, at its stop.
     assert_eq!(receiver.terminal.drawing_position(4), Some((880, 428)));
-    assert_eq!(receiver.bounds(&[4]), vec![Bounds { handle: 4, x: 880, y: 428, width: 80, height: 21 }]);
+    assert_eq!(receiver.bounds(4), Some((880, 428, 80, 21)));
     println!("the game: {} commits, {} bytes of ReGIS, {notes} crates caught in 400 steps", receiver.commits, receiver.bytes);
     keep(GOLDEN, "example-game-after-400-steps", &mut receiver, &mut wrong);
     assert!(wrong.is_empty(), "pictures differ from tests/golden/regis.txt (format {GOLDEN_FORMAT}):\n{}", wrong.join("\n"));
