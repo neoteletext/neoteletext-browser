@@ -1084,3 +1084,23 @@ fn the_decoder_of_a_script_page_is_told_the_drawing_hovered_and_pressed() {
     viewer.core.intent(pointer((50, 300), false)).unwrap();
     assert_eq!(told(&mut viewer), [RegisViewer { hovered: 0, pressed: 0, typing: true }]);
 }
+
+/// Finding S-15 (TODO-7281): a script's log line is shown in the
+/// browser's console with no control character and no character that
+/// reorders or hides text, so a page cannot rewrite a developer's screen or
+/// disguise a line; it is written nowhere else (the trusted core keeps it
+/// in the console, and no process prints it to standard error).
+#[test]
+fn a_scripts_log_line_is_shown_without_controls_or_reordering() {
+    use protocol::script::ContextId;
+    let mut viewer = Viewer::new();
+    viewer.claims(&["a"], false, PointerClaim::None, false);
+    viewer.core.console.set_open(true);
+    let hostile = "a\u{1b}[2Jb\u{202E}c\u{9b}d\u{2066}e\u{7}f";
+    viewer.report(ScriptReport::Log { level: protocol::script::batch::LOG_WARN, context: ContextId::Page, text: hostile.into() });
+    let shown = format!("{:?}", viewer.core.console.updates(Some(viewer.channel())));
+    assert!(shown.contains("a[2Jbcdef"), "the line, cleaned: {shown}");
+    for hidden in ["\\u{1b}", "\\u{202e}", "\\u{9b}", "\\u{2066}", "\\u{7}"] {
+        assert!(!shown.contains(hidden), "{hidden} shown: {shown}");
+    }
+}
