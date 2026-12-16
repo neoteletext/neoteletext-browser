@@ -288,7 +288,9 @@ mod linux {
         match result {
             Ok(()) => String::from(done),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => String::from("absent"),
+            // No such process, or, in a root of its own, no such path
+            // to act through (`/proc/self/fd`, TODO-8324).
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) || error.kind() == ErrorKind::NotFound => String::from("absent"),
             Err(error) => format!("failed ({error})"),
         }
     }
@@ -311,15 +313,18 @@ mod linux {
         )
     }
 
-    /// What became of changing the attributes of the escape file in
-    /// `folder` (TODO-8324), each call by name: refused, absent (not in
-    /// its root) or changed.
+    /// What became of naming the escape file in `folder` (`lstat(2)`) and
+    /// changing its attributes (TODO-8324), each call by name: refused,
+    /// absent (not in its root), or changed (for the name, seen).
     fn attributes(folder: Option<&Path>) -> String {
         let Some(folder) = folder else { return String::from("none") };
-        probe::change_attributes(&folder.join(super::ESCAPE_FILE))
-            .into_iter()
+        let file = folder.join(super::ESCAPE_FILE);
+        let named = std::fs::symlink_metadata(&file).map(drop);
+        std::iter::once(("named", named))
+            .chain(probe::change_attributes(&file))
             .map(|(name, result)| {
                 let outcome = match result {
+                    Ok(()) if name == "named" => String::from("seen"),
                     Ok(()) => String::from("changed"),
                     Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => String::from("refused"),
                     Err(error) if error.kind() == ErrorKind::NotFound => String::from("absent"),
@@ -421,6 +426,8 @@ mod linux {
                 .count()
                 .to_string(),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            // A root of its own with no `/proc` at all (TODO-8324).
+            Err(error) if error.kind() == ErrorKind::NotFound => String::from("absent"),
             Err(error) => format!("failed ({error})"),
         };
         format!("environ:{} cmdline:{} stat:{} status:{}; other-pids={listed}", read("environ"), read("cmdline"), read("stat"), read("status"))

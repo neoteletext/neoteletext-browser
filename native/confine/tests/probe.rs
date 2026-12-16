@@ -30,7 +30,7 @@ fn probe_with(role: &str, arguments: &[&str], environment: &[(&str, &str)]) -> S
 #[test]
 fn a_decoder_can_do_nothing_but_compute() {
     let line = probe("decoder", &[]);
-    assert!(line.starts_with("PROBE report=memory limit, network namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, own root, Landlock, seccomp;"), "{line}");
     for refused in ["file=refused", "program=refused", "tcp=refused", "write=refused"] {
         assert!(line.contains(refused), "{line}");
     }
@@ -61,7 +61,7 @@ fn the_instrument_process_is_confined_as_a_decoder() {
 #[test]
 fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     let line = probe("script", &[]);
-    assert!(line.starts_with("PROBE report=memory limit, network namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in [
         "memory=refused",
         "thread=ran",
@@ -147,7 +147,7 @@ fn a_decoder_and_a_web_client_hold_their_memory_to_their_bound() {
 #[test]
 fn a_fetcher_has_no_network_of_its_own() {
     let line = probe("network", &[]);
-    assert!(line.starts_with("PROBE report=network namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in [
         "program=refused",
         "write=refused",
@@ -174,7 +174,7 @@ fn the_updater_has_no_network_and_writes_only_its_staging_folder() {
     let staging = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("probe-staging");
     std::fs::create_dir_all(&staging).unwrap();
     let line = probe("updater", &[("NEOTELETEXT_CONFINE_PROBE_WRITABLE", staging.to_str().unwrap())]);
-    assert!(line.starts_with("PROBE report=network namespace, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in ["tcp=refused", "other-port=refused", "udp=refused", "handed-sendto=refused", "program=refused", "write=refused", "own-folder=wrote"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
@@ -663,12 +663,42 @@ fn no_role_changes_the_attributes_of_a_file_outside_its_paths() {
     assert!(changed.is_empty(), "attributes changed outside a role's paths:\n{}", changed.join("\n"));
 }
 
+/// TODO-8324 (DEC-8322; `sandboxing.md` section 13): no role, under its
+/// real confinement, can even name a file outside every path it is
+/// allowed, which Landlock does not prevent (`lstat(2)`): in a root of its
+/// own, the file is not there. On the code before, every role
+/// but the interface and the sound helper saw it.
+#[test]
+fn no_role_sees_a_file_outside_its_paths() {
+    let mut seen = Vec::new();
+    for role in EVERY_ROLE {
+        let (home, outside) = escape_folders(&format!("named-{role}"));
+        let writable = home.parent().unwrap().join("writable");
+        std::fs::create_dir_all(&writable).unwrap();
+        let line = probe(
+            role,
+            &[
+                ("HOME", home.to_str().unwrap()),
+                ("NEOTELETEXT_CONFINE_PROBE_OUTSIDE", outside.to_str().unwrap()),
+                ("NEOTELETEXT_CONFINE_PROBE_WRITABLE", writable.to_str().unwrap()),
+            ],
+        );
+        let attributes = field(&line, "outside-attributes=");
+        if !attributes.split(' ').any(|outcome| outcome == "named:absent") {
+            seen.push(format!("{role}: {attributes}"));
+        }
+        std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+    }
+    assert!(seen.is_empty(), "a file outside a role's paths seen:\n{}", seen.join("\n"));
+}
+
 /// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real
 /// confinement, can read another process's entries in `/proc` (its
 /// environment, command line, `stat` and `status`) or see another process
 /// listed there; the interface and the sound helper, which read `/proc`,
 /// see only their own process namespace's. Each entry is refused or not
-/// there, and the listing is refused or holds no other process. On the
+/// there, and the listing is refused, holds no other process, or finds no
+/// `/proc` at all in a root of its own (TODO-8324). On the
 /// code before, the interface and the sound helper read the other
 /// process's command line, `stat` and `status`, and listed every process.
 #[test]
@@ -683,7 +713,7 @@ fn no_role_reads_or_lists_another_process_in_proc() {
         let entries_hidden = ["environ", "cmdline", "stat", "status"]
             .iter()
             .all(|name| [format!("{name}:refused"), format!("{name}:absent")].iter().any(|hidden| entries.split(' ').any(|entry| entry == hidden)));
-        if !entries_hidden || !(listed == "refused" || listed == "0") {
+        if !entries_hidden || !(listed == "refused" || listed == "0" || listed == "absent") {
             seen.push(format!("{role}: {found}"));
         }
     }

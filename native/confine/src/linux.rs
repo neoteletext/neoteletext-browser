@@ -9,7 +9,10 @@
 //!    `/proc`, which shows no other process (DEC-7471 item 6), and then a
 //!    root of their own, empty but for the paths they are permitted and
 //!    the sockets they need, so that no other socket is there to connect
-//!    to (DEC-7610; before it, decision 86 covered only `/run` and `/tmp`).
+//!    to (DEC-7610; before it, decision 86 covered only `/run` and `/tmp`);
+//!    and for every other role a root of its own too, empty but for the
+//!    folder it writes, so that no file of the host's is there to name,
+//!    open or change (TODO-8324, DEC-8322).
 //! 3. Landlock, all of what [`landlock::LANDLOCK_ABI`] can say: the directories the
 //!    helper may read (none for a decoder) and no TCP for one with no
 //!    network.
@@ -78,13 +81,13 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
     // After its own `/proc`, which the new root takes as it is, so that no
     // `/proc` of the host's is in it; and before Landlock, which forbids
     // mounting and whose rules are made on the new root's paths (DEC-7610).
-    if runtime::has_own_root(role) {
-        if !own_processes {
-            return Err(String::from("its own root needs its own process namespace, whose /proc it holds"));
-        }
-        runtime::own_root(role).map_err(|error| format!("cannot make its own root: {error}"))?;
-        report.layers.push(String::from("own root"));
+    // Every role: what it reads of the host, and its `/proc`, is mounted
+    // in it, and nothing else is there (TODO-8324).
+    if runtime::reads_proc(role) && !own_processes {
+        return Err(String::from("its own root needs its own process namespace, whose /proc it holds"));
     }
+    runtime::own_root(role, writable).map_err(|error| format!("cannot make its own root: {error}"))?;
+    report.layers.push(String::from("own root"));
     landlock::landlock(role, writable).map_err(|error| format!("cannot apply Landlock: {error}"))?;
     report.layers.push(String::from("Landlock"));
     let arch = seccomp::architecture().ok_or("no system-call filter exists for this architecture")?;

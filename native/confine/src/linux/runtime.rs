@@ -20,6 +20,14 @@
 //! into and read every other (DEC-7604 item 3). Nothing else exists in its
 //! view, a socket made after it started included, whatever the kernel's
 //! Landlock.
+//!
+//! Every other role starts in a root of its own as well (TODO-8324,
+//! DEC-8322; `sandboxing.md` section 13):
+//! Landlock keeps them from reading and writing the host's files, but not
+//! from naming them, which `stat(2)`, `access(2)` and `readlink(2)` do,
+//! nor from the calls that change a file's attributes. Their root holds
+//! nothing of the host's but the folder the trusted core or the updater
+//! writes, read-write; no `/run`, `/tmp` or `/proc` at all.
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -306,6 +314,13 @@ impl Plan {
     }
 }
 
+/// Whether `role` reads anything of the host's (`paths::readable`): the
+/// interface and the sound helper, whose `/proc` is their own process
+/// namespace's and whose sockets live in the covered folders.
+pub(super) fn reads_proc(role: Role) -> bool {
+    matches!(role, Role::Interface | Role::Sound)
+}
+
 /// What `role`'s new root holds, from the lists Landlock is given and the
 /// sockets the role needs, so the two cannot disagree (DEC-7610 item 2):
 /// - `/run`, `/tmp` and the runtime folder, empty and private ([`covered`]);
@@ -317,15 +332,20 @@ impl Plan {
 /// - each socket or file [`needed`] names that exists, wherever it is,
 ///   read-only: a path that does not exist is not needed, and a folder
 ///   would bring back whatever it holds;
+/// - for the trusted core and the updater the folder each writes, as
+///   Landlock lets it, where it exists;
 /// - and every link on the way to each, as the host has it.
-fn plan(role: Role) -> Result<Plan, String> {
-    let covered = covered();
+///
+/// A role that reads nothing of the host's has no covered folders: its
+/// root holds no `/run`, `/tmp` or runtime folder at all (TODO-8324).
+fn plan(role: Role, writable: Option<&Path>) -> Result<Plan, String> {
+    let covered = if reads_proc(role) { covered() } else { Vec::new() };
     let mut plan = Plan { held: BTreeMap::new(), shown: Vec::new() };
     for folder in &covered {
         plan.held.insert(folder.clone(), Held::Covered);
     }
     for folder in COVERED.iter().map(PathBuf::from).chain(absolute("XDG_RUNTIME_DIR")) {
-        if folder.is_dir() {
+        if !covered.is_empty() && folder.is_dir() {
             plan.links_on_the_way(&folder)?;
         }
     }
@@ -345,6 +365,13 @@ fn plan(role: Role) -> Result<Plan, String> {
         && let Ok(place) = fs::canonicalize(devices)
     {
         plan.links_on_the_way(devices)?;
+        plan.keep(place, true)?;
+    }
+    if matches!(role, Role::Core | Role::Updater)
+        && let Some(folder) = writable
+        && let Ok(place) = fs::canonicalize(folder)
+    {
+        plan.links_on_the_way(folder)?;
         plan.keep(place, true)?;
     }
     for path in needed(role) {
@@ -439,26 +466,19 @@ fn enter() -> Result<(), String> {
     std::env::set_current_dir("/").map_err(|error| format!("cannot enter it: {error}"))
 }
 
-/// Whether `role` starts in a root of its own: the two roles that may
-/// open local sockets (`paths::families`), which Landlock does not keep
-/// from any socket they can name.
-pub(super) fn has_own_root(role: Role) -> bool {
-    matches!(role, Role::Interface | Role::Sound)
-}
-
 /// Starts the helper in a root of its own (DEC-7610), empty but for what
-/// [`plan`] says, read-only but for the folders it writes. Called as the
-/// first process of its own process namespace, once that namespace's
-/// `/proc` is mounted (`processes`), which the new root holds as it is, and
-/// before Landlock, which forbids mounting and whose rules are made on the
-/// new root's paths. Any step that fails is the error, and the helper does
-/// not run (decision 58).
-pub(super) fn own_root(role: Role) -> Result<(), String> {
+/// [`plan`] says, read-only but for the folders it writes. Called, for a
+/// role that reads `/proc`, as the first process of its own process
+/// namespace, once that namespace's `/proc` is mounted (`processes`), which
+/// the new root holds as it is; and for every role before Landlock, which
+/// forbids mounting and whose rules are made on the new root's paths. Any
+/// step that fails is the error, and the helper does not run (decision 58).
+pub(super) fn own_root(role: Role, writable: Option<&Path>) -> Result<(), String> {
     // The helper's mounts stay its own, and none of the system's later ones
     // reach it; `pivot_root(2)` also refuses a shared old root or parent of
     // the new one.
     mount("none", Path::new("/"), "", libc::MS_REC | libc::MS_PRIVATE, None).map_err(|error| format!("cannot make its mounts private: {error}"))?;
-    let Plan { held, shown } = plan(role)?;
+    let Plan { held, shown } = plan(role, writable)?;
     enter().map_err(|error| format!("its new root: {error}"))?;
     build(held)?;
     // Nothing more is made in it: the root itself becomes read-only, the
