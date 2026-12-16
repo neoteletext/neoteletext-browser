@@ -982,7 +982,12 @@ mod tests {
             open(&|open| open.watch = vec![WatchSlot { channel: 4, device: crate::audio::CHANNEL_DEVICE, kind: 1, part: 0 }]),
             "an audio channel past the last"
         );
-        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 5, part: 0 }]), "a kind no slot has");
+        assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 6, part: 0 }]), "a kind no slot has");
+        // A channel's bands (DEC-8300 item 7): ten, of no one device.
+        let band = |device: u16, part: usize| WatchSlot { channel: 0, device, kind: crate::audio::WATCH_BANDS, part: u8::try_from(part).unwrap() };
+        assert!(!open(&|open| open.watch = vec![band(crate::audio::CHANNEL_DEVICE, crate::audio::SPECTRUM_BANDS - 1)]), "the last band");
+        assert!(open(&|open| open.watch = vec![band(crate::audio::CHANNEL_DEVICE, crate::audio::SPECTRUM_BANDS)]), "a band past the last");
+        assert!(open(&|open| open.watch = vec![band(1, 0)]), "a band of a device");
         assert!(open(&|open| open.watch = vec![WatchSlot { channel: 0, device: crate::audio::CHANNEL_DEVICE, kind: 2, part: 16 }]), "a part past the last");
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 1, height: 1 }; MAX_WHEEL_RECTS + 1]));
         assert!(open(&|open| open.wheel = vec![WheelRect { x: 0, y: 0, width: 0, height: 1 }]), "an empty rectangle");

@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic, reason = "tests")]
 
 use super::*;
-use neoteletext_rules::table::{CLASS_NOTE, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
+use neoteletext_rules::table::{CLASS_NOTE, SOUND_LEVEL, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
 use protocol::audio::Audio;
 use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
 use protocol::script::{ContextId, Refusal, SoundReport};
@@ -234,6 +234,31 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
     let stopped = engine.take_sounds();
     assert!(stopped.iter().any(|audio| matches!(audio, Audio::Stop { channel: 1, .. })), "{stopped:?}");
     assert_eq!(engine.script_audio_values(ContextId::Page), None);
+}
+
+/// DEC-8300 item 7 (section 3.5.8, `"bands"`): a channel's bands item
+/// is told to the sound helper as that channel's ten band slots, once
+/// however many items read them and beside the room of the other metered
+/// slots, and reads back as ten values, lowest band first.
+#[test]
+fn a_channels_bands_are_ten_slots_and_ten_values() {
+    use protocol::audio::{SPECTRUM_BANDS, WATCH_BANDS};
+    use protocol::script::batch::SPACE_BANDS;
+    let mut engine = engine();
+    let bands = WatchItem { target: WatchTarget::Channel(2), space: SPACE_BANDS, b: 0, c: 0, d: 0 };
+    let level = WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_LEVEL, c: 0, d: 0 };
+    let _ = apply(&mut engine, &[SoundOperation::Watch { context: ContextId::Page, items: vec![level, bands, bands] }]);
+    let slots = engine.script_watch_alone().expect("the list changed");
+    let kinds: Vec<(u8, u8, u8)> = slots.iter().map(|slot| (slot.channel, slot.kind, slot.part)).collect();
+    let mut expected = vec![(1, neoteletext_rules::table::WATCH_LEVEL, 0)];
+    expected.extend((0..SPECTRUM_BANDS).map(|band| (2, WATCH_BANDS, u8::try_from(band).unwrap())));
+    assert_eq!(kinds, expected, "the level, then channel 2's ten bands once");
+    let metered: Vec<u8> = (0..=10).map(|value| value * 10).collect();
+    engine.script_metered_alone(&metered);
+    let mut values = vec![0];
+    values.extend((1..=10).map(|value| value * 10));
+    values.extend((1..=10).map(|value| value * 10));
+    assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, values, "the level, then each bands item's ten");
 }
 
 /// The fuzz target `batch_sound_section`'s first finding: a local start

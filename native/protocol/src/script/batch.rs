@@ -423,6 +423,11 @@ pub enum WatchTarget {
 pub const SPACE_SOUND: u8 = 5;
 /// The space of a synthesizer's state (RULE-28).
 pub const SPACE_SYNTH: u8 = 6;
+/// The space of an audio channel's ten octave band levels, `"bands"`
+/// (script-api.md section 3.5.8; DEC-8300 item 7): the script API's own
+/// value, outside RULE-44's spaces, so that no rule table names it; one
+/// item, metered, whose values are [`crate::audio::SPECTRUM_BANDS`].
+pub const SPACE_BANDS: u8 = 0x80;
 
 /// One sound operation (script-api.md section 11.2's section SOUND,
 /// version 3). A local sound is named by the local id the script host
@@ -635,6 +640,7 @@ pub fn is_metered(item: &WatchItem) -> bool {
     const CLASS_MASK: u16 = 0xFF;
     match item.space {
         SPACE_SOUND => item.b == SOUND_LEVEL,
+        SPACE_BANDS => true,
         SPACE_SYNTH => [CLASS_ENVELOPE_STAGE, CLASS_ENVELOPE_LEVEL, CLASS_VOICES].map(u16::from).contains(&(item.c & CLASS_MASK)),
         _ => false,
     }
@@ -1132,7 +1138,8 @@ impl SoundOperation {
                             WatchTarget::Channel(on) => channel(on),
                             WatchTarget::Local(local) => local != 0,
                         };
-                        target && matches!(item.space, SPACE_SOUND | SPACE_SYNTH)
+                        let bands = item.space == SPACE_BANDS && matches!(item.target, WatchTarget::Channel(_)) && item.b == 0 && item.c == 0 && item.d == 0;
+                        target && (matches!(item.space, SPACE_SOUND | SPACE_SYNTH) || bands)
                     })
             }
             Self::Load { .. } | Self::Release { .. } => true,

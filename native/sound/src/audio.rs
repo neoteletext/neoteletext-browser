@@ -83,7 +83,9 @@ use std::time::Instant;
 
 use neoteletext_audio_mix::{Mixer, Start};
 use neoteletext_rules::table::WATCH_LEVEL;
-use protocol::audio::{Audio, MAX_WATCH_SLOTS, Sound, WatchSlot};
+// The script API's band count is the engine mixer's (DEC-8301 item 3).
+const _: () = assert!(SPECTRUM_BANDS == neoteletext_audio_mix::SPECTRUM_BANDS);
+use protocol::audio::{Audio, MAX_WATCH_SLOTS, SPECTRUM_BANDS, Sound, WATCH_BANDS, WatchSlot};
 use protocol::script::Refusal;
 use protocol::sound::{FromSound, MOST_PERCENT, RenderShare};
 
@@ -634,8 +636,10 @@ impl Mixers {
     }
 
     /// Keeps the peak of exactly the audio channels of `channel` whose
-    /// level its watch list reads (RULE-32: nothing is metered for a
-    /// channel no rule watches).
+    /// level its watch list reads, and the octave bands of exactly those
+    /// whose bands it reads (RULE-32: nothing is metered for a channel no
+    /// rule watches; DEC-8301 item 3.2: nor its bands for one no script
+    /// watches).
     fn meter(&mut self, channel: u32) {
         let Some(Channel { mixer, .. }) = self.channels.get_mut(&channel) else { return };
         let watch = self.watches.get(&channel).map_or(&[][..], Vec::as_slice);
@@ -643,6 +647,10 @@ impl Mixers {
             let watched = watch.iter().any(|slot| slot.kind == WATCH_LEVEL && slot.channel == number);
             if mixer.is_metered(voice) != watched {
                 mixer.set_metered(voice, watched);
+            }
+            let bands = watch.iter().any(|slot| slot.kind == WATCH_BANDS && slot.channel == number);
+            if mixer.is_bands_metered(voice) != bands {
+                mixer.set_bands_metered(voice, bands);
             }
         }
     }

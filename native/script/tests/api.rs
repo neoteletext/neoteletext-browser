@@ -1154,6 +1154,49 @@ fn the_graphic_equaliser_starts_and_takes_its_bands_in_decibels() {
     assert_eq!(started, [25], "one local start of the equaliser's code");
 }
 
+/// DEC-8300 item 7 (script-api.md section 3.5.8, REQ-8308): a channel's
+/// `watch("bands")` is one item of the watch list, of its own space,
+/// counted as one against `MAX_WATCHED` though it reads ten values; its
+/// value is a frozen array of ten zeros until a step carries its ten band
+/// levels, and then those, lowest band first. Before it `"bands"` was a
+/// `TypeError`.
+#[test]
+fn a_channels_bands_are_one_watch_of_ten_values() {
+    use protocol::script::AudioValues;
+    use protocol::script::batch::{SPACE_BANDS, WatchTarget};
+    let mut container = page(&script(
+        r#"
+        const bands = nt.sound.channels[2].watch("bands");
+        equal("ten zeros at first", JSON.stringify(bands.value), "[0,0,0,0,0,0,0,0,0,0]");
+        equal("frozen", Object.isFrozen(bands.value), true);
+        const levels = [];
+        for (let index = 1; index < __MAX_WATCHED__; index += 1) levels.push(nt.sound.channels[index % 4].watch("level"));
+        throws("one past MAX_WATCHED", RangeError, "MAX_WATCHED", () => nt.sound.channels[0].watch("level"));
+        nt.addEventListener("tick", () => console.log("bands " + bands.value.join() + " level " + levels[0].value));
+        done();
+        "#
+        .replace("__MAX_WATCHED__", &neoteletext_script::limits::MAX_WATCHED.to_string())
+        .as_str(),
+    ));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 3);
+    let watched: Vec<(u8, WatchTarget)> = view(&batch)
+        .sound
+        .iter()
+        .flat_map(|operation| match operation {
+            SoundOperation::Watch { items, .. } => items.iter().map(|item| (item.space, item.target)).collect(),
+            _ => Vec::new(),
+        })
+        .take(1)
+        .collect();
+    assert_eq!(watched, [(SPACE_BANDS, WatchTarget::Channel(2))], "the bands are the list's first item, of their own space");
+    let mut values: Vec<i32> = (1..=10).map(|band| band * 20).collect();
+    values.extend(std::iter::repeat_n(77, neoteletext_script::limits::MAX_WATCHED - 1));
+    let step = Step { audio_values: vec![AudioValues { context: ContextId::Page, values }], ..tick(2, 1) };
+    let told = lines(&container.step(&step).unwrap());
+    assert!(told.contains(&"bands 20,40,60,80,100,120,140,160,180,200 level 77".to_owned()), "{told:#?}");
+}
+
 /// The text tools (script-api.md section 3.10; operations 401 and 402):
 /// `nt.text.measure` gives teletext widths in cells from the engine's
 /// encoder, and `nt.text.wrap` breaks after spaces and hyphens, at line

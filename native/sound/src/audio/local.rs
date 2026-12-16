@@ -55,7 +55,7 @@ use std::time::Instant;
 use neoteletext_audio::CHANNELS;
 use neoteletext_audio_mix::{LOCAL_BLOCK_SAMPLES, Mixer, PULLED_LOOKAHEAD_SAMPLES, Pull, SoundKey, Taps, meter_level};
 use neoteletext_rules::table::{WATCH_ENVELOPE_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_LEVEL, WATCH_VOICES};
-use protocol::audio::{CHANNEL_DEVICE, LocalStart, MAX_WATCH_SLOTS, WatchSlot};
+use protocol::audio::{CHANNEL_DEVICE, LocalStart, MAX_WATCH_SLOTS, SPECTRUM_BANDS, WATCH_BANDS, WatchSlot};
 use protocol::instruments::{ChannelMasks, MAX_BLOCK_SAMPLES, METER_PARTS, PartMeter, PlacedBytes, TAP_CHANNELS, TapBlock};
 
 use super::link::{Asked, Gathered, Link, REQUESTS_IN_FLIGHT};
@@ -777,19 +777,26 @@ impl Locals {
 
     /// The values of a watch list, in its order (RULE-33 item 3): a level
     /// from the mixer's peak of that audio channel's voice since the last
-    /// report, the envelope's stage and level and the voice count from the
-    /// device the slot names (script-api.md section 3.5.8, gap M3). The
-    /// count written.
+    /// report, a band from its octave band's peak since then (DEC-8301
+    /// item 3.2), the envelope's stage and level and the voice count from
+    /// the device the slot names (script-api.md section 3.5.8, gap M3).
+    /// The count written.
     pub(super) fn metered(&self, mixer: &mut Mixer, watch: &[WatchSlot], values: &mut [u8; MAX_WATCH_SLOTS]) -> usize {
-        // One peak for each audio channel, taken once however many slots
-        // read it.
+        // One peak, and one set of bands, for each audio channel, taken
+        // once however many slots read them.
         let mut peaks = [None; VOICES];
+        let mut bands: [Option<[u16; SPECTRUM_BANDS]>; VOICES] = [None; VOICES];
         let mut count = 0_usize;
         for (slot, value) in watch.iter().zip(values.iter_mut()) {
             let voice = usize::from(slot.channel);
             *value = if slot.kind == WATCH_LEVEL {
                 match peaks.get_mut(voice) {
                     Some(peak) => *peak.get_or_insert_with(|| meter_level(mixer.take_peak(voice))),
+                    None => 0,
+                }
+            } else if slot.kind == WATCH_BANDS {
+                match bands.get_mut(voice) {
+                    Some(held) => held.get_or_insert_with(|| mixer.take_bands(voice)).get(usize::from(slot.part)).map_or(0, |peak| meter_level(*peak)),
                     None => 0,
                 }
             } else {

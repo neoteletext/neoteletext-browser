@@ -654,3 +654,107 @@ fn a_cue_heard_reaches_the_loop_past_the_queues_room_and_metered_values_coalesce
     assert_eq!(cues, []);
     assert_eq!(metered, [FromSound::Metered { channel: VIEW, values: vec![0] }], "the latest");
 }
+
+/// A channel's ten octave bands watched as ten slots of [`WATCH_BANDS`]
+/// (script-api.md section 3.5.8, `"bands"`; DEC-8300 item 7, REQ-8308,
+/// REQ-8320): a sine at 1 kHz on the channel lights its own band, the
+/// sixth, leaves each neighbour at most a quarter of it, and the bands far
+/// from it near 0; the mixer meters the channel's bands only while a slot
+/// reads them. On the code before it a slot of kind 5 was refused by the
+/// protocol's reader and the sound helper metered no band.
+#[test]
+fn a_channels_bands_are_metered_while_watched_and_a_sine_lights_its_own() {
+    const RATE: u32 = 48_000;
+    const VIEW: u32 = 6;
+    /// The sine's frequency, the centre of the sixth band (x = 0).
+    const HERTZ: f64 = 1_000.0;
+    /// Two seconds of a half-scale sine, more than the metering needs.
+    const SECONDS: usize = 2;
+    let half_tick = usize::try_from(RATE / REPORTS_PER_SECOND).unwrap();
+    let mut mixers = Mixers::new(RATE);
+    let (tell, _told) = std::sync::mpsc::sync_channel(TOLD_QUEUE);
+    mixers.tell(tell);
+    let mixers = Mutex::new(mixers);
+    let samples = SECONDS * usize::try_from(RATE).unwrap();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "a test tone of half scale")]
+    let sine: Vec<i16> = (0..samples).map(|index| (16_384.0 * (2.0 * std::f64::consts::PI * HERTZ * index as f64 / f64::from(RATE)).sin()) as i16).collect();
+    apply(&mixers, VIEW, Audio::Stream { channel: 0, sound: SOUND, rate_hz: RATE });
+    apply(&mixers, VIEW, Audio::Start { channel: 0, sound: SOUND, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
+    apply(&mixers, VIEW, Audio::StreamSamples { channel: 0, sound: SOUND, pcm: sine });
+    let band = |part: usize| WatchSlot { channel: 0, device: protocol::audio::CHANNEL_DEVICE, kind: WATCH_BANDS, part: u8::try_from(part).unwrap() };
+    apply(&mixers, VIEW, Audio::Watch((0..SPECTRUM_BANDS).map(band).collect()));
+    let bands_metered = || mixers.lock().unwrap().channels.get(&VIEW).is_some_and(|channel| channel.mixer.is_bands_metered(0));
+    assert!(bands_metered(), "watched, the channel's bands are metered");
+    let mut data = vec![0_i16; half_tick];
+    let mut scratch = vec![0_i32; half_tick];
+    // Half a second, then the latest report.
+    for _ in 0..10 {
+        render(&mixers, &mut data, 1, &mut scratch);
+    }
+    let reports = mixers.lock().unwrap().take_reports();
+    let Some(FromSound::Metered { values, .. }) = reports.into_iter().rev().find(|report| matches!(report, FromSound::Metered { .. })) else {
+        panic!("no metered report")
+    };
+    assert_eq!(values.len(), SPECTRUM_BANDS);
+    let own = values[5];
+    assert!(own >= 100, "the 1 kHz band reads a half-scale sine: {values:?}");
+    assert!(values[4] <= own / 4 + 1 && values[6] <= own / 4 + 1, "each neighbour at most a quarter: {values:?}");
+    assert!(values[..3].iter().chain(&values[8..]).all(|far| *far <= 2), "far bands near 0: {values:?}");
+    apply(&mixers, VIEW, Audio::Watch(vec![]));
+    assert!(!bands_metered(), "unwatched, they are not");
+}
+
+/// The cost of a channel's bands to the sound helper (TODO-8294, DEC-8301
+/// item 3.4): four audio channels each playing, rendered for ten seconds
+/// with each channel's level watched, then with its level and its ten
+/// bands; the time of a tick, 50 milliseconds of sound, is printed for
+/// each. A measurement, run by hand in a release build.
+#[test]
+#[ignore = "a measurement: cargo test --release -p neoteletext-sound -- --ignored --nocapture the_bands_cost"]
+fn the_bands_cost_per_tick_with_four_channels_watched() {
+    const RATE: u32 = 48_000;
+    const VIEW: u32 = 7;
+    const SECONDS: usize = 10;
+    const TICKS_PER_SECOND: usize = 20;
+    let half_tick = usize::try_from(RATE / REPORTS_PER_SECOND).unwrap();
+    let cost = |bands: bool| {
+        let mut mixers = Mixers::new(RATE);
+        let (tell, _told) = std::sync::mpsc::sync_channel(TOLD_QUEUE);
+        mixers.tell(tell);
+        let mixers = Mutex::new(mixers);
+        let samples = (SECONDS + 1) * usize::try_from(RATE).unwrap();
+        let mut slots = Vec::new();
+        for channel in 0..4_u8 {
+            let sound = Sound { handle: 2 + channel, generation: 1 };
+            // A different tone a channel, so that every band has work.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "a test tone")]
+            let tone: Vec<i16> = (0..samples)
+                .map(|index| (8_000.0 * (2.0 * std::f64::consts::PI * 110.0 * f64::from(channel + 1) * index as f64 / f64::from(RATE)).sin()) as i16)
+                .collect();
+            apply(&mixers, VIEW, Audio::Stream { channel, sound, rate_hz: RATE });
+            apply(&mixers, VIEW, Audio::Start { channel, sound, gain: 100, fade_ms: 5, looped: false, duck_percent: 100, after_current: false, at: 0 });
+            apply(&mixers, VIEW, Audio::StreamSamples { channel, sound, pcm: tone });
+            slots.push(WatchSlot { channel, device: protocol::audio::CHANNEL_DEVICE, kind: WATCH_LEVEL, part: 0 });
+            if bands {
+                slots.extend((0..SPECTRUM_BANDS).map(|part| WatchSlot {
+                    channel,
+                    device: protocol::audio::CHANNEL_DEVICE,
+                    kind: WATCH_BANDS,
+                    part: u8::try_from(part).unwrap(),
+                }));
+            }
+        }
+        apply(&mixers, VIEW, Audio::Watch(slots));
+        let mut data = vec![0_i16; half_tick];
+        let mut scratch = vec![0_i32; half_tick];
+        let started = Instant::now();
+        for _ in 0..SECONDS * TICKS_PER_SECOND * 2 {
+            render(&mixers, &mut data, 1, &mut scratch);
+            drop(mixers.lock().unwrap().take_reports());
+        }
+        started.elapsed() / u32::try_from(SECONDS * TICKS_PER_SECOND).unwrap()
+    };
+    let level = cost(false);
+    let bands = cost(true);
+    println!("a tick of four channels: {level:?} with their levels watched, {bands:?} with their levels and bands");
+}

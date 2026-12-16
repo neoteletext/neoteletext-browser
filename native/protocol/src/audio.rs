@@ -188,9 +188,25 @@ pub const MAX_BANK_IMAGE: usize = MOST_BANK_BYTES as usize;
 /// The most bytes of a local sound's setup block: one event block of the
 /// audio profile (`neoteletext_audio::MOST_EVENT_BLOCK_BYTES`, MIDI-30).
 pub const MAX_LOCAL_SETUP: usize = MOST_EVENT_BLOCK_BYTES;
-/// The most slots of a watch list (RULE-33, the rule table's
-/// `MAX_WATCHED`), and so the most bytes of a metered report.
-pub const MAX_WATCH_SLOTS: usize = MAX_WATCHED;
+/// The octave bands of a channel's `"bands"` (script-api.md section 3.5.8;
+/// DEC-8300 item 7): the engine mixer's `SPECTRUM_BANDS`, asserted equal
+/// in the sound helper, which meters them.
+pub const SPECTRUM_BANDS: usize = 10;
+/// A slot's kind beside the rule table's four: one octave band of an
+/// audio channel's level, its part the band, 0 the lowest (DEC-8301 item
+/// 3). No rule table names it (it is the script API's own value), so it
+/// is not among the table's `WATCH_` kinds.
+pub const WATCH_BANDS: u8 = 5;
+const _: () = assert!(WATCH_BANDS != WATCH_LEVEL && WATCH_BANDS != WATCH_ENVELOPE_STAGE && WATCH_BANDS != WATCH_ENVELOPE_LEVEL && WATCH_BANDS != WATCH_VOICES);
+/// The most slots of a watch list, and so the most bytes of a metered
+/// report: the rule table's `MAX_WATCHED` (RULE-33) of the table's and
+/// the scripts' values, beside which the scripts' `"bands"` take one slot
+/// for each band of each audio channel watched, each once however many
+/// watches read it (DEC-8300 item 7: a `"bands"` watch counts as one
+/// against `MAX_WATCHED`, though it is ten values).
+pub const MAX_WATCH_SLOTS: usize = MAX_WATCHED + neoteletext_rules::limits::AUDIO_CHANNELS * SPECTRUM_BANDS;
+// A count of slots is carried in one byte.
+const _: () = assert!(MAX_WATCH_SLOTS <= u8::MAX as usize);
 /// The MIDI status bytes a rule's `midi` action and a script carry
 /// (RULE-21 as amended on 6 December 2026, DEC-7904 item 8): note off,
 /// note on, polyphonic key pressure, control change, program change,
@@ -251,9 +267,11 @@ pub struct WatchSlot {
     /// one family and part sharing a channel are metered apart. A level is
     /// the audio channel's, and its slot names [`CHANNEL_DEVICE`].
     pub device: u16,
-    /// 1 `level`, 2 `envelope_stage`, 3 `envelope_level`, 4 `voices`.
+    /// 1 `level`, 2 `envelope_stage`, 3 `envelope_level`, 4 `voices`,
+    /// [`WATCH_BANDS`] one octave band of the channel's level.
     pub kind: u8,
-    /// The part, 0 to 15; 0 for a level.
+    /// The part, 0 to 15; 0 for a level; the band, 0 the lowest, for
+    /// [`WATCH_BANDS`].
     pub part: u8,
 }
 
@@ -877,8 +895,10 @@ pub(crate) fn push_watch_slot(payload: &mut Vec<u8>, slot: WatchSlot) {
 /// 1): a level has part 0 and is the audio channel's, of no one device.
 pub(crate) fn watch_slot(fields: &mut Fields<'_>) -> Result<WatchSlot, ProtocolError> {
     let slot = WatchSlot { channel: channel(fields)?, device: fields.u16()?, kind: fields.u8()?, part: fields.u8()? };
-    let kinds = [WATCH_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_ENVELOPE_LEVEL, WATCH_VOICES];
-    if !kinds.contains(&slot.kind) || slot.part > MAX_PART || (slot.kind == WATCH_LEVEL && (slot.part != 0 || slot.device != CHANNEL_DEVICE)) {
+    let kinds = [WATCH_LEVEL, WATCH_ENVELOPE_STAGE, WATCH_ENVELOPE_LEVEL, WATCH_VOICES, WATCH_BANDS];
+    let channels = slot.kind == WATCH_LEVEL || slot.kind == WATCH_BANDS;
+    let part_most = if slot.kind == WATCH_BANDS { u8::try_from(SPECTRUM_BANDS.saturating_sub(1)).unwrap_or(u8::MAX) } else { MAX_PART };
+    if !kinds.contains(&slot.kind) || slot.part > part_most || (slot.kind == WATCH_LEVEL && slot.part != 0) || (channels && slot.device != CHANNEL_DEVICE) {
         return Err(ProtocolError::BadValue("watch slot"));
     }
     Ok(slot)

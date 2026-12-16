@@ -318,9 +318,10 @@ function soundDevices(port) {
   }
   class Watched {
     #item;
-    #last = 0;
-    constructor(item) {
+    #last;
+    constructor(item, first = 0) {
       this.#item = item;
+      this.#last = first;
       watches.push(this);
       try {
         sendWatches();
@@ -333,16 +334,21 @@ function soundDevices(port) {
     get item() { return this.#item; }
     get value() {
       const index = watches.indexOf(this);
-      if (index >= 0) this.#last = port.watched(index);
+      if (index >= 0) this.#last = watchedValue(port.watched(index));
       return this.#last;
     }
     remove() {
       const index = watches.indexOf(this);
       if (index < 0) return;
-      this.#last = port.watched(index);
+      this.#last = watchedValue(port.watched(index));
       watches.splice(index, 1);
       sendWatches();
     }
+  }
+  // A value as the host reads it: a number, or a channel's bands as
+  // bytes, given as a frozen array of their levels (section 3.5.8).
+  function watchedValue(read) {
+    return typeof read === "number" ? read : Object.freeze(Array.from(new Uint8Array(read)));
   }
   function watchItem(target, number, space, b, part, kindClass, d) {
     return [target, number, space, 0, b, (part << PART_SHIFT) | kindClass, d];
@@ -1413,8 +1419,13 @@ function soundDevices(port) {
       channelEnded(this.#number);
     }
     watch(value) {
+      // The channel's ten octave band levels, lowest first, 0 until the
+      // first step reads them: one watch (section 3.5.8; DEC-8300 item 7).
+      if (value === "bands") {
+        return new Watched(watchItem(TARGET_CHANNEL, this.#number, BOUND.SPACE_BANDS, 0, 0, 0, 0), Object.freeze(new Array(BOUND.SPECTRUM_BANDS).fill(0)));
+      }
       const index = CHANNEL_VALUES.indexOf(value);
-      if (index < 0) throw new TypeError("a channel's watched value is one of " + CHANNEL_VALUES.join(", "));
+      if (index < 0) throw new TypeError("a channel's watched value is one of " + CHANNEL_VALUES.join(", ") + ", bands");
       return new Watched(watchItem(TARGET_CHANNEL, this.#number, SPACE_SOUND, index, 0, 0, 0));
     }
   }

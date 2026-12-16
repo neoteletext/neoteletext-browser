@@ -30,7 +30,7 @@ use neoteletext_audio_instruments::watch;
 use neoteletext_audio_instruments::{inline, packing};
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::table::{CLASS_BEND, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
-use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget, is_metered};
+use protocol::script::batch::{SPACE_BANDS, SoundOperation, WatchItem, WatchTarget, is_metered};
 use protocol::script::sound::{
     LoadOutcome, MAX_SOUND_LOADS_IN_FLIGHT, MAX_STREAM_MILLISECONDS, MAX_STREAM_RATE, MIN_STREAM_RATE, PLAY_AFTER, PLAY_LOOP, SCRIPT_SOUND_HANDLES,
     SCRIPT_STREAM_HANDLE, STREAM_PAUSED, StreamControl, StreamState,
@@ -195,8 +195,22 @@ struct Watching {
     items: Vec<WatchItem>,
     /// The list changed and is still to be sent.
     changed: bool,
-    /// The values the last step carried, in the list's order.
+    /// The values the last step carried, in the list's order: one an
+    /// item, ten for a channel's bands.
     values: Vec<i32>,
+}
+
+/// The values `item` reads in a step: a channel's ten octave bands
+/// (section 3.5.8, `"bands"`; DEC-8300 item 7), else one.
+fn width(item: &WatchItem) -> usize {
+    if item.space == SPACE_BANDS { protocol::audio::SPECTRUM_BANDS } else { 1 }
+}
+
+/// Where item `index` of `items` begins in a step's values, and how many
+/// it reads.
+fn place_of(items: &[WatchItem], index: usize) -> Option<(usize, usize)> {
+    let item = items.get(index)?;
+    Some((items.iter().take(index).map(width).sum(), width(item)))
 }
 
 /// The container's sound state of version 3.
@@ -559,9 +573,15 @@ impl Host {
         match op {
             Op::SOUND_WATCH if payload == Payload::None => {
                 let [index] = ints.exactly()?;
-                let values: &[i32] = self.audio.watching.get(context.index()).map_or(&[], |watching| watching.values.as_slice());
-                let value: Option<&i32> = usize::try_from(index).ok().and_then(|index| values.get(index));
-                return Ok(Reply::Int(value.copied().unwrap_or(0)));
+                let Some(watching) = self.audio.watching.get(context.index()) else { return Ok(Reply::Int(0)) };
+                let Some((first, count)) = usize::try_from(index).ok().and_then(|index| place_of(&watching.items, index)) else { return Ok(Reply::Int(0)) };
+                let values = watching.values.get(first..first.saturating_add(count)).unwrap_or_default();
+                // A channel's bands are ten levels of 0 to 255, given as
+                // bytes (section 10.2, operation 24's read form).
+                if watching.items.get(usize::try_from(index).unwrap_or(usize::MAX)).is_some_and(|item| item.space == SPACE_BANDS) {
+                    return Ok(Reply::Bytes(values.iter().map(|value| u8::try_from(*value).unwrap_or(0)).collect()));
+                }
+                return Ok(Reply::Int(values.first().copied().unwrap_or(0)));
             }
             Op::SOUND_BUDGET => {
                 let [] = ints.exactly()?;
@@ -579,7 +599,7 @@ impl Host {
                 let bytes = items.len().saturating_mul(size_of::<WatchItem>().saturating_add(size_of::<i32>()));
                 self.room(bytes, bytes)?;
                 if let Some(watching) = self.audio.watching.get_mut(context.index()) {
-                    watching.values = vec![0; items.len()];
+                    watching.values = vec![0; items.iter().map(width).sum()];
                     watching.items = items;
                     watching.changed = true;
                 }
@@ -989,13 +1009,18 @@ impl Host {
             let (b, c, d) = (field(b, "b")?, field(c, "c")?, field(d, "d")?);
             let space = match u8::try_from(space) {
                 Ok(SPACE_SOUND) if (SOUND_PLAYING..=SOUND_LOCAL).contains(&b) => SPACE_SOUND,
+                Ok(SPACE_BANDS) if matches!(target, WatchTarget::Channel(_)) && (b, c, d) == (0, 0, 0) => SPACE_BANDS,
                 Ok(SPACE_SYNTH) if (c & 0xFF) <= u16::from(CLASS_BEND) && (c >> 8) <= u16::from(CHANNEL_MASK) => SPACE_SYNTH,
-                _ => return Err(type_error("a watched value is one of RULE-27's or RULE-28's")),
+                _ => return Err(type_error("a watched value is one of RULE-27's or RULE-28's, or a channel's bands")),
             };
             items.push(WatchItem { target, space, b, c, d });
         }
         if items.iter().filter(|item| is_metered(item)).count() > MAX_WATCHED {
-            return Err(range("MAX_WATCHED", &format!("a context watches at most {MAX_WATCHED} metered values (levels, envelopes and voices)")));
+            return Err(range("MAX_WATCHED", &format!("a context watches at most {MAX_WATCHED} metered values (levels, bands, envelopes and voices)")));
+        }
+        // A channel's bands are one watch but ten values of a step.
+        if items.iter().map(width).sum::<usize>() > MAX_WATCH_ITEMS {
+            return Err(range("MAX_WATCH_ITEMS", &format!("a context watches at most {MAX_WATCH_ITEMS} values, a channel's bands ten of them")));
         }
         Ok(items)
     }
@@ -1195,7 +1220,7 @@ impl Host {
     /// The values of `context`'s watch list a step carried.
     pub fn audio_values(&mut self, context: ContextId, values: &[i32]) {
         if let Some(watching) = self.audio.watching.get_mut(context.index())
-            && values.len() == watching.items.len()
+            && values.len() == watching.items.iter().map(width).sum::<usize>()
         {
             watching.values = values.to_vec();
         }

@@ -25,11 +25,11 @@ use neoteletext_rules::table::{
     CLASS_ENVELOPE_LEVEL, CLASS_ENVELOPE_STAGE, CLASS_VOICES, SOUND_GAIN, SOUND_HANDLE, SOUND_LEVEL, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH,
     Value, WATCH_LEVEL, WatchSlot as TableSlot,
 };
-use protocol::audio::{Audio, MAX_WATCH_SLOTS, WatchSlot};
+use protocol::audio::{Audio, CHANNEL_DEVICE, SPECTRUM_BANDS, WATCH_BANDS, WatchSlot};
 use protocol::decoder::FromDecoder;
 use protocol::rules::RulesOpen;
-use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
-use protocol::script::{AudioValues, ContextId, Refusal, SoundReport};
+use protocol::script::batch::{SPACE_BANDS, SoundOperation, WatchItem, WatchTarget};
+use protocol::script::{AudioValues, ContextId, MAX_WATCHED, Refusal, SoundReport};
 
 use super::Engine;
 use crate::voice_sink::{OWN_DEVICE, Outbox, Pending};
@@ -119,6 +119,12 @@ fn metered_slot(value: Value, device: Option<u16>) -> Option<WatchSlot> {
     let slot = TableSlot::of(&value)?;
     let device = if slot.kind == WATCH_LEVEL { slot.device } else { device.unwrap_or(slot.device) };
     Some(WatchSlot { channel: slot.channel, device, kind: slot.kind, part: slot.part })
+}
+
+/// The slots of a channel's ten octave bands, lowest first (section
+/// 3.5.8, `"bands"`; DEC-8301 item 3): the channel's, of no one device.
+fn band_slots(channel: u8) -> impl Iterator<Item = WatchSlot> {
+    (0..SPECTRUM_BANDS).filter_map(move |band| Some(WatchSlot { channel, device: CHANNEL_DEVICE, kind: WATCH_BANDS, part: u8::try_from(band).ok()? }))
 }
 
 /// The index of `context` in [`CONTEXT_ORDER`].
@@ -215,16 +221,30 @@ impl ScriptSound {
 
     /// The scripts' metered slots: each item whose value the sound helper
     /// meters (RULE-32, RULE-31), once however many items read it, as
-    /// many as `room` leaves.
+    /// many as `room` leaves; and beside them the bands of each channel
+    /// a `"bands"` item watches, each band once, which `room` does not
+    /// count (a channel's bands are one watch, DEC-8300 item 7; at most
+    /// every channel's, the room [`protocol::audio::MAX_WATCH_SLOTS`] keeps for
+    /// them).
     fn metered_slots(&self, room: usize) -> Vec<WatchSlot> {
         let mut slots: Vec<WatchSlot> = Vec::new();
+        let mut taken = 0_usize;
         for item in self.watches.iter().flatten() {
+            if let (SPACE_BANDS, WatchTarget::Channel(channel)) = (item.space, item.target) {
+                for slot in band_slots(channel) {
+                    if !slots.contains(&slot) {
+                        slots.push(slot);
+                    }
+                }
+                continue;
+            }
             let Some((value, device)) = self.value_of(item) else { continue };
             if let Some(slot) = metered_slot(value, device)
                 && !slots.contains(&slot)
-                && slots.len() < room
+                && taken < room
             {
                 slots.push(slot);
+                taken = taken.saturating_add(1);
             }
         }
         slots
@@ -565,7 +585,15 @@ impl Engine {
     #[must_use]
     pub fn script_audio_values(&self, context: ContextId) -> Option<AudioValues> {
         let items = self.script_audio.watches.get(context_place(context)).filter(|items| !items.is_empty())?;
-        let values = items.iter().map(|item| self.script_watched(item)).collect();
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            // A channel's bands are ten values, lowest first (section 3.5.8).
+            if let (SPACE_BANDS, WatchTarget::Channel(channel)) = (item.space, item.target) {
+                values.extend(band_slots(channel).map(|slot| self.script_audio.metered_value(slot)));
+            } else {
+                values.push(self.script_watched(item));
+            }
+        }
         Some(AudioValues { context, values })
     }
 
@@ -634,7 +662,7 @@ impl Engine {
     /// Gives `open`, the table's request, the scripts' metered slots after
     /// its own, as many as the bound leaves.
     fn extend_watch(&mut self, open: &mut RulesOpen) {
-        let room = MAX_WATCH_SLOTS.saturating_sub(open.watch.len());
+        let room = MAX_WATCHED.saturating_sub(open.watch.len());
         let slots = self.scripts_watch(room);
         open.watch.extend_from_slice(&slots);
     }
@@ -660,7 +688,7 @@ impl Engine {
         if !core::mem::take(&mut self.script_audio.changed) {
             return None;
         }
-        Some(self.scripts_watch(MAX_WATCH_SLOTS))
+        Some(self.scripts_watch(MAX_WATCHED))
     }
 
     /// For the same host: the sound helper's metered report of that list

@@ -722,7 +722,7 @@ const _: () = assert!(SOUND_REFUSED != sound::REPORT_LOADED && SOUND_REFUSED != 
 /// rule table's own bound on watched values (RULE-33,
 /// `neoteletext_rules::limits::MAX_WATCHED`), since metered values share
 /// the page's one watch list.
-pub const MAX_WATCHED: usize = crate::audio::MAX_WATCH_SLOTS;
+pub const MAX_WATCHED: usize = neoteletext_rules::limits::MAX_WATCHED;
 
 /// A context's watched values as they stand before a step (version 3,
 /// section 11.2's `audio_values`), in the order of its watch list.
