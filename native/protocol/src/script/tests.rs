@@ -671,7 +671,7 @@ fn a_step_one_past_a_bound_is_refused() {
 
 /// A step's payload written by hand: its numbers, its flags, then its
 /// seven lists, each a count and its items' bytes, then no render share.
-fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 7]) -> Vec<u8> {
+fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 6]) -> Vec<u8> {
     let mut payload = [41_u32.to_be_bytes().as_slice(), &7_u64.to_be_bytes(), &0_u16.to_be_bytes(), &[flags]].concat();
     for (count, items) in lists {
         payload.extend_from_slice(&list(*count, items));
@@ -683,9 +683,9 @@ fn raw_step(flags: u8, lists: &[(usize, Vec<u8>); 7]) -> Vec<u8> {
 /// The same bounds, read from bytes no writer of this crate made.
 #[test]
 fn a_step_one_past_a_bound_is_not_read() {
-    let none = || -> [(usize, Vec<u8>); 7] { Default::default() };
+    let none = || -> [(usize, Vec<u8>); 6] { Default::default() };
     let raw_event = |kind: u8, payload: usize| [vec![kind], vec![0; 16], field(&vec![0; payload])].concat();
-    let read = |flags: u8, lists: &[(usize, Vec<u8>); 7]| read_to_host(&mut frame(KIND_STEP, &raw_step(flags, lists)).as_slice());
+    let read = |flags: u8, lists: &[(usize, Vec<u8>); 6]| read_to_host(&mut frame(KIND_STEP, &raw_step(flags, lists)).as_slice());
     assert_eq!(
         read(0, &none()).unwrap(),
         Some(ToScriptHost::Step(Box::new(Step { sequence: 41, tick: 7, ..Step::default() }))),
@@ -713,7 +713,7 @@ fn a_step_one_past_a_bound_is_not_read() {
     };
     let with_values = |count: usize, items: Vec<u8>| {
         let mut lists = none();
-        lists[6] = (count, items);
+        lists[5] = (count, items);
         lists
     };
     let values = |context: u8, count: usize| [vec![context], list(count, &vec![0; 4 * count])].concat();
@@ -734,13 +734,13 @@ fn a_step_one_past_a_bound_is_not_read() {
     // Forms 3 and 4 are a load's and a stream's (version 2), 5 a
     // refusal's (version 3), 6 a stream's peaks (DEC-8300 item 7); 7 is
     // none.
-    lists[4] = (1, vec![7, 0]);
+    lists[3] = (1, vec![7, 0]);
     assert!(refused(&read(0, &lists), "sound report"));
     lists = none();
-    lists[5] = (1, [vec![0; 4], field(&[b'B'; MAX_BOUND_NAME_BYTES + 1])].concat());
+    lists[4] = (1, [vec![0; 4], field(&[b'B'; MAX_BOUND_NAME_BYTES + 1])].concat());
     assert!(refused(&read(0, &lists), "bound name"));
     lists = none();
-    lists[5] = (0, vec![0]);
+    lists[4] = (0, vec![0]);
     assert!(refused(&read(0, &lists), "payload longer than its fields"));
     // Section 3.7's `renderShare` (DEC-7888): a step's last field, a flag
     // and, when set, the share and the fair share, each a whole per cent.

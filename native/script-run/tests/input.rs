@@ -143,9 +143,9 @@ fn the_reader_refuses_what_is_not_an_input_script() {
         assert!(refused.contains(why) && refused.starts_with("line "), "`{}` was refused with `{refused}`, not for `{why}`", bad.trim_end());
     }
     assert!(parse(&[0xFF, b'\n']).is_err(), "bytes that are not UTF-8");
-    let read = parse(b"# a comment\n\n3 key a\r\n3 painted 7\n3 bounds 7 1 2 3 4\n3 cycleend 9\n3 ui 4 2 {\"value\":1}\n").unwrap();
-    assert_eq!(read.items.len(), 6);
-    assert_eq!(read.at(3).count(), 6);
+    let read = parse(b"# a comment\n\n3 key a\r\n3 painted 7\n3 cycleend 9\n3 ui 4 2 {\"value\":1}\n").unwrap();
+    assert_eq!(read.items.len(), 5);
+    assert_eq!(read.at(3).count(), 5);
     assert_eq!(read.at(2).count(), 0);
     assert!(matches!(read.items[2], (3, Item::Painted(7))));
 }
