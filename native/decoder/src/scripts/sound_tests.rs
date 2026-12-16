@@ -382,3 +382,45 @@ fn a_play_that_starts_nothing_is_told_to_the_page_and_the_developer() {
     assert_eq!(engine.script_sound_state().take_refusals(usize::MAX), []);
     assert_eq!(engine.script_sound_state().take_unstarted(), Vec::<String>::new());
 }
+
+/// Section 3.5.9: a stream opened paused from `from` milliseconds stands
+/// there, so its metadata report gives that place, not 0 (TODO-8348; the
+/// conformance check `sound.limit.from` read 0 before).
+#[test]
+fn a_stream_opened_paused_from_a_place_reports_that_place() {
+    const VOICE: u8 = 2;
+    const STREAM: u8 = 1;
+    const FROM_MS: u32 = 500;
+    const _: () = assert!(FROM_MS.is_multiple_of(BLOCK_MILLISECONDS), "a whole block, so the place reads back exactly");
+    let mut engine = Engine::new();
+    engine.open_page(Some(PAGE));
+    engine.set_now_us(0);
+    let mut keeper = Keeper::default();
+    let file = neoteletext_audio::encode::stream_file(1, 1, b"talk", OPUS_PACKET, &opus_frames(PLAYED_BLOCKS)).unwrap();
+    let name = SoundName::parse(b"talk.ttau").unwrap();
+    let mut out = Vec::new();
+    let open = SoundOperation::StreamOpen {
+        context: ContextId::Page,
+        stream: STREAM,
+        channel: VOICE,
+        from_ms: FROM_MS,
+        gain: 100,
+        flags: STREAM_PAUSED,
+        rate: STREAM_RATE_UNIT,
+        name,
+    };
+    keeper.operations(&[open], &|_, _| true, &|_| true, PAGE, &mut engine, &mut out).unwrap();
+    let request = keeper.feeder.as_ref().unwrap().request;
+    let total_bytes = Some(u64::try_from(file.len()).unwrap());
+    keeper.answered(SoundAnswer::StreamHead { stream: STREAM, request, start_byte: 0, total_bytes }, &mut engine, &mut out).unwrap();
+    keeper.answered(SoundAnswer::StreamPiece { stream: STREAM, request, bytes: file }, &mut engine, &mut out).unwrap();
+    let places: Vec<u32> = keeper
+        .take_reports(usize::MAX)
+        .into_iter()
+        .filter_map(|report| match report {
+            SoundReport::Stream(state) if state.state == StreamState::Metadata => Some(state.position_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(places, [FROM_MS]);
+}

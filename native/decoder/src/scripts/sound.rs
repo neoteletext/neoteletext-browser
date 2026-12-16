@@ -618,12 +618,14 @@ impl Keeper {
                                 handle: stream.handle,
                                 generation: stream.generation,
                             });
-                            let now = engine.now_us();
-                            let report = feeder.report(StreamState::Metadata, now);
-                            self.reports.push_back(report);
-                            let Some(feeder) = self.feeder.as_mut() else { return Ok(()) };
+                            // The stream stands at the open's `from` before
+                            // it reports its metadata, so that a stream
+                            // opened paused reads where it will play from
+                            // (section 3.5.9), not 0.
                             feeder.next = feeder.head.as_ref().map_or(0, |head| (feeder.from_ms / BLOCK_MILLISECONDS).min(head.blocks));
                             feeder.doing = if feeder.wants_play { Doing::Waiting } else { Doing::Paused };
+                            let report = feeder.report(StreamState::Metadata, engine.now_us());
+                            self.reports.push_back(report);
                             self.reposition(out)?;
                         }
                         Err(Refusal::Truncated) => {}
