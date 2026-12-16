@@ -566,6 +566,72 @@ impl Heard {
     }
 }
 
+/// The decoder's sink for a script's stream alone, driven as the engine's
+/// receiver drives `Outbox` for the handle `SCRIPT_STREAM_HANDLE`: a
+/// generation begins, its decoded samples pass through the stream's peaks
+/// and its time stretcher at the stream's playback rate, and it ends. The
+/// decoder reaches the same code through its engine; this gives it alone,
+/// for the fuzz target 39, `stream_rate_and_peaks` (script-api.md section
+/// 11.4; DEC-8300 items 5 and 7), which drives it with arbitrary rates and
+/// sample runs.
+#[derive(Debug, Default)]
+pub struct ScriptStreamSink {
+    sounds: Vec<Audio>,
+    heard: Heard,
+    generation: u16,
+}
+
+impl ScriptStreamSink {
+    /// A sink before any generation, at the stream's own speed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the playback rate in hundredths, as operation 39's rate does,
+    /// held to `MIN_STREAM_RATE` to `MAX_STREAM_RATE`.
+    pub fn set_rate(&mut self, rate: u16) {
+        self.heard.set_stream_rate(rate);
+    }
+
+    /// The next generation begins at block `first` of the file, and a span
+    /// of its peaks covers `span_blocks` blocks, as the feeder says before
+    /// giving the generation's first block.
+    pub fn peaks_from(&mut self, first: u32, span_blocks: u32) {
+        self.heard.stream_peaks_from(first, span_blocks);
+    }
+
+    /// A new generation of the stream begins on `channel`, `rate_hz`
+    /// samples a second.
+    pub fn begin(&mut self, channel: u8, rate_hz: u32) {
+        self.generation = self.generation.wrapping_add(1);
+        let id = SoundId { handle: SCRIPT_STREAM_HANDLE, generation: self.generation };
+        Outbox::new(&mut self.sounds, &mut self.heard).stream(channel, id, rate_hz);
+    }
+
+    /// The generation's next decoded samples.
+    pub fn samples(&mut self, channel: u8, pcm: &[i16]) {
+        let id = SoundId { handle: SCRIPT_STREAM_HANDLE, generation: self.generation };
+        Outbox::new(&mut self.sounds, &mut self.heard).stream_samples(channel, id, pcm);
+    }
+
+    /// The generation ends: what the stretcher holds plays out first.
+    pub fn end(&mut self, channel: u8) {
+        let id = SoundId { handle: SCRIPT_STREAM_HANDLE, generation: self.generation };
+        Outbox::new(&mut self.sounds, &mut self.heard).end_stream(channel, id);
+    }
+
+    /// The messages for the trusted core made since last taken.
+    pub fn take_sounds(&mut self) -> Vec<Audio> {
+        core::mem::take(&mut self.sounds)
+    }
+
+    /// The spans heard whole since last taken, by index, with their peaks.
+    pub fn take_peaks(&mut self) -> Vec<(u32, u8)> {
+        self.heard.take_stream_peaks()
+    }
+}
+
 /// The voice sink of a decoder: each operation becomes a message for the
 /// trusted core, and what plays on each channel is noted.
 pub(crate) struct Outbox<'a> {

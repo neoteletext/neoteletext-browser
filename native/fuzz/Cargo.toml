@@ -772,6 +772,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stream_rate_and_peaks"
+path = "fuzz_targets/stream_rate_and_peaks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "script_animation"
 path = "fuzz_targets/script_animation.rs"
 test = false

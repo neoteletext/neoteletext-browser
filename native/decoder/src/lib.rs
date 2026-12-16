@@ -60,5 +60,6 @@ pub use flash::{FlashRates, Flashing};
 #[cfg(feature = "interaction")]
 pub use input_records::InputRecords;
 pub use page_cache::{CACHED_PAGE_LIFETIME_US, MAX_CACHED_PAGES, PageCache};
+pub use voice_sink::ScriptStreamSink;
 
 const _: () = assert!(protocol::decoder::MAX_CHANNEL_LOG == neoteletext_formats::log::MAX_LOG_TEXT_BYTES, "a log line's bound is the engine's");
