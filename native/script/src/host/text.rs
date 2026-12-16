@@ -25,12 +25,25 @@ use crate::teletext::text::{Languages, attached};
 use protocol::script::ContextId;
 use protocol::script::Renderer;
 
-/// The most strings one `measure` call takes (script-api.md section 10.6,
-/// a starting value of DEC-7699 item 10's G3).
-pub const MAX_MEASURE_STRINGS: usize = 1024;
-/// The most lines one `wrap` call gives (script-api.md section 10.6, a
-/// starting value of DEC-7699 item 10's G3).
-pub const MAX_WRAP_LINES: usize = 8192;
+/// The most strings one `measure` call takes, and the most lines one
+/// `wrap` call gives (script-api.md section 10.6): set by the time one call
+/// takes, not by what its result carries. Measured on 16 December 2026
+/// (chunko, release build, the unit test `measure_and_wrap_at_their_bounds`):
+/// a string of eleven characters costs about 4.5 microseconds to measure and
+/// a line about 3.9 to wrap, so 131,072 of them, all that one result
+/// (`MAX_RESULT_BYTES`) carries, took 592 ms and 511 ms, past the entry's
+/// `RUNAWAY_TIME_LIMIT` (500 ms), at which the call would end the script.
+/// 16,384 take about 74 ms and 64 ms there, a seventh of that limit, with
+/// room for a machine several times slower; their results are 128 KiB.
+/// DEC-8338, the limits audit's T-7: raised from the starting values 1,024
+/// and 8,192 of DEC-7699 item 10's G3.
+pub const MAX_MEASURE_STRINGS: usize = 16_384;
+/// See [`MAX_MEASURE_STRINGS`].
+pub const MAX_WRAP_LINES: usize = 16_384;
+// Each result fits one result: eight bytes a width, two four-byte offsets
+// a line.
+const _: () = assert!(MAX_MEASURE_STRINGS * size_of::<f64>() <= crate::limits::MAX_RESULT_BYTES);
+const _: () = assert!(MAX_WRAP_LINES * 2 * size_of::<i32>() <= crate::limits::MAX_RESULT_BYTES);
 /// The widest line measured in cells: the widest grid of cells any
 /// renderer has, NAPLPS's 80 columns (DEC-7716 item 4), since the text
 /// tools serve every renderer and a teletext page is 40 (EN 300 706
@@ -148,17 +161,7 @@ impl Host {
         if op == Op::TEXT_MEASURE {
             let (strings, at) = fields.required("strings")?;
             fields.finish(&["strings", "options"])?;
-            let strings = json::list(strings, &at)?;
-            if strings.len() > MAX_MEASURE_STRINGS {
-                return Err(at.range("MAX_MEASURE_STRINGS", &format!("{} strings; at most {MAX_MEASURE_STRINGS} a call", strings.len())));
-            }
-            let mut out = Vec::with_capacity(strings.len().saturating_mul(size_of::<f64>()));
-            for (index, string) in strings.iter().enumerate() {
-                let item = at.item(index);
-                let width = measure.width(json::text(string, &item)?, &item, clock)?;
-                out.extend_from_slice(&width.to_le_bytes());
-            }
-            Ok(Reply::Bytes(out))
+            measure_strings(json::list(strings, &at)?, &at, &measure, clock)
         } else {
             let (text, text_at) = fields.required("text")?;
             let (width, width_at) = fields.required("width")?;
@@ -175,6 +178,21 @@ impl Host {
             Ok(Reply::Bytes(out))
         }
     }
+}
+
+/// `nt.text.measure`: the width of each of `strings`, at most
+/// [`MAX_MEASURE_STRINGS`], as a `Float64Array`'s bytes.
+fn measure_strings(strings: &[Value], at: &Path, measure: &Measure<'_>, clock: &mut Clock) -> Result<Reply, Reply> {
+    if strings.len() > MAX_MEASURE_STRINGS {
+        return Err(at.range("MAX_MEASURE_STRINGS", &format!("{} strings; at most {MAX_MEASURE_STRINGS} a call", strings.len())));
+    }
+    let mut out = Vec::with_capacity(strings.len().saturating_mul(size_of::<f64>()));
+    for (index, string) in strings.iter().enumerate() {
+        let item = at.item(index);
+        let width = measure.width(json::text(string, &item)?, &item, clock)?;
+        out.extend_from_slice(&width.to_le_bytes());
+    }
+    Ok(Reply::Bytes(out))
 }
 
 /// `nt.text.runs`: the runs of one character set the engine's encoder
@@ -316,7 +334,11 @@ fn trimmed(text: &str, start: usize, end: usize) -> usize {
 fn byte_lines(text: &str, at: &Path, width: f64, measure: &Measure<'_>, clock: &mut Clock) -> Result<Vec<(usize, usize)>, Reply> {
     let mut fits = |start: usize, end: usize| -> Result<bool, Reply> {
         let span = text.get(start..end).unwrap_or("");
-        if span.chars().nth(MAX_TEXT_CHARS).is_some() {
+        // More bytes than MAX_TEXT_CHARS characters of the longest UTF-8
+        // can hold is more characters, known without counting them: a
+        // long word's rest is refused at once, not counted a line at a
+        // time (RFC 3629 section 3, at most four bytes a character).
+        if span.len() > MAX_TEXT_CHARS.saturating_mul(char::MAX_LEN_UTF8) || span.chars().nth(MAX_TEXT_CHARS).is_some() {
             return Ok(false);
         }
         Ok(measure.width(span, at, clock)? <= width)
@@ -345,21 +367,51 @@ fn byte_lines(text: &str, at: &Path, width: f64, measure: &Measure<'_>, clock: &
                 // a mark stays with its letter; the last that fits, found by halving,
                 // else the first letter with its marks, fitting or not.
                 let span = text.get(start..piece.end_measured).unwrap_or("");
-                let ends: Vec<usize> = span
+                let mut boundaries = span
                     .char_indices()
                     .map(|(offset, character)| offset.saturating_add(character.len_utf8()))
                     .filter(|end| !span.get(*end..).and_then(|rest| rest.chars().next()).is_some_and(attached))
                     .map(|end| start.saturating_add(end))
-                    .collect();
-                let Some(&first) = ends.first() else {
+                    // A span past MAX_TEXT_CHARS never fits, so no cut lies
+                    // past the first MAX_TEXT_CHARS + 1 boundaries.
+                    .take(MAX_TEXT_CHARS.saturating_add(1));
+                let Some(first) = boundaries.next() else {
                     line = Some((start, start));
                     break;
                 };
-                let (mut low, mut high) = (0_usize, ends.len().saturating_sub(1));
-                // ends[high] does not fit (the whole piece was tried).
+                // The boundaries are read only as far as the search goes,
+                // so a line costs its own length, not the rest of the
+                // piece's (a text cut into many short lines is linear).
+                let mut ends = vec![first];
+                let mut end_at = |index: usize, ends: &mut Vec<usize>| -> Option<usize> {
+                    while ends.len() <= index {
+                        ends.push(boundaries.next()?);
+                    }
+                    ends.get(index).copied()
+                };
+                // Galloping: 1, 2, 4 ... boundaries until one does not fit or
+                // the boundaries end, the last of which does not fit (the
+                // whole piece, or a span past MAX_TEXT_CHARS, was tried);
+                // then halving between the last that fit and it.
+                let (mut low, mut high) = (0_usize, 1_usize);
+                loop {
+                    match end_at(high, &mut ends) {
+                        Some(end) if fits(start, end)? => {
+                            low = high;
+                            high = high.saturating_mul(2);
+                        }
+                        Some(_) => break,
+                        None => {
+                            high = ends.len().saturating_sub(1).max(low);
+                            break;
+                        }
+                    }
+                }
+                // ends[high] does not fit, or is the last boundary, which
+                // does not.
                 while low.saturating_add(1) < high {
                     let middle = low.saturating_add(high.saturating_sub(low) / 2);
-                    if fits(start, ends.get(middle).copied().unwrap_or(first))? {
+                    if fits(start, end_at(middle, &mut ends).unwrap_or(first))? {
                         low = middle;
                     } else {
                         high = middle;
@@ -527,6 +579,38 @@ mod tests {
             Err(Reply::Range(message)) => assert!(message.starts_with("MAX_TEXT_CHARS"), "{message}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The limits audit's T-7 (DEC-8338): a measure of
+    /// `MAX_MEASURE_STRINGS` strings and a wrap into `MAX_WRAP_LINES` lines
+    /// are given, each result within `MAX_RESULT_BYTES`; one more is
+    /// refused by name. The times are printed, the measurement the bounds
+    /// record.
+    #[test]
+    fn measure_and_wrap_at_their_bounds() {
+        let strings = vec![Value::Text("HELLO WORLD".to_owned()); MAX_MEASURE_STRINGS];
+        let started = std::time::Instant::now();
+        let Reply::Bytes(widths) = measure_strings(&strings, &Path::root("test"), &teletext(), &mut Clock::new(None)).unwrap() else { panic!("no widths") };
+        let measured = started.elapsed();
+        assert_eq!(widths.len(), MAX_MEASURE_STRINGS * 8);
+        assert!(widths.len() <= crate::limits::MAX_RESULT_BYTES);
+        let more = vec![Value::Text(String::new()); MAX_MEASURE_STRINGS + 1];
+        let refused = measure_strings(&more, &Path::root("test"), &teletext(), &mut Clock::new(None));
+        assert!(matches!(&refused, Err(Reply::Range(message)) if message.contains("MAX_MEASURE_STRINGS")), "{refused:?}");
+        let text = "a".repeat(MAX_WRAP_LINES);
+        let started = std::time::Instant::now();
+        assert_eq!(lines(&text, 1.0).len(), MAX_WRAP_LINES);
+        let wrapped = started.elapsed();
+        let longer = "a".repeat(MAX_WRAP_LINES + 1);
+        assert!(wrap(&longer, &Path::root("test"), 1.0, &teletext(), &mut Clock::new(None)).is_err());
+        let words = "word ".repeat(MAX_WRAP_LINES / 2);
+        let started = std::time::Instant::now();
+        let found = lines(&words, 9.0).len();
+        let wrapped_words = started.elapsed();
+        println!(
+            "measure of {MAX_MEASURE_STRINGS} strings of 11 characters: {measured:?}; wrap of {MAX_WRAP_LINES} characters into as many lines: {wrapped:?}; wrap of {} words into {found} lines: {wrapped_words:?}",
+            MAX_WRAP_LINES / 2
+        );
     }
 
     /// A deadline already passed stops a long wrap at the next read of the

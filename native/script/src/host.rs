@@ -1601,6 +1601,7 @@ pub(crate) use regis::prelude_bounds as regis_prelude_bounds;
 mod ui;
 pub(crate) use ui::ui_prelude_numbers;
 mod text;
+pub use text::{MAX_MEASURE_STRINGS, MAX_WRAP_LINES};
 
 #[cfg(test)]
 mod tests;
