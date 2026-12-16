@@ -316,7 +316,7 @@ fn lay_areas(dots: &mut [u8], areas: &[protocol::frame::PageArea], indices: &[u8
 }
 
 /// RULE-66's hops (page-rules.md): when the trusted core's thread took a
-/// repaint or a `LocalMidi`, whose flush is then marked; and a rule's
+/// repaint, a teletext frame or a `LocalMidi`, whose flush is then marked; and a rule's
 /// report, the moment RULE-65's level reaches the trusted core, with its
 /// rule and whether it is a firing.
 #[cfg(feature = "timed-test")]
@@ -331,6 +331,10 @@ fn timed_marks(message: &FromDecoder) {
         FromDecoder::Regis { picture, .. } => {
             let area = picture.area;
             protocol::timed_test::mark("core", "regis-read", now, format_args!("{},{},{},{}", area.x, area.y, area.width, area.height));
+            protocol::timed_test::owe_flush();
+        }
+        FromDecoder::Frame { .. } | FromDecoder::FrameAreas { .. } => {
+            protocol::timed_test::mark("core", "teletext-read", now, format_args!(""));
             protocol::timed_test::owe_flush();
         }
         FromDecoder::Audio(protocol::audio::Audio::LocalMidi { status, data1, .. }) => {

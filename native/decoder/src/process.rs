@@ -791,6 +791,12 @@ fn draw_regis(engine: &mut Engine, showing: &[u16], sent: &BTreeMap<u16, Rendere
         }
         // A page drawn in NAPLPS is sent the same way (DEC-6407).
         if let Some(drawn) = naplps {
+            // The same hop for a NAPLPS repaint (TODO-8342 step 5).
+            #[cfg(feature = "timed-test")]
+            {
+                protocol::timed_test::mark("decoder", "naplps", Instant::now(), format_args!(""));
+                protocol::timed_test::owe_flush();
+            }
             write_to_core(output, &FromDecoder::Regis { page: drawn.page, sub: drawn.sub, picture: drawn.picture, pick: drawn.pick })?;
             for picture in drawn.more {
                 write_to_core(output, &FromDecoder::Regis { page: drawn.page, sub: drawn.sub, picture, pick: None })?;
@@ -1040,6 +1046,12 @@ fn draw(
         }
         if before.map(|before| before.subpages) != Some(rendered.subpages) {
             write_to_core(output, &FromDecoder::SubPages { page, step: rendered.subpages })?;
+        }
+        // The same hop for a teletext frame (TODO-8342 step 5).
+        #[cfg(feature = "timed-test")]
+        if !matches!(image, Image::Same) {
+            protocol::timed_test::mark("decoder", "teletext", Instant::now(), format_args!(""));
+            protocol::timed_test::owe_flush();
         }
         match image {
             Image::Same => {}
