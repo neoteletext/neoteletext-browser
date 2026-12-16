@@ -1305,3 +1305,31 @@ fn stream_rate(value: i32) -> Result<u16, Reply> {
         .filter(|rate| *rate <= MAX_STREAM_RATE)
         .ok_or_else(|| range("MAX_STREAM_RATE", &format!("a stream plays at {MAX_STREAM_RATE} hundredths of its speed or less, not {value}")))
 }
+
+/// The audio API's limits card as the prelude gives it, `nt.sound.limits`
+/// (`SoundLimits`, neoteletext-common `api/limits/nt-audio.limits.json`;
+/// script-api.md section 3.5.15, DEC-8301 item 6), by name, each the
+/// constant the host, the decoder or the engine enforces: the equaliser's
+/// bands read from the engine's own table of its settings.
+pub(crate) fn prelude_limits() -> Vec<(&'static str, i64)> {
+    use protocol::script::sound::{MAX_STREAM_PEAKS, STREAM_PEAK_MS, STREAM_PEAK_SPANS, STREAM_PEAKS_PER_REPORT, STREAM_RATE_UNIT};
+    let whole = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+    let equaliser = neoteletext_audio::Codec::graphicequaliser.code();
+    let bands: Vec<&neoteletext_audio_instruments::midi::PatchField> =
+        watch::settings(equaliser, 0).unwrap_or(&[]).iter().filter(|field| field.name.starts_with("band_")).collect();
+    vec![
+        ("audioChannels", i64::from(AUDIO_CHANNELS)),
+        ("maxGain", i64::from(MAX_GAIN)),
+        ("maxWatched", whole(MAX_WATCHED)),
+        ("minStreamRate", i64::from(MIN_STREAM_RATE)),
+        ("maxStreamRate", i64::from(MAX_STREAM_RATE)),
+        ("streamRateUnit", i64::from(STREAM_RATE_UNIT)),
+        ("equaliserBands", whole(bands.len())),
+        ("equaliserMostDecibels", bands.first().map_or(0, |band| i64::from(band.greatest))),
+        ("spectrumBands", whole(protocol::audio::SPECTRUM_BANDS)),
+        ("maxStreamPeaks", i64::from(MAX_STREAM_PEAKS)),
+        ("streamPeakMs", i64::from(STREAM_PEAK_MS)),
+        ("streamPeakSpans", i64::from(STREAM_PEAK_SPANS)),
+        ("streamPeaksPerReport", whole(STREAM_PEAKS_PER_REPORT)),
+    ]
+}

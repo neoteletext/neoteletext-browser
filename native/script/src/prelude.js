@@ -909,8 +909,12 @@ const soundPort = Object.freeze({
 });
 const devices = soundDevices(soundPort);
 
+// The audio API's limits card (section 3.5.15; DEC-8301 item 6).
+const soundLimits = Object.freeze(Object.assign({}, AU_LIMITS));
+
 class NtSound extends EventTarget {
   get channels() { return devices.channels; }
+  get limits() { return soundLimits; }
   get kinds() { return devices.kinds; }
   get budget() { return devices.budget; }
   get patch() { return devices.patch; }

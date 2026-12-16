@@ -236,6 +236,22 @@ fn watched_values_are_read_as_the_rules_read_them_until_the_scripts_stop() {
     assert_eq!(engine.script_audio_values(ContextId::Page), None);
 }
 
+/// DEC-8300 item 6 (section 3.5.7): a script reads a device's setting in
+/// the device's own scale, so the graphic equaliser's band set by its
+/// controller 102 to 70 reads 6 decibels where a rule reads 70. Before it
+/// the script read the rule's controller value.
+#[test]
+fn a_script_reads_an_equalisers_band_in_decibels() {
+    use neoteletext_rules::table::CLASS_FIELD;
+    /// `band_31_5`, the eighth setting, after the seven common ones.
+    const FIRST_BAND: u16 = 7;
+    let mut engine = engine();
+    let band = WatchItem { target: WatchTarget::Local(7), space: SPACE_SYNTH, b: 0, c: CLASS_FIELD.into(), d: FIRST_BAND };
+    let control = SoundOperation::Midi { local: 7, status: 0xB0, data1: 102, data2: 70, at: 0 };
+    let _ = apply(&mut engine, &[start(7, 1, 25), control, SoundOperation::Watch { context: ContextId::Page, items: vec![band] }]);
+    assert_eq!(engine.script_audio_values(ContextId::Page).unwrap().values, vec![6], "+6 decibels, controller 70");
+}
+
 /// DEC-8300 item 7 (section 3.5.8, `"bands"`): a channel's bands item
 /// is told to the sound helper as that channel's ten band slots, once
 /// however many items read them and beside the room of the other metered

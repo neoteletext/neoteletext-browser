@@ -141,3 +141,22 @@ fn the_preludes_kinds_are_neoteletext_commons_generated_ones() {
     let batch = container.step(&tick(1, 0)).unwrap();
     assert_checks(&lines(&batch), 1);
 }
+
+/// DEC-8301 item 6 (script-api.md section 3.5.15): `nt.sound.limits` is
+/// neoteletext-common's audio limits card, `api/limits/nt-audio.limits.json`,
+/// every entry by name and value, frozen. Before it `nt.sound` had no
+/// `limits`.
+#[test]
+fn the_preludes_sound_limits_are_neoteletext_commons_card() {
+    let card = read(&common_checkout().join("api/limits/nt-audio.limits.json"));
+    let body = format!(
+        r#"const card = ({card});
+        const expected = Object.fromEntries(card.entries.map((entry) => [entry.name, entry.value]));
+        equal("the card's entries, by name and value", JSON.stringify(nt.sound.limits), JSON.stringify(expected));
+        equal("frozen", Object.isFrozen(nt.sound.limits), true);
+        done();"#
+    );
+    let mut container = page(&script(&body));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 2);
+}

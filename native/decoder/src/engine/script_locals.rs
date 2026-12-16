@@ -623,7 +623,7 @@ impl Engine {
             },
             SPACE_SYNTH if !sound.playing || kind != Some((value.family(), value.variant())) => NOTHING,
             SPACE_SYNTH if matches!(value.class(), CLASS_ENVELOPE_STAGE | CLASS_ENVELOPE_LEVEL | CLASS_VOICES) => metered(),
-            SPACE_SYNTH => device.map_or(NOTHING, |device| self.heard.device_synth(channel, device, value.part(), value.class(), value.d)),
+            SPACE_SYNTH => device.map_or(NOTHING, |device| self.heard.device_script(channel, device, value.part(), value.class(), value.d)),
             _ => NOTHING,
         }
     }

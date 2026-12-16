@@ -477,13 +477,32 @@ impl Heard {
     /// A tracked value of `device` on `channel` (RULE-28 classes 0 to 4, 8
     /// and 9; RULE-30); 0 when it does not play there.
     pub(crate) fn device_synth(&self, channel: u8, device: u16, part: u8, class: u8, index: u16) -> i32 {
+        self.device_read(channel, device, |tracker, banks| tracker.read(class, part, index, banks))
+    }
+
+    /// The same as a page's script reads it (script-api.md section 3.5.7):
+    /// a setting in the device's own scale, which for an effect's bands
+    /// is decibels where a rule reads the controller's value (the engine's
+    /// `Watched::setting`; DEC-8300 item 6), else as a rule reads it.
+    pub(crate) fn device_script(&self, channel: u8, device: u16, part: u8, class: u8, index: u16) -> i32 {
+        self.device_read(channel, device, |tracker, banks| {
+            if class == neoteletext_rules::table::CLASS_FIELD {
+                tracker.setting(part, index, banks).unwrap_or(0)
+            } else {
+                tracker.read(class, part, index, banks)
+            }
+        })
+    }
+
+    /// What `read` gives of `device` on `channel`, with its banks.
+    fn device_read(&self, channel: u8, device: u16, read: impl Fn(&Watched, &Banks<'_>) -> i32) -> i32 {
         let Some(heard) = self.channels.get(usize::from(channel)) else { return 0 };
         if device == OWN_DEVICE {
             let Some((_, _, tracker)) = &heard.local else { return 0 };
             let images: Vec<&[u8]> = heard.banks.iter().map(Vec::as_slice).collect();
-            return tracker.read(class, part, index, &Banks::new(&images));
+            return read(tracker, &Banks::new(&images));
         }
-        heard.devices.iter().find(|held| held.id == device).map_or(0, |held| held.tracker.read(class, part, index, &Banks::new(&[])))
+        heard.devices.iter().find(|held| held.id == device).map_or(0, |held| read(&held.tracker, &Banks::new(&[])))
     }
 
     /// The sound on `channel` as a rule's condition reads it (RULE-27):

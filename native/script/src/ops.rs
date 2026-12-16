@@ -827,6 +827,7 @@ pub fn prelude_of(parts: Parts) -> String {
         ("STREAM_PEAK_SPANS", i64::from(protocol::script::sound::STREAM_PEAK_SPANS)),
     ];
     table(&mut out, "BOUND", &mut bounds.iter().copied());
+    table(&mut out, "AU_LIMITS", &mut crate::host::sound::prelude_limits().into_iter());
     out.push_str(include_str!("prelude.js"));
     // The device layer of `nt.sound` (section 3.5), which reaches the host
     // only through the port the core gives it.
