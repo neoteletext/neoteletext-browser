@@ -100,16 +100,18 @@ fn executable(line: &str, name: &str) -> String {
 /// on, which is the first thing it does: the code it runs is in its own
 /// program. It can still make a memory file, which wasmtime's copy-on-write
 /// images need, and ask for its persona. In another role, here a
-/// decoder's, every one of those ways succeeds, so the probe shows what
-/// it claims to. On the code before, the script host's filter refused
-/// none of them.
+/// decoder's, every one of those ways succeeds but the persona and System
+/// V's shared memory, which every role is refused since TODO-8323, so the
+/// probe shows what it claims to. On the code before, the script host's
+/// filter refused none of them.
 #[test]
 fn a_script_host_can_make_no_memory_executable() {
     let script = probe("script", &[]);
     let decoder = probe("decoder", &[]);
     for name in EXECUTABLE_MEMORY {
         assert_eq!(executable(&script, name), "refused", "{name}: {script}");
-        assert_eq!(executable(&decoder, name), "allowed", "{name}, in a decoder: {decoder}");
+        let in_a_decoder = if matches!(name, "read-implies-exec" | "shared-memory") { "refused" } else { "allowed" };
+        assert_eq!(executable(&decoder, name), in_a_decoder, "{name}, in a decoder: {decoder}");
     }
     for line in [&script, &decoder] {
         assert!(line.contains("memory-file=made") && line.contains("persona-query=allowed"), "{line}");
@@ -690,6 +692,67 @@ fn no_role_sees_a_file_outside_its_paths() {
         std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
     }
     assert!(seen.is_empty(), "a file outside a role's paths seen:\n{}", seen.join("\n"));
+}
+
+/// How the probe run as `role` with the one call `call` ended
+/// (`confine-probe`'s `one_call`): its line, its exit status, and its
+/// standard error.
+fn one_call(role: &str, call: &str) -> (String, Option<i32>, String) {
+    let output =
+        Command::new(env!("CARGO_BIN_EXE_confine-probe")).env("NEOTELETEXT_CONFINE_PROBE", role).env("NEOTELETEXT_CONFINE_PROBE_CALL", call).output().unwrap();
+    let line = String::from_utf8_lossy(&output.stdout).lines().find(|line| line.starts_with("PROBE")).unwrap_or("none").to_owned();
+    (line, output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// TODO-8323 (DEC-8322; `sandboxing.md` section 9.12): the filter is an
+/// allow-list that fails closed. In every role a call no helper makes
+/// (`syslog(2)`, asking only the size of the kernel's log) ends the
+/// process, with the status a death by `SIGSYS` has (128 and its number),
+/// and the process says which call on standard error, which the broker
+/// relays to the browser's log. On the code before, the call came back
+/// with an ordinary error in every role.
+#[test]
+fn an_unlisted_call_ends_every_role_with_a_report() {
+    let report = format!("the system-call filter refused system call {}", libc::SYS_syslog);
+    let mut lived = Vec::new();
+    for role in EVERY_ROLE {
+        let (line, signal, error) = one_call(role, "unlisted");
+        if signal != Some(confine::REFUSED_EXIT) || !error.contains(&report) {
+            lived.push(format!("{role}: {line}, status {signal:?}, {error}"));
+        }
+    }
+    assert!(lived.is_empty(), "{}", lived.join("\n"));
+}
+
+/// TODO-8323: the allow-list's argument rules. No role but the sound
+/// helper, whose sound-server clients take them, takes a
+/// priority-inheriting lock; no role asks an `ioctl` beyond its few (a
+/// terminal's window size), the sound helper's sound-device types aside;
+/// each such call ends the process. No role makes a System V semaphore,
+/// refused by the deny-list. On the code before, every role made all
+/// three calls.
+#[test]
+fn the_allow_lists_arguments_hold_in_every_role() {
+    let mut wrong = Vec::new();
+    for role in EVERY_ROLE {
+        let ended = |call: &str| one_call(role, call).1 == Some(confine::REFUSED_EXIT);
+        let pi_lock = one_call(role, "futex-pi");
+        if role == "sound" {
+            if pi_lock.0 != "PROBE call=ran" {
+                wrong.push(format!("sound: no priority-inheriting lock: {pi_lock:?}"));
+            }
+        } else if pi_lock.1 != Some(confine::REFUSED_EXIT) {
+            wrong.push(format!("{role}: took a priority-inheriting lock: {pi_lock:?}"));
+        }
+        if role != "sound" && !ended("ioctl") {
+            wrong.push(format!("{role}: asked a terminal's window size"));
+        }
+        let semaphore = one_call(role, "semaphore");
+        if semaphore.0 != "PROBE call=refused" {
+            wrong.push(format!("{role}: a System V semaphore: {semaphore:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real

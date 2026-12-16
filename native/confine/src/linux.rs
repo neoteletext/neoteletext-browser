@@ -34,6 +34,8 @@ use std::path::Path;
 
 use crate::{Report, Role};
 
+mod allowed;
+pub use allowed::REFUSED_EXIT;
 pub mod display;
 pub(crate) mod image;
 mod landlock;

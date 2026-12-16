@@ -632,3 +632,64 @@ pub fn change_attributes(path: &std::path::Path) -> Vec<(&'static str, io::Resul
         vec![("mode", mode), ("owner", owner), ("times", times), ("attribute", attribute)]
     }
 }
+
+/// A call no helper makes and the allow-list does not name (TODO-8323):
+/// `syslog(2)` asked only the size of the kernel's log buffer
+/// (`SYSLOG_ACTION_SIZE_BUFFER`), which reads nothing. Under the allow-list
+/// the process ends with `SIGSYS` before this returns.
+///
+/// # Errors
+/// As `syslog(2)`.
+pub fn unlisted_call() -> io::Result<()> {
+    /// `SYSLOG_ACTION_SIZE_BUFFER` (`syslog(2)`).
+    const SIZE_BUFFER: libc::c_long = 10;
+    // SAFETY: syslog with this action takes no buffer.
+    checked(unsafe { libc::syscall(libc::SYS_syslog, SIZE_BUFFER, std::ptr::null_mut::<libc::c_char>(), 0) }).map(drop)
+}
+
+/// Takes and gives back a priority-inheriting lock (`FUTEX_LOCK_PI`,
+/// `FUTEX_UNLOCK_PI`, `futex(2)`) on a word of its own, which only the
+/// sound helper's filter allows (TODO-8323).
+///
+/// # Errors
+/// As `futex(2)`.
+pub fn priority_inheriting_lock() -> io::Result<()> {
+    let word = std::sync::atomic::AtomicU32::new(0);
+    // SAFETY: futex takes the address of the word, alive for both calls,
+    // an operation and no timeout.
+    unsafe {
+        checked(libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_LOCK_PI | libc::FUTEX_PRIVATE_FLAG, 0, std::ptr::null::<libc::timespec>()))?;
+        checked(libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_UNLOCK_PI | libc::FUTEX_PRIVATE_FLAG, 0, std::ptr::null::<libc::timespec>()))?;
+    }
+    Ok(())
+}
+
+/// Makes a System V semaphore set of one (`semget(2)`) and takes it away
+/// again (`semctl(2)`, `IPC_RMID`): the IPC namespace is the host's, which
+/// no helper may use (TODO-8323).
+///
+/// # Errors
+/// As `semget(2)`.
+pub fn system_v_semaphore() -> io::Result<()> {
+    /// Read and written by the owner alone.
+    const MODE: libc::c_int = 0o600;
+    // SAFETY: semget and semctl take integers only.
+    unsafe {
+        let set = checked(libc::c_long::from(libc::semget(libc::IPC_PRIVATE, 1, libc::IPC_CREAT | MODE)))?;
+        let set = libc::c_int::try_from(set).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        libc::semctl(set, 0, libc::IPC_RMID);
+    }
+    Ok(())
+}
+
+/// Asks a terminal's window size (`TIOCGWINSZ`, `ioctl(2)`) of standard
+/// input: a request beyond the few every role may make (TODO-8323).
+///
+/// # Errors
+/// As `ioctl(2)`: not a terminal, where it is a pipe.
+pub fn window_size_request() -> io::Result<()> {
+    let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: ioctl with TIOCGWINSZ writes the one winsize it is given,
+    // alive for the call.
+    checked(libc::c_long::from(unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &raw mut size) })).map(drop)
+}

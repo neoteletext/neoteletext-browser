@@ -66,6 +66,8 @@ pub use identity::opened_path;
 pub use identity::{FileIdentity, file_identity, file_links};
 pub use image::{SHARED_IMAGE_VARIABLE, SharedImage};
 #[cfg(target_os = "linux")]
+pub use linux::REFUSED_EXIT;
+#[cfg(target_os = "linux")]
 pub use linux::display;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]

@@ -183,6 +183,9 @@ mod linux {
 
     /// Names the role, or "decoder-without-namespaces".
     const PROBE: &str = "NEOTELETEXT_CONFINE_PROBE";
+    /// Names one call to make once confined, instead of every other
+    /// probe ([`one_call`]).
+    const CALL: &str = "NEOTELETEXT_CONFINE_PROBE_CALL";
     /// How long a connection may take to be refused or not answered.
     const CONNECT_WAIT: Duration = Duration::from_millis(200);
     /// The folder a role that writes one may write.
@@ -433,6 +436,45 @@ mod linux {
         format!("environ:{} cmdline:{} stat:{} status:{}; other-pids={listed}", read("environ"), read("cmdline"), read("stat"), read("status"))
     }
 
+    /// Confined as `role`, makes the one call `call` names and says what
+    /// became of it (TODO-8323): `unlisted`, `futex-pi`, `semaphore` or
+    /// `ioctl`. A call the allow-list ends the process for prints nothing.
+    fn one_call(role: Role, call: &str) {
+        if let Err(error) = confine::apply(role, None) {
+            println!("PROBE refused: {error}");
+            return;
+        }
+        let result = match call {
+            "unlisted" => probe::unlisted_call(),
+            "futex-pi" => probe::priority_inheriting_lock(),
+            "semaphore" => probe::system_v_semaphore(),
+            "ioctl" => probe::window_size_request(),
+            other => return println!("PROBE unknown call {other}"),
+        };
+        println!("PROBE call={}", outcome(result, "ran"));
+    }
+
+    /// What became of making POSIX shared memory (`shm_open(3)`).
+    fn posix_shared_memory() -> String {
+        // POSIX shared memory, as `shm_open(3)` makes it: the interface's
+        // presenter made the image it shared with the X server so (DEC-6659
+        // item 24), which no role does since X11 is not supported
+        // (DEC-7604).
+        let shared = Path::new(SHARED_MEMORY).join(format!("neoteletext-confine-probe-{}", std::process::id()));
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared) {
+            Ok(file) => {
+                let sized = file.set_len(SHARED_MEMORY_PROBE_BYTES);
+                let _ = std::fs::remove_file(&shared);
+                sized.map_or_else(|error| format!("made, not sized ({error})"), |()| String::from("made"))
+            }
+            // In its own root the sound helper's `/dev/shm` is the host's,
+            // mounted read-only (DEC-7610), which refuses so first; the
+            // interface's own root has no `/dev/shm` at all.
+            Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem | ErrorKind::NotFound) => String::from("refused"),
+            Err(error) => format!("failed ({error})"),
+        }
+    }
+
     /// The role `probe` names, the interface's for any other.
     fn role(probe: &str) -> Role {
         match probe {
@@ -589,6 +631,9 @@ mod linux {
             _ => {}
         }
         let role = role(&probe);
+        if let Ok(call) = std::env::var(CALL) {
+            return one_call(role, &call);
+        }
         let writable = std::env::var_os(WRITABLE).map(PathBuf::from);
         // What is read of this process before it is confined, as a helper
         // reading its own state would.
@@ -629,23 +674,7 @@ mod linux {
         let special = special_files(writable.as_deref());
         let reached = reach(sibling);
         let x_authority = x_authority_file.map_or("none", |file| std::fs::read(file).map_or("refused", |_| "read"));
-        // POSIX shared memory, as `shm_open(3)` makes it: the interface's
-        // presenter made the image it shared with the X server so (DEC-6659
-        // item 24), which no role does since X11 is not supported
-        // (DEC-7604).
-        let shared = Path::new(SHARED_MEMORY).join(format!("neoteletext-confine-probe-{}", std::process::id()));
-        let shared_memory = match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared) {
-            Ok(file) => {
-                let sized = file.set_len(SHARED_MEMORY_PROBE_BYTES);
-                let _ = std::fs::remove_file(&shared);
-                sized.map_or_else(|error| format!("made, not sized ({error})"), |()| String::from("made"))
-            }
-            // In its own root the sound helper's `/dev/shm` is the host's,
-            // mounted read-only (DEC-7610), which refuses so first; the
-            // interface's own root has no `/dev/shm` at all.
-            Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem | ErrorKind::NotFound) => String::from("refused"),
-            Err(error) => format!("failed ({error})"),
-        };
+        let shared_memory = posix_shared_memory();
         let bus = local(&runtime.join("bus"));
         let display = local(&runtime.join("wayland-0"));
         let sound = local(&runtime.join("pipewire-0"));
