@@ -154,7 +154,6 @@ pub fn script(body: &str) -> String {
         ("__MAX_TEXT_CHARS__", neoteletext_script::limits::MAX_TEXT_CHARS.to_string()),
         ("__MAX_MACROGRAPH_BYTES__", neoteletext_script::limits::regis::MAX_MACROGRAPH_BYTES.to_string()),
         ("__MAX_WAIT_TENTHS__", neoteletext_script::host::naplps::limits::MAX_WAIT_TENTHS.to_string()),
-        ("__MAX_BLINKS__", neoteletext_script::host::naplps::limits::MAX_BLINKS.to_string()),
     ];
     let body = limits.iter().fold(body.to_owned(), |body, (name, value)| body.replace(name, value));
     format!("{CHECKS}\n{body}")

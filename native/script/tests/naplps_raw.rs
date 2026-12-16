@@ -13,10 +13,10 @@ mod naplps_drawn;
 use naplps::limits::{MAX_PDI_BYTES, MAX_VERTICES};
 use naplps_drawn::{Program, draw, lit, opening, paint, paint_as};
 use neoteletext_script::host::naplps::Fault;
-use neoteletext_script::host::naplps::limits::NAPLPS_MAX_BYTES_PER_CALLBACK;
 use neoteletext_script::host::naplps::program::Paint;
 use neoteletext_script::host::naplps::raw::{ENTRY, EXIT};
 use neoteletext_script::host::naplps::writer::Target;
+use neoteletext_script::limits::MAX_BATCH_BYTES;
 
 const ESC: u8 = 0x1B;
 const SO: u8 = 0x0E;
@@ -174,9 +174,9 @@ fn what_the_renderer_passes_over_or_refuses_is_refused() {
     let mut polygon = vec![SO, 0x21, 0x40, 0x40, 0x35];
     polygon.extend(std::iter::repeat_n(0x41, MAX_VERTICES + 2));
     refused_bound(Target::Backdrop, &polygon, "MAX_VERTICES");
-    // A fragment longer than one callback may append.
-    match paint_as(Target::Backdrop, &raw(Program::new(), &vec![b' '; NAPLPS_MAX_BYTES_PER_CALLBACK + 1])) {
-        Err(Fault::Range(message)) => assert!(message.starts_with("NAPLPS_MAX_BYTES_PER_CALLBACK: "), "{message}"),
+    // A fragment longer than one step's output holds.
+    match paint_as(Target::Backdrop, &raw(Program::new(), &vec![b' '; MAX_BATCH_BYTES + 1])) {
+        Err(Fault::Range(message)) => assert!(message.starts_with("MAX_BATCH_BYTES: "), "{message}"),
         other => panic!("{other:?}"),
     }
 }

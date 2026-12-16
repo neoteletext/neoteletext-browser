@@ -44,12 +44,44 @@ use crate::animation::{Counters, WholePicture, next_cycle_tick};
 use crate::parts::{Changed, Figures, Sent, parts_to_send};
 use crate::work_meter::Meter;
 
-/// The most sub-pages whose ReGIS is kept. Each holds the renderer's two
-/// pages of 960 by 540 pixels, its canvas, its pick record of a `u16` a
-/// pixel, the decoder's copy of that record and the last picture sent:
-/// about 4.15 MB before any drawing is defined, 16.6 MB for four
-/// (DEC-7792 item 8). One more arriving forgets the one fed longest ago.
-pub const MAX_REGIS_PAGES: usize = 4;
+/// The bytes the sub-pages whose ReGIS is kept may hold together, as
+/// each sub-page's terminal and pixels measure them (`Page::held_bytes`);
+/// past it the sub-pages fed longest ago are forgotten, never the one
+/// being fed or, while another can go, one on screen (P11-2). It replaced
+/// a count of four sub-pages, which made a carousel of five pictures
+/// rebuild each picture on every turn (TODO-7754 step 8, DEC-8338).
+/// Measured (`Page::held_bytes`, `regis/work_tests.rs`, 16 December 2026):
+/// a small picture's sub-page (one vector) holds 4,846,320 bytes on a
+/// 64-bit target on chunko, most of it its pixels; one at every bound of
+/// its renderer holds at most `MOST_PAGE_BYTES`, 28,410,964. Set by the
+/// owner's memory principle (DEC-8338 item 4, "the machines running this
+/// probably have gigabytes of memory"): 128 MiB keeps 27 small pictures
+/// and 4 at every bound, as many as before.
+pub const MAX_REGIS_KEPT_BYTES: usize = 128 * 1024 * 1024;
+/// The pixels of a sub-page's picture.
+const PICTURE_PIXELS: usize = protocol::regis::PICTURE_WIDTH * protocol::regis::PICTURE_HEIGHT;
+/// The least a kept sub-page holds, eight bytes a pixel before any
+/// drawing is defined (DEC-7792 item 8): the renderer's two pages and its
+/// canvas, a byte a pixel each, its pick record and the decoder's copy of
+/// it, a `u16` a pixel each, and the last picture sent, a byte a pixel.
+const LEAST_PAGE_BYTES: usize = 8 * PICTURE_PIXELS;
+/// The most a kept sub-page holds: its pixels and the renderer's
+/// terminal at its bound.
+const MOST_PAGE_BYTES: usize = LEAST_PAGE_BYTES + regis::limits::MAX_HELD_BYTES;
+/// The most sub-pages kept: the bound over the least a sub-page holds.
+/// The bounds kept for sub-pages not yet begun follow it.
+pub const MOST_REGIS_PAGES: usize = MAX_REGIS_KEPT_BYTES / LEAST_PAGE_BYTES;
+// Two sub-pages at their renderer's every bound, the one being fed and
+// the one on screen, are always kept: the renderer's own bounds may rise
+// (its DEC-8354 raises them) without a sub-page being forgotten as it is
+// drawn.
+const _: () = assert!(2 * MOST_PAGE_BYTES <= MAX_REGIS_KEPT_BYTES);
+// The kept pictures of both renderers and the kept picture source are
+// within the half of the decoder's memory the instruments leave
+// (`instruments`' assertion holds them to the other half).
+const _: () = assert!(
+    MAX_REGIS_KEPT_BYTES + crate::naplps::MAX_NAPLPS_KEPT_BYTES + crate::page_cache::MAX_KEPT_PICTURE_SOURCE_BYTES <= confine::DECODER_MEMORY_BYTES / 2
+);
 
 /// Microseconds in a millisecond: the decoder's clock counts the first,
 /// the repaint budget the second.
@@ -69,10 +101,14 @@ const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
 /// second (its `REPAINT_WORK_PER_SECOND`, about 30 % of one of oldvga's
 /// cores).
 const REBUILD_REFILL_SECONDS: u64 = 2;
-/// What the rebuild meter holds at most: one whole allowance for each
-/// sub-page kept, so that a channel opening its pictures pays nothing
-/// it would not have paid before.
-pub(crate) const REBUILD_WORK_HELD: u64 = MAX_REGIS_PAGES as u64 * regis::limits::WORK_CAP;
+/// What the rebuild meter holds at most: four whole allowances, one for
+/// each of the four sub-pages that were kept before they were bounded by
+/// their bytes (TODO-7754 step 8), so that a channel opening its pictures
+/// pays nothing it would not have paid before. The meter bounds processor
+/// time and keeps its measured basis (DEC-8220, DEC-8338 item 4).
+pub(crate) const REBUILD_HELD_TERMINALS: u64 = 4;
+/// See [`REBUILD_HELD_TERMINALS`].
+pub(crate) const REBUILD_WORK_HELD: u64 = REBUILD_HELD_TERMINALS * regis::limits::WORK_CAP;
 /// What the rebuild meter earns a second.
 const REBUILD_WORK_PER_SECOND: u64 = regis::limits::WORK_CAP / REBUILD_REFILL_SECONDS;
 /// The most pages whose repaint budget is kept: every page number there
@@ -147,6 +183,9 @@ struct Page {
     colours: [Rgb; REGIS_COLOURS],
     /// When it was last fed, by the count of records read.
     fed: u64,
+    /// What it held when it was last fed (`Page::held_bytes`), counted
+    /// against `MAX_REGIS_KEPT_BYTES`.
+    held: usize,
     /// What the viewer's pointer is doing to it, as the trusted core said.
     viewer: RegisViewer,
     /// The numbered drawing that is its cursor (the engine's REQ-6371), or
@@ -266,6 +305,7 @@ impl Page {
             changed: true,
             colours,
             fed: 0,
+            held: 0,
             viewer,
             cursor: 0,
             blink_from: None,
@@ -297,6 +337,19 @@ impl Page {
         let events = self.terminal.finish(&mut self.screen);
         self.after_feed(&events, at_once);
         self.whole.drew();
+    }
+
+    /// The bytes it holds: its terminal as the renderer counts it (with
+    /// the font and the provided sets given to it), its pixels
+    /// (`LEAST_PAGE_BYTES`), what the replay holds back and the pick's
+    /// origins.
+    fn held_bytes(&self) -> usize {
+        let origins = self.picked.as_ref().map_or(0, |picked| picked.origins.capacity().saturating_mul(size_of::<(u16, i32, i32)>()));
+        size_of::<Self>()
+            .saturating_add(self.terminal.held_bytes())
+            .saturating_add(LEAST_PAGE_BYTES)
+            .saturating_add(self.replay.held_bytes())
+            .saturating_add(origins)
     }
 
     /// Takes what the terminal did with bytes it was fed, by the stream's
@@ -727,7 +780,7 @@ struct Watch {
 
 /// The most PAINT records kept waiting for their streams: one for each
 /// sub-page kept. One more drops the lowest sub-page's.
-const MAX_PENDING_PAINTS: usize = MAX_REGIS_PAGES;
+const MAX_PENDING_PAINTS: usize = MOST_REGIS_PAGES;
 
 /// The pace of a line of `speed` bits a second (REQ-7024): as many bytes
 /// as its speed is bits a second, in the ticks the engine names.
@@ -745,8 +798,8 @@ struct Sheet {
 }
 
 /// The most sub-pages whose sheet is kept: a sheet is kept while its
-/// sub-page is, and sub-pages are kept [`MAX_REGIS_PAGES`] at most.
-const MAX_SHEETS: usize = MAX_REGIS_PAGES;
+/// sub-page is, and sub-pages are kept [`MOST_REGIS_PAGES`] at most.
+const MAX_SHEETS: usize = MOST_REGIS_PAGES;
 
 impl RegisPages {
     /// Reads one REGIS record from the channel: its bytes go to its
@@ -782,13 +835,29 @@ impl RegisPages {
         meter.may_spend()
     }
 
-    /// The sub-page to forget to make room for another: the one fed
+    /// The sub-page to forget to make room for `keep`: the one fed
     /// longest ago that is not a page's picture last sent, the one on
-    /// screen (P11-2), or with none such the one fed longest ago.
-    fn to_forget(&self) -> Option<(u16, u16)> {
+    /// screen (P11-2), or with none such the one fed longest ago; never
+    /// `keep` itself.
+    fn to_forget(&self, keep: (u16, u16)) -> Option<(u16, u16)> {
         let on_screen = |key: &(u16, u16)| self.sent_sub.get(&key.0) == Some(&key.1);
-        let others = self.pages.iter().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
-        others.or_else(|| self.pages.iter().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+        let others = || self.pages.iter().filter(|(key, _)| **key != keep);
+        let off_screen = others().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
+        off_screen.or_else(|| others().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+    }
+
+    /// The bytes the kept sub-pages hold, as each was last measured.
+    fn kept_bytes(&self) -> usize {
+        self.pages.values().map(|page| page.held).fold(0, usize::saturating_add)
+    }
+
+    /// Forgets sub-pages other than `keep` until the kept ones hold at
+    /// most `MAX_REGIS_KEPT_BYTES` with `room` more (TODO-7754 step 8).
+    fn make_room(&mut self, keep: (u16, u16), room: usize) {
+        while self.kept_bytes().saturating_add(room) > MAX_REGIS_KEPT_BYTES {
+            let Some(forgotten) = self.to_forget(keep) else { break };
+            self.remove_page(forgotten);
+        }
     }
 
     /// Forgets the terminal of the sub-page `key`, its work paid for
@@ -820,11 +889,8 @@ impl RegisPages {
                 }
                 return;
             }
-            if !self.pages.contains_key(&key)
-                && self.pages.len() >= MAX_REGIS_PAGES
-                && let Some(forgotten) = self.to_forget()
-            {
-                self.remove_page(forgotten);
+            if !self.pages.contains_key(&key) {
+                self.make_room(key, LEAST_PAGE_BYTES);
             }
             // What the pointer was doing, and which drawing is the cursor,
             // are not the stream's to change.
@@ -857,6 +923,7 @@ impl RegisPages {
             if let Some(speed) = paint.and_then(|paint| paint.line_speed).filter(|_| !self.at_once && !self.reduced) {
                 page.replay.set_pace(Some(line_pace(speed)));
             }
+            page.held = page.held_bytes();
             self.pages.insert(key, page);
         }
         let Some(page) = self.pages.get_mut(&key) else { return };
@@ -870,6 +937,8 @@ impl RegisPages {
         let events = page.replay.push(&mut page.terminal, &mut page.screen, record.data);
         page.after_feed(&events, self.at_once || self.reduced);
         page.whole.drew();
+        page.held = page.held_bytes();
+        self.make_room(key, 0);
     }
 
     /// The generation `generation` of the ReGIS stream of the sub-page
@@ -1432,15 +1501,18 @@ mod tests {
         assert_eq!(pages.take(0x101, Some(1), 0).unwrap().sub, 1);
     }
 
-    /// The sub-pages kept are bounded: one more forgets the one fed longest ago.
+    /// The sub-pages kept are bounded by the bytes they hold: more than
+    /// those bytes hold, each at least `LEAST_PAGE_BYTES`, forget the one
+    /// fed longest ago (TODO-7754 step 8).
     #[test]
     fn the_sub_pages_kept_are_bounded() {
         let mut pages = RegisPages::default();
-        for page in 0..=u16::try_from(MAX_REGIS_PAGES).unwrap() {
+        for page in 0..=u16::try_from(MOST_REGIS_PAGES).unwrap() {
             pages.read(&record(0x100 + page, 1, 0, b"V[5,5]"));
         }
-        assert!(!pages.has(0x100));
-        assert!(pages.has(0x101) && pages.has(0x100 + u16::try_from(MAX_REGIS_PAGES).unwrap()));
+        assert!(pages.kept_bytes() <= MAX_REGIS_KEPT_BYTES, "{} bytes kept", pages.kept_bytes());
+        assert!(!pages.has(0x100), "the first fed is forgotten");
+        assert!(pages.has(0x100 + u16::try_from(MOST_REGIS_PAGES).unwrap()), "the last fed is kept");
     }
 
     /// REQ-6380: a stream of minimal commits to a picture that is dear to

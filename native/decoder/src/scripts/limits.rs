@@ -19,9 +19,13 @@ pub const MAX_MANIFEST_BYTES: usize = 4096;
 /// section 10.5): four batches at their bound.
 pub const MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND: usize = 1024 * 1024;
 const _: () = assert!(MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND >= protocol::script::batch::MAX_BATCH_BYTES, "a batch at its bound is within a second's output");
-/// The fewest ticks between two generations of a page's NAPLPS picture
-/// (`NAPLPS_REPAINT_TICKS`, section 10.5): half a second.
-pub const NAPLPS_REPAINT_TICKS: u64 = 30;
+// A page's NAPLPS generations have no count of ticks between them
+// (DEC-8338; TODO-7754 step 5 withdrew `NAPLPS_REPAINT_TICKS`, 30 ticks,
+// here and in the script library in one change): a generation's drawing
+// is held by the drawing meter below, its terminal begun afresh by the
+// rebuild meter and its composing by the repaint meter (REQ-7617), which
+// measure what it costs; a count of ticks measured nothing, and only a
+// subverted script host ever met this copy of it.
 /// The NAPLPS renderer's work a channel's scripts may have it do in a
 /// second of ticks, drawing what they append to the open page's stream
 /// (`NAPLPS_DRAWING_WORK_PER_SECOND`; DEC-8009 item 2, REQ-7743 item 2: the
@@ -43,11 +47,18 @@ pub const NAPLPS_REPAINT_TICKS: u64 = 30;
 /// quarter second of drawing a second, `WORK_CAP × 25 ÷ 233`, about
 /// 7,120,000 units, some 13 whole-screen fills of the 960 by 540 raster.
 ///
-/// TO BE MEASURED on oldvga in the final measurement pass (DEC-8009,
-/// "the figures ... fixed after measurement"): the drawing time of a
-/// second of this work on oldvga, which the derivation takes to be a
-/// quarter second, and the demonstration site's page 171 (thin lines) and
-/// a page of whole-screen fills against it.
+/// Measured against the most demanding page (DEC-8338, the limits audit's
+/// row N-11): Reef Minute (neoteletext-channel-naplpsdemo page 108), over
+/// the channel's whole game in the standalone runner (`test/runs/108.in`,
+/// 4,720 ticks, 16 December 2026, chunko; the renderer's work units, the
+/// same in every build), had the renderer draw at most 6,841,010 units in
+/// any 60 ticks, 96.1 % of this figure, all in its first 8 ticks as it
+/// draws its picture (within the second the meter holds); after its first
+/// second at most 57,474 units (0.8 %). It does not bind, so it is kept.
+///
+/// STILL TO BE MEASURED on oldvga, unreachable on 16 December 2026: the
+/// drawing time of a second of this work there, which the derivation
+/// takes to be a quarter second.
 pub const NAPLPS_DRAWING_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP * NAPLPS_CORE_SHARE_PERCENT / NAPLPS_WORK_CAP_CENTISECONDS;
 /// The share of one of oldvga's cores, in hundredths, that a channel's
 /// scripts may have the NAPLPS renderer draw for them (a quarter).

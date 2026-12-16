@@ -241,22 +241,23 @@ fn a_held_pictures_records_are_read_and_shown_only_at_the_release() {
     assert_eq!((receiver.at(105, 55), receiver.at(405, 305)), (0, 3));
 }
 
-/// Renderer parity PAR-34: twenty ReGIS sub-pages visited, more than the
-/// four live terminals hold, are each shown again from the source kept,
+/// Renderer parity PAR-34: ReGIS sub-pages visited, more than the live
+/// terminals' kept bytes hold (`MOST_REGIS_PAGES`, the kept bytes over the
+/// least a sub-page holds, and one more), are each shown again from the source kept,
 /// with no record sent again; so is a NAPLPS sub-page with its objects and
 /// its cursor; and a sub-page's drawing links go to the trusted core again.
 #[cfg(feature = "links")]
 #[test]
-fn twenty_picture_sub_pages_visited_are_shown_again_from_the_sources_kept() {
+fn picture_sub_pages_visited_past_those_kept_are_shown_again_from_the_sources_kept() {
     use neoteletext_web::records::drawing_links::{DrawingLink, encode};
-    const VISITED: u16 = 20;
+    let visited = u16::try_from(crate::regis::MOST_REGIS_PAGES).unwrap() + 1;
     let mut engine = Engine::new();
     let take = |engine: &mut Engine, page: u16| {
         engine.show_pictures_again(page);
         let (regis, naplps) = engine.take_pictures(page, None, 0);
         regis.or(naplps).map(|drawn| unpack(&drawn.joined().unwrap().packed))
     };
-    for page in PAGE..PAGE + VISITED {
+    for page in PAGE..PAGE + visited {
         let scene = format!("D(B1)W(I3)F(V[0,0][19,0][19,19][0,19])D(E)D(S1(X{},Y50),C)", 100 + (page - PAGE) * 10);
         engine.feed_whole(true, true, &regis(page, 1, 0, scene.as_bytes()));
         assert!(take(&mut engine, page).is_some(), "page {page:x} visited");
@@ -267,7 +268,7 @@ fn twenty_picture_sub_pages_visited_are_shown_again_from_the_sources_kept() {
     engine.feed_whole(true, true, &packets);
     let _ = engine.regis().take_links();
     assert!(!engine.regis().has(PAGE), "the live terminals no longer hold the first");
-    for page in PAGE..PAGE + VISITED {
+    for page in PAGE..PAGE + visited {
         let pixels = take(&mut engine, page).unwrap_or_else(|| panic!("page {page:x} shown again"));
         let x = 105 + usize::from(page - PAGE) * 10;
         assert_eq!(pixels[55 * PICTURE_WIDTH + x], 3, "page {page:x}: its own picture");

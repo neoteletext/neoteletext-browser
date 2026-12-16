@@ -21,7 +21,7 @@ pub mod writer;
 use protocol::script::batch::NaplpsAppend;
 use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
-use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_REPAINT_TICKS};
+use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS};
 use self::stream::{Changed, ENTRIES, Encoder, Lengths, Mode, Place, State, Tracked};
 use self::writer::Painter;
 use super::{Host, Ints, Payload, Reply, has_control, no_payload, range, text_of, type_error};
@@ -74,22 +74,11 @@ const RESET_EVERYTHING: [u8; 2] = [0x7F, 0x7F];
 /// A colour-map entry as the script named it with `colorMap.define`.
 type Names = [Option<String>; ENTRIES as usize];
 
-/// A repaint the rate holds: its generation's bytes, written from the
-/// opening's state, and what later calls appended after it in call order
-/// (section 7.3: "deferred and merged to what the decoder's repaint meter
-/// allows; it never throws for rate").
-#[derive(Clone, Debug, Default)]
-struct Held {
-    bytes: Vec<u8>,
-}
-
 /// The stream as it was before a call began its first generation.
 struct Unstarted {
     state: State,
     staged: Vec<u8>,
     new_generation: bool,
-    callback_bytes: usize,
-    generation_tick: Option<u64>,
     wait_tenths: u32,
 }
 
@@ -114,16 +103,10 @@ pub struct Naplps {
     changed: Changed,
     /// The names `colorMap.define` gave entries, for the budget report.
     names: Names,
-    /// A repaint the rate holds.
-    held: Option<Held>,
     /// The bytes to append at the step's end.
     staged: Vec<u8>,
     /// Whether they begin a new generation.
     new_generation: bool,
-    /// The bytes the callback running has appended.
-    callback_bytes: usize,
-    /// The tick of the last generation's start.
-    generation_tick: Option<u64>,
     /// The tenths of a second of WAIT written in this generation.
     wait_tenths: u32,
     tick: u64,
@@ -145,11 +128,8 @@ impl Default for Naplps {
             state: State::power_up(),
             changed: [None; ENTRIES as usize],
             names: Default::default(),
-            held: None,
             staged: Vec::new(),
             new_generation: false,
-            callback_bytes: 0,
-            generation_tick: None,
             wait_tenths: 0,
             tick: 0,
             cast: cast::Cast::default(),
@@ -227,11 +207,6 @@ impl Naplps {
         self.active || self.channel_shown
     }
 
-    /// A callback begins: its allowance of bytes starts again.
-    pub(super) const fn begin_callback(&mut self) {
-        self.callback_bytes = 0;
-    }
-
     /// Whether `handle` names a thing of the page's NAPLPS.
     pub(super) fn is_thing(&self, context: ContextId, handle: i32) -> bool {
         self.drawn() && ((context == ContextId::Page && handle == BACKDROP_HANDLE) || self.cast.is_thing(context, handle))
@@ -243,7 +218,6 @@ impl Naplps {
         size_of::<Self>()
             .saturating_add(self.language.len())
             .saturating_add(names)
-            .saturating_add(self.held.as_ref().map_or(0, |held| held.bytes.len()))
             .saturating_add(self.cast.state_bytes())
             .saturating_add(self.components.state_bytes())
     }
@@ -264,37 +238,9 @@ impl Naplps {
         }
     }
 
-    /// The bytes that may still be appended in this callback.
-    const fn callback_room(&self) -> usize {
-        NAPLPS_MAX_BYTES_PER_CALLBACK.saturating_sub(self.callback_bytes)
-    }
-
-    /// Counts `bytes` appended now against the callback.
-    const fn count(&mut self, bytes: usize) {
-        self.callback_bytes = self.callback_bytes.saturating_add(bytes);
-    }
-
-    /// Appends `bytes` where the stream's next bytes go: after a held
-    /// repaint, when there is one, else to the step's output.
+    /// Appends `bytes` to the step's output.
     fn put(&mut self, bytes: &[u8]) {
-        match &mut self.held {
-            Some(held) => held.bytes.extend_from_slice(bytes),
-            None => self.staged.extend_from_slice(bytes),
-        }
-    }
-
-    /// Counts and appends bytes a script's call wrote.
-    fn stage(&mut self, bytes: &[u8]) {
-        self.count(bytes.len());
-        self.put(bytes);
-    }
-
-    /// Appends, counting against no callback, bytes the host owes (a
-    /// generation's opening; the components' drawing).
-    fn stage_owed(&mut self, bytes: &[u8]) {
-        let callback = self.callback_bytes;
-        self.stage(bytes);
-        self.callback_bytes = callback;
+        self.staged.extend_from_slice(bytes);
     }
 
     /// What opens a generation (section 7.3, `repaint`): RESET with both
@@ -331,8 +277,6 @@ impl Naplps {
             state: self.state.clone(),
             staged: self.staged.clone(),
             new_generation: self.new_generation,
-            callback_bytes: self.callback_bytes,
-            generation_tick: self.generation_tick,
             wait_tenths: self.wait_tenths,
         })
     }
@@ -343,8 +287,6 @@ impl Naplps {
         self.state = unstarted.state;
         self.staged = unstarted.staged;
         self.new_generation = unstarted.new_generation;
-        self.callback_bytes = unstarted.callback_bytes;
-        self.generation_tick = unstarted.generation_tick;
         self.wait_tenths = unstarted.wait_tenths;
     }
 
@@ -356,22 +298,15 @@ impl Naplps {
             self.state = state;
             self.started = true;
             self.new_generation = true;
-            self.generation_tick = Some(self.tick);
             self.wait_tenths = 0;
             self.staged.clear();
-            self.stage_owed(&out);
+            self.put(&out);
         }
     }
 
-    /// A step begins: a repaint the rate held is let through once it allows.
-    pub(super) fn begin_step(&mut self, tick: u64) {
+    /// A step begins at `tick`.
+    pub(super) const fn begin_step(&mut self, tick: u64) {
         self.tick = tick;
-        if self.held.is_some() && self.generation_tick.is_none_or(|last| tick >= last.saturating_add(NAPLPS_REPAINT_TICKS)) {
-            let held = self.held.take().unwrap_or_default();
-            self.staged = held.bytes;
-            self.new_generation = true;
-            self.generation_tick = Some(tick);
-        }
     }
 
     /// The NAPLPS entries of the budget report (section 3.7), appended to
@@ -446,16 +381,36 @@ impl Naplps {
         encoder.rewrite_domain(lengths, pel);
         out.extend_from_slice(&encoder.out);
         self.state = encoder.state;
-        self.stage_owed(&out);
+        self.put(&out);
     }
 }
 
 /// The numbers the prelude's NAPLPS part needs, written in front of it
-/// as `NP_BOUND` so that the two halves cannot disagree.
+/// as `NP_BOUND` so that the two halves cannot disagree. `nt.naplps.limits`
+/// is built from them, each entry of the limits card `NaplpsLimits`
+/// (neoteletext-common `api/limits/nt-naplps.limits.json`; script-api.md
+/// sections 7 and 10.6; TODO-8070) the receiver's or the host's constant
+/// by name.
 #[must_use]
-pub fn prelude_bounds() -> [(&'static str, i64); 13] {
+pub fn prelude_bounds() -> [(&'static str, i64); 29] {
     let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
     [
+        ("RASTER_WIDTH", i64::from(naplps::limits::RASTER_WIDTH)),
+        ("RASTER_HEIGHT", i64::from(naplps::limits::RASTER_HEIGHT)),
+        ("TEXT_COLUMNS", i64::from(naplps::limits::TEXT_COLUMNS)),
+        ("TEXT_ROWS", i64::from(naplps::limits::TEXT_ROWS)),
+        ("COLOR_MAP_ENTRIES", i64::from(limits::NAPLPS_COLOURS)),
+        ("MAX_MULTI_BYTES", i64::from(stream::MAX_MULTI_BYTES)),
+        ("MAX_SINGLE_BYTES", i64::from(stream::MAX_SINGLE_BYTES)),
+        ("TEXTURE_MASKS", count(limits::TEXTURE_MASKS)),
+        ("MAX_ALL_MACRO_BYTES", count(limits::MAX_ALL_MACRO_BYTES)),
+        ("MAX_MACRO_DEPTH", count(naplps::limits::MAX_MACRO_DEPTH)),
+        ("MAX_PDI_BYTES", count(naplps::limits::MAX_PDI_BYTES)),
+        ("MAX_VERTICES", count(naplps::limits::MAX_VERTICES)),
+        ("MASK_SIDE", i64::from(naplps::limits::MASK_SIDE)),
+        ("MAX_TENTHS_A_BYTE", i64::from(stream::MAX_TENTHS_A_BYTE)),
+        ("MAX_PACKING_COUNTER", i64::from(stream::MAX_PACKING_COUNTER)),
+        ("MAX_COLOUR_NAME_BYTES", count(MAX_COLOUR_NAME_BYTES)),
         ("GRID_COLUMNS", stream::GRID_COLUMNS),
         ("GRID_ROWS", stream::GRID_ROWS),
         ("GRID_CELL_DOTS", stream::GRID_CELL_DOTS),
@@ -629,11 +584,11 @@ impl Host {
     }
 
     /// Room in the step's output and the host's state for `bytes` more of
-    /// NAPLPS, and in the callback's allowance.
+    /// NAPLPS. A callback has no allowance of its own (DEC-8338): the
+    /// step's output (`MAX_BATCH_BYTES`), the channel's output a second
+    /// (`MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`) and the decoder's drawing
+    /// meter (`NAPLPS_DRAWING_WORK_PER_SECOND`) bound what its bytes cost.
     fn naplps_room(&mut self, bytes: usize) -> Result<(), Reply> {
-        if bytes > self.naplps.callback_room() {
-            return Err(Reply::Range("NAPLPS_MAX_BYTES_PER_CALLBACK: no more NAPLPS may be appended in this callback".to_owned()));
-        }
         self.room(bytes, bytes)
     }
 
@@ -667,12 +622,12 @@ impl Host {
         naplps.note_changes(outcome);
         naplps.wait_tenths = naplps.wait_tenths.saturating_add(outcome.written.wait_tenths);
         naplps.state = outcome.state.clone();
-        naplps.stage(&outcome.out);
+        naplps.put(&outcome.out);
         if outcome.written.cleared_macros {
             // RESET cleared the components' macros too: they are defined again.
             let mut again = Vec::new();
             naplps.cast.component_definitions(&mut again);
-            naplps.stage_owed(&again);
+            naplps.put(&again);
         }
         if outcome.written.colour_map_reset && naplps.components.any() {
             // RESET returned the components' entries to the default map:
@@ -701,36 +656,28 @@ impl Host {
         let encoder = encoder.finish();
         // The components, painted on the stream, are painted again over
         // the new generation (work package U3).
-        let own = encoder.out.len();
-        if own > self.naplps.callback_room() {
-            return Err(Reply::Range("NAPLPS_MAX_BYTES_PER_CALLBACK: the repaint's instructions are more than may be appended now".to_owned()));
-        }
-        let replaced = if self.naplps.held.is_some() { 0 } else { self.naplps.staged.len() };
-        let total = opening.len().saturating_add(own);
+        let replaced = self.naplps.staged.len();
+        let total = opening.len().saturating_add(encoder.out.len());
         if self.batch_bytes().saturating_sub(replaced).saturating_add(total) > self.batch_limit {
             return Err(Reply::Range("MAX_BATCH_BYTES: one step's output is full".to_owned()));
         }
         if self.state_bytes().saturating_add(total) > self.state_limit {
             return Err(Reply::Range("MAX_HOST_STATE_BYTES: the host holds as much for this container as it may".to_owned()));
         }
-        let tick = self.naplps.tick;
         let naplps = &mut self.naplps;
-        naplps.count(own);
         let mut bytes = opening;
         bytes.extend_from_slice(&encoder.out);
         naplps.wait_tenths = 0;
         naplps.note_changes(&encoder);
         naplps.state = encoder.state;
-        // Rate: a generation at most once in NAPLPS_REPAINT_TICKS; a later
-        // one is held, never thrown (section 7.3), and replaces one held.
-        if naplps.generation_tick.is_some_and(|last| tick < last.saturating_add(NAPLPS_REPAINT_TICKS)) {
-            naplps.held = Some(Held { bytes });
-        } else {
-            naplps.held = None;
-            naplps.staged = bytes;
-            naplps.new_generation = true;
-            naplps.generation_tick = Some(tick);
-        }
+        // A generation goes out in the step it is made, replacing what
+        // the step held of the old one: no count of ticks holds it
+        // (DEC-8338; TODO-7754 step 5 withdrew `NAPLPS_REPAINT_TICKS`). The
+        // decoder paces what it costs: its drawing by the drawing meter
+        // (`NAPLPS_DRAWING_WORK_PER_SECOND`), its composing by the repaint
+        // meter of REQ-7617 (section 7.3: "it never throws for rate").
+        naplps.staged = bytes;
+        naplps.new_generation = true;
         naplps.cast.send_all();
         self.naplps_repaint_components();
         Ok(Reply::Undefined)
@@ -764,7 +711,7 @@ impl Host {
         let (name, name_path) = fields.required("name")?;
         let name = json::text(name, &name_path)?;
         if name.is_empty() || name.len() > MAX_COLOUR_NAME_BYTES {
-            return Err(name_path.range("MAX_COLOUR_NAME_BYTES", "a colour's name is 1 to 32 bytes"));
+            return Err(name_path.range("MAX_COLOUR_NAME_BYTES", &format!("a colour's name is 1 to {MAX_COLOUR_NAME_BYTES} bytes")));
         }
         if has_control(name) {
             return Err(name_path.type_error("a colour's name holds no control character"));

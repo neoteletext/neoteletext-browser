@@ -216,10 +216,16 @@ const [naplpsApi, naplpsChannelShare, naplpsUnitPlace] = (function () {
   }
 
   const displayArea = Object.freeze({ width: 1, height: NP_BOUND.DOTS_DOWN / NP_BOUND.DOTS_ACROSS });
+  // The limits card NaplpsLimits (neoteletext-common api/limits/nt-naplps.limits.json;
+  // script-api.md sections 7 and 10.6), by its names and in its order (TODO-8070).
   const limits = Object.freeze({
-    rasterWidth: NP_BOUND.DOTS_ACROSS, rasterHeight: NP_BOUND.DOTS_DOWN, textColumns: NP_BOUND.GRID_COLUMNS, textRows: NP_BOUND.GRID_ROWS,
-    colorMapEntries: 16, objectStateBytes: NP_BOUND.MAX_OBJECT_STATE_BYTES, objectFrames: NP_BOUND.MAX_OBJECT_FRAMES, macros: NP_BOUND.DEFINABLE_CODES,
-    labelBytes: NP_BOUND.MAX_LABEL_BYTES,
+    rasterWidth: NP_BOUND.RASTER_WIDTH, rasterHeight: NP_BOUND.RASTER_HEIGHT, textColumns: NP_BOUND.TEXT_COLUMNS, textRows: NP_BOUND.TEXT_ROWS,
+    colorMapEntries: NP_BOUND.COLOR_MAP_ENTRIES, maxMultiValueBytes: NP_BOUND.MAX_MULTI_BYTES, maxSingleValueBytes: NP_BOUND.MAX_SINGLE_BYTES,
+    macroCodes: NP_BOUND.DEFINABLE_CODES, drcsCodes: NP_BOUND.DEFINABLE_CODES, textures: NP_BOUND.TEXTURE_MASKS,
+    maxAllMacroBytes: NP_BOUND.MAX_ALL_MACRO_BYTES, maxMacroDepth: NP_BOUND.MAX_MACRO_DEPTH, maxPdiBytes: NP_BOUND.MAX_PDI_BYTES,
+    maxVertices: NP_BOUND.MAX_VERTICES, maskSide: NP_BOUND.MASK_SIDE, maxFrames: NP_BOUND.MAX_OBJECT_FRAMES,
+    maxObjectStateBytes: NP_BOUND.MAX_OBJECT_STATE_BYTES, maxLabelBytes: NP_BOUND.MAX_LABEL_BYTES, maxBlinkTenths: NP_BOUND.MAX_TENTHS_A_BYTE,
+    maxPackingCounter: NP_BOUND.MAX_PACKING_COUNTER, maxColorNameBytes: NP_BOUND.MAX_COLOUR_NAME_BYTES,
   });
   function defineMacro(id, instructions, options) {
     host(OP.NP_DEFINE_MACRO, json(options === undefined ? { id, instructions } : { id, instructions, options }));

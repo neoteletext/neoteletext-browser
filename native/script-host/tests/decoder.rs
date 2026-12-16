@@ -634,14 +634,14 @@ fn a_regis_drawings_coming_and_going_say_where_the_pointer_is_as_its_presses_do(
 /// library's, which the decoder may not link.
 #[test]
 fn the_decoders_bounds_and_event_packing_are_the_script_librarys() {
-    use neoteletext_script::host::naplps::limits as naplps;
     use neoteletext_script::limits as library;
     assert_eq!(limits::MAX_NAVIGATIONS_PER_SECOND, usize::try_from(library::MAX_NAVIGATIONS_PER_SECOND).unwrap());
     assert_eq!(limits::MAX_COLOUR_SETS_PER_SECOND, library::MAX_COLOUR_SETS_PER_SECOND);
     assert_eq!(limits::MAX_QUEUED_EVENTS, library::MAX_QUEUED_EVENTS);
     // The NAPLPS drawing the decoder holds a channel's scripts to is the
-    // renderer's work, which the decoder alone measures (DEC-8009 item 2).
-    assert_eq!(limits::NAPLPS_REPAINT_TICKS, naplps::NAPLPS_REPAINT_TICKS);
+    // renderer's work, which the decoder alone measures (DEC-8009 item 2),
+    // and a generation's cost is that work and its composing (REQ-7617):
+    // neither holds a count of ticks between generations (DEC-8338).
     assert_eq!(limits::SECOND_TICKS, u64::from(neoteletext_rules::limits::TICKS_PER_SECOND));
     let keys = [events::KEY_SHIFT, events::KEY_CTRL, events::KEY_ALT, events::KEY_META, events::KEY_REPEAT_OR_LOST];
     assert_eq!(keys, [KeyBit::SHIFT, KeyBit::CTRL, KeyBit::ALT, KeyBit::META, KeyBit::REPEAT_OR_LOST].map(KeyBit::number));

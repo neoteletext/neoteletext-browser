@@ -53,7 +53,7 @@
 use std::collections::BTreeMap;
 
 use interface_core::canvas::{PICTURE_HEIGHT, PICTURE_WIDTH, PictureLanguage};
-use naplps::limits::{RASTER_HEIGHT, RASTER_WIDTH, RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH};
+use naplps::limits::{MAX_OBJECT_STATE_BYTES, RASTER_HEIGHT, RASTER_WIDTH, RECEIVER_CANVAS_HEIGHT, RECEIVER_CANVAS_WIDTH, object_state_bytes};
 use naplps::{Animation, Canvas, Look, Object, Pace, Player, StrokeFont, Terminal, UnitScreenView};
 use neoteletext_rules::animate::Operation;
 use neoteletext_rules::evaluator::{Bounds, TargetState};
@@ -84,12 +84,43 @@ const PICTURE: PictureLanguage = PictureLanguage::Naplps;
 const VIEW: UnitScreenView = UnitScreenView::NEOTELETEXT;
 /// The raster places are dots of: 960 by 540 (DEC-7716 item 1).
 const RASTER: (u16, u16) = (PICTURE_WIDTH, PICTURE_HEIGHT);
-/// The most sub-pages whose NAPLPS is kept, as for ReGIS: one more, and
-/// the one fed longest ago is forgotten.
-pub const MAX_NAPLPS_PAGES: usize = crate::regis::MAX_REGIS_PAGES;
+/// The bytes the sub-pages whose NAPLPS is kept may hold together, as
+/// each sub-page's terminal, canvases, objects and last picture sent
+/// measure them (`Page::held_bytes`); past it the sub-pages fed longest
+/// ago are forgotten, never the one being fed or, while another can go,
+/// one on screen (P11-2). It replaced a count of four sub-pages, ReGIS's
+/// figure, which made a carousel of five pictures rebuild each picture on
+/// every turn (TODO-7754 step 8, DEC-8338). Measured (`Page::held_bytes`,
+/// the browser's `decoder/src/naplps/work_tests.rs`, 16 December 2026): a
+/// small picture's sub-page (one rectangle) holds 1,376,376 bytes on a
+/// 64-bit target on chunko, most of it its two canvases of the raster and
+/// the terminal's font; a sub-page at every bound of its renderer holds at
+/// most `MOST_PAGE_BYTES`, 6,438,764. The figure is set by the owner's
+/// memory principle (DEC-8338 item 4, "the machines running this probably
+/// have gigabytes of memory"): 64 MiB keeps 48 small pictures and 10 at
+/// every bound, beside `crate::regis::MAX_REGIS_KEPT_BYTES`
+/// within the decoder's memory (asserted in `crate::regis`).
+pub const MAX_NAPLPS_KEPT_BYTES: usize = 64 * 1024 * 1024;
+/// The least a kept sub-page holds: its two canvases of the raster, a
+/// byte a pixel.
+const LEAST_PAGE_BYTES: usize = 2 * WIDTH * HEIGHT;
+/// The most a kept sub-page holds: its canvases and the last picture
+/// sent, a byte a pixel each, the renderer's terminal at its bound and
+/// its copy of the objects at theirs (the font and the provided sets,
+/// which `Terminal::held_bytes` counts as given, are its compiled-in
+/// data, a few hundred kilobytes, inside the bound's margin).
+const MOST_PAGE_BYTES: usize = 3 * WIDTH * HEIGHT + naplps::limits::MAX_HELD_BYTES + MAX_OBJECT_STATE_BYTES;
+/// The most sub-pages kept: the bound over the least a sub-page holds.
+/// The bounds kept for sub-pages not yet begun follow it.
+pub const MOST_NAPLPS_PAGES: usize = MAX_NAPLPS_KEPT_BYTES / LEAST_PAGE_BYTES;
+// Two sub-pages at their renderer's every bound, the one being fed and
+// the one on screen, are always kept: the renderer's own bounds may rise
+// (its DEC-8359, DEC-8360 and DEC-8363 raise them) without a sub-page
+// being forgotten as it is drawn.
+const _: () = assert!(2 * MOST_PAGE_BYTES <= MAX_NAPLPS_KEPT_BYTES);
 /// The most pages whose sheet, and sub-pages whose objects for a stream
-/// not yet begun, are kept.
-const MAX_WAITING: usize = MAX_NAPLPS_PAGES;
+/// not yet begun, are kept: as many as the sub-pages kept.
+const MAX_WAITING: usize = MOST_NAPLPS_PAGES;
 
 /// The seconds in which the rebuild meter earns back one whole terminal's
 /// allowance, `WORK_CAP`, as for ReGIS (security review of 3 December
@@ -98,19 +129,39 @@ const MAX_WAITING: usize = MAX_NAPLPS_PAGES;
 /// build, 3 December 2026), so a channel that spends the meter as fast
 /// as it fills holds about a quarter of a core.
 const REBUILD_REFILL_SECONDS: u64 = 2;
-/// What the rebuild meter holds at most: one whole allowance for each
-/// sub-page kept.
-const REBUILD_WORK_HELD: u64 = MAX_NAPLPS_PAGES as u64 * naplps::limits::WORK_CAP;
+/// What the rebuild meter holds at most: four whole allowances, one for
+/// each of the four sub-pages that were kept before they were bounded by
+/// their bytes (TODO-7754 step 8). The meter bounds processor time, and
+/// keeps its measured basis (DEC-8220, DEC-8338 item 4): a channel may
+/// begin four terminals at once at no wait, then one a second.
+const REBUILD_HELD_TERMINALS: u64 = 4;
+/// See [`REBUILD_HELD_TERMINALS`].
+const REBUILD_WORK_HELD: u64 = REBUILD_HELD_TERMINALS * naplps::limits::WORK_CAP;
 /// What the rebuild meter earns a second.
 const REBUILD_WORK_PER_SECOND: u64 = naplps::limits::WORK_CAP / REBUILD_REFILL_SECONDS;
 
-/// What a page's repaint meter earns a second (P11-3): two composings at
-/// the renderer's bound, `MAX_COMPOSE_WORK`, as the ReGIS renderer's
-/// `REPAINT_WORK_PER_SECOND` is two repaints at its `MAX_REBUILD_WORK`
-/// (its REQ-6368), so a picture at the bound is repainted twice a second.
-/// One such composing was measured at 50.5 milliseconds (release build,
-/// 3 December 2026): about a tenth of a core.
-pub(crate) const REPAINT_WORK_PER_SECOND: u64 = 2 * naplps::limits::MAX_COMPOSE_WORK;
+/// What a page's repaint meter earns a second (P11-3, REQ-7617): four
+/// composings at the renderer's bound, `MAX_COMPOSE_WORK`
+/// (`REPAINT_COMPOSINGS_A_SECOND`), 33,177,600 units, set from the
+/// measurement of the most demanding page (DEC-8338, the limits audit's
+/// row N-7). Reef Minute (neoteletext-channel-naplpsdemo page 108),
+/// replayed over the channel's whole game in the standalone runner
+/// (`test/runs/108.in`, 4,720 ticks, 16 December 2026, chunko; work units
+/// are the renderer's count, the same in every build), asked for
+/// 25,694,284 units of composing in its busiest second and about that for
+/// six seconds as its dive ends; at two composings a second (16,588,800,
+/// the figure before) the meter held back 151 of its composings there,
+/// halving its frame rate, and its busiest unheld second was 24,123,499.
+/// Four leave 1.29 times the peak. Weighed against a core's time
+/// (DEC-8220): the dearest composing, a stream built to defeat the
+/// renderer's object cache, takes 83 milliseconds for `MAX_COMPOSE_WORK`
+/// on oldvga (the renderer's TODO-8185, 14 December 2026), so a hostile
+/// page holds at most about a third of an oldvga core with this meter,
+/// for the one page on screen; Reef Minute's own composing costs far less
+/// a unit (2.18 milliseconds a composing on oldvga, TODO-8185).
+pub(crate) const REPAINT_WORK_PER_SECOND: u64 = REPAINT_COMPOSINGS_A_SECOND * naplps::limits::MAX_COMPOSE_WORK;
+/// See [`REPAINT_WORK_PER_SECOND`].
+const REPAINT_COMPOSINGS_A_SECOND: u64 = 4;
 /// What a page's repaint meter holds at most: a second's worth, as the
 /// ReGIS renderer's `REPAINT_WORK_HELD` is.
 pub(crate) const REPAINT_WORK_HELD: u64 = REPAINT_WORK_PER_SECOND;
@@ -195,6 +246,9 @@ struct Page {
     changed: bool,
     /// When it was last fed, by the count of records read.
     fed: u64,
+    /// What it held when it was last fed (`Page::held_bytes`), counted
+    /// against `MAX_NAPLPS_KEPT_BYTES`.
+    held: usize,
     /// The records and the bytes drawn of this stream, which the browser
     /// shows above the picture.
     records: u32,
@@ -247,7 +301,7 @@ struct Stopped {
 
 /// The most notes of stopped drawing held between two takes: one of each
 /// kind for every sub-page held.
-const MAX_NOTES_HELD: usize = 2 * MAX_NAPLPS_PAGES;
+const MAX_NOTES_HELD: usize = 2 * MOST_NAPLPS_PAGES;
 
 /// A sub-page whose NAPLPS drawing met one of its renderer's work bounds
 /// (DEC-6851): its page as `0xMPP`, its sub-code, and what stopped.
@@ -335,6 +389,7 @@ impl Page {
             player,
             changed: true,
             fed: 0,
+            held: 0,
             records: 0,
             bytes: 0,
             sent: None,
@@ -349,6 +404,22 @@ impl Page {
             whole: WholePicture::default(),
             charged: 0,
         })
+    }
+
+    /// The bytes it holds: its terminal as the renderer counts it (with
+    /// the font and the provided sets given to it), its two canvases and
+    /// the last picture sent, a byte a pixel, its copy of the objects as
+    /// the renderer counts objects, and what the player holds back.
+    fn held_bytes(&self) -> usize {
+        let pixels = self.canvas.pixels().len().saturating_add(self.presented.pixels().len());
+        let sent = if self.sent.is_some() { WIDTH.saturating_mul(HEIGHT) } else { 0 };
+        size_of::<Self>()
+            .saturating_add(self.terminal.held_bytes())
+            .saturating_add(pixels)
+            .saturating_add(sent)
+            .saturating_add(object_state_bytes(self.objects.iter()))
+            .saturating_add(self.keys.capacity().saturating_mul(size_of::<(u16, usize)>()))
+            .saturating_add(self.player.held_bytes())
     }
 
     /// Its stream is complete (TODO-7945): once everything the player
@@ -864,13 +935,29 @@ impl NaplpsPages {
         meter.may_spend()
     }
 
-    /// The sub-page to forget to make room for another: the one fed
+    /// The sub-page to forget to make room for `keep`: the one fed
     /// longest ago that is not a page's picture last sent, the one on
-    /// screen (P11-2), or with none such the one fed longest ago.
-    fn to_forget(&self) -> Option<(u16, u16)> {
+    /// screen (P11-2), or with none such the one fed longest ago; never
+    /// `keep` itself.
+    fn to_forget(&self, keep: (u16, u16)) -> Option<(u16, u16)> {
         let on_screen = |key: &(u16, u16)| self.sent_sub.get(&key.0) == Some(&key.1);
-        let others = self.pages.iter().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
-        others.or_else(|| self.pages.iter().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+        let others = || self.pages.iter().filter(|(key, _)| **key != keep);
+        let off_screen = others().filter(|(key, _)| !on_screen(key)).min_by_key(|(_, page)| page.fed);
+        off_screen.or_else(|| others().min_by_key(|(_, page)| page.fed)).map(|(key, _)| *key)
+    }
+
+    /// The bytes the kept sub-pages hold, as each was last measured.
+    fn kept_bytes(&self) -> usize {
+        self.pages.values().map(|page| page.held).fold(0, usize::saturating_add)
+    }
+
+    /// Forgets sub-pages other than `keep` until the kept ones hold at
+    /// most `MAX_NAPLPS_KEPT_BYTES` with `room` more (TODO-7754 step 8).
+    fn make_room(&mut self, keep: (u16, u16), room: usize) {
+        while self.kept_bytes().saturating_add(room) > MAX_NAPLPS_KEPT_BYTES {
+            let Some(forgotten) = self.to_forget(keep) else { break };
+            self.remove_page(forgotten);
+        }
     }
 
     /// Forgets the terminal of the sub-page `key`, its work paid for
@@ -905,11 +992,8 @@ impl NaplpsPages {
                 }
                 return;
             }
-            if !self.pages.contains_key(&key)
-                && self.pages.len() >= MAX_NAPLPS_PAGES
-                && let Some(forgotten) = self.to_forget()
-            {
-                self.remove_page(forgotten);
+            if !self.pages.contains_key(&key) {
+                self.make_room(key, LEAST_PAGE_BYTES);
             }
             let sheet = self.sheets.get(&key).map(|(_, bytes, _)| bytes.as_slice());
             // What the pointer is doing stays with the sub-page, as for ReGIS.
@@ -939,6 +1023,7 @@ impl NaplpsPages {
                     page.set_title(title.as_deref());
                 }
             }
+            page.held = page.held_bytes();
             self.pages.insert(key, page);
         }
         let Some(page) = self.pages.get_mut(&key) else { return };
@@ -963,6 +1048,8 @@ impl NaplpsPages {
         // The channel draws after each key typed: the cursor is shown again
         // at once, never hidden where the viewer looks for it (REQ-6378).
         page.cursor.again = true;
+        page.held = page.held_bytes();
+        self.make_room(key, 0);
     }
 
     /// The generation `generation` of the NAPLPS stream of the sub-page
@@ -1975,20 +2062,24 @@ mod tests {
         assert!(shown(&pages, 7), "keys stopped: shown");
     }
 
-    /// As for ReGIS: one sub-page more than are kept, and the one fed
-    /// longest ago is forgotten; a page that comes on screen again is
+    /// As for ReGIS: more sub-pages than the kept bytes hold, and the one
+    /// fed longest ago is forgotten; a page that comes on screen again is
     /// sent whole.
     #[test]
     fn the_sub_page_fed_longest_ago_is_forgotten_and_a_page_shown_again_is_sent_whole() {
         let mut pages = NaplpsPages::default();
-        for page in 0..=u16::try_from(MAX_NAPLPS_PAGES).unwrap() {
+        // More sub-pages than the kept bytes hold, each at least
+        // `LEAST_PAGE_BYTES`.
+        for page in 0..=u16::try_from(MOST_NAPLPS_PAGES).unwrap() {
             pages.read(&record(0x100 + page, 1, 0, b"A"));
         }
+        assert!(pages.kept_bytes() <= MAX_NAPLPS_KEPT_BYTES, "{} bytes kept", pages.kept_bytes());
         assert!(!pages.has(0x100), "the first fed is forgotten");
-        assert!(pages.has(0x101));
-        assert!(pages.take(0x101, None).unwrap().picture.whole());
-        pages.read(&record(0x101, 1, 1, b"B"));
-        pages.show_again(0x101);
-        assert!(pages.take(0x101, None).unwrap().picture.whole(), "the page came on screen again");
+        let last = 0x100 + u16::try_from(MOST_NAPLPS_PAGES).unwrap();
+        assert!(pages.has(last), "the last fed is kept");
+        assert!(pages.take(last, None).unwrap().picture.whole());
+        pages.read(&record(last, 1, 1, b"B"));
+        pages.show_again(last);
+        assert!(pages.take(last, None).unwrap().picture.whole(), "the page came on screen again");
     }
 }
