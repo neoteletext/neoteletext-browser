@@ -13,7 +13,7 @@ use crate::transport::Tcp;
 
 /// The snapshot request for page 100 as a whole, as the engine writes it:
 /// neoteletext-common's wire vector `input hello_snapshot`.
-const HELLO_SNAPSHOT: &str = "ff090b80808016ff4003313030";
+const HELLO_SNAPSHOT: &str = "ff090c80808016ff4003313030";
 /// WELCOME agreeing exactly `SNAPSHOT_OFFER`: the wire vector `record
 /// welcome_snapshot`.
 const WELCOME_SNAPSHOT: &str = "a1ead05e000002050007ff010b808080163286e2550000000000000000000000000000000000000016c4";
