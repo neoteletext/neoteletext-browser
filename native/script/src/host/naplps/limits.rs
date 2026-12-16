@@ -34,8 +34,12 @@ pub const MAX_Y: i32 = 2 * CANVAS_HEIGHT - 1;
 pub const PALETTE_BITS: u8 = 4;
 /// See [`PALETTE_BITS`].
 pub const NAPLPS_COLOURS: i32 = 1 << PALETTE_BITS;
-/// The longest name of a defined colour, in bytes.
-pub const MAX_COLOUR_NAME_BYTES: usize = 32;
+/// The longest name of a defined colour, in bytes: as long as an
+/// object's label, the one bound on a name a script gives a NAPLPS thing
+/// (DEC-8338). It was 32, a figure never measured; a name is held once
+/// for each of the colour map's 16 entries and charged to the host's
+/// state, so the longest names together are 16 times 255 bytes, 4,080.
+pub const MAX_COLOUR_NAME_BYTES: usize = crate::limits::MAX_LABEL_BYTES;
 /// The most redefinitions of one colour entry in a second (section 10.5),
 /// which every renderer holds: the script library's one definition.
 pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;

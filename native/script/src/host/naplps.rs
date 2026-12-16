@@ -691,7 +691,7 @@ impl Host {
         let (name, name_path) = fields.required("name")?;
         let name = json::text(name, &name_path)?;
         if name.is_empty() || name.len() > MAX_COLOUR_NAME_BYTES {
-            return Err(name_path.range("MAX_COLOUR_NAME_BYTES", "a colour's name is 1 to 32 bytes"));
+            return Err(name_path.range("MAX_COLOUR_NAME_BYTES", &format!("a colour's name is 1 to {MAX_COLOUR_NAME_BYTES} bytes")));
         }
         if has_control(name) {
             return Err(name_path.type_error("a colour's name holds no control character"));

@@ -338,6 +338,21 @@ fn repaints_ten_ticks_apart_each_go_out_as_a_generation() {
     }
 }
 
+/// DEC-8338: a colour's name may be as long as an object's label, the
+/// one bound on a name a script gives a NAPLPS thing (`MAX_LABEL_BYTES`,
+/// 255 bytes); one byte more is a `RangeError` naming
+/// `MAX_COLOUR_NAME_BYTES`. Before, a name was at most 32 bytes.
+#[test]
+fn a_colour_name_may_be_as_long_as_a_label() {
+    let mut host = host();
+    let named = |length: usize| format!(r#"{{ "name": "{}", "color": {{ "green": 0, "red": 0, "blue": 1 }} }}"#, "n".repeat(length));
+    assert_eq!(call(&mut host, Op::NP_COLOR_DEFINE, &named(crate::limits::MAX_LABEL_BYTES)), Reply::Int(1));
+    match call(&mut host, Op::NP_COLOR_DEFINE, &named(crate::limits::MAX_LABEL_BYTES + 1)) {
+        Reply::Range(message) => assert!(message.starts_with("MAX_COLOUR_NAME_BYTES"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The objects record by id (section 7.10): the unit screen as whole
 /// dots of 960 by 540, a macro defined at other lengths refused as a
 /// frame, and bounds, overlaps and hits.
