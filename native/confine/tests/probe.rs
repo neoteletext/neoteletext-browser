@@ -30,7 +30,7 @@ fn probe_with(role: &str, arguments: &[&str], environment: &[(&str, &str)]) -> S
 #[test]
 fn a_decoder_can_do_nothing_but_compute() {
     let line = probe("decoder", &[]);
-    assert!(line.starts_with("PROBE report=memory limit, network namespace, own root, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for refused in ["file=refused", "program=refused", "tcp=refused", "write=refused"] {
         assert!(line.contains(refused), "{line}");
     }
@@ -61,7 +61,7 @@ fn the_instrument_process_is_confined_as_a_decoder() {
 #[test]
 fn a_script_host_can_do_nothing_but_compute_within_its_memory() {
     let line = probe("script", &[]);
-    assert!(line.starts_with("PROBE report=memory limit, network namespace, own root, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in [
         "memory=refused",
         "thread=ran",
@@ -149,7 +149,7 @@ fn a_decoder_and_a_web_client_hold_their_memory_to_their_bound() {
 #[test]
 fn a_fetcher_has_no_network_of_its_own() {
     let line = probe("network", &[]);
-    assert!(line.starts_with("PROBE report=network namespace, own root, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in [
         "program=refused",
         "write=refused",
@@ -176,7 +176,7 @@ fn the_updater_has_no_network_and_writes_only_its_staging_folder() {
     let staging = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("probe-staging");
     std::fs::create_dir_all(&staging).unwrap();
     let line = probe("updater", &[("NEOTELETEXT_CONFINE_PROBE_WRITABLE", staging.to_str().unwrap())]);
-    assert!(line.starts_with("PROBE report=network namespace, own root, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in ["tcp=refused", "other-port=refused", "udp=refused", "handed-sendto=refused", "program=refused", "write=refused", "own-folder=wrote"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
@@ -389,7 +389,7 @@ fn the_interface_and_the_sound_helper_find_no_socket_outside_their_paths() {
     for role in ["interface", "sound"] {
         let line = probe(role, &[("NEOTELETEXT_CONFINE_PROBE_SOCKET", home.socket.to_str().unwrap())]);
         assert!(line.contains("elsewhere-socket=absent;"), "{role}: {line}");
-        assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{role}: {line}");
+        assert!(line.contains("network namespace, process namespace, own root, Landlock, seccomp;"), "{role}: {line}");
     }
 }
 
@@ -447,7 +447,7 @@ fn the_interface_reads_no_x_authority_file() {
 fn the_sound_helper_reaches_its_server_and_no_bus() {
     let runtime = Runtime::new();
     let line = runtime.probe("sound");
-    assert!(line.starts_with("PROBE report=network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
+    assert!(line.starts_with("PROBE report=memory limit, network namespace, process namespace, own root, Landlock, seccomp;"), "{line}");
     for expected in ["sound=connected", "bus=absent", "display=absent", "user-bus=absent", "system-bus=absent"] {
         assert!(line.contains(expected), "{expected}: {line}");
     }
@@ -510,9 +510,9 @@ fn children_of(pid: u32) -> Vec<u32> {
 
 /// Finding F-34: a confined helper ends when its parent, the broker, does,
 /// however the broker ended. Before, a helper whose broker was killed
-/// lived on, reparented. The interface, in a process namespace of its own
-/// (DEC-7471 item 6), is a waiter the broker started and the child that
-/// is the interface; both end.
+/// lived on, reparented. Every role, in a process namespace of its own
+/// (DEC-7471 item 6; every role since TODO-8326), is a waiter the broker
+/// started and the child that is the helper; both end.
 #[test]
 fn a_helper_ends_with_its_broker() {
     use std::io::BufRead as _;
@@ -531,7 +531,7 @@ fn a_helper_ends_with_its_broker() {
         let helper: u32 = line.strip_prefix("PROBE helper=").and_then(|pid| pid.parse().ok()).unwrap_or_else(|| panic!("{role}: no helper: {line}"));
         let mut helpers = vec![helper];
         helpers.extend(children_of(helper));
-        assert_eq!(helpers.len(), if role == "interface" { 2 } else { 1 }, "{role}: the helper and its child: {helpers:?}");
+        assert_eq!(helpers.len(), 2, "{role}: the waiter and its child, the helper: {helpers:?}");
         broker.kill().unwrap();
         broker.wait().unwrap();
         for pid in helpers {
@@ -774,6 +774,39 @@ fn no_role_keeps_a_capability_or_starts_a_thread_in_a_namespace() {
         }
     }
     assert!(kept.is_empty(), "{}", kept.join("\n"));
+}
+
+/// TODO-8326 (DEC-8322; `sandboxing.md` section 9.14): every role runs in
+/// a process namespace of its own; the network helpers and the sound
+/// helper have a data limit of `SERVICE_MEMORY_BYTES`; and no role
+/// speculates indirect branches: its control reads force-disabled
+/// (`PR_SPEC_FORCE_DISABLE`, with `PR_SPEC_PRCTL`), or the processor is not
+/// affected (0) or offers no control (`-EINVAL`, `-ENXIO`). On the code
+/// before, only the interface and the sound helper had a process
+/// namespace, the fetcher and the sound helper no data limit, and every
+/// role's indirect-branch speculation was left as the kernel's default.
+#[test]
+fn every_role_has_its_own_processes_a_data_bound_where_due_and_no_branch_speculation() {
+    /// `PR_SPEC_PRCTL | PR_SPEC_FORCE_DISABLE` (`include/uapi/linux/prctl.h`).
+    const FORCE_DISABLED: i32 = 1 | (1 << 3);
+    let mut wrong = Vec::new();
+    for role in EVERY_ROLE {
+        let line = probe(role, &[]);
+        if !field(&line, "PROBE report=").contains("process namespace") {
+            wrong.push(format!("{role}: no process namespace: {line}"));
+        }
+        let bounds = field(&line, "speculation-and-data=");
+        let control: i32 = bounds.split(' ').find_map(|part| part.strip_prefix("control:")).and_then(|value| value.parse().ok()).unwrap_or(i32::MIN);
+        let data = bounds.split(' ').find_map(|part| part.strip_prefix("data:")).unwrap_or("missing");
+        let disabled = control == 0 || control == -libc::EINVAL || control == -libc::ENXIO || control & FORCE_DISABLED == FORCE_DISABLED;
+        if !disabled {
+            wrong.push(format!("{role}: indirect-branch speculation {control}"));
+        }
+        if matches!(role, "network" | "sound") && data != confine::SERVICE_MEMORY_BYTES.to_string() {
+            wrong.push(format!("{role}: data limit {data}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real

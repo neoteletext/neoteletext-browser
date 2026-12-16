@@ -58,7 +58,9 @@ impl Account {
         Self { running: figures.next().unwrap_or(0), waiting: figures.next().unwrap_or(0) }
     }
 
-    /// Every thread of the process `pid`.
+    /// Every thread of the process `pid` and of its children: the script
+    /// host is the child of the waiter the broker started, in a process
+    /// namespace of its own (TODO-8326).
     fn of_process(pid: u32) -> Self {
         let mut sum = Self::default();
         if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
@@ -66,6 +68,12 @@ impl Account {
                 let one = Self::of(&format!("{}/schedstat", task.path().display()));
                 sum.running += one.running;
                 sum.waiting += one.waiting;
+                let children = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
+                for child in children.split_whitespace().filter_map(|child| child.parse::<u32>().ok()) {
+                    let theirs = Self::of_process(child);
+                    sum.running += theirs.running;
+                    sum.waiting += theirs.waiting;
+                }
             }
         }
         sum

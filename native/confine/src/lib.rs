@@ -101,7 +101,8 @@ pub fn raise_render_thread(period: std::time::Duration) -> Result<String, String
 pub use macos::{probe, probe_command};
 pub use process::{Input, MemoryStop, Output, Process};
 pub use role::{
-    DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, WEB_CLIENT_ARGUMENT, WEB_CLIENT_MEMORY_BYTES,
+    DECODER_MEMORY_BYTES, DECODER_PICTURE_MEMORY_BYTES, PICTURE_ARGUMENT, Report, Role, SCRIPT_MEMORY_BYTES, SERVICE_MEMORY_BYTES, WEB_CLIENT_ARGUMENT,
+    WEB_CLIENT_MEMORY_BYTES,
 };
 pub use spawn::{Spawn, apply, spawn, start_beside_helpers};
 pub use time::{LocalTime, MAX_OFFSET, local_time, processor_time};

@@ -134,13 +134,23 @@ impl Process {
         #[cfg(target_os = "linux")]
         {
             const NANOSECONDS_PER_MICROSECOND: u64 = 1_000;
-            let account = std::fs::read_to_string(format!("/proc/{}/schedstat", self.inner.id()))?;
-            let nanoseconds: u64 = account
-                .split_whitespace()
-                .next()
-                .and_then(|figure| figure.parse().ok())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "an account that is not three figures"))?;
-            Ok(nanoseconds / NANOSECONDS_PER_MICROSECOND)
+            let ran = |pid: u32| -> io::Result<u64> {
+                let account = std::fs::read_to_string(format!("/proc/{pid}/schedstat"))?;
+                account
+                    .split_whitespace()
+                    .next()
+                    .and_then(|figure| figure.parse().ok())
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "an account that is not three figures"))
+            };
+            // Every helper is the child of a waiter in its own process
+            // namespace (TODO-8326), and the waiter, which the broker
+            // started, does nothing: the helper's time is its child's.
+            let started = self.inner.id();
+            let spent = match crate::linux::scheduling::only_child(started) {
+                Ok(helper) => ran(started)?.saturating_add(ran(helper)?),
+                Err(_) => ran(started)?,
+            };
+            Ok(spent / NANOSECONDS_PER_MICROSECOND)
         }
         #[cfg(target_os = "macos")]
         {

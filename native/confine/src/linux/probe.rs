@@ -751,3 +751,23 @@ pub fn thread_in_a_new_network() -> io::Result<()> {
     drop(stack);
     Ok(())
 }
+
+/// This process's indirect-branch speculation control
+/// (`PR_GET_SPECULATION_CTRL`, `PR_SPEC_INDIRECT_BRANCH`) and its data
+/// limit (`RLIMIT_DATA`, `None` when unlimited), as TODO-8326 sets them.
+///
+/// # Errors
+/// As `prctl(2)` and `getrlimit(2)`.
+pub fn speculation_and_data_limit() -> io::Result<(libc::c_int, Option<u64>)> {
+    /// `PR_GET_SPECULATION_CTRL` (`include/uapi/linux/prctl.h`).
+    const GET_SPECULATION: libc::c_int = 52;
+    /// `PR_SPEC_INDIRECT_BRANCH`.
+    const INDIRECT_BRANCH: libc::c_ulong = 1;
+    // SAFETY: prctl with PR_GET_SPECULATION_CTRL takes integers only.
+    let control = unsafe { libc::prctl(GET_SPECULATION, INDIRECT_BRANCH, 0, 0, 0) };
+    let control = if control < 0 { io::Error::last_os_error().raw_os_error().unwrap_or(0).saturating_neg() } else { control };
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes the one rlimit it is given, alive for the call.
+    checked(libc::c_long::from(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut limit) }))?;
+    Ok((control, (limit.rlim_cur != libc::RLIM_INFINITY).then_some(limit.rlim_cur)))
+}

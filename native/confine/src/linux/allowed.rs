@@ -197,9 +197,10 @@ const FUTEX_PRIORITY_INHERITANCE: [u64; 6] = [6, 7, 8, 11, 12, 13];
 /// no new privileges, which only narrows (`PR_SET_NO_NEW_PRIVS`,
 /// `PR_GET_NO_NEW_PRIVS`), as the reference model and the C
 /// library use them; whether a capability is in its bounding set
-/// (`PR_CAPBSET_READ`), which every role has emptied (TODO-8325);
+/// (`PR_CAPBSET_READ`), which every role has emptied (TODO-8325); its own
+/// speculation control (`PR_GET_SPECULATION_CTRL`, TODO-8326);
 /// `PR_SET_VMA` only to name an anonymous mapping, below.
-const PRCTL_OPTIONS: [u64; 6] = [15, 16, 3, 38, 39, 23];
+const PRCTL_OPTIONS: [u64; 7] = [15, 16, 3, 38, 39, 23, 52];
 
 /// The `madvise(2)` advice allowed: normal, random, sequential, will
 /// need, do not need, free, remove (the reference model's list); huge pages or not,

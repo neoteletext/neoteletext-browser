@@ -44,6 +44,14 @@ pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 /// measured on Linux (TODO-7601 common step 3).
 pub const WEB_CLIENT_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
+/// The most memory the operating system lets a fetcher, the phone
+/// keyboard helper or the sound helper hold (TODO-8326, DEC-8322): 4 GiB,
+/// the data limit the reference model gives its network and audio
+/// services (`sandboxing.md` section 9.14). Neither holds a channel's
+/// pages or pictures; the figure bounds what a fault could make them hold,
+/// far above what they use.
+pub const SERVICE_MEMORY_BYTES: usize = 4 * 1024 * 1024 * 1024;
+
 /// The argument that starts the fetcher program as a partition's web
 /// client (the browser's DEC-7268): its memory is limited by its mode,
 /// not by a role of its own, which would need the owner's approval
@@ -122,7 +130,8 @@ impl Role {
             // there to fit in half of it, is far below (DEC-7773 item 2).
             Self::Decoder | Self::Instruments => Some(DECODER_MEMORY_BYTES),
             Self::Network if given(WEB_CLIENT_ARGUMENT) => Some(WEB_CLIENT_MEMORY_BYTES),
-            Self::Network | Self::Interface | Self::Core | Self::Sound | Self::Updater => None,
+            Self::Network | Self::Sound => Some(SERVICE_MEMORY_BYTES),
+            Self::Interface | Self::Core | Self::Updater => None,
         }
     }
 

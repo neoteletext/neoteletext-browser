@@ -24,19 +24,18 @@ pub(super) fn no_new_privileges() -> Result<(), String> {
 /// The user namespace that makes that possible maps the user to
 /// themselves, so the sound server and the display still see who is
 /// connecting; unmapped, the process would be "nobody" to them, and
-/// `PipeWire` drops such a client. With `own_processes`, a process
-/// namespace too, which the caller's next child is the first process of
+/// `PipeWire` drops such a client. A process namespace too, for every role
+/// (TODO-8326), which the caller's next child is the first process of
 /// (`processes`, DEC-7471 item 6).
-pub(super) fn network_namespace(own_processes: bool) -> Result<(), String> {
+pub(super) fn network_namespace() -> Result<(), String> {
     // SAFETY: these take no pointers and read the process's own ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     // In one call, so the new user namespace owns the others and the
     // process may then mount a `/proc` of its process namespace
     // (`user_namespaces(7)`).
-    let processes = if own_processes { libc::CLONE_NEWPID } else { 0 };
     // SAFETY: unshare takes flags only; the process has one thread here,
     // which CLONE_NEWUSER requires.
-    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | processes) };
+    let result = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWPID) };
     if result != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
@@ -118,6 +117,32 @@ pub(super) fn drop_capabilities() -> Result<(), String> {
 pub(super) fn not_dumpable() -> Result<(), String> {
     // SAFETY: prctl with PR_SET_DUMPABLE takes integers only.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
+}
+
+/// `PR_SET_SPECULATION_CTRL` and `PR_GET_SPECULATION_CTRL`
+/// (`include/uapi/linux/prctl.h`), `PR_SPEC_INDIRECT_BRANCH`, and
+/// `PR_SPEC_FORCE_DISABLE`, which a later call cannot undo.
+const SET_SPECULATION: libc::c_int = 53;
+/// See [`SET_SPECULATION`].
+const INDIRECT_BRANCH: libc::c_ulong = 1;
+/// See [`SET_SPECULATION`].
+const FORCE_DISABLE: libc::c_ulong = 1 << 3;
+
+/// No speculation of indirect branches in this process from now on, for
+/// good (TODO-8326; `Documentation/userspace-api/spec_ctrl.rst`): another
+/// process on the same core cannot then steer this one's speculative
+/// execution to leak what it holds. A processor that is not affected, or a
+/// kernel that offers no control (EINVAL, ENXIO), has nothing to disable.
+pub(super) fn no_indirect_branch_speculation() -> Result<(), String> {
+    // SAFETY: prctl with PR_SET_SPECULATION_CTRL takes integers only.
+    if unsafe { libc::prctl(SET_SPECULATION, INDIRECT_BRANCH, FORCE_DISABLE, 0, 0) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENXIO) => Ok(()),
+        _ => Err(error.to_string()),
+    }
 }
 
 /// The helper is killed when its parent, the broker, ends, however it

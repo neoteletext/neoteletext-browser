@@ -1,13 +1,15 @@
 //! A helper's self-confinement on Linux, in the order that lets each
 //! layer be set up before the next forbids setting things up:
 //!
-//! 1. No new privileges, so no program it might start could gain any.
+//! 1. No new privileges, so no program it might start could gain any,
+//!    and no indirect-branch speculation (TODO-8326).
 //! 2. For every helper, an empty network namespace:
 //!    nothing to connect to at all, the network processes using only the
-//!    sockets the broker hands them (DEC-7502); and for the interface and the sound helper, which
-//!    open local sockets, a process namespace of their own with its own
-//!    `/proc`, which shows no other process (DEC-7471 item 6), and then a
-//!    root of their own, empty but for the paths they are permitted and
+//!    sockets the broker hands them (DEC-7502); a process namespace of its
+//!    own, in which it is alone (DEC-7471 item 6; every role since
+//!    TODO-8326); for the interface and the sound helper, which open local
+//!    sockets, that namespace's own `/proc`, which shows no other process,
+//!    and then a root of their own, empty but for the paths they are permitted and
 //!    the sockets they need, so that no other socket is there to connect
 //!    to (DEC-7610; before it, decision 86 covered only `/run` and `/tmp`);
 //!    and for every other role a root of its own too, empty but for the
@@ -61,6 +63,10 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
         crate::unix::limit_memory(bytes).map_err(|error| format!("cannot limit its memory: {error}"))?;
         report.layers.push(String::from("memory limit"));
     }
+    // Before the process namespace's fork, so that the waiter has it too:
+    // no indirect-branch speculation (TODO-8326, DEC-8322; `sandboxing.md`
+    // section 9.14).
+    namespace::no_indirect_branch_speculation().map_err(|error| format!("cannot disable indirect-branch speculation: {error}"))?;
     // Before anything is read: no more precedence than its role needs,
     // whatever the user's own limits grant (DEC-8106).
     let (priority, nice_limit) = crate::broker::realtime::precedence_ceilings(role);
@@ -68,26 +74,21 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
         .map_err(|error| format!("cannot bound its precedence: {error}"))?;
     namespace::no_new_privileges().map_err(|error| format!("cannot refuse new privileges: {error}"))?;
     // Every helper: the network processes use the sockets the broker hands
-    // them, which live in the broker's namespace (DEC-7502).
-    let own_processes = processes::has_own_processes(role);
-    namespace::network_namespace(own_processes).map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
+    // them, which live in the broker's namespace (DEC-7502); and a process
+    // namespace of its own (TODO-8326).
+    namespace::network_namespace().map_err(|error| format!("cannot make an empty network namespace: {error}"))?;
     report.layers.push(String::from("network namespace"));
     // After the namespaces, whose change of credentials could otherwise
     // clear it.
     namespace::end_with_parent().map_err(|error| format!("cannot end with its parent: {error}"))?;
     // Before Landlock, which forbids mounting (DEC-7471 item 6).
-    if own_processes {
-        processes::own_processes().map_err(|error| format!("cannot make its own process namespace: {error}"))?;
-        report.layers.push(String::from("process namespace"));
-    }
+    processes::own_processes().map_err(|error| format!("cannot make its own process namespace: {error}"))?;
+    report.layers.push(String::from("process namespace"));
     // After its own `/proc`, which the new root takes as it is, so that no
     // `/proc` of the host's is in it; and before Landlock, which forbids
     // mounting and whose rules are made on the new root's paths (DEC-7610).
     // Every role: what it reads of the host, and its `/proc`, is mounted
     // in it, and nothing else is there (TODO-8324).
-    if runtime::reads_proc(role) && !own_processes {
-        return Err(String::from("its own root needs its own process namespace, whose /proc it holds"));
-    }
     runtime::own_root(role, writable).map_err(|error| format!("cannot make its own root: {error}"))?;
     report.layers.push(String::from("own root"));
     // Once nothing more is mounted or made (TODO-8325).

@@ -462,12 +462,16 @@ mod linux {
             |error| format!("failed ({error})"),
             |(effective, permitted, bounding, dumpable)| format!("effective:{effective:x} permitted:{permitted:x} bounding:{bounding} dumpable:{dumpable}"),
         );
+        let bounds = probe::speculation_and_data_limit().map_or_else(
+            |error| format!("failed ({error})"),
+            |(control, limit)| format!("control:{control} data:{}", limit.map_or_else(|| String::from("unlimited"), |bytes| bytes.to_string())),
+        );
         let namespaced_thread = match probe::thread_in_a_new_network() {
             Ok(()) => String::from("made"),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
             Err(error) => format!("failed ({error})"),
         };
-        format!("outside-attributes={}; capabilities={held}; namespaced-thread={namespaced_thread}", attributes(outside))
+        format!("outside-attributes={}; capabilities={held}; speculation-and-data={bounds}; namespaced-thread={namespaced_thread}", attributes(outside))
     }
 
     /// What became of making POSIX shared memory (`shm_open(3)`).
@@ -625,8 +629,10 @@ mod linux {
         println!("PROBE image=taken; change={}; private={private}", attempts.join(" "));
     }
 
-    /// More than any helper's memory bound: 2 GiB, twice the largest, a
-    /// decoder converting a picture's 1 GiB.
+    /// More than the memory bound of any helper that holds a channel's
+    /// data: 2 GiB, twice the largest, a decoder converting a picture's
+    /// 1 GiB; less than the network and sound services' 4 GiB
+    /// (`SERVICE_MEMORY_BYTES`), which they reserve.
     const LARGE_MEMORY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
     /// Whether `bytes` can be reserved in one piece, and the reservation
