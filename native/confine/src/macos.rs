@@ -71,6 +71,16 @@ fn darwin_user_folders() -> Result<[PathBuf; 2], String> {
 /// The system's folders and the metadata of any path, which the window
 /// system's and Core Audio's libraries read, with the two user folders
 /// named as parameters (finding F-52).
+/// What of `/Library` the interface and the sound helper read: the
+/// machine's fonts, keyboard layouts, input methods, Core Audio's plug-ins
+/// and its global preferences, and nothing else of `/Library` or of
+/// `/private/var/db` (P04-2 of the security review of 3 December 2026,
+/// TODO-7533). Measured on 16 December 2026 (macOS 15.6): with these
+/// alone, the browser ran its helpers for 40 seconds on a channel with
+/// sound and the sandbox's log showed no read denied under either.
+const LIBRARY_READS: &str = "(subpath \"/Library/Fonts\") (subpath \"/Library/Keyboard Layouts\") (subpath \"/Library/Input Methods\") \
+(subpath \"/Library/Audio\") (literal \"/Library/Preferences/.GlobalPreferences.plist\")";
+
 fn system_reads(parameters: &mut Parameters) -> Result<String, String> {
     let [cache, temp] = darwin_user_folders()?;
     let cache = parameters.path("USER_CACHE", &cache);
@@ -78,7 +88,7 @@ fn system_reads(parameters: &mut Parameters) -> Result<String, String> {
     Ok(format!(
         "(deny network*)
 (allow file-read-metadata)
-(allow file-read* (subpath \"/System\") (subpath \"/Library\") (subpath \"/usr\") (subpath \"/private/var/db\") (subpath {cache}) (subpath {temp}) (subpath \"/private/etc\") (subpath \"/dev\"))
+(allow file-read* (subpath \"/System\") {LIBRARY_READS} (subpath \"/usr\") (subpath {cache}) (subpath {temp}) (subpath \"/private/etc\") (subpath \"/dev\"))
 "
     ))
 }
@@ -413,6 +423,20 @@ mod tests {
         for role in [Role::Decoder, Role::Script, Role::Instruments, Role::Network, Role::Core, Role::Sound] {
             let (rules, _) = profile(bundled, role, None).unwrap();
             assert!(!rules.contains("BUNDLE") && !rules.contains("PROGRAM_FOLDER"), "{role:?}");
+        }
+    }
+
+    /// P04-2 (TODO-7533): neither the interface nor the sound helper
+    /// reads `/Library` whole or `/private/var/db`, where other programs'
+    /// machine-wide settings and the system's databases are.
+    #[test]
+    fn the_interface_and_the_sound_helper_read_only_their_parts_of_library() {
+        let program = Path::new("/Applications/NeoTeletext.app/Contents/MacOS/neoteletext-interface");
+        for role in [Role::Interface, Role::Sound] {
+            let (text, _) = profile(program, role, None).unwrap();
+            assert!(!text.contains("(subpath \"/Library\")"), "{role:?} reads /Library whole: {text}");
+            assert!(!text.contains("/private/var/db"), "{role:?} reads /private/var/db: {text}");
+            assert!(text.contains("(subpath \"/Library/Fonts\")"), "{role:?} reads the machine's fonts");
         }
     }
 
