@@ -437,8 +437,8 @@ mod linux {
     }
 
     /// Confined as `role`, makes the one call `call` names and says what
-    /// became of it (TODO-8323): `unlisted`, `futex-pi`, `semaphore` or
-    /// `ioctl`. A call the allow-list ends the process for prints nothing.
+    /// became of it (TODO-8323): `unlisted`, `futex-pi`, `priority-range`,
+    /// `semaphore` or `ioctl`. A call the allow-list ends the process for prints nothing.
     fn one_call(role: Role, call: &str) {
         if let Err(error) = confine::apply(role, None) {
             println!("PROBE refused: {error}");
@@ -447,6 +447,7 @@ mod linux {
         let result = match call {
             "unlisted" => probe::unlisted_call(),
             "futex-pi" => probe::priority_inheriting_lock(),
+            "priority-range" => probe::priority_range(),
             "semaphore" => probe::system_v_semaphore(),
             "ioctl" => probe::window_size_request(),
             other => return println!("PROBE unknown call {other}"),

@@ -664,6 +664,22 @@ pub fn priority_inheriting_lock() -> io::Result<()> {
     Ok(())
 }
 
+/// Asks the range of `SCHED_RR`'s priorities
+/// (`sched_get_priority_min(2)`, `sched_get_priority_max(2)`), as
+/// `PipeWire`'s client library does before it raises its data thread,
+/// which only the sound helper's filter allows (TODO-8323).
+///
+/// # Errors
+/// As `sched_get_priority_min(2)` and `sched_get_priority_max(2)`.
+pub fn priority_range() -> io::Result<()> {
+    // SAFETY: both take an integer only.
+    unsafe {
+        checked(libc::c_long::from(libc::sched_get_priority_min(libc::SCHED_RR)))?;
+        checked(libc::c_long::from(libc::sched_get_priority_max(libc::SCHED_RR)))?;
+    }
+    Ok(())
+}
+
 /// Makes a System V semaphore set of one (`semget(2)`) and takes it away
 /// again (`semctl(2)`, `IPC_RMID`): the IPC namespace is the host's, which
 /// no helper may use (TODO-8323).

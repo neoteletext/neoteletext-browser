@@ -755,6 +755,25 @@ fn the_allow_lists_arguments_hold_in_every_role() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// TODO-8323: the sound helper may ask the range of a scheduling policy's
+/// priorities, as `PipeWire`'s client library does before it raises its
+/// data thread; every other role is ended for it. On the code before, the
+/// filter ended the sound helper too, and with it the browser's sound and
+/// the instruments the sound helper starts (the timed processes test,
+/// 16 December 2026: "the system-call filter refused system call 147").
+#[test]
+fn only_the_sound_helper_asks_the_range_of_priorities() {
+    let mut wrong = Vec::new();
+    for role in EVERY_ROLE {
+        let asked = one_call(role, "priority-range");
+        let right = if role == "sound" { asked.0 == "PROBE call=ran" } else { asked.1 == Some(confine::REFUSED_EXIT) };
+        if !right {
+            wrong.push(format!("{role}: {asked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// TODO-8325 (DEC-8322; `sandboxing.md` section 9.13): no role, under its
 /// real confinement, keeps a capability in its own user namespace, in its
 /// effective, permitted or bounding set, or can be dumped, or can start a

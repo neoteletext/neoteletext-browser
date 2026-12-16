@@ -172,7 +172,15 @@ const EVERY_ROLE_X86_64: &[libc::c_long] = &[
 /// What the sound helper alone adds: `PipeWire`'s and `PulseAudio`'s
 /// client libraries lock memory and take a signal descriptor, and ALSA's
 /// direct output writes the sound devices by `ioctl` ([`sound_devices`]).
-const SOUND_ONLY: &[libc::c_long] = &[libc::SYS_mlock, libc::SYS_munlock, libc::SYS_signalfd4];
+/// `PipeWire`'s client library (`libpipewire-0.3`, and its `module-rt`)
+/// also asks the range of a scheduling policy's priorities
+/// (`sched_get_priority_min(2)`, `sched_get_priority_max(2)`) before it
+/// raises its data thread; the calls name no process and return the
+/// kernel's constants. The 16 December 2026 measurement missed them, and
+/// the filter ended the sound helper as it started on a `PipeWire` server
+/// in the timed processes test.
+const SOUND_ONLY: &[libc::c_long] =
+    &[libc::SYS_mlock, libc::SYS_munlock, libc::SYS_signalfd4, libc::SYS_sched_get_priority_min, libc::SYS_sched_get_priority_max];
 
 /// What the script host alone adds: wasmtime keeps the processors'
 /// instruction caches in step after it maps the compiled module.
