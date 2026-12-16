@@ -71,6 +71,7 @@ mod job;
 mod machine_memory;
 mod process;
 pub mod realtime;
+mod station;
 mod time;
 
 pub(crate) use channel::Channel;
@@ -150,6 +151,16 @@ pub(crate) fn start_beside_helpers(command: &mut std::process::Command) -> io::R
     command.spawn()
 }
 
+/// The window station and desktop of its own `role` starts on, if any: the
+/// sound helper keeps the window system, so it starts where no screen of
+/// the user's is to be read (TODO-8331, DEC-8329).
+fn own_station(role: Role, sid: &ContainerSid) -> io::Result<Option<station::Station>> {
+    if role != Role::Sound {
+        return Ok(None);
+    }
+    station::Station::new(sid).map(Some).map_err(|error| io::Error::new(error.kind(), format!("cannot make its window station: {error}")))
+}
+
 /// Starts a helper confined as its role says, in the container `sid`.
 fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let (their_stdin, our_stdin) = pipe()?;
@@ -201,10 +212,15 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
         // other start of the broker's runs meanwhile (finding P07-2). The
         // handles are cleared, then the turn given up, in that order.
         let _turn = starting();
+        let station = own_station(spawn.role, sid)?;
         let _inheritable = Inheritable::make(&inherited)?;
-        start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access)
-            .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?
+        let desktop = station.as_ref().map(|station| station.name.as_slice());
+        let information = start(spawn, &inherited, [their_stdin.raw(), their_stdout.raw(), their_stderr], sid, &capabilities, &access, desktop)
+            .map_err(|error| io::Error::new(error.kind(), format!("cannot start in its AppContainer: {error}")))?;
+        (information, station)
     };
+    let (information, station) = information;
+    report.layers.extend(station.as_ref().map(|_| String::from("own window station")));
     report.layers.push(String::from(if matches!(spawn.role, Role::Decoder | Role::Script | Role::Instruments | Role::Core) {
         "less privileged AppContainer"
     } else {
@@ -269,7 +285,7 @@ fn spawn_in(spawn: &Spawn<'_>, sid: &ContainerSid) -> io::Result<Process> {
     let stdout = unsafe { File::from_raw_handle(our_stdout.raw() as _) };
     std::mem::forget(our_stdin);
     std::mem::forget(our_stdout);
-    let inner = Inner::new(process.raw(), job.raw());
+    let inner = Inner::new(process.raw(), job.raw(), station);
     std::mem::forget(process);
     std::mem::forget(job);
     let role = spawn.role;

@@ -169,6 +169,7 @@ pub(super) fn start(
     sid: &ContainerSid,
     capability_sids: &[Sid],
     access: &UserAndSystem,
+    desktop: Option<&[u16]>,
 ) -> io::Result<PROCESS_INFORMATION> {
     let [stdin, stdout, stderr] = standard;
     let attributes = attributes(ATTRIBUTES)?;
@@ -186,7 +187,9 @@ pub(super) fn start(
         | mitigation::IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
         | mitigation::IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
     // No window system for those without a window. The sound helper keeps
-    // it: Core Audio's COM apartments may need it.
+    // it, Core Audio's COM apartments perhaps needing it, but on a window
+    // station of its own (`station`, TODO-8331), as the reference model's
+    // audio service runs.
     if matches!(spawn.role, Role::Decoder | Role::Script | Role::Instruments | Role::Network | Role::Core | Role::Updater) {
         policy |= mitigation::WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
     }
@@ -221,6 +224,9 @@ pub(super) fn start(
     // browser started from the Start menu (measured in the Windows virtual
     // machine on 4 November 2026).
     startup.StartupInfo.hStdError = stderr;
+    // `station\desktop`, NUL-terminated, alive for the call; none for the
+    // caller's own.
+    startup.StartupInfo.lpDesktop = desktop.map_or(ptr::null_mut(), |name| name.as_ptr().cast_mut());
     startup.lpAttributeList = attributes.list;
     let program = wide(spawn.program);
     let mut line = command_line(spawn.program.as_os_str(), spawn.arguments);
