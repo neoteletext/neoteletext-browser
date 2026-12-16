@@ -50,7 +50,7 @@ pub fn pooled(sprites: &mut Vec<Sprite>, pool: &mut Vec<FrameRef>, sprite: Sprit
         }
         pool.push(frame?);
     }
-    let count = u8::try_from(pool.len().saturating_sub(first)).ok().filter(|count| *count > 0)?;
+    let count = u16::try_from(pool.len().saturating_sub(first)).ok().filter(|count| *count > 0)?;
     sprites.push(Sprite { frames: FrameSpan::new(u16::try_from(first).ok()?, count), ..sprite });
     Some(())
 }

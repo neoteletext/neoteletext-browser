@@ -1242,65 +1242,41 @@ fn a_paced_stream_over_the_hold_ends_its_pacing_and_is_drawn_whole() {
 }
 
 /// The packets of an image that names `count` distinct drawings in its
-/// `painted` triggers, each rule reporting: built as a table of 32, whose
-/// image is then given a 33rd number where the rule that repeats a name
-/// holds it, since the engine's writer refuses what its reader refuses.
+/// `painted` triggers, one rule each, each rule reporting.
 fn naming(count: u16) -> Vec<u8> {
-    assert!((2..=33).contains(&count));
-    let named = |last: u16| {
-        let mut builder = Builder::new();
-        for number in 1..count {
-            builder = builder.reporting(painted(number));
-        }
-        image_of(&builder.reporting(painted(last)).table)
-    };
-    if count <= 32 {
-        return named(count);
+    let mut builder = Builder::new();
+    for number in 1..=count {
+        builder = builder.reporting(painted(number));
     }
-    let (first, second) = (named(1), named(2));
-    let check = |image: &[u8]| neoteletext_rules::check(image, OPEN.page, OPEN.sub, neoteletext_web::records::body_check);
-    assert!(check(&first).is_ok(), "32 distinct drawings, one named twice, are taken");
-    let mut image = first.clone();
-    let differ: Vec<usize> = (0..first.len()).filter(|&index| first[index] != second[index]).collect();
-    assert_eq!(differ.len(), 1, "the last trigger's number is one byte apart");
-    image[differ[0]] = u8::try_from(count).unwrap();
-    assert!(check(&image).is_err(), "the engine's reader refuses 33");
-    image
+    image_of(&builder.table)
 }
 
-/// DEC-7031 item 4, the rules library's `MAX_PAINT_WATCHED`: a table that
-/// names 33 distinct drawings in its `painted` triggers is refused whole,
-/// with fault 1, and none of its rules fires; one that names 32 is taken,
-/// and each of them fires.
+/// DEC-7031 item 4, the rules library's `MAX_PAINT_WATCHED`: 1,024 since
+/// the engine's DEC-8356 (the limits audit's R-3; it was 32, which a table
+/// of 33 rules passed and was refused whole for). No table reaches it now:
+/// the most distinct drawings a table can name is `MAX_TRIGGERS_PER_RULE`
+/// on each of `MAX_RULE_ROWS` rows, 512, as the engine's own test holds. A
+/// table that names a drawing in each of its `MAX_RULES` (64) rules, twice
+/// the 32 that were the bound, is taken, and each of its rules fires.
 #[test]
-fn a_table_naming_thirty_three_painted_drawings_is_refused() {
-    let scene = (1..=33).fold(String::new(), |mut scene, number| {
+fn a_table_naming_a_painted_drawing_in_every_rule_is_taken() {
+    let count = u16::try_from(neoteletext_rules::limits::MAX_RULES).unwrap();
+    let scene = (1..=count).fold(String::new(), |mut scene, number| {
         let _ = write!(scene, "D(B{number})W(I3)P[0,0]V[9,0]D(E)D(S{number}(X{},Y10),C)", number * 12);
         scene
     });
     let mut engine = Engine::new();
     open(&mut engine, START);
-    let told = {
-        feed(&mut engine, START, &rules_image(&naming(33), 1));
-        engine.run_rules(due_at(START))
-    };
-    assert!(told.iter().any(|message| matches!(message, FromDecoder::RulesFault { fault: 1, .. })), "refused whole, with fault 1: {told:?}");
-    feed(&mut engine, START + 1, &regis(1, 0, scene.as_bytes()));
-    for tick in 1..10 {
-        assert_eq!(fired(&mut engine, START + tick), [], "no rule of a refused table");
-    }
-
-    let mut engine = Engine::new();
-    open(&mut engine, START);
-    feed(&mut engine, START, &rules_image(&naming(32), 1));
-    let _ = engine.run_rules(due_at(START));
+    feed(&mut engine, START, &rules_image(&naming(count), 1));
+    let told = engine.run_rules(due_at(START));
+    assert!(!told.iter().any(|message| matches!(message, FromDecoder::RulesFault { .. })), "taken whole: {told:?}");
     feed(&mut engine, START + 1, &regis(1, 0, scene.as_bytes()));
     let mut seen = Vec::new();
     for tick in 1..10 {
         seen.extend(fired(&mut engine, START + tick));
     }
     seen.sort_unstable();
-    assert_eq!(seen, (0..32).collect::<Vec<u8>>(), "32 watched, each reported once");
+    assert_eq!(seen, (0..u8::try_from(count).unwrap()).collect::<Vec<u8>>(), "every drawing watched, each reported once");
 }
 
 // ---------------------------------------------------------------------------

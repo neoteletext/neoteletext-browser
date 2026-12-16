@@ -131,7 +131,7 @@ impl Host {
         let column = find(Animated::X).map(|column| cell(column, SPRITE_COLUMN_REACH)).filter(|column| changed(Animated::X, i64::from(*column)));
         let shown = find(Animated::Shown).map(|shown| shown >= 1.0).filter(|shown| changed(Animated::Shown, i64::from(*shown)));
         let frame = find(Animated::Frame)
-            .map(|frame| u8::try_from(animation::whole_within(frame, 0, i64::from(u8::MAX))).unwrap_or_default())
+            .map(|frame| u16::try_from(animation::whole_within(frame, 0, i64::from(u16::MAX))).unwrap_or_default())
             .filter(|frame| changed(Animated::Frame, i64::from(*frame)));
         self.teletext.animation_send(number, row, column, shown, frame);
         true

@@ -159,7 +159,7 @@ impl Host {
                 }
                 Animated::Frame => {
                     let frame = animation::whole_within(*value, 0, i64::from(MAX_FRAME));
-                    (frame, OperationKind::Frame(u8::try_from(frame).unwrap_or_default()))
+                    (frame, OperationKind::Frame(u16::try_from(frame).unwrap_or_default()))
                 }
                 Animated::X | Animated::Y | Animated::Colour => continue,
             };

@@ -119,8 +119,11 @@ pub const MAX_STEP_EVENTS: usize = MAX_EVENTS_PER_TICK + MAX_KEYS_DOWN;
 pub const MAX_EVENT_PAYLOAD_BYTES: usize = 4096;
 /// The most drawings whose painting is watched, and so the most a step
 /// reports painted: the ReGIS renderer's `MAX_WATCHED_PAINTINGS`, asserted
-/// equal in the tests.
-pub const MAX_WATCHED_PAINTINGS: usize = 32;
+/// equal in the tests, and the engine's `MAX_PAINT_WATCHED`, asserted equal
+/// in the decoder. 1,024 since the renderer's and the engine's DEC-8353 and
+/// DEC-8356 (limits audit R-3; it was 32): its list in a step is 4,096
+/// bytes, inside `STEP_FIXED` (asserted below).
+pub const MAX_WATCHED_PAINTINGS: usize = 1024;
 /// The most cycles whose end one step reports, and so the most things
 /// whose cycle that runs once the decoder watches: as many as the things
 /// of a page, in any renderer, that can hold an animation state and so run
@@ -133,11 +136,15 @@ pub const MAX_WATCHED_PAINTINGS: usize = 32;
 /// `MOST_DRAWINGS`), asserted equal in the tests, which link that
 /// renderer. Teletext's,
 /// every sprite and every control (the engine's `MAX_SPRITES +
-/// MAX_CONTROLS`, 159), are asserted fewer here, and NAPLPS's, the objects
-/// the renderer's `MAX_OBJECT_STATE_BYTES` holds, in the script library,
-/// which links that renderer. Four bytes each in the step
-/// ([`STEP_CYCLE_END_BYTES`]).
-pub const MAX_CYCLE_ENDS: usize = 12_157;
+/// MAX_CONTROLS`, 329), are asserted fewer here. NAPLPS's are the most
+/// since the renderer's DEC-8363 (limits audit N-1): its
+/// `MAX_OBJECT_STATE_BYTES` holds `MOST_HELD_OBJECTS`, 16,384 objects of
+/// the fewest bytes, every one of which may cycle, so this is that count,
+/// the largest of the renderers' figures, asserted in the tests, which
+/// link both picture renderers (it was the ReGIS drawings' 12,157). Four
+/// bytes each in the step ([`STEP_CYCLE_END_BYTES`]), 65,536, within the
+/// step's payload (asserted below).
+pub const MAX_CYCLE_ENDS: usize = 16_384;
 const _: () = assert!(neoteletext_core::limits::MAX_SPRITES + neoteletext_core::controls::MAX_CONTROLS <= MAX_CYCLE_ENDS);
 // A step reports no drawing's bounds: the tracked-bounds report
 // (`MAX_TRACKED_DRAWINGS`, 64) was withdrawn on 16 December 2026 (limits

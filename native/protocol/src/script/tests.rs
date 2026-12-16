@@ -978,7 +978,13 @@ fn a_section_at_its_bound_round_trips() {
             ..Batch::new(1)
         },
         Batch {
-            sprites: Some((1..=most(MAX_SPRITES)).map(|number| Sprite { frames: vec![sprite(1).frames[0]; MAX_OBJECT_FRAMES], ..sprite(number) }).collect()),
+            // Every sprite, the first with the most frames a sprite has
+            // (the whole pool since DEC-8346 item 3, so the rest one each).
+            sprites: Some(
+                (1..=most(MAX_SPRITES))
+                    .map(|number| Sprite { frames: vec![sprite(1).frames[0]; if number == 1 { MAX_OBJECT_FRAMES } else { 1 }], ..sprite(number) })
+                    .collect(),
+            ),
             ..Batch::new(1)
         },
         Batch { animate: Some(vec![operations()[6]; MANY_OPERATIONS]), ..Batch::new(1) },
@@ -987,7 +993,13 @@ fn a_section_at_its_bound_round_trips() {
                 one: false,
                 title: "t".repeat(MAX_TITLE_BYTES),
                 objects: (1..=most(MANY_OBJECTS))
-                    .map(|number| NaplpsObject { frames: vec![FIRST_MACRO; MAX_OBJECT_FRAMES], label: "l".repeat(MAX_LABEL_BYTES), ..naplps_object(number) })
+                    .map(|number| NaplpsObject {
+                        // The first with the most frames an object has
+                        // (8,150 since DEC-8346 item 4), the rest one each.
+                        frames: vec![FIRST_MACRO; if number == 1 { MAX_NAPLPS_OBJECT_FRAMES } else { 1 }],
+                        label: "l".repeat(MAX_LABEL_BYTES),
+                        ..naplps_object(number)
+                    })
                     .collect(),
             }),
             ..Batch::new(1)
@@ -1128,7 +1140,7 @@ fn a_drawing_section_one_past_a_bound_is_not_written() {
         ("object look", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].looks[1] = FIRST_MACRO - 1)),
         ("object look", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].looks[2] = LAST_MACRO + 1)),
         ("object frames", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].frames = Vec::new())),
-        ("object frames", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].frames = vec![FIRST_MACRO; MAX_OBJECT_FRAMES + 1])),
+        ("object frames", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].frames = vec![FIRST_MACRO; MAX_NAPLPS_OBJECT_FRAMES + 1])),
         ("object frames", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].frames = vec![FIRST_MACRO - 1])),
         ("object frames", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[1].frames = vec![FIRST_MACRO])),
         ("label", Box::new(|batch| batch.naplps_objects.as_mut().unwrap().objects[0].label = "l".repeat(MAX_LABEL_BYTES + 1))),
@@ -1428,13 +1440,17 @@ fn the_bounds_are_their_owners() {
     assert_eq!(MAX_TITLE_BYTES, record::MAX_TITLE_BYTES);
     assert_eq!((FIRST_MACRO, LAST_MACRO), (record::FIRST_MACRO, record::LAST_MACRO));
     assert_eq!((RASTER_WIDTH, RASTER_HEIGHT), (record::RASTER_WIDTH, record::RASTER_HEIGHT));
-    assert_eq!(MAX_OBJECT_FRAMES, record::MAX_OBJECT_FRAMES);
+    assert_eq!(MAX_NAPLPS_OBJECT_FRAMES, record::MAX_OBJECT_FRAMES);
+    assert_eq!(MAX_OBJECT_FRAMES, neoteletext_web::records::sprites::MAX_OBJECT_FRAMES);
     assert_eq!(MAX_SPRITES, neoteletext_web::records::sprites::MAX_SPRITES);
     assert_eq!(MAX_WATCHED_PAINTINGS, regis::limits::MAX_WATCHED_PAINTINGS);
-    // The cycle ends a step tells are the ReGIS drawings a page holds,
-    // the most things of any renderer that may cycle at once (DEC-8009).
+    // The cycle ends a step tells are the most things of any renderer
+    // that may cycle at once (DEC-8009): the ReGIS drawings a page holds,
+    // the NAPLPS objects the renderer's memory for objects holds (DEC-8363),
+    // and teletext's sprites and controls, the largest of them.
     let regis_drawings = regis::limits::MAX_DRAWING_RECORD_BYTES / (regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES);
-    assert_eq!(MAX_CYCLE_ENDS, regis_drawings);
+    let teletext_things = MAX_SPRITES + neoteletext_core::controls::MAX_CONTROLS;
+    assert_eq!(MAX_CYCLE_ENDS, regis_drawings.max(::naplps::limits::MOST_HELD_OBJECTS).max(teletext_things));
     assert_eq!(MAX_STEP_EVENTS, 32);
     assert_eq!((FIRST_SCRIPT_ROW, LAST_SCRIPT_ROW, MAX_SCRIPT_ROWS), (1, 23, 23));
     assert_eq!((MAX_LOCAL_TRIPLETS, MAX_OBJECT_NUMBER), (208, 511));

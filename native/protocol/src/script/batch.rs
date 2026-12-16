@@ -15,9 +15,19 @@
 use neoteletext_audio::{DUCK_PERCENT, MAX_FADE_MS, MIN_FADE_MS};
 use neoteletext_core::consts::{COLOUR_MAP_ENTRIES, COLOUR_TRANSPARENT, COLUMNS, LOCAL_TRIPLETS, NIBBLE_MASK, OBJECT_NUMBER_BITS, REMAPPING_MASK, ROWS};
 use neoteletext_core::limits::LAST_LAYER;
-/// The most frames a sprite or a NAPLPS object has, and the most sprites
-/// a page has: the engine's, by its names.
+/// The most frames a sprite has, and the most sprites a page has: the
+/// engine's, by its names (`MAX_OBJECT_FRAMES` 4,083 since DEC-8346 item 3,
+/// the frame pool one SPRITES record fills; it was 255).
 pub use neoteletext_core::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
+/// The most frames a NAPLPS object has: as many as one `NAPLPS_OBJECTS`
+/// record carries for one object beside the record's fixed fields (9
+/// bytes) and the object's (25), 8,184 − 9 − 25 = 8,150 (ANIM-11; DEC-8346
+/// item 4; it was 255, a one-byte count). It is the engine's
+/// `naplps_objects::MAX_OBJECT_FRAMES`, derived here as the engine derives
+/// it, since the library does not link the engine's records, and asserted
+/// equal in the tests. The NAPLPS renderer holds up to 65,536, as many as a
+/// frame number names; a script reaches the record's figure.
+pub const MAX_NAPLPS_OBJECT_FRAMES: usize = neoteletext_audio::MAX_FRAMED_BODY - (2 + 2 + 2 + 2 + 1) - (2 + 4 + 12 + 2 + 5);
 pub use neoteletext_core::sprites::FrameRef;
 use neoteletext_core::types::SoundName;
 use neoteletext_rules::animate::{self, MAX_OPERATION_BYTES, Operation};
@@ -368,8 +378,8 @@ pub struct NaplpsObject {
     /// The hover, pressed and alternative looks: each a macro's code, or 0
     /// for none.
     pub looks: [u8; LOOKS],
-    /// The frames' macro codes: 1 to the engine's `MAX_OBJECT_FRAMES` for
-    /// a macro object, none for a region.
+    /// The frames' macro codes: 1 to [`MAX_NAPLPS_OBJECT_FRAMES`] for a
+    /// macro object, none for a region.
     pub frames: Vec<u8>,
     /// What a screen reader says for it: plain text of at most
     /// [`MAX_LABEL_BYTES`], or empty.
@@ -1023,7 +1033,7 @@ impl NaplpsObject {
         hold((1..=RASTER_WIDTH).contains(&self.width) && (1..=RASTER_HEIGHT).contains(&self.height), "object size")?;
         hold(self.looks.iter().all(|&look| look == 0 || is_macro(look)), "object look")?;
         let frames = match self.kind {
-            NaplpsObjectKind::Macro => (1..=MAX_OBJECT_FRAMES).contains(&self.frames.len()) && self.frames.iter().all(|&frame| is_macro(frame)),
+            NaplpsObjectKind::Macro => (1..=MAX_NAPLPS_OBJECT_FRAMES).contains(&self.frames.len()) && self.frames.iter().all(|&frame| is_macro(frame)),
             NaplpsObjectKind::Region => self.frames.is_empty(),
         };
         hold(frames, "object frames")?;
@@ -1067,7 +1077,7 @@ impl NaplpsObjects {
             }
             body.push(object.cover);
             body.extend_from_slice(&object.looks);
-            push_count(body, object.frames.len(), MAX_OBJECT_FRAMES, "object frames")?;
+            push_count(body, object.frames.len(), MAX_NAPLPS_OBJECT_FRAMES, "object frames")?;
             body.extend_from_slice(&object.frames);
             push_bytes(body, object.label.as_bytes())?;
         }
@@ -1091,7 +1101,7 @@ impl NaplpsObjects {
             let (x, y, width, height) = (section.i16()?, section.i16()?, section.u16()?, section.u16()?);
             let origin = (section.i16()?, section.i16()?);
             let (cover, looks) = (section.u8()?, section.array()?);
-            let frames = section.count_u16(MAX_OBJECT_FRAMES, "object frames")?;
+            let frames = section.count_u16(MAX_NAPLPS_OBJECT_FRAMES, "object frames")?;
             let frames = section.take(frames)?.to_vec();
             let label = section.string(MAX_LABEL_BYTES, "label")?;
             objects.push(NaplpsObject { number, kind, shown, detectable, layer, order, x, y, width, height, origin, cover, looks, frames, label });

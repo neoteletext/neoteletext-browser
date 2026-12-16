@@ -964,7 +964,8 @@ mod tests {
         assert!(
             to_decoder(&ToDecoder::RuleInput { page: PageSub::new(0x101, 1), sequence: 1, input: RuleInput::Drawing { leave: false, drawing: 0 } }).is_err()
         );
-        let control = RuleInput::Pointer { action: PointerAction::Move, button: 0, x: 0, y: 0, control: 33 };
+        let past = MAX_CONTROL + 1;
+        let control = RuleInput::Pointer { action: PointerAction::Move, button: 0, x: 0, y: 0, control: past };
         assert!(to_decoder(&ToDecoder::RuleInput { page: PageSub::new(0x101, 1), sequence: 1, input: control }).is_err(), "a control past the engine's most");
         let surrogate = RuleInput::Key { action: KeyAction::Press, named: false, code: 0xD800, base: None, mods: 0 };
         assert!(to_decoder(&ToDecoder::RuleInput { page: PageSub::new(0x101, 1), sequence: 1, input: surrogate }).is_err());

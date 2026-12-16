@@ -135,7 +135,7 @@ struct Sprite {
     now: Placing,
     told: Placing,
     /// The frame it shows, or showed when its cycle began.
-    frame: u8,
+    frame: u16,
     /// The cycle it runs, started at the tick after the call's.
     cycle: Option<Cycle>,
     news: FrameNews,
@@ -190,7 +190,7 @@ impl Sprite {
     }
 
     /// The frame shown at `tick`.
-    fn frame_at(&self, tick: u64) -> u8 {
+    fn frame_at(&self, tick: u64) -> u16 {
         self.cycle.and_then(|cycle| cycle.frame_at(tick)).map_or(self.frame, |(frame, _)| frame)
     }
 
@@ -249,9 +249,9 @@ pub struct SpriteOwn {
     /// Whether it is shown.
     pub shown: bool,
     /// The frame it shows.
-    pub frame: u8,
+    pub frame: u16,
     /// Its last frame.
-    pub last_frame: u8,
+    pub last_frame: u16,
 }
 
 /// Whether the space-separated `classes` hold `class`.
@@ -528,7 +528,8 @@ pub const SPRITE_HELD_BYTES: usize =
 impl Sprites {
     /// The bytes held, as each sprite holds them: its fields, its frames
     /// as named and as sent, and its names. A sprite holds 1 to
-    /// [`MAX_OBJECT_FRAMES`] frames (255, DEC-8017), so a fixed bound of
+    /// [`MAX_OBJECT_FRAMES`] frames (4,083 since DEC-8346 item 3; 255 under
+    /// DEC-8017), so a fixed bound of
     /// every sprite at every frame and its longest names would count over
     /// 2 MB for a page that holds none, 2,088,896 bytes of names alone
     /// (127 sprites of 257 ids of 64 bytes, DEC-8009 item 3); the host state's
@@ -766,7 +767,7 @@ impl Sprites {
         let sprite = self.list.get_mut(place).ok_or_else(|| type_error("no such thing"))?;
         let frames = i64::try_from(sprite.refs.len()).unwrap_or(i64::from(MAX_FRAMES));
         let frame_of = |frame: i64| {
-            u8::try_from(frame)
+            u16::try_from(frame)
                 .ok()
                 .filter(|frame| i64::from(*frame) < frames)
                 .ok_or_else(|| range("MAX_OBJECT_FRAMES", &format!("a frame of this sprite is 0 to {}, not {frame}", frames.saturating_sub(1))))
@@ -896,7 +897,7 @@ impl Sprites {
             column: sprite.now.column,
             shown: sprite.now.shown,
             frame: sprite.frame_at(tick),
-            last_frame: u8::try_from(sprite.refs.len().saturating_sub(1)).unwrap_or_default(),
+            last_frame: u16::try_from(sprite.refs.len().saturating_sub(1)).unwrap_or_default(),
         })
     }
 
@@ -912,7 +913,7 @@ impl Sprites {
     /// gives it. The step's [`Self::fill`] tells the decoder what
     /// changed, as a script's own operations are told, and the sprite's
     /// cells follow at once.
-    pub fn animation_send(&mut self, number: u16, row: Option<i8>, column: Option<i8>, shown: Option<bool>, frame: Option<u8>) {
+    pub fn animation_send(&mut self, number: u16, row: Option<i8>, column: Option<i8>, shown: Option<bool>, frame: Option<u16>) {
         let Some(sprite) = self.list.iter_mut().find(|sprite| sprite.number == number) else { return };
         if let Some(row) = row {
             sprite.now.row = row;
@@ -924,7 +925,7 @@ impl Sprites {
             sprite.now.shown = shown;
         }
         if let Some(frame) = frame {
-            let last = u8::try_from(sprite.refs.len().saturating_sub(1)).unwrap_or_default();
+            let last = u16::try_from(sprite.refs.len().saturating_sub(1)).unwrap_or_default();
             (sprite.frame, sprite.cycle, sprite.news) = (frame.min(last), None, FrameNews::Frame);
         }
     }

@@ -392,7 +392,7 @@ impl Naplps {
 /// sections 7 and 10.6; TODO-8070) the receiver's or the host's constant
 /// by name.
 #[must_use]
-pub fn prelude_bounds() -> [(&'static str, i64); 29] {
+pub fn prelude_bounds() -> [(&'static str, i64); 30] {
     let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
     [
         ("RASTER_WIDTH", i64::from(naplps::limits::RASTER_WIDTH)),
@@ -404,6 +404,7 @@ pub fn prelude_bounds() -> [(&'static str, i64); 29] {
         ("MAX_SINGLE_BYTES", i64::from(stream::MAX_SINGLE_BYTES)),
         ("TEXTURE_MASKS", count(limits::TEXTURE_MASKS)),
         ("MAX_ALL_MACRO_BYTES", count(limits::MAX_ALL_MACRO_BYTES)),
+        ("MAX_REPAINT_DEFINITION_BYTES", count(limits::MAX_REPAINT_DEFINITION_BYTES)),
         ("MAX_MACRO_DEPTH", count(naplps::limits::MAX_MACRO_DEPTH)),
         ("MAX_PDI_BYTES", count(naplps::limits::MAX_PDI_BYTES)),
         ("MAX_VERTICES", count(naplps::limits::MAX_VERTICES)),
@@ -858,6 +859,7 @@ impl Host {
         let code = self.naplps.cast.character_code(&id).ok_or_else(|| path.range("DEFINABLE_CODES", "every code of the DRCS set holds a character"))?;
         let lengths = self.naplps.state.lengths;
         let field = self.naplps.state.text.map(|text| text.field);
+        let room = self.naplps.cast.character_room(&id, code);
         let mut body_bytes = Vec::new();
         self.naplps_write(|encoder| {
             encoder.control(&[stream::c0::ESC, stream::c1::DEF_DRCS, code]);
@@ -867,6 +869,9 @@ impl Host {
             encoder.instructions(instructions, &instructions_path)?;
             encoder.end();
             body_bytes = encoder.out.get(start..).map(<[u8]>::to_vec).unwrap_or_default();
+            if !empty && body_bytes.len() > room {
+                return Err(definitions_full(path));
+            }
             encoder.control(&[stream::c0::ESC, stream::c1::END]);
             encoder.state.point = Some((0, 0));
             encoder.set_place(Place::Stream);
@@ -894,6 +899,7 @@ impl Host {
         let items = json::list(mask, &mask_path)?;
         let [width, height] = items else { return Err(mask_path.expected("an array of two numbers, [width, height]", mask)) };
         let size = (stream::coordinate(width, &mask_path.item(0), lengths)?, stream::coordinate(height, &mask_path.item(1), lengths)?);
+        let room = self.naplps.cast.texture_room(index);
         let mut body_bytes = Vec::new();
         self.naplps_write(|encoder| {
             // The texture attributes in force are kept; those not known are
@@ -909,6 +915,9 @@ impl Host {
             encoder.instructions(instructions, &instructions_path)?;
             encoder.end();
             body_bytes = encoder.out.get(start..).map(<[u8]>::to_vec).unwrap_or_default();
+            if body_bytes.len() > room {
+                return Err(definitions_full(path));
+            }
             encoder.control(&[stream::c0::ESC, stream::c1::END]);
             encoder.state.point = Some((0, 0));
             encoder.set_place(Place::Stream);
@@ -946,3 +955,17 @@ pub fn unit_of(point: Tracked) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests;
+
+/// The `RangeError` of a DRCS character or texture whose contents would
+/// take the page's definitions past `MAX_REPAINT_DEFINITION_BYTES`, which a
+/// repaint sends again in one step's output (the limits audit's N-2 and
+/// N-4, DEC-8338).
+fn definitions_full(path: &Path) -> Reply {
+    path.range(
+        "MAX_REPAINT_DEFINITION_BYTES",
+        &format!(
+            "the page's macros, DRCS characters and textures together are at most {} bytes, which a repaint sends again in one step's output",
+            limits::MAX_REPAINT_DEFINITION_BYTES
+        ),
+    )
+}

@@ -52,7 +52,7 @@ fn object(number: u16, x: i16) -> naplps::Object {
 
 /// A `NAPLPS_OBJECTS` record of one object, `number`, at `x`.
 fn one(number: u16, x: i16) -> Held {
-    Held::Objects { page: PAGE, sub: SUB, generation: GENERATION, scope: Scope::One, title: None, objects: vec![object(number, x)] }
+    Held::Objects { page: PAGE, sub: SUB, generation: GENERATION, scope: Scope::Merge, title: None, objects: vec![object(number, x)] }
 }
 
 /// P10-1: a source keeps one record for each object number however many
@@ -110,15 +110,21 @@ fn an_object_of_a_whole_record_is_replaced_in_it_and_no_more_than_the_renderer_h
         "{held:?}"
     );
     // The renderer holds objects up to MAX_OBJECT_STATE_BYTES as it
-    // measures them; records of one object past it are not kept.
-    for number in 3..=1_000 {
-        sources.record(&one(number, 0), 0);
+    // measures them (3,080,256 bytes since DEC-8363, about 14,000 of these
+    // objects); merging records of many objects (DEC-8346 item 4) are kept
+    // object by object, and none past it is kept.
+    let mut first = 3_u16;
+    while first <= 20_000 {
+        let last = first + 499;
+        let objects = (first..=last).map(|number| object(number, 0)).collect();
+        sources.record(&Held::Objects { page: PAGE, sub: SUB, generation: GENERATION, scope: Scope::Merge, title: None, objects }, 0);
+        first = last + 1;
     }
     let kept: Vec<naplps::Object> =
         objects_of(&mut sources).into_iter().flat_map(|record| if let Held::Objects { objects, .. } = record { objects } else { Vec::new() }).collect();
     assert!(kept.len() > 2, "objects were kept");
     assert!(naplps::limits::object_state_bytes(kept.iter()) <= naplps::limits::MAX_OBJECT_STATE_BYTES, "no more than the renderer holds");
-    let more = naplps::Object { number: 1_001, ..kept[0].clone() };
+    let more = naplps::Object { number: 30_000, ..kept[0].clone() };
     assert!(
         naplps::limits::object_state_bytes(kept.iter().chain(core::iter::once(&more))) > naplps::limits::MAX_OBJECT_STATE_BYTES,
         "the store was filled to the renderer's bound"

@@ -163,8 +163,10 @@ pub const REBUILD_WORK: Entry = entry("rebuildWork", "work units", Group::Render
 // NAPLPS's (section 7.10).
 /// The definable codes this context's macros hold, of its share of the 96.
 pub const DEFINABLE_CODES: Entry = entry("definableCodes", "codes", Group::Renderer, Kind::Standard, "ANSI X3.110 clause 5.5");
-/// The macros' bytes.
-pub const MACRO_BYTES: Entry = entry("macroBytes", "bytes", Group::Renderer, Kind::Receiver, "naplps::limits::MAX_ALL_MACRO_BYTES");
+/// The definitions' bytes a repaint sends again: the macros' bodies and the
+/// DRCS characters' and textures' contents (DEC-8338, the limits audit's
+/// N-2 and N-4; the renderer's `MAX_ALL_MACRO_BYTES` before).
+pub const MACRO_BYTES: Entry = entry("macroBytes", "bytes", Group::Renderer, Kind::Host, "MAX_REPAINT_DEFINITION_BYTES");
 /// The dynamically redefinable characters defined, of the 96 codes.
 pub const DRCS_CODES: Entry = entry("drcsCodes", "codes", Group::Renderer, Kind::Standard, "ANSI X3.110 clause 5.5");
 /// The texture masks defined.

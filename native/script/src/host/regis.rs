@@ -232,6 +232,7 @@ pub(crate) fn prelude_bounds() -> Vec<(&'static str, i64)> {
         ("providedSets", i64::from(regis::limits::PROVIDED_SETS)),
         ("maxPoints", whole(MAX_POINTS)),
         ("maxIdBytes", whole(MAX_ID_BYTES)),
+        ("grantedWorkPerSecond", i64::try_from(regis::limits::GRANTED_WORK_PER_SECOND).unwrap_or(i64::MAX)),
     ]
 }
 
@@ -286,7 +287,7 @@ struct Drawing {
     /// Whether the receiver holds animation state for it.
     animated: bool,
     cycling: bool,
-    frame: u8,
+    frame: u16,
     look: u8,
     /// Where the last ANIMATE move (operation 15) put it, its `X` and `Y`
     /// as the receiver now takes them, until a reset or a change of `X`
@@ -406,11 +407,31 @@ struct Failure {
 struct Receiver {
     terminal: Terminal,
     screen: Screen,
+    /// The step's tick of the last grant of work by time; `None` before
+    /// the first ([`Self::grant_to`]).
+    granted: Option<u64>,
+    /// Sixtieths of a unit granted and not yet given.
+    remainder: u64,
 }
 
 impl Receiver {
     fn new() -> Self {
-        Self { terminal: Terminal::new(), screen: Screen::new() }
+        Self { terminal: Terminal::new(), screen: Screen::new(), granted: None, remainder: 0 }
+    }
+
+    /// Grants the terminal the work the ticks since the last grant buy, to
+    /// the step's tick `tick`, as the decoder grants the terminal that
+    /// draws the page's base: the renderer's `GRANTED_WORK_PER_SECOND` for
+    /// each second, a tick a sixtieth, the remainder carried (the limits
+    /// audit's R-1, DEC-8351). So the host's terminal, which tells the
+    /// script of a commit that fails, runs out of work where the
+    /// receiver's would, and no sooner.
+    fn grant_to(&mut self, tick: u64) {
+        let ticks = self.granted.map_or(0, |from| tick.saturating_sub(from));
+        self.granted = Some(self.granted.map_or(tick, |from| from.max(tick)));
+        let scaled = ticks.saturating_mul(regis::limits::GRANTED_WORK_PER_SECOND).saturating_add(self.remainder);
+        self.remainder = scaled.checked_rem(regis::limits::TICKS_PER_SECOND).unwrap_or(0);
+        self.terminal.grant_work(scaled.checked_div(regis::limits::TICKS_PER_SECOND).unwrap_or(0));
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Vec<RegisEvent> {
@@ -2404,7 +2425,7 @@ impl Host {
             let (member, at) = fields.required(name)?;
             json::integer(member, &at, low, high, bound)
         };
-        let frame_of = |value: i64| u8::try_from(value).map_err(|_| range("MAX_FRAME", "a frame is 0 to 255"));
+        let frame_of = |value: i64| u16::try_from(value).map_err(|_| range("MAX_FRAME", &format!("a frame is 0 to {MAX_FRAME}")));
         let kind = match operation {
             "show" => OperationKind::Show,
             "hide" => OperationKind::Hide,
@@ -2496,7 +2517,7 @@ impl Host {
     pub(super) fn regis_animate(&mut self, number: u16, operation: i32, operands: [i32; 4]) -> Result<(), Reply> {
         let [first, second, third, fourth] = operands;
         let frame_of = |value: i32| {
-            u8::try_from(value).ok().filter(|frame| i32::from(*frame) <= MAX_FRAME).ok_or_else(|| range("MAX_FRAME", &format!("a frame is 0 to {MAX_FRAME}")))
+            u16::try_from(value).ok().filter(|frame| i32::from(*frame) <= MAX_FRAME).ok_or_else(|| range("MAX_FRAME", &format!("a frame is 0 to {MAX_FRAME}")))
         };
         let kind = match u8::try_from(operation).unwrap_or(0) {
             code::LOOK => OperationKind::Look(u8::try_from(first).ok().filter(|look| i32::from(*look) <= MAX_LOOK).ok_or_else(|| type_error("no such look"))?),
@@ -2565,6 +2586,7 @@ impl Host {
         if core::mem::replace(&mut self.regis.committed, true) {
             return;
         }
+        let tick = self.tick;
         // A container stopped during the step commits nothing of it: the
         // last committed picture stays (section 3.1).
         if self.contexts.iter().flatten().all(|held| held.stopped.is_some()) && self.regis.snapshot.is_some() {
@@ -2604,6 +2626,7 @@ impl Host {
         let mut failure = None;
         if !bytes.is_empty() {
             let receiver = regis.receiver.get_or_insert_with(|| Box::new(Receiver::new()));
+            receiver.grant_to(tick);
             let events = receiver.feed(&bytes);
             failure = events.iter().find_map(|event| match event {
                 RegisEvent::CommitFailed { error, drawing } => Some((error.code(), *drawing)),

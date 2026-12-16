@@ -6,7 +6,7 @@ mod common;
 use common::{claim, engine, key, lines, opening, plain_event, text_event, tick, with_events};
 use neoteletext_script::limits::{MAX_SCRIPT_BYTES, MAX_STEP_EVENTS};
 use neoteletext_script::{InProcess, LinkError, ScriptLink, Settings, TimeLimits};
-use protocol::script::{ContextId, ContextOpen, EventKind, MAX_KEY_ASKS, MAX_TITLE_BYTES, Step};
+use protocol::script::{ContextId, ContextOpen, EventKind, MAX_KEY_ASKS, MAX_TITLE_BYTES, MAX_WATCHED_PAINTINGS, Step};
 use protocol::web::{FromWebClient, MAX_URL_BYTES};
 
 fn link() -> InProcess {
@@ -84,7 +84,7 @@ fn a_message_out_of_its_bounds_is_refused_before_anything_runs() {
     let many = vec![plain_event(EventKind::Focus, [0; 4]); MAX_STEP_EVENTS + 1];
     assert_eq!(link.step(with_events(1, 0, many)).err(), Some(LinkError::Refused("too many events")));
     assert_eq!(link.step(with_events(1, 0, vec![text_event(EventKind::Text, [0; 4], &"x".repeat(4097))])).err(), Some(LinkError::Refused("event payload")));
-    assert_eq!(link.step(Step { painted: vec![0; 33], ..tick(1, 0) }).err(), Some(LinkError::Refused("too many painted")));
+    assert_eq!(link.step(Step { painted: vec![0; MAX_WATCHED_PAINTINGS + 1], ..tick(1, 0) }).err(), Some(LinkError::Refused("too many painted")));
     // Events only the host makes.
     for kind in [EventKind::Tick, EventKind::Timer, EventKind::Close, EventKind::Shared, EventKind::Visibility, EventKind::Painted, EventKind::SoundCue] {
         assert_eq!(

@@ -836,10 +836,12 @@ pub enum Scope {
     /// Its objects are all the sub-page's, and its title, or none, the
     /// picture's (ANIM-11).
     Whole,
-    /// Its one object redefines the sub-page's object of that number, or
-    /// is added; every other object, with its animation state, and the
-    /// title are kept (DEC-6638 item 3).
-    One,
+    /// Each of its objects, one or more, redefines the sub-page's object
+    /// of that number, or is added; every other object, with its animation
+    /// state, and the title are kept (DEC-6638 item 3; DEC-8346 item 4,
+    /// the MERGE flag, which replaced a record of exactly one object). A
+    /// set larger than one record is a whole record and merging records.
+    Merge,
 }
 
 /// The objects, and the title, kept for a generation of a sub-page's
@@ -1136,7 +1138,7 @@ impl NaplpsPages {
     /// Takes a `NAPLPS_OBJECTS` record for a sub-page. A whole record
     /// gives it all its objects, replacing any it had (ANIM-11), and with
     /// them their animation state (ANIM-6), and its title, or none; a
-    /// record of one object redefines or adds that object alone, its own
+    /// merging record redefines or adds each of its objects, its own
     /// animation state forgotten and every other object's, and the
     /// title, kept (DEC-6638 item 3). Objects are in raster dots
     /// (RAS-4) and carry their labels, which the renderer keeps
@@ -1154,12 +1156,13 @@ impl NaplpsPages {
                         held.changed = true;
                     }
                 }
-                Scope::One => {
-                    let Some(object) = objects.into_iter().next() else { return };
-                    let number = object.number;
-                    if held.replace_object(object) {
-                        held.animation.forget(Target::object(number));
-                        held.changed = true;
+                Scope::Merge => {
+                    for object in objects {
+                        let number = object.number;
+                        if held.replace_object(object) {
+                            held.animation.forget(Target::object(number));
+                            held.changed = true;
+                        }
                     }
                 }
             }
@@ -1172,15 +1175,25 @@ impl NaplpsPages {
             Scope::Whole => {
                 self.waiting.insert(key, Waiting { generation, objects, title: Title::Given(title) });
             }
-            Scope::One => {
-                let Some(object) = objects.into_iter().next() else { return };
+            Scope::Merge => {
                 let waiting = self.waiting.entry(key).or_insert(Waiting { generation, objects: Vec::new(), title: Title::Kept });
                 if waiting.generation != generation {
                     *waiting = Waiting { generation, objects: Vec::new(), title: Title::Kept };
                 }
-                match waiting.objects.iter_mut().find(|held| held.number == object.number) {
-                    Some(held) => *held = object,
-                    None => waiting.objects.push(object),
+                // Merged objects wait as the renderer would hold them, and
+                // a merge that would take them past what it holds is
+                // dropped, as the renderer would refuse it: merging records
+                // carry up to 327 objects each (DEC-8346 item 4), so without
+                // this a channel could grow a waiting set past any bound.
+                let mut merged = waiting.objects.clone();
+                for object in objects {
+                    match merged.iter_mut().find(|held| held.number == object.number) {
+                        Some(held) => *held = object,
+                        None => merged.push(object),
+                    }
+                }
+                if object_state_bytes(merged.iter()) <= MAX_OBJECT_STATE_BYTES {
+                    waiting.objects = merged;
                 }
             }
         }
@@ -1752,8 +1765,8 @@ mod tests {
         let mut pages = NaplpsPages::default();
         pages.read(&record(0x100, 1, 0, b"A"));
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![square(9, "Nine"), square(3, "Three")]);
-        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![square(3, "Three again")]);
-        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![square(5, "Five")]);
+        pages.set_objects(0x100, 0, 1, Scope::Merge, None, vec![square(3, "Three again")]);
+        pages.set_objects(0x100, 0, 1, Scope::Merge, None, vec![square(5, "Five")]);
         let page = &pages.pages[&(0x100, 0)];
         let label = |number: u16| page.object(number).map(|object| object.label.as_str());
         assert_eq!((label(9), label(3), label(5), label(4)), (Some("Nine"), Some("Three again"), Some("Five"), None));
@@ -1917,7 +1930,7 @@ mod tests {
         assert!(follow(&mut pages, RegisViewer { hovered: 0, pressed: 5, typing: true }) == pressed, "pressed, the pointer off it");
         assert!(follow(&mut pages, RegisViewer::default()) == normal, "neither: its frame again");
         assert!(follow(&mut pages, hovered) == hover, "hovered again");
-        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![button(0x21)]);
+        pages.set_objects(0x100, 0, 1, Scope::Merge, None, vec![button(0x21)]);
         assert!(follow(&mut pages, hovered) == hover, "kept over the object's redefinition");
         pages.set_objects(0x100, 0, 1, Scope::Whole, None, vec![button(0x21)]);
         assert!(follow(&mut pages, hovered) == hover, "kept over the objects given again");
@@ -1984,7 +1997,7 @@ mod tests {
         assert!(pages.animate(0x100, Some(0), &hide, 0));
         let hide = Operation { target: Target::object(7), kind: OperationKind::Hide };
         assert!(pages.animate(0x100, Some(0), &hide, 0));
-        pages.set_objects(0x100, 0, 1, Scope::One, None, vec![Object { x: 100, y: 50, ..square(7, "Pause") }]);
+        pages.set_objects(0x100, 0, 1, Scope::Merge, None, vec![Object { x: 100, y: 50, ..square(7, "Pause") }]);
         let state = pages.target_state(0x100, Some(0), 7).unwrap();
         assert_eq!((state.x, state.y, state.shown), (100, 50, true), "at its new definition, its own state forgotten");
         assert!(!pages.target_state(0x100, Some(0), 8).unwrap().shown, "the other keeps its state");
@@ -1996,7 +2009,7 @@ mod tests {
         assert_eq!(pages.title(0x100), None, "a whole record without a title takes it away");
         // For generation 2, not yet begun: a whole set and one object more.
         pages.set_objects(0x100, 0, 2, Scope::Whole, Some("Later".into()), vec![square(7, "")]);
-        pages.set_objects(0x100, 0, 2, Scope::One, None, vec![Object { x: 0, ..square(9, "Nine") }]);
+        pages.set_objects(0x100, 0, 2, Scope::Merge, None, vec![Object { x: 0, ..square(9, "Nine") }]);
         pages.read(&record(0x100, 2, 0, b"B"));
         assert_eq!((pages.title(0x100), pages.labels(0x100, 0)), (Some("Later"), vec![(9, "Nine")]));
         assert!(pages.target_state(0x100, Some(0), 7).is_some());

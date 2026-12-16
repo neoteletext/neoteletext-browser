@@ -198,7 +198,7 @@ impl Program {
 
 /// A frame cycle a receiver runs (animation.md ANIM-14): first, last,
 /// period, once, and the tick it started at.
-type Cycle = (u8, u8, u16, bool, u64);
+type Cycle = (u16, u16, u16, bool, u64);
 
 /// A receiver playing a page's NAPLPS on the presentation clock, as the
 /// decoder does: batches' bytes pushed, WAIT and BLINK played by the
@@ -287,7 +287,7 @@ impl Receiver {
             let Some(passed) = self.tick.checked_sub(start) else { continue };
             let (steps, count) = (passed / u64::from(period), u64::from(last - first) + 1);
             let frame = if once { (u64::from(first) + steps).min(u64::from(last)) } else { u64::from(first) + steps % count };
-            animation.frame = Some(u8::try_from(frame).unwrap());
+            animation.frame = Some(u16::try_from(frame).unwrap());
         }
     }
 

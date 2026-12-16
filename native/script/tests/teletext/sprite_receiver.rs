@@ -62,7 +62,7 @@ impl SpriteReceiver {
             let sprites: Vec<Sprite> = declared
                 .iter()
                 .map(|one| {
-                    let span = FrameSpan::new(u16::try_from(frames.len()).unwrap(), u8::try_from(one.frames.len()).unwrap());
+                    let span = FrameSpan::new(u16::try_from(frames.len()).unwrap(), u16::try_from(one.frames.len()).unwrap());
                     frames.extend_from_slice(&one.frames);
                     Sprite {
                         shown: one.shown,
@@ -105,7 +105,7 @@ impl SpriteReceiver {
     }
 
     /// The sprite numbered `number`'s frame in force at `tick`.
-    pub fn frame(&mut self, number: u16, tick: u32) -> u8 {
+    pub fn frame(&mut self, number: u16, tick: u32) -> u16 {
         let _ = self.animation.advance(tick);
         self.animation.state(Target::Object(number)).map_or(0, |state| state.frame)
     }

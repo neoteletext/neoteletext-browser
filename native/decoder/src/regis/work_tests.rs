@@ -150,3 +150,31 @@ fn cycles_of_records_to_other_sub_pages_do_not_replay_the_one_on_screen() {
     let bound = bound(received);
     assert!(work <= bound, "{CYCLES} cycles cost {work} units, over the bound of {bound}");
 }
+
+/// The limits audit's R-1 (DEC-8351): the terminal that draws a script's
+/// page's base is granted the renderer's `GRANTED_WORK_PER_SECOND` for
+/// the ticks that pass, so a page that scrolls at every tick draws every
+/// scroll for ten seconds. On its bytes alone it stopped after about 33
+/// scrolls, half a second: a scroll moves every pixel of the page and its
+/// eight bytes earn a few thousand units.
+#[test]
+fn a_script_pages_base_scrolling_every_tick_is_granted_work_by_time() {
+    use regis::limits::{SCROLL_PIXEL_COST, TICKS_PER_SECOND};
+    const SCROLL: &[u8] = b"S[+1,+0]";
+    let ticks = u32::try_from(10 * TICKS_PER_SECOND).unwrap();
+    let mut pages = RegisPages::default();
+    pages.read(&record(0x100, 0, 1, 0, b";"));
+    let mut offset = 1;
+    let before = pages.pages.get(&(0x100, 0)).unwrap().terminal.base_work();
+    for tick in 1..=ticks {
+        pages.tell_time(crate::animation::due_at(tick));
+        pages.grant_script(0x100, 0);
+        pages.read_kept(&record(0x100, 0, 1, offset, SCROLL));
+        offset += u32::try_from(SCROLL.len()).unwrap();
+    }
+    let held = pages.pages.get(&(0x100, 0)).unwrap();
+    assert!(!held.lost, "the stream was followed");
+    let scroll = u64::from(regis::SCREEN_WIDTH) * u64::from(regis::SCREEN_HEIGHT) * SCROLL_PIXEL_COST;
+    let spent = held.terminal.base_work() - before;
+    assert!(spent >= u64::from(ticks) * scroll, "the base drew {spent} units of {ticks} scrolls of {scroll} each");
+}

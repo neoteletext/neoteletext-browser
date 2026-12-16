@@ -66,6 +66,9 @@ unicode-normalization.workspace = true
 # them; the library takes neither.
 neoteletext-web.workspace = true
 regis.workspace = true
+# The NAPLPS renderer's count of objects its memory for objects holds,
+# which bounds the cycle ends a step tells (DEC-8363).
+naplps.workspace = true
 
 [lints]
 workspace = true

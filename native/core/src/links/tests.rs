@@ -567,7 +567,7 @@ fn controls_are_checked_again() {
         area(6, 0, 0, 1),  // no width
     ];
     assert_eq!(controls_with(found).page_links(OPEN, CHANNEL).controls, [area(20, 1, 9, 1), area(20, 10, 9, 1), area(5, 2, 30, 3)]);
-    let many: Vec<Area> = (0..40u8).map(|at| area(1 + at % 23, 2 * (at / 23), 1, 1)).collect();
+    let many: Vec<Area> = (0..250u8).map(|at| area(1 + at % 23, 2 * (at / 23), 1, 1)).collect();
     assert_eq!(controls_with(many).page_links(OPEN, CHANNEL).controls.len(), MAX_CONTROLS);
 }
 

@@ -54,7 +54,8 @@ fn unit(value: &Value, path: &Path) -> Result<f64, Reply> {
 }
 
 /// The last frame of `actor`'s frame list, which a frame may name
-/// (section 7.11: "frames 0 to 255 of its 1 to 256 macros").
+/// (section 7.11: frames 0 to one less than its macros, at most
+/// `MAX_OBJECT_FRAMES`, 8,150 since DEC-8346 item 4).
 fn last_frame(actor: &Actor) -> i64 {
     i64::try_from(actor.frames.len()).unwrap_or(0).saturating_sub(1).max(0)
 }
@@ -175,7 +176,7 @@ impl Host {
             }
         }
         if let Some(frame) = find(Animated::Frame) {
-            let frame = u8::try_from(animation::whole_within(frame, 0, last_frame(&actor))).unwrap_or_default();
+            let frame = u16::try_from(animation::whole_within(frame, 0, last_frame(&actor))).unwrap_or_default();
             let whole = [i64::from(frame), 0, 0];
             if animation::changed(sent, Animated::Frame, whole) {
                 (actor.frame, actor.cycle) = (frame, None);

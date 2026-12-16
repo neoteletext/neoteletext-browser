@@ -163,6 +163,19 @@ impl Default for Rebuilds {
 /// ANIM-10: the attribute `G` defaults to 1, the scene).
 const DEFAULT_LAYER: u8 = 1;
 
+/// The work granted by time to the terminal drawing a script's page
+/// (the limits audit's R-1, DEC-8351; [`Page::grant_to`]).
+#[derive(Default)]
+struct Grant {
+    /// The presentation tick of the last grant; `None` before the first.
+    tick: Option<u32>,
+    /// Sixtieths of a unit granted and not yet given.
+    remainder: u64,
+    /// What the last grant gave, which the next charge to the rebuild
+    /// meter does not count (at most `WORK_CAP`).
+    uncharged: u64,
+}
+
 /// One sub-page's ReGIS.
 struct Page {
     /// The stream being received.
@@ -233,6 +246,9 @@ struct Page {
     /// (TODO-7945), while `Terminal::finish` is owed for it: run once the
     /// replay has fed every byte it holds, then `None` again.
     end_owed: Option<u32>,
+    /// What a script's page is granted by time (the limits audit's R-1,
+    /// DEC-8351): [`Self::grant_to`].
+    grant: Grant,
 }
 
 /// What a sub-page's animation is doing.
@@ -321,6 +337,7 @@ impl Page {
             painted: Vec::new(),
             whole: WholePicture::default(),
             end_owed: None,
+            grant: Grant::default(),
         }
     }
 
@@ -478,8 +495,33 @@ impl Page {
     /// last paid for.
     fn charge(&mut self, meter: &mut Meter) {
         let spent = self.terminal.base_work();
-        meter.spend(spent.saturating_sub(self.charged));
+        // What the time granted to a script's page paid for is not the
+        // rebuild meter's to pay: the grant is its own bound (R-1).
+        let drawn = spent.saturating_sub(self.charged);
+        meter.spend(drawn.saturating_sub(core::mem::take(&mut self.grant.uncharged)));
         self.charged = spent;
+    }
+
+    /// Grants the terminal drawing a script's page work for the ticks
+    /// since the last grant, to presentation tick `tick`: the ReGIS
+    /// renderer's `GRANTED_WORK_PER_SECOND` (250,000,000) for each second,
+    /// a tick a sixtieth, the remainder carried, so that a page's script
+    /// that scrolls its picture at every tick keeps drawing where its few
+    /// bytes earn far less than a scroll costs (the limits audit's R-1,
+    /// DEC-8351). The first grant counts from its own tick; the terminal
+    /// begins with a full allowance. A channel's stream is not granted
+    /// anything and keeps earning by its bytes.
+    fn grant_to(&mut self, tick: u32, meter: &mut Meter) {
+        self.charge(meter);
+        let ticks = self.grant.tick.map_or(0, |from| u64::from(tick.saturating_sub(from)));
+        self.grant.tick = Some(self.grant.tick.map_or(tick, |from| from.max(tick)));
+        let scaled = ticks.saturating_mul(regis::limits::GRANTED_WORK_PER_SECOND).saturating_add(self.grant.remainder);
+        self.grant.remainder = scaled.checked_rem(regis::limits::TICKS_PER_SECOND).unwrap_or(0);
+        let units = scaled.checked_div(regis::limits::TICKS_PER_SECOND).unwrap_or(0);
+        self.terminal.grant_work(units);
+        // The allowance holds at most `WORK_CAP`, so no more of a grant
+        // than that can be spent before the next charge.
+        self.grant.uncharged = units.min(regis::limits::WORK_CAP);
     }
 }
 
@@ -822,6 +864,17 @@ impl RegisPages {
     /// by it.
     pub(crate) fn tell_time(&mut self, now_us: u64) {
         self.now_us = self.now_us.max(now_us);
+    }
+
+    /// Grants the terminal that draws the base of the script's page
+    /// `page`, sub-page `sub`, the work its time since the last grant buys
+    /// (the limits audit's R-1, DEC-8351; `Page::grant_to`): given at each
+    /// of the script's steps, before the step's bytes are read.
+    pub(crate) fn grant_script(&mut self, page: u16, sub: u16) {
+        let tick = crate::animation::tick_at(self.now_us);
+        if let Some(held) = self.pages.get_mut(&(page, sub)) {
+            held.grant_to(tick, &mut self.rebuilds.0);
+        }
     }
 
     /// Pays the rebuild meter for all its terminals have spent, and says

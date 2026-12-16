@@ -24,10 +24,10 @@ use std::collections::BTreeSet;
 use naplps::limits::{MAX_OBJECT_STATE_BYTES, object_state_bytes};
 use neoteletext_rules::animate::{MAX_OPERATION_BYTES, Operation, OperationKind};
 use neoteletext_rules::table::Target as AnimateTarget;
-use protocol::script::batch::{MAX_WHEEL_THINGS, NaplpsObject, NaplpsObjectKind, NaplpsObjects};
+use protocol::script::batch::{MAX_WHEEL_THINGS, NAPLPS_OBJECT_LEAST_BYTES, NaplpsObject, NaplpsObjectKind, NaplpsObjects};
 use protocol::script::{Batch, ContextId};
 
-use super::limits::{CANVAS_HEIGHT, DEFINABLE_CODES, MAX_ALL_MACRO_BYTES, MAX_CYCLE_PERIOD, MAX_OBJECT_FRAMES, NAPLPS_COLOURS, TEXTURE_MASKS};
+use super::limits::{CANVAS_HEIGHT, DEFINABLE_CODES, MAX_CYCLE_PERIOD, MAX_OBJECT_FRAMES, MAX_REPAINT_DEFINITION_BYTES, NAPLPS_COLOURS, TEXTURE_MASKS};
 use super::stream::{self, Encoder, Lengths, MacroUse, TextAttributes, Tracked};
 use super::writer::Definitions;
 use super::{HANDLE_KIND_SHIFT, KIND_ACTOR, KIND_DRCS, KIND_SYMBOL};
@@ -80,9 +80,15 @@ const LAST_LAYER: i32 = 3;
 /// is the whole raster (DEC-7716 item 1).
 const RASTER_FOOT: i32 = CANVAS_HEIGHT;
 
-/// The most bytes of one object in the engine's `NAPLPS_OBJECTS` record:
-/// its 24 fixed bytes, a code for each frame and its label (ANIM-11).
-const OBJECT_RECORD_BYTES: usize = 24 + MAX_OBJECT_FRAMES + MAX_LABEL_BYTES;
+/// The bytes of one object in the step's `NAPLPS_OBJECTS` section: its
+/// fixed fields (the link's `NAPLPS_OBJECT_LEAST_BYTES`), a code for each
+/// frame and its label, at their lengths (ANIM-11). An object was charged
+/// at its longest, 24 + 255 + 255 bytes; with up to 8,150 frames an object
+/// since DEC-8346 item 4 the longest would hold a step's output to 31
+/// objects, so each is charged at what it is.
+fn record_bytes(actor: &Actor) -> usize {
+    NAPLPS_OBJECT_LEAST_BYTES.saturating_add(actor.frames.len()).saturating_add(actor.label.len())
+}
 
 /// The most operations a step's taking adds for one object, beside the
 /// script's own: restoring its animation state after a whole record, a
@@ -214,7 +220,7 @@ struct Actor {
     /// The slots of its frames' symbols.
     frames: Vec<usize>,
     label: String,
-    frame: u8,
+    frame: u16,
     cycle: Option<Cycle>,
     look: u8,
 }
@@ -334,6 +340,44 @@ impl Cast {
         self.symbols.iter().flatten().fold(0_usize, |sum, symbol| sum.saturating_add(symbol.body.len()))
     }
 
+    /// The bytes of the definitions a repaint sends again: every symbol's
+    /// body and every DRCS character's and texture's contents.
+    fn definition_bytes(&self) -> usize {
+        self.symbol_bytes().saturating_add(self.pattern_bytes())
+    }
+
+    /// Room for a definition of `bytes` in place of one of `replaced`
+    /// within [`MAX_REPAINT_DEFINITION_BYTES`], or the `RangeError`.
+    fn definition_room(&self, replaced: usize, bytes: usize) -> Result<(), Reply> {
+        if self.definition_bytes().saturating_sub(replaced).saturating_add(bytes) > MAX_REPAINT_DEFINITION_BYTES {
+            return Err(range(
+                "MAX_REPAINT_DEFINITION_BYTES",
+                &format!(
+                    "the page's macros, DRCS characters and textures together are at most {MAX_REPAINT_DEFINITION_BYTES} bytes, which a repaint sends again in one step's output"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The room left for the DRCS character `id` at `code`: what its
+    /// contents may be in bytes beside every other definition.
+    pub(super) fn character_room(&self, id: &str, code: u8) -> usize {
+        let old = self
+            .drcs
+            .get(usize::from(code.saturating_sub(FIRST_CODE)))
+            .and_then(Option::as_ref)
+            .map_or(0, |held| held.body.len().saturating_add(held.id.len()));
+        MAX_REPAINT_DEFINITION_BYTES.saturating_sub(self.definition_bytes().saturating_sub(old)).saturating_sub(id.len())
+    }
+
+    /// The room left for texture `index`'s contents beside every other
+    /// definition.
+    pub(super) fn texture_room(&self, index: usize) -> usize {
+        let old = self.textures.get(index).and_then(Option::as_ref).map_or(0, |held| held.body.len());
+        MAX_REPAINT_DEFINITION_BYTES.saturating_sub(self.definition_bytes().saturating_sub(old))
+    }
+
     /// The bytes of every DRCS character's and texture's contents.
     fn pattern_bytes(&self) -> usize {
         let drcs = self.drcs.iter().flatten().fold(0_usize, |sum, character| sum.saturating_add(character.body.len()).saturating_add(character.id.len()));
@@ -360,9 +404,29 @@ impl Cast {
     /// at the most its record takes; and the operations taking the step
     /// may add for each object, which no count holds back to a later step.
     pub(super) fn staged_bytes(&self) -> usize {
-        let objects = if self.whole || self.changed.len() > 1 { self.actors.len() } else { self.changed.len() };
-        let taken = self.actors.len().saturating_mul(TAKEN_OPERATIONS_PER_OBJECT).saturating_mul(MAX_OPERATION_BYTES);
-        self.operations.len().saturating_mul(size_of::<Operation>()).saturating_add(objects.saturating_mul(OBJECT_RECORD_BYTES)).saturating_add(taken)
+        self.staged_after(&[])
+    }
+
+    /// The bytes [`Self::staged_bytes`] would be with `changed` in place
+    /// of the actors of the same numbers, or added, and changed: what a
+    /// call that changes them must find room for in the step's output.
+    /// The operations, the objects' section (every object when the whole
+    /// set is owed or more than one changed, else the one changed) and the
+    /// operations taking may add for each object.
+    fn staged_after(&self, changed: &[Actor]) -> usize {
+        let replaced = |number: u16| changed.iter().any(|actor| actor.number == number);
+        let kept = self.actors.iter().filter(|actor| !replaced(actor.number));
+        let mut numbers: Vec<u16> = self.changed.iter().copied().chain(changed.iter().map(|actor| actor.number)).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        let objects = if self.whole || numbers.len() > 1 {
+            kept.clone().chain(changed).map(record_bytes).fold(0, usize::saturating_add)
+        } else {
+            kept.clone().chain(changed).filter(|actor| numbers.contains(&actor.number)).map(record_bytes).fold(0, usize::saturating_add)
+        };
+        let count = kept.count().saturating_add(changed.len());
+        let taken = count.saturating_mul(TAKEN_OPERATIONS_PER_OBJECT).saturating_mul(MAX_OPERATION_BYTES);
+        self.operations.len().saturating_mul(size_of::<Operation>()).saturating_add(objects).saturating_add(taken)
     }
 
     /// Room in the renderer's memory for objects (`MAX_OBJECT_STATE_BYTES`,
@@ -494,7 +558,7 @@ impl Cast {
 
     /// The frame an actor shows at tick `tick` as the host knows it: its
     /// cycle's, or its own.
-    fn frame_now(actor: &Actor, tick: u64) -> u8 {
+    fn frame_now(actor: &Actor, tick: u64) -> u16 {
         actor.cycle.and_then(|cycle| cycle.frame_at(tick)).map_or(actor.frame, |(frame, _)| frame)
     }
 
@@ -610,7 +674,7 @@ impl Cast {
         let textures = self.textures.iter().flatten().count();
         let entries: [(budget::Entry, u64, u64); 5] = [
             (budget::DEFINABLE_CODES, count(symbols), count(DEFINABLE_CODES)),
-            (budget::MACRO_BYTES, count(self.symbol_bytes()), count(MAX_ALL_MACRO_BYTES)),
+            (budget::MACRO_BYTES, count(self.definition_bytes()), count(MAX_REPAINT_DEFINITION_BYTES)),
             (budget::DRCS_CODES, count(drcs), count(DEFINABLE_CODES)),
             (budget::TEXTURES, count(textures), count(TEXTURE_MASKS)),
             (budget::OBJECT_STATE_BYTES, count(self.object_bytes()), count(MAX_OBJECT_STATE_BYTES)),
@@ -647,9 +711,7 @@ impl Cast {
     pub(super) fn ui_symbol(&mut self, height: i32, body: Vec<u8>) -> Result<usize, Reply> {
         let slot = free_slot(&self.symbols)
             .ok_or_else(|| range("DEFINABLE_CODES", "the page has as many symbols as it may, and a component needs one for its highlight, caret or thumb"))?;
-        if self.symbol_bytes().saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
-            return Err(range("MAX_ALL_MACRO_BYTES", "the symbols together are too long"));
-        }
+        self.definition_room(0, body.len())?;
         if let Some(held) = self.symbols.get_mut(slot) {
             *held = Some(Symbol { context: ContextId::Page, height, body, scope: 0, script: None });
         }
@@ -898,9 +960,12 @@ impl Cast {
         let held = pool(&self.symbols, context)
             .find(|slot| self.symbols.get(*slot).and_then(Option::as_ref).and_then(|symbol| symbol.script.as_ref()).is_some_and(|script| script.id == made.id));
         let old = held.and_then(|slot| self.symbols.get(slot)?.as_ref()).map_or(0, |symbol| symbol.body.len());
-        if self.symbol_bytes().saturating_sub(old).saturating_add(body.len()) > MAX_ALL_MACRO_BYTES {
-            return Err(path.range("MAX_ALL_MACRO_BYTES", "the macros together are more than the receiver holds"));
-        }
+        self.definition_room(old, body.len()).map_err(|_| {
+            path.range(
+                "MAX_REPAINT_DEFINITION_BYTES",
+                &format!("the page's macros, DRCS characters and textures together are at most {MAX_REPAINT_DEFINITION_BYTES} bytes, which a repaint sends again in one step's output"),
+            )
+        })?;
         if let Some(slot) = held {
             let unchanged = self
                 .symbols
@@ -1337,7 +1402,8 @@ impl Host {
         cast.wheel_room(core::slice::from_ref(&actor))?;
         cast.object_room(core::slice::from_ref(&actor))?;
         let more = size_of::<Actor>().saturating_mul(2).saturating_add(actor.label.len());
-        self.room(more, OBJECT_RECORD_BYTES)?;
+        let output = cast.staged_after(core::slice::from_ref(&actor)).saturating_sub(cast.staged_bytes());
+        self.room(more, output)?;
         let handle = handle(KIND_ACTOR, i32::from(number));
         let cast = &mut self.naplps.cast;
         cast.next_number = number.checked_add(1).unwrap_or(1);
@@ -1372,6 +1438,13 @@ impl Host {
         }
         cast.wheel_room(&updated)?;
         cast.object_room(&updated)?;
+        // Every object set is sent again whole, so the step's output must
+        // hold it, as a new object's is checked (DEC-8346 item 4: an
+        // object's frames are no longer bounded by a one-byte count).
+        let output = cast.staged_after(&updated).saturating_sub(cast.staged_bytes());
+        let more =
+            updated.iter().map(|actor| actor.label.len().saturating_add(actor.frames.len().saturating_mul(size_of::<usize>()))).fold(0, usize::saturating_add);
+        self.room(more, output)?;
         let count = updated.len();
         let written = animated::written_by(changes);
         for actor in &updated {
@@ -1419,16 +1492,16 @@ impl Host {
             }
             "frame" => {
                 let (value, at) = fields.required("frame")?;
-                let frame = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                let frame = u16::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
                 fields.finish(&["operation", "id", "frame"])?;
                 (actor.frame, actor.cycle) = (frame, None);
                 Some(OperationKind::Frame(frame))
             }
             "cycle" => {
                 let (value, at) = fields.required("first")?;
-                let first = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                let first = u16::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
                 let (value, at) = fields.required("last")?;
-                let last = u8::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
+                let last = u16::try_from(json::integer(value, &at, 0, frame_limit, "MAX_OBJECT_FRAMES (a frame of the object's)")?).unwrap_or(0);
                 let (value, at) = fields.required("periodTicks")?;
                 let period = u16::try_from(json::integer(value, &at, 1, i64::from(MAX_CYCLE_PERIOD), "MAX_CYCLE_PERIOD")?).unwrap_or(1);
                 let once = fields.optional("once").map(|(value, at)| json::boolean(value, &at)).transpose()?.unwrap_or(false);

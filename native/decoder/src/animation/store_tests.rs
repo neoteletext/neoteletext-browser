@@ -39,10 +39,10 @@ fn any_kind(numbers: &mut Numbers) -> OperationKind {
         2 => OperationKind::Look(u8::try_from(numbers.below(4)).unwrap()),
         3 => OperationKind::Move { relative: numbers.below(2) == 0, x: small(numbers), y: small(numbers) },
         4 => OperationKind::Order { layer: u8::try_from(numbers.below(4)).unwrap(), order: i8::try_from(numbers.below(100)).unwrap() },
-        5 => OperationKind::Frame(u8::try_from(numbers.below(16)).unwrap()),
+        5 => OperationKind::Frame(u16::try_from(numbers.below(16)).unwrap()),
         6 => OperationKind::Cycle {
             first: 0,
-            last: u8::try_from(numbers.below(16)).unwrap(),
+            last: u16::try_from(numbers.below(16)).unwrap(),
             period: 1 + u16::try_from(numbers.below(30)).unwrap(),
             once: false,
         },

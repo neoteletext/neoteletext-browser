@@ -641,3 +641,23 @@ fn an_id_is_as_long_as_a_label_in_every_renderer() {
         "teletext's ids, the components' and ReGIS's are one bound"
     );
 }
+
+/// The limits audit's R-1 (DEC-8351): the host's own terminal, which
+/// tells a script of a commit that fails, is granted the renderer's
+/// `GRANTED_WORK_PER_SECOND` by the ticks that pass, as the decoder
+/// grants the receiver's, so a page that scrolls its base at every tick
+/// keeps drawing for as long as it scrolls. On its bytes alone the
+/// terminal's allowance ran out after about 33 scrolls, half a second.
+#[test]
+fn a_base_scrolling_every_tick_keeps_its_work_for_ten_seconds() {
+    const TICKS: u64 = 10 * regis::limits::TICKS_PER_SECOND;
+    let mut host = host();
+    for tick in 1..=TICKS {
+        host.begin_step(tick);
+        call(&mut host, Op::RG_SCREEN, &[], r#"{ "regisText": "S[+1,+0]" }"#);
+        let _ = host.take_batch(u32::try_from(tick).unwrap(), &[]);
+    }
+    let receiver = host.regis.receiver.as_mut().expect("the steps fed the host's terminal");
+    let events = receiver.terminal.feed_regis(&mut receiver.screen, b"S[+1,+0]");
+    assert!(!events.contains(&regis::Event::LimitReached), "the base's allowance ran out: {events:?}");
+}

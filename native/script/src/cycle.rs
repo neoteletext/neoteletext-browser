@@ -26,9 +26,9 @@ use neoteletext_rules::animate::OperationKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cycle {
     /// The first frame of the cycle.
-    pub first: u8,
+    pub first: u16,
     /// The last frame of the cycle.
-    pub last: u8,
+    pub last: u16,
     /// The ticks each frame stands.
     pub period: u16,
     /// Whether it runs once and stops on its last frame.
@@ -39,7 +39,7 @@ pub struct Cycle {
     start: Option<u64>,
     /// The frame the receiver shows while the host, not the receiver,
     /// runs the cycle: none while the receiver runs it.
-    driven: Option<u8>,
+    driven: Option<u16>,
 }
 
 /// What a step sends for a cycle the host runs ([`Cycle::drive`]).
@@ -49,13 +49,13 @@ pub struct Driven {
     pub send: Option<OperationKind>,
     /// For a cycle that ran once to its end, the last frame, which is now
     /// the object's own: the cycle is over.
-    pub ended: Option<u8>,
+    pub ended: Option<u16>,
 }
 
 impl Cycle {
     /// A cycle the script starts, not yet sent.
     #[must_use]
-    pub const fn new(first: u8, last: u8, period: u16, once: bool) -> Self {
+    pub const fn new(first: u16, last: u16, period: u16, once: bool) -> Self {
         Self { first, last, period, once, start: None, driven: None }
     }
 
@@ -94,12 +94,12 @@ impl Cycle {
     /// `min(first + (t - s) / p, last)`, ending when `last` is reached;
     /// before the start, `first`); none for a cycle not yet sent.
     #[must_use]
-    pub fn frame_at(&self, tick: u64) -> Option<(u8, bool)> {
+    pub fn frame_at(&self, tick: u64) -> Option<(u16, bool)> {
         let start = self.start?;
         let steps = tick.saturating_sub(start).checked_div(self.period_ticks()).unwrap_or(0);
         let span = u64::from(self.last.saturating_sub(self.first));
         let (offset, ended) = if self.once { (steps.min(span), steps >= span) } else { (steps.checked_rem(span.saturating_add(1)).unwrap_or(0), false) };
-        Some((self.first.saturating_add(u8::try_from(offset).unwrap_or(u8::MAX)).min(self.last), ended))
+        Some((self.first.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX)).min(self.last), ended))
     }
 
     /// Whether a `cycle` operation applied at tick `tick` starts the

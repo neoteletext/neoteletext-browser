@@ -1700,7 +1700,7 @@ impl Slot {
 
     /// A host-run animation's values for sprite `number` (see
     /// [`Sprites::animation_send`]).
-    pub fn animation_send(&mut self, number: u16, row: Option<i8>, column: Option<i8>, shown: Option<bool>, frame: Option<u8>) {
+    pub fn animation_send(&mut self, number: u16, row: Option<i8>, column: Option<i8>, shown: Option<bool>, frame: Option<u16>) {
         if let Some(held) = self.0.as_mut() {
             held.sprites.animation_send(number, row, column, shown, frame);
         }

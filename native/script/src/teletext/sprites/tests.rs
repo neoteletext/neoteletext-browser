@@ -417,7 +417,7 @@ const CYCLE_START: u32 = 1;
 
 /// ANIM-14's frame of a cycle of frames 0 and 1, `period` ticks a frame,
 /// started at [`CYCLE_START`], with the engine's own reckoning.
-fn cycle_frame(period: u16, tick: u32) -> u8 {
+fn cycle_frame(period: u16, tick: u32) -> u16 {
     neoteletext_rules::animate::Cycle { first: 0, last: 1, period, once: false, start: CYCLE_START }.frame_at(tick).0
 }
 

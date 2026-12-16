@@ -251,7 +251,7 @@ impl Taken {
                 generation: record.generation,
                 scope: match record.scope {
                     Scope::Whole => crate::naplps::Scope::Whole,
-                    Scope::One => crate::naplps::Scope::One,
+                    Scope::Merge => crate::naplps::Scope::Merge,
                 },
                 title: record.title.map(Into::into),
                 objects: record.labelled_objects().map(|each| object(&each)).collect(),

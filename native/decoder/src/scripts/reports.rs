@@ -41,7 +41,7 @@ pub(super) struct Reports {
     /// operations as its bytes hold and the things that cycle are as many
     /// as `MAX_CYCLE_ENDS` (DEC-8009 item 1), so that an operation costs
     /// the decoder the same however many cycles it watches.
-    once: BTreeMap<i32, u8>,
+    once: BTreeMap<i32, u16>,
     /// The sound of a script on each voice.
     voices: [Voice; AUDIO_CHANNELS],
     cycle_ended: Vec<i32>,

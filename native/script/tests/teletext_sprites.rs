@@ -386,18 +386,19 @@ fn the_two_levels_local_objects_and_controls_are_apart() {
 }
 
 /// The engine pools a sub-page's sprites' frames, `MAX_POOLED_FRAMES`
-/// (4,009) of them (ANIM-7, DEC-8017), and the decoder refuses a batch
-/// whose sprites would pass it, which ends the script host. So the host
-/// refuses the call that would pass the pool, naming it, and every
-/// declaration it sends is one the engine takes: fifteen sprites of 255
-/// frames and a sixteenth of the 184 left fill the pool exactly; a frame
-/// more, by `sprite` or by `set`, is a `RangeError MAX_POOLED_FRAMES`; a
-/// sprite replaced by its id is counted once (DEC-8338; the limits
-/// audit's T-1).
+/// (4,083 since DEC-8346 item 3; 4,009 under DEC-8017) of them (ANIM-7),
+/// and the decoder refuses a batch whose sprites would pass it, which ends
+/// the script host. So the host refuses the call that would pass the
+/// pool, naming it, and every declaration it sends is one the engine
+/// takes: a sprite of all but one of the pool's frames and a last of one
+/// fill the pool exactly (one sprite may hold the whole pool,
+/// `MAX_OBJECT_FRAMES`, since DEC-8346); a frame more, by `sprite` or by
+/// `set`, is a `RangeError MAX_POOLED_FRAMES`; a sprite replaced by its id
+/// is counted once (DEC-8338; the limits audit's T-1).
 #[test]
 fn the_sprites_frames_are_refused_past_the_engines_pool_at_the_call() {
-    let full = MAX_POOLED_FRAMES / MAX_OBJECT_FRAMES;
-    let left = MAX_POOLED_FRAMES - full * MAX_OBJECT_FRAMES;
+    let big = MAX_OBJECT_FRAMES - 1;
+    let left = MAX_POOLED_FRAMES - big;
     let mut container = container();
     let page = script(&format!(
         r#"
@@ -406,12 +407,12 @@ fn the_sprites_frames_are_refused_past_the_engines_pool_at_the_call() {
         const frames = (count) => Array.from({{ length: count }}, () => star);
         const one = (count, column) => ({{ frames: frames(count), row: 2, column, rows: 1, columns: 1 }});
         equal("published", tt.limits.maxPooledFrames, {MAX_POOLED_FRAMES});
-        for (let made = 0; made < {full}; made++) tt.sprite("full-" + made, one({MAX_OBJECT_FRAMES}, made));
+        tt.sprite("big", one({big}, 0));
         throws("a frame past the pool", RangeError, "MAX_POOLED_FRAMES", () => tt.sprite("last", one({left} + 1, 20)));
         tt.sprite("last", one({left}, 20));
         throws("set past the pool", RangeError, "MAX_POOLED_FRAMES", () => tt.set("last", {{ frames: frames({left} + 1) }}));
-        tt.sprite("full-0", one({MAX_OBJECT_FRAMES}, 30));
-        tt.set("full-1", {{ frames: frames({MAX_OBJECT_FRAMES}) }});
+        tt.sprite("big", one({big}, 30));
+        tt.set("big", {{ frames: frames({big}) }});
         throws("one sprite more, of one frame", RangeError, "MAX_POOLED_FRAMES", () => tt.sprite("more", one(1, 31)));
         done();
         "#

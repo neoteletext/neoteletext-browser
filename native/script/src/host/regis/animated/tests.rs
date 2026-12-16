@@ -224,7 +224,7 @@ fn refusals_and_no_bound_on_animated_drawings() {
         r#"{ "id": "a", "keyframes": [{}], "timing": { "duration": 100 } }"#,
         r#"{ "id": "a", "keyframes": [{ "x": 1.5 }], "timing": { "duration": 100 } }"#,
         r#"{ "id": "a", "keyframes": [{ "x": 40000 }], "timing": { "duration": 100 } }"#,
-        r#"{ "id": "a", "keyframes": [{ "frame": 256 }], "timing": { "duration": 100 } }"#,
+        r#"{ "id": "a", "keyframes": [{ "frame": 65536 }], "timing": { "duration": 100 } }"#,
         r#"{ "id": "a", "keyframes": [{ "x": 1, "colour": 2 }], "timing": { "duration": 100 } }"#,
         r#"{ "id": "a", "keyframes": [{ "x": 1, "offset": 2 }], "timing": { "duration": 100 } }"#,
         r#"{ "id": "a", "keyframes": [{ "x": 1 }] }"#,

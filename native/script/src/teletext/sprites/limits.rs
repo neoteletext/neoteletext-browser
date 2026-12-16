@@ -88,7 +88,7 @@ pub const DEFAULT_PAPER: u8 = neoteletext_core::consts::COLOUR_BLACK;
 /// sprite with every frame. A sprite's making or changing adds the
 /// declaration of every sprite as it stands, and this for each sprite it
 /// makes or changes ([`super::Sprites::output_bound`]): with 127 sprites
-/// of 255 frames, a fixed bound of every sprite at every frame would ask
+/// of their most frames, a fixed bound of every sprite at every frame would ask
 /// for half a step's output before any sprite was made (DEC-8009 item 3,
 /// DEC-8017).
 pub const SPRITE_DECLARED_BYTES: usize = size_of::<protocol::script::batch::Sprite>() + MAX_OBJECT_FRAMES * size_of::<protocol::script::batch::FrameRef>();
@@ -106,8 +106,8 @@ const _: () = assert!((MAX_SPRITE_NUMBER as i32) < CONTROL_HANDLE_BASE);
 const _: () = assert!(MAX_BLOCK_ROWS <= MAX_SPRITE_HEIGHT as i32 && MAX_BLOCK_COLUMNS <= MAX_SPRITE_WIDTH as i32);
 const _: () = assert!(MAX_SPRITES + MAX_CONTROLS <= protocol::script::batch::MAX_LABELS);
 const _: () = assert!(MAX_SPRITES <= neoteletext_core::consts::OBJECT_INVOCATIONS_PER_TYPE as usize);
-// Every frame of a sprite has a frame number: 1 to 255 frames, numbered
-// 0 to 255 (DEC-8017).
+// Every frame of a sprite has a frame number: 1 to 4,083 frames, numbered
+// 0 to 65,535 (DEC-8017; DEC-8346 item 3 widened both).
 const _: () = assert!(MAX_OBJECT_FRAMES <= LAST_FRAME as usize + 1);
 // The engine's core and its rule table agree on the animation state's
 // bounds, which the host's count of them rests on; the sprites' rows are

@@ -197,8 +197,9 @@ impl Source {
 
     /// Keeps a `NAPLPS_OBJECTS` record as the renderer applies it
     /// (DEC-6638 item 3): a whole record replaces every object record; a
-    /// record of one object replaces the record of that object, or that
-    /// object inside the whole record, of its generation, and is added
+    /// merging record's objects each replace the record of that object,
+    /// or that object inside the whole record, of its generation, or are
+    /// added, one after another (DEC-8346 item 4), each
     /// only while that generation's objects with it hold no more than the
     /// renderer's `MAX_OBJECT_STATE_BYTES`, as the renderer measures them
     /// (`object_state_bytes`) and refuses one more. Object records of
@@ -214,6 +215,20 @@ impl Source {
             self.objects.push(item.clone());
             return;
         }
+        // A merging record of several objects (DEC-8346 item 4) is kept
+        // as the renderer applies it, one object after another, each as a
+        // record of its own, so that every kept merging record holds one
+        // object.
+        if let [_, _, ..] = objects.as_slice()
+            && let Held::Objects { page, sub, title, .. } = item
+        {
+            for object in objects {
+                let single =
+                    Held::Objects { page: *page, sub: *sub, generation: *generation, scope: *scope, title: title.clone(), objects: vec![object.clone()] };
+                self.keep_objects(&single);
+            }
+            return;
+        }
         let Some(object) = objects.first() else { return };
         let (generation, number) = (*generation, object.number);
         let stream = self.stream_generation();
@@ -222,7 +237,7 @@ impl Source {
         let holds = |held: &Held| matches!(held, Held::Objects { objects, .. } if objects.iter().any(|kept| kept.number == number));
         if let Some(held) = self.objects.iter_mut().find(|held| of_generation(held) && holds(held)) {
             let before = held_bytes(held);
-            let alone = matches!(held, Held::Objects { scope: crate::naplps::Scope::One, .. });
+            let alone = matches!(held, Held::Objects { scope: crate::naplps::Scope::Merge, .. });
             if alone {
                 // One object held alone: the new record is the one kept.
                 *held = item.clone();

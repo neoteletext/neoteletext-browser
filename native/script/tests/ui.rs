@@ -251,20 +251,17 @@ fn a_hostile_page_cannot_pass_the_components_bounds_or_grow_the_host() {
     }
     let last = said.last().unwrap();
     println!("{last}; {} bytes held", container.host_bytes());
-    for bound in [
-        "MAX_COMPONENTS",
-        "MAX_UI_ITEMS",
-        "MAX_UI_OPTION_BYTES",
-        "MAX_UI_STATE_BYTES",
-        "MAX_CONTROLS",
-        "LOCAL_TRIPLETS",
-        "UI_GRID_ROWS",
-        "UI_GRID_COLUMNS",
-        "TypeError",
-    ] {
+    for bound in
+        ["MAX_COMPONENTS", "MAX_UI_ITEMS", "MAX_UI_OPTION_BYTES", "MAX_UI_STATE_BYTES", "LOCAL_TRIPLETS", "UI_GRID_ROWS", "UI_GRID_COLUMNS", "TypeError"]
+    {
         assert!(last.contains(&format!("\"{bound}\":")), "nothing was refused by {bound}: {last}");
     }
-    assert!(last.contains(&format!("components {MAX_COMPONENTS} ")) && last.contains(&format!("controls {MAX_CONTROLS} ")), "{last}");
+    // The controls are held within the page's local triplets, which run
+    // out first: a button's text takes triplets beside its control, and
+    // `MAX_CONTROLS` is every control the triplets declare alone (202
+    // since the engine's DEC-8349; it was 32, which this flood reached).
+    let controls: usize = last.split("controls ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|count| count.parse().ok()).unwrap();
+    assert!(last.contains(&format!("components {MAX_COMPONENTS} ")) && controls <= MAX_CONTROLS, "{last}");
     assert!(container.host_bytes() <= MAX_HOST_STATE_BYTES, "{} bytes held", container.host_bytes());
     assert!(container.stopped().is_none());
 }

@@ -545,7 +545,7 @@ impl Engine {
                 page,
                 sub,
                 generation,
-                scope: if cast.one { crate::naplps::Scope::One } else { crate::naplps::Scope::Whole },
+                scope: if cast.one { crate::naplps::Scope::Merge } else { crate::naplps::Scope::Whole },
                 title: (!cast.one && !cast.title.is_empty()).then(|| cast.title.clone()),
                 objects: cast.objects.iter().map(naplps_object).collect(),
             });
@@ -559,6 +559,14 @@ impl Engine {
         }
         if let Some(operations) = &batch.animate {
             items.push(Held::Animate { page, sub, operations: operations.clone() });
+        }
+        // The base of a script's ReGIS page draws by time as well as by its
+        // bytes (the limits audit's R-1, DEC-8351), granted before the
+        // step's bytes are read.
+        if at.renderer == Renderer::Regis {
+            let now = self.now_us();
+            self.regis.tell_time(now);
+            self.regis.grant_script(page, sub);
         }
         // Fed and forgotten (section 13 item 3): a script's bytes are not
         // kept as the sub-page's source, which is its page file's.

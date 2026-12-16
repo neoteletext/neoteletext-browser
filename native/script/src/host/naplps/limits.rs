@@ -135,11 +135,24 @@ pub const DEFINABLE_CODES: usize = naplps::limits::DEFINABLE_CODES;
 /// (`MAX_MACRO_BYTES`); a definition may hold every byte the definitions
 /// together may (REQ-7743, one bound per resource).
 pub const MAX_ALL_MACRO_BYTES: usize = naplps::limits::MAX_ALL_MACRO_BYTES;
-/// The most bytes of every DRCS character's and texture's contents
-/// together: the renderer's bound on its definitions, by name. The host
-/// keeps them to send again with each new generation, so they are part of
-/// every repaint's cost, which the repaint meter governs.
-pub const NAPLPS_MAX_PATTERN_BYTES: usize = MAX_ALL_MACRO_BYTES;
+/// The most bytes of a script's definitions together: its macros' bodies
+/// (symbols), its DRCS characters' and its textures' contents, as the host
+/// keeps them to send again with each new generation (`Cast::resend`). A
+/// `repaint` sends them all in its step's batch, the new generation's
+/// opening, so they must fit one batch beside the picture drawn afresh:
+/// half of `MAX_BATCH_BYTES`, 131,072 bytes, leaves the other half to the
+/// repaint's own instructions, the components painted again and the
+/// objects' record (the limits audit's N-2 and N-4, DEC-8338). The
+/// renderer's own bound, `MAX_ALL_MACRO_BYTES`, was raised to 1 MiB for a
+/// channel's stream (DEC-8359), which no repaint resends; held to it, a
+/// script with more than one batch of definitions could never repaint
+/// (its repaint refused as `MAX_BATCH_BYTES`), so a script meets this
+/// bound first. It replaces the 65,536 bytes of macros and the 65,536 of
+/// characters and textures the host held before the raise, the same room
+/// in all, now shared as a script needs it. Measured in the test
+/// `a_repaint_at_the_definitions_bound_fits_one_batch`.
+pub const MAX_REPAINT_DEFINITION_BYTES: usize = crate::limits::MAX_BATCH_BYTES / 2;
+const _: () = assert!(MAX_REPAINT_DEFINITION_BYTES <= MAX_ALL_MACRO_BYTES);
 /// The programmable fill patterns, A to D (the renderer's bound, by name).
 pub const TEXTURE_MASKS: usize = naplps::limits::TEXTURE_MASKS;
 /// The memory the receiver's NAPLPS renderer holds for a page's actors and
@@ -148,7 +161,8 @@ pub const TEXTURE_MASKS: usize = naplps::limits::TEXTURE_MASKS;
 /// replaced a count of 64 objects, 8 of them the channel's (DEC-7745;
 /// DEC-8009 item 4), which the record's format had and no longer has.
 pub const MAX_OBJECT_STATE_BYTES: usize = naplps::limits::MAX_OBJECT_STATE_BYTES;
-/// The most frames of an actor: the engine's record's, by name.
+/// The most frames of an actor: the engine's record's, by name, 8,150
+/// since DEC-8346 item 4 (it was 255).
 pub const MAX_OBJECT_FRAMES: usize = neoteletext_web::records::naplps_objects::MAX_OBJECT_FRAMES;
 /// The last frame an object shows: the rule table's operation carries
 /// frames 0 to this (by name), one less than the record's frames.
@@ -165,10 +179,11 @@ pub const MAX_CYCLE_PERIOD: i32 = neoteletext_rules::limits::MAX_CYCLE_PERIOD as
 // held by the context that defined it (DEC-8009 item 4).
 // The frames of one object are the record's; the renderer shows every
 // frame the record carries.
-const _: () = assert!(MAX_OBJECT_FRAMES == protocol::script::batch::MAX_OBJECT_FRAMES);
-// DEC-8017: frame numbers are 0 to MAX_FRAME (255), and an object has at
-// most the record's count byte of frames (255), so the frames a record
-// carries are within the numbers an operation can name, not equal to them.
+const _: () = assert!(MAX_OBJECT_FRAMES == protocol::script::batch::MAX_NAPLPS_OBJECT_FRAMES);
+// DEC-8346 item 4: frame numbers are 0 to MAX_FRAME (65,535), and an
+// object has at most the frames one record carries for it (8,150), so
+// the frames a record carries are within the numbers an operation can
+// name, not equal to them.
 const _: () = assert!(MAX_OBJECT_FRAMES <= MAX_FRAME as usize + 1 && MAX_OBJECT_FRAMES <= naplps::limits::MAX_OBJECT_FRAMES);
 // The renderer derives MAX_OBJECT_STATE_BYTES from the largest objects
 // record (DEC-8027); the record it measures is the engine's, which the

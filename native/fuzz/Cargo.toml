@@ -29,14 +29,14 @@ icon = { path = "../icon", package = "neoteletext-icon" }
 neoteletext-script = { path = "../script", features = ["compiler"] }
 # The NAPLPS renderer the browser pins, which reads what the script
 # library's NAPLPS painter writes (painter_programs, script_raw_escape).
-naplps = { git = "https://github.com/neoteletext/neoteletext-renderer-naplps", rev = "390e71daf38376dc915a03c01adddff4aeb45d83" }
+naplps = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-naplps", rev = "b3fff3da53089f3b0540738a5f3ab662b41f0b4d" }
 # The ReGIS renderer the browser pins, whose own reader reads back what
 # the script library's ReGIS painter writes around a raw fragment
 # (script_raw_escape).
-regis = { git = "https://github.com/neoteletext/neoteletext-renderer-regis", rev = "4f00e050911837e5d8022d2e6948f7fb59a542df" }
+regis = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-regis", rev = "4a9476ac1bef6f171a87f56a788c3ff5c912d356" }
 # The engine's ANIMATE record, whose targets the animation target holds
 # to the sprites declared (script_animation).
-neoteletext-rules = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea" }
+neoteletext-rules = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9" }
 # The script-host program's serving, on the same build of the library.
 script-host = { path = "../script-host", package = "neoteletext-script-host" }
 # The standalone runner's readers: its input script, its network file,
@@ -45,21 +45,21 @@ script-run = { path = "../script-run", package = "neoteletext-script-run" }
 # The sound helper's instrument process's work (DEC-7605), which reads a
 # page's bank images, setup blocks and MIDI messages.
 instruments = { path = "../instruments", package = "neoteletext-instruments" }
-neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea" }
-neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea" }
+neoteletext-qrkeyboard = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9" }
+neoteletext-input = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9" }
 # The engine's page limits, which the targets of a channel's pages hold
 # to (the engine's REQ-329).
-neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea", default-features = false }
+neoteletext-core = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9", default-features = false }
 # The engine's ReGIS and NAPLPS stream records, as the decoder's pages
 # read them, for the targets of a channel's pictures (finding P15-1 of
 # the security review of 3 December 2026, TODO-7603 section 3). A crate
 # the decoder already links; the same source as the engine's other crates.
-neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea", default-features = false }
+neoteletext-web = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9", default-features = false }
 # The families' interfaces, by which the sound targets hold every message
 # a script sends to the family's own check (script_sound_operations). A
 # crate the script library and the decoder already link; the same source
 # as the engine's other crates.
-neoteletext-audio-instruments = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "2aa7e7e3c822ba788a3a5916519405f97719c5ea", default-features = false, features = ["interface"] }
+neoteletext-audio-instruments = { git = "file:///Users/andrewstuart/devel/neoteletext-renderer-teletext", rev = "731254550964bfabd363c799f0c9ba75b5ddc7e9", default-features = false, features = ["interface"] }
 
 [workspace]
 members = ["."]

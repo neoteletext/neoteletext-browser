@@ -43,8 +43,10 @@ enum Kind<'a> {
     Regis(&'a mut RegisPages),
     /// A NAPLPS picture: its objects.
     Naplps(&'a mut NaplpsPages),
-    /// A teletext page: its sprites and its controls.
-    Teletext(&'a mut Teletext, Controls),
+    /// A teletext page: its sprites and its controls, boxed since the
+    /// engine's controls hold up to its `MAX_CONTROLS` (202 since DEC-8349)
+    /// in place.
+    Teletext(&'a mut Teletext, Box<Controls>),
 }
 
 /// The picture of the sub-page of a page on screen, for the page's rule
@@ -72,7 +74,7 @@ impl<'a> PagePicture<'a> {
 
     /// The picture of a teletext sub-page, whose controls are `controls`.
     pub fn teletext(state: &'a mut Teletext, controls: Controls, page: u16, sub: Option<u16>, now: u32, bases: &'a mut TickBases) -> Self {
-        Self { kind: Kind::Teletext(state, controls), page, sub, now, bases }
+        Self { kind: Kind::Teletext(state, Box::new(controls)), page, sub, now, bases }
     }
 
     /// The presentation tick of page tick `tick`. The page's tick 0 is

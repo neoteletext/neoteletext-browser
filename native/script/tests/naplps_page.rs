@@ -369,7 +369,7 @@ fn one_callback_appends_past_sixty_four_kibibytes_within_the_steps_output() {
 #[test]
 fn the_naplps_limits_object_is_the_limits_card() {
     use neoteletext_script::host::naplps::{limits, stream};
-    let card: [(&str, u64); 21] = [
+    let card: [(&str, u64); 22] = [
         ("rasterWidth", u64::from(naplps::limits::RASTER_WIDTH)),
         ("rasterHeight", u64::from(naplps::limits::RASTER_HEIGHT)),
         ("textColumns", u64::from(naplps::limits::TEXT_COLUMNS)),
@@ -381,6 +381,7 @@ fn the_naplps_limits_object_is_the_limits_card() {
         ("drcsCodes", naplps::limits::DEFINABLE_CODES as u64),
         ("textures", naplps::limits::TEXTURE_MASKS as u64),
         ("maxAllMacroBytes", naplps::limits::MAX_ALL_MACRO_BYTES as u64),
+        ("maxRepaintDefinitionBytes", limits::MAX_REPAINT_DEFINITION_BYTES as u64),
         ("maxMacroDepth", naplps::limits::MAX_MACRO_DEPTH as u64),
         ("maxPdiBytes", naplps::limits::MAX_PDI_BYTES as u64),
         ("maxVertices", naplps::limits::MAX_VERTICES as u64),

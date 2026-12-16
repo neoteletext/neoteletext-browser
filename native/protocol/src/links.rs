@@ -49,9 +49,11 @@ pub const MAX_ALIASES: usize = 16;
 pub const MAX_SERVICES: usize = 16;
 /// A named service's short name (the engine's `MAX_SHORT_NAME`).
 pub const MAX_SERVICE_NAME: usize = 32;
-/// The most controls a page has (the engine's `MAX_CONTROLS`, decision
-/// E.127; DOC-1844).
-pub const MAX_CONTROLS: usize = 32;
+/// The most controls a page has: the engine's `MAX_CONTROLS` by name
+/// (decision E.127; DOC-1844), 202 since the engine's DEC-8349 (limits
+/// audit T-2), as many as a page's local triplets carry; it was 32.
+pub const MAX_CONTROLS: usize = neoteletext_core::controls::MAX_CONTROLS;
+const _: () = assert!(MAX_CONTROLS <= u8::MAX as usize, "a page's controls are counted in one byte");
 /// Page numbers a page remaps: its `LK` lines and the channel's aliases.
 pub const MAX_REMAPPED: usize = MAX_NUMBER_LINKS + MAX_ALIASES;
 /// A destination as the trusted strip shows it: an address and a few

@@ -1169,8 +1169,14 @@ fn a_naplps_objects_records_labels_title_and_one_object_reach_the_renderer() {
     send(&mut engine, &Contents::Whole { objects: &objects, title: Some("Weather") });
     assert_eq!(engine.naplps().title(PAGE), Some("Weather"));
     assert_eq!(engine.naplps().labels(PAGE, 0), [(1, "Sun"), (2, "Cloud")]);
-    send(&mut engine, &Contents::One(LabelledObject { object: object(1, ObjectKind::Macro, (200, 300), &[0x20]), label: "Moon" }));
-    assert_eq!(engine.naplps().labels(PAGE, 0), [(1, "Moon"), (2, "Cloud")], "one object redefined, the other kept");
+    // A merging record (DEC-8346 item 4) of two objects: one redefined,
+    // one added, the other kept.
+    let merged = [
+        LabelledObject { object: object(1, ObjectKind::Macro, (200, 300), &[0x20]), label: "Moon" },
+        LabelledObject { object: object(3, ObjectKind::Region, (500, 100), &[]), label: "Star" },
+    ];
+    send(&mut engine, &Contents::Merge(&merged));
+    assert_eq!(engine.naplps().labels(PAGE, 0), [(1, "Moon"), (2, "Cloud"), (3, "Star")], "one object redefined, one added, the other kept");
     assert_eq!(engine.naplps().title(PAGE), Some("Weather"), "and the title");
     let state = engine.animation_picture(PAGE).target(Target::object(1)).unwrap();
     assert_eq!((state.x, state.y), (200, 300), "at its new definition");
