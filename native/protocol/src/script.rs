@@ -65,6 +65,18 @@ pub(crate) const KINDS: &[u8] =
 /// version 2 (DEC-7649).
 pub const LINK_VERSION: u16 = 2;
 /// The longest script, in bytes (the specification's `MAX_SCRIPT_BYTES`).
+///
+/// Measured on 16 December 2026 (limits audit T-8, DEC-8338), by the
+/// script library's ignored test `script_size_measurement`, a release
+/// build on chunko: 1 MiB of small functions evaluates in 87 ms and
+/// leaves 8 MB more of QuickJS heap and 24 MB of the WebAssembly memory
+/// in use (a string literal 9 ms and 1 MB; an array of numbers 92 ms and
+/// 2 MB); 2 MiB of functions 166 ms, 16 MB and 43 MB; 4 MiB of functions
+/// or numbers is stopped for memory, the 64 MiB WebAssembly memory
+/// passed before the 48 MiB heap. One container holds both contexts, so
+/// two scripts at this bound take about 48 of the 64 MiB, and their
+/// evaluation is time before the first picture: it binds before the
+/// heap and stays 1 MiB.
 pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// The most bytes of a script's source in one message.
 pub const MAX_SOURCE_PIECE_BYTES: usize = 128 * 1024;

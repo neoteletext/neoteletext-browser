@@ -17,6 +17,22 @@ pub const MAX_MANIFEST_BYTES: usize = 4096;
 /// The most bytes of renderer output of every kind a channel's scripts
 /// may give in any second of ticks (`MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`,
 /// section 10.5): four batches at their bound.
+///
+/// Measured on 16 December 2026 (limits audit R-5, DEC-8338, DEC-8220:
+/// set from the processor time it protects), by the ignored test
+/// `a_second_of_output_at_the_rate_is_applied_in_the_time_measured`, a
+/// release build on chunko: the decoder's time to apply a second's output
+/// at this rate, four batches of 261,120 bytes, is 4.1 ms of teletext
+/// rows, 58.7 ms of ReGIS drawings of short lines, 402.6 ms of ReGIS
+/// drawings of text, and 957.8 ms of NAPLPS text. NAPLPS drawing is held
+/// to its own meter ([`NAPLPS_DRAWING_WORK_PER_SECOND`]), but no meter
+/// holds a script's ReGIS batches (the rebuild meter holds only a
+/// terminal begun afresh), so this rate is what bounds them: at 1 MiB a
+/// second, ReGIS text already costs 0.4 s of a chunko core a second
+/// (about 1.8 s of oldvga's, by the 4.4 ratio of the NAPLPS measurements
+/// below). It is kept at 1 MiB, not raised: a raise waits for a meter on
+/// the ReGIS renderer's work for a script's batches, after which teletext
+/// alone, at 4.1 ms a MiB, would let it rise many times (rdm TODO-8367).
 pub const MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND: usize = 1024 * 1024;
 const _: () = assert!(MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND >= protocol::script::batch::MAX_BATCH_BYTES, "a batch at its bound is within a second's output");
 /// The fewest ticks between two generations of a page's NAPLPS picture

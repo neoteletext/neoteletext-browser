@@ -1275,3 +1275,74 @@ fn a_bare_numbers_script_makes_no_blank_page_of_a_page_of_sub_pages() {
     fixture.order(source(ContextId::Page, 0x103, "103.js", PAGE));
     assert_eq!(fixture.engine.script_renderer(0x103, 0), Some(Renderer::Teletext), "a page with no file is a JavaScript page, made blank");
 }
+
+/// Limits audit R-5 (DEC-8338, DEC-8220): what the decoder's time to
+/// apply a second's script output at `MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`
+/// is, for each renderer, as `answer` applies it (parsing, checking and
+/// staging, a ReGIS commit's measuring of its drawings, NAPLPS drawing,
+/// teletext rows): four batches of nearly `MAX_BATCH_BYTES` each, each
+/// on a fresh decoder so that no meter holds one back. Printed, not
+/// asserted: the figures set the rate (`limits.rs`).
+#[test]
+#[ignore = "a measurement, run by hand in a release build: cargo test --release -p neoteletext-decoder --lib a_second_of_output -- --ignored --nocapture"]
+fn a_second_of_output_at_the_rate_is_applied_in_the_time_measured() {
+    use protocol::script::batch::MAX_BATCH_BYTES;
+    use std::time::Instant;
+    const REGIS_PAGE: &[u8] = b"/*! nt {\"api\":1,\"renderer\":\"regis\",\"keys\":[\"1\"]} */";
+    const NAPLPS_PAGE: &[u8] = b"/*! nt {\"api\":1,\"renderer\":\"naplps\",\"keys\":[\"1\"]} */";
+    let batches = limits::MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND / MAX_BATCH_BYTES;
+    // The room a batch keeps for its own fields.
+    let output = MAX_BATCH_BYTES - 1024;
+    let script_page = |page: &[u8]| {
+        let mut fixture = Fixture::new();
+        fixture.order(ScriptOrder::Channel(ChannelFacts { channel_url: "https://example.test/harbour/".into(), ..ChannelFacts::default() }));
+        fixture.order(source(ContextId::Page, 0x300, "300.js", page));
+        fixture.show(Some(0x300));
+        fixture.host(FromScriptHost::Ready { link_version: LINK_VERSION, api_max: 1 });
+        written(&mut fixture.out);
+        fixture
+    };
+    let timed = |name: &str, make: &dyn Fn() -> Fixture, batch: &dyn Fn(u32) -> Batch| {
+        let mut total = 0.0_f64;
+        let mut applied = 0;
+        for index in 0..batches {
+            let mut fixture = make();
+            // Each on a fresh decoder, as the answer to its first step.
+            let batch = batch(0);
+            let start = Instant::now();
+            applied += usize::from(fixture.answer(batch).applied);
+            total += start.elapsed().as_secs_f64();
+            assert_eq!(fixture.scripts.stopped(), None, "{name} {index}");
+        }
+        println!("R-5 {name}: {batches} batches ({applied} applied) of about {output} bytes: {:.2} ms a MiB", total * 1e3);
+    };
+    let rows = output / (1 + neoteletext_core::consts::COLUMNS);
+    timed("teletext rows", &|| Fixture::started().0, &|sequence| Batch {
+        teletext_rows: Some(vec![TeletextRow { row: 1, codes: [b'Z'; 40] }; rows]),
+        ..Batch::new(sequence)
+    });
+    // ReGIS: drawings of 4 KiB of short lines each, then one commit.
+    let regis = |piece: &str| {
+        let mut bytes = Vec::new();
+        let mut number = 1_u32;
+        while bytes.len() + 4200 < output {
+            bytes.extend_from_slice(format!("D(B{number})P[{},{}]", number % 900, number % 500).as_bytes());
+            while bytes.len() % 4096 < 4000 {
+                bytes.extend_from_slice(piece.as_bytes());
+            }
+            bytes.extend_from_slice(b"D(E)");
+            number += 1;
+        }
+        bytes.extend_from_slice(b"D(C)");
+        bytes
+    };
+    let lines = regis("V[+9,+9]V[-9,-9]");
+    timed("regis lines", &|| script_page(REGIS_PAGE), &|sequence| Batch { regis: Some(lines.clone()), ..Batch::new(sequence) });
+    let text = regis("T'ABCDEFGHIJ'");
+    timed("regis text", &|| script_page(REGIS_PAGE), &|sequence| Batch { regis: Some(text.clone()), ..Batch::new(sequence) });
+    // NAPLPS: text characters, each drawn in the unit screen.
+    timed("naplps text", &|| script_page(NAPLPS_PAGE), &|sequence| Batch {
+        naplps: Some(NaplpsAppend { new_generation: true, bytes: vec![b'A'; output] }),
+        ..Batch::new(sequence)
+    });
+}
