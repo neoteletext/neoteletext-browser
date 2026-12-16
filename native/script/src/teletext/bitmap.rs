@@ -26,8 +26,10 @@
 //!
 //! A script's arguments are outside input: every colour, coordinate, row
 //! and length is checked before a buffer is touched, the work of each call
-//! is bounded by the bitmap and by [`MAX_BITMAP_COORDINATE`], and both
-//! buffers are fixed in size (section 10.1 rules 1 to 3 and 7).
+//! is bounded by the bitmap whatever its coordinates (a line and a
+//! rectangle are clipped to it before a sixel is visited, a blit by the
+//! bytes it is given), and both buffers are fixed in size (section 10.1
+//! rules 1 to 3 and 7).
 
 use neoteletext_core::consts::{
     COLOUR_BLACK, COLOUR_MAP_DEFAULTS, COLOUR_MAP_ENTRIES, COLOUR_WHITE, COLUMNS, MODE_BACKGROUND_COLOUR, MODE_FOREGROUND_COLOUR, SPACE,
@@ -69,14 +71,6 @@ const fn wide(value: usize) -> i32 {
 const WIDTH: i32 = wide(BITMAP_WIDTH);
 const HEIGHT: i32 = wide(BITMAP_HEIGHT);
 
-/// The furthest a coordinate, a width or a height may lie from the
-/// bitmap's origin: twelve bitmaps' width. Section 5.7 says "coordinates
-/// outside are clipped" and names no bound; without one a line between
-/// the ends of the whole-number range would be four thousand million
-/// steps of host work (section 10.1 rule 2). With it a line is at most
-/// 2,049 steps.
-pub const MAX_BITMAP_COORDINATE: i32 = 1024;
-
 /// The byte of `bitmap.blit`'s data that leaves a sixel as it is, unless
 /// the script names another (section 5.7).
 const DEFAULT_TRANSPARENT: i32 = 255;
@@ -106,7 +100,6 @@ const _: () = assert!(BITMAP_SIXELS == BITMAP_WIDTH * BITMAP_HEIGHT && BITMAP_CE
 const _: () = assert!(SIXELS_ACROSS * COLUMNS == BITMAP_WIDTH && SIXELS_DOWN * BITMAP_ROWS == BITMAP_HEIGHT);
 const _: () = assert!(wide(BITMAP_CELLS) < PRESENT_LOSSY_FACTOR && wide(BITMAP_CELLS) <= i32::MAX / (PRESENT_LOSSY_FACTOR + 1));
 const _: () = assert!(BITMAP_MAX_TRIPLETS < LOCAL_TRIPLETS);
-const _: () = assert!(MAX_BITMAP_COORDINATE >= WIDTH && MAX_BITMAP_COORDINATE >= HEIGHT);
 
 /// The cells of the bitmap: the most `present()` can count as changed or
 /// as having lost detail, and the limit of the budget report's
@@ -285,26 +278,25 @@ impl Bitmap {
         }
     }
 
-    /// A line from (`x0`, `y0`) to (`x1`, `y1`), both ends drawn, by
-    /// Bresenham's algorithm in whole numbers: at most twice
-    /// [`MAX_BITMAP_COORDINATE`] and one steps, the caller having held
-    /// the ends to that bound.
+    /// A line from (`x0`, `y0`) to (`x1`, `y1`), both ends drawn, the
+    /// sixels Bresenham's algorithm in whole numbers steps through, for
+    /// any ends a script gives: only the steps whose sixel lies in the
+    /// bitmap are visited, at most its width or its height, whatever the
+    /// ends (section 5.11, "coordinates outside are clipped"; DEC-8338,
+    /// the limits audit's T-5, which withdrew `MAX_BITMAP_COORDINATE`).
+    ///
+    /// The algorithm steps the line's longer axis, its major axis, once a
+    /// step, and the minor axis when its error says. With `A` the major
+    /// extent and `D` the minor, both whole and `A >= D`, the error
+    /// starts at `A - D`; the minor axis has stepped
+    /// `m(k) = floor((2kD + A - 1) / 2A)` times after `k` steps, the one
+    /// whole number that keeps the doubled error within its window `A - 2D`
+    /// to `3A - 2D` (see the unit test that compares it with the stepping
+    /// algorithm). So the sixel of step `k` is computed, not stepped to,
+    /// and the steps are those whose major coordinate lies in the bitmap.
     fn line(&mut self, (x0, y0): (i32, i32), (x1, y1): (i32, i32), colour: u8) {
-        let (across, down) = (x1.saturating_sub(x0).saturating_abs(), y1.saturating_sub(y0).saturating_abs());
-        let (step_x, step_y) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
-        let (mut x, mut y) = (x0, y0);
-        let mut error = across.saturating_sub(down);
-        for _ in 0..=across.max(down) {
+        for (x, y) in clipped_line((x0, y0), (x1, y1), (WIDTH, HEIGHT)) {
             self.plot(x, y, colour);
-            let doubled = error.saturating_mul(2);
-            if doubled > down.saturating_neg() {
-                error = error.saturating_sub(down);
-                x = x.saturating_add(step_x);
-            }
-            if doubled < across {
-                error = error.saturating_add(across);
-                y = y.saturating_add(step_y);
-            }
         }
     }
 }
@@ -318,19 +310,42 @@ fn colour_of(colour: i32, what: &str) -> Result<u8, Reply> {
         .ok_or_else(|| range("BITMAP_COLOURS", &format!("{what} is 0 to 7 or a Colour Map entry 16 to 31, not {colour}")))
 }
 
-/// A coordinate, a width or a height within [`MAX_BITMAP_COORDINATE`] of
-/// the origin.
-fn coordinate_of(value: i32, what: &str) -> Result<i32, Reply> {
-    if (MAX_BITMAP_COORDINATE.saturating_neg()..=MAX_BITMAP_COORDINATE).contains(&value) {
-        Ok(value)
+/// The sixels of the line from `from` to `to` that lie within
+/// `0..width` by `0..height`, in the order Bresenham's algorithm steps
+/// through them ([`Bitmap::line`]): at most the larger of `width` and
+/// `height`, whatever the ends. Wide arithmetic holds every product of
+/// two 32-bit extents.
+pub fn clipped_line((x0, y0): (i32, i32), (x1, y1): (i32, i32), (width, height): (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    let (x0, y0, x1, y1) = (i128::from(x0), i128::from(y0), i128::from(x1), i128::from(y1));
+    let (across, down) = (x1.saturating_sub(x0).saturating_abs(), y1.saturating_sub(y0).saturating_abs());
+    let (step_x, step_y): (i128, i128) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    // The major axis is x when the line is at least as wide as it is
+    // tall, as the stepping algorithm moves x on every step then.
+    let x_major = across >= down;
+    let (major_start, major_step, major_extent, major_limit) =
+        if x_major { (x0, step_x, across, i128::from(width)) } else { (y0, step_y, down, i128::from(height)) };
+    let (minor_start, minor_step, minor_extent) = if x_major { (y0, step_y, down) } else { (x0, step_x, across) };
+    // The steps whose major coordinate lies in 0..major_limit, within the
+    // line's own 0..=major_extent steps.
+    let last_inside = major_limit.saturating_sub(1);
+    let (first, last) = if major_step > 0 {
+        (major_start.saturating_neg(), last_inside.saturating_sub(major_start))
     } else {
-        Err(range("MAX_BITMAP_COORDINATE", &format!("{what} is within {MAX_BITMAP_COORDINATE} of the bitmap's origin, not {value}")))
-    }
-}
-
-/// A width or a height: 0 to [`MAX_BITMAP_COORDINATE`].
-fn extent_of(value: i32, what: &str) -> Result<i32, Reply> {
-    if value < 0 { Err(range("MAX_BITMAP_COORDINATE", &format!("{what} is 0 to {MAX_BITMAP_COORDINATE}, not {value}"))) } else { coordinate_of(value, what) }
+        (major_start.saturating_sub(last_inside), major_start)
+    };
+    let (first, last) = (first.max(0), last.min(major_extent));
+    (first..=last).filter_map(move |step| {
+        let doubled_major = major_extent.checked_mul(2)?;
+        let minor_steps = if doubled_major == 0 {
+            0
+        } else {
+            step.checked_mul(minor_extent)?.checked_mul(2)?.checked_add(major_extent)?.checked_sub(1)?.checked_div(doubled_major)?
+        };
+        let major = major_start.checked_add(step.checked_mul(major_step)?)?;
+        let minor = minor_start.checked_add(minor_steps.checked_mul(minor_step)?)?;
+        let (x, y) = if x_major { (major, minor) } else { (minor, major) };
+        Some((i32::try_from(x).ok()?, i32::try_from(y).ok()?)).filter(|(x, y)| (0..width).contains(x) && (0..height).contains(y))
+    })
 }
 
 /// The engine's name for the receiver's presentation level. A code that
@@ -466,8 +481,9 @@ impl Teletext {
     fn bitmap_blit(&mut self, op: Op, ints: &[i32], payload: Payload<'_>) -> Result<(), Reply> {
         let [x, y, width, height, transparent] = exactly(op, ints)?;
         let data = bytes_of(op, payload)?;
-        let (x, y) = (coordinate_of(x, "x")?, coordinate_of(y, "y")?);
-        let (width, height) = (extent_of(width, "a width")?, extent_of(height, "a height")?);
+        if width < 0 || height < 0 {
+            return Err(range("BITMAP_BLIT", &format!("a width and a height are 0 or more, not {width} by {height}")));
+        }
         let transparent = within(transparent, 0, i32::from(u8::MAX), "BITMAP_BLIT", "the transparent byte")?;
         let across = usize::try_from(width).unwrap_or(0);
         let wanted = across.saturating_mul(usize::try_from(height).unwrap_or(0));
@@ -480,9 +496,13 @@ impl Teletext {
         if across == 0 {
             return Ok(());
         }
-        for (down, line) in (y..).zip(data.chunks(across)) {
-            for (at, byte) in (x..).zip(line) {
-                if *byte != transparent {
+        // Wide coordinates: a blit may start anywhere, and its bytes, not
+        // its place, bound its work (MAX_HOST_BYTES).
+        for (down, line) in (i64::from(y)..).zip(data.chunks(across)) {
+            for (at, byte) in (i64::from(x)..).zip(line) {
+                if *byte != transparent
+                    && let (Ok(at), Ok(down)) = (i32::try_from(at), i32::try_from(down))
+                {
                     self.bitmap.plot(at, down, *byte);
                 }
             }
@@ -602,18 +622,17 @@ impl Teletext {
             Op::BM_LINE => {
                 let [x0, y0, x1, y1, colour] = exactly(op, ints)?;
                 no_payload(op, payload)?;
-                let from = (coordinate_of(x0, "x0")?, coordinate_of(y0, "y0")?);
-                let to = (coordinate_of(x1, "x1")?, coordinate_of(y1, "y1")?);
                 let colour = colour_of(colour, "a sixel's colour")?;
-                self.bitmap.line(from, to, colour);
+                self.bitmap.line((x0, y0), (x1, y1), colour);
             }
             Op::BM_RECT => {
                 let [x, y, width, height, colour, fill] = exactly(op, ints)?;
                 no_payload(op, payload)?;
-                let (left, top) = (coordinate_of(x, "x")?, coordinate_of(y, "y")?);
-                let (width, height) = (extent_of(width, "a width")?, extent_of(height, "a height")?);
                 let colour = colour_of(colour, "a sixel's colour")?;
-                let (right, bottom) = (left.saturating_add(width), top.saturating_add(height));
+                // A rectangle of no width or height, or a negative one,
+                // covers no sixel; the fills visit only the sixels inside.
+                let (left, top) = (x, y);
+                let (right, bottom) = (left.saturating_add(width.max(0)), top.saturating_add(height.max(0)));
                 match fill {
                     1 => self.bitmap.fill(left, top, right, bottom, colour),
                     // An outline: the four sides, each one sixel thick.
