@@ -50,10 +50,6 @@ const TAB: u32 = 1;
 /// messages say: that it is confined, the answer's head without its
 /// cookie, the body, the jar written out, and the end.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_confined_web_client_fetches_through_its_pipes() {
     let (port, asked) = serve();
     let channel = format!("http://127.0.0.1:{port}/a/");

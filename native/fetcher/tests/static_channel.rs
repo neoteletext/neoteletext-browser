@@ -88,16 +88,6 @@ fn answer(connection: TcpStream, files: &BTreeMap<&'static str, File>, asked: &A
     }
 }
 
-/// Whether an administrator has exempted the fetcher's container from
-/// Windows' loopback isolation: `CheckNetIsolation LoopbackExempt -s` lists
-/// each exempted container by its SID.
-#[cfg(windows)]
-fn fetcher_is_exempt() -> bool {
-    let sid = confine::fetcher_container().unwrap().to_ascii_lowercase();
-    let listed = std::process::Command::new("CheckNetIsolation.exe").args(["LoopbackExempt", "-s"]).output().unwrap();
-    String::from_utf8_lossy(&listed.stdout).to_ascii_lowercase().contains(&sid)
-}
-
 /// The number of the one tab the test's fetcher process serves (REQ-6980).
 const TAB: u32 = 1;
 
@@ -115,10 +105,6 @@ impl Fetcher {
 
     /// As [`Fetcher::start`], its broker started allowing `allowed`.
     fn start_allowing(port: u16, allowed: Option<&protocol::local_access::LocalAccess>) -> Self {
-        // Asked for without the exemption, the fetcher would wait for a
-        // server it cannot reach: the test fails at once instead.
-        #[cfg(windows)]
-        assert!(fetcher_is_exempt(), "the fetcher's container is not exempted from Windows' loopback isolation (decision 78)");
         let program = Path::new(env!("CARGO_BIN_EXE_neoteletext-fetcher"));
         // The fetcher's own first layer is told this computer is allowed;
         // the broker holds it to `allowed`.
@@ -186,10 +172,6 @@ impl Drop for Fetcher {
 /// the trusted core asks for it, and a page that is not there is a 404's
 /// refusal. On the code before, nothing could ask for a page.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_channel_of_one_page_file_gives_it_when_asked() {
     let port = serve(BTreeMap::from([("/100.tti", (200, "text/plain", PAGE))]));
     let mut fetcher = Fetcher::start(port);
@@ -204,10 +186,6 @@ fn a_channel_of_one_page_file_gives_it_when_asked() {
 /// to; `refresh` of a channel with a push connection says nothing, which the
 /// agent's descriptor gives the fetcher.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_declared_refresh_reaches_the_trusted_core() {
     let port = serve(BTreeMap::from([("/channel.ttx", (200, "application/json", &b"{\"refresh\":7}"[..]))]));
     let mut fetcher = Fetcher::start(port);
@@ -220,10 +198,6 @@ fn a_declared_refresh_reaches_the_trusted_core() {
 /// status. Each failed on the code before, where a failed page ended the
 /// wait for the next and nothing more.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn what_is_not_teletext_as_a_page_is_refused_with_its_status() {
     for body in [MARKUP, IMAGE, RANDOM] {
         for status in [200, 403, 500] {
@@ -244,10 +218,6 @@ fn what_is_not_teletext_as_a_page_is_refused_with_its_status() {
 
 /// REQ-708: the same as `channel.ttx`.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn what_is_not_a_channel_is_refused_with_its_status() {
     for body in [MARKUP, IMAGE, RANDOM] {
         for status in [200, 403, 500] {
@@ -276,10 +246,6 @@ fn list_part(total: u16, part: u16) -> &'static [u8] {
 /// its own file, `210/0002.t42` and then `210/0002.tti`; and nothing else
 /// is asked for. On the code before, the fetcher asked for `210.sub`.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_pages_sub_pages_come_from_its_folder() {
     const SUB_PAGE: &[u8] = b"PN,21002\r\nSC,0002\r\nOL,1,SECOND\r\n";
     let (port, asked) = serve_logged(BTreeMap::from([
@@ -323,10 +289,6 @@ fn a_pages_sub_pages_come_from_its_folder() {
 /// channel opened and every page it listed after it, and the fetcher never
 /// said the bundle had settled.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_static_channel_opens_with_exactly_its_settings_and_bundle() {
     const LISTED: &[u8] = b"p\t100\tHeadlines\np\t200\tSport\n";
     let (port, asked) = serve_logged(BTreeMap::from([
@@ -358,10 +320,6 @@ fn a_static_channel_opens_with_exactly_its_settings_and_bundle() {
 /// the trusted core asked had reached the fetcher's loop, which could have
 /// set nothing going without it showing first.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_live_channel_asks_for_nothing_after_its_settings_but_its_push_connection() {
     let (port, asked) = serve_logged(BTreeMap::from([
         ("/channel.ttx", (200, "application/json", &b"{\"name\":\"Live\",\"push\":{}}"[..])),
@@ -409,10 +367,6 @@ fn pictured_file(teletext: usize, stream: usize) -> Vec<u8> {
 /// in order. Before this the agent refused the file and the page was
 /// refused.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "a confined fetcher reaches this computer only once an administrator has run CheckNetIsolation.exe LoopbackExempt -a -p=<the fetcher container's SID> (decision 78); run with --ignored after it"
-)]
 fn a_static_page_with_the_largest_picture_reaches_the_core_in_pieces() {
     const STREAM: usize = 1_048_576;
     const TELETEXT: usize = 74;
