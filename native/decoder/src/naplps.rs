@@ -113,8 +113,11 @@ const MOST_PAGE_BYTES: usize = 3 * WIDTH * HEIGHT + naplps::limits::MAX_HELD_BYT
 /// The most sub-pages kept: the bound over the least a sub-page holds.
 /// The bounds kept for sub-pages not yet begun follow it.
 pub const MOST_NAPLPS_PAGES: usize = MAX_NAPLPS_KEPT_BYTES / LEAST_PAGE_BYTES;
-// One sub-page at its renderer's every bound is kept with room to spare.
-const _: () = assert!(4 * MOST_PAGE_BYTES <= MAX_NAPLPS_KEPT_BYTES);
+// Two sub-pages at their renderer's every bound, the one being fed and
+// the one on screen, are always kept: the renderer's own bounds may rise
+// (its DEC-8359, DEC-8360 and DEC-8363 raise them) without a sub-page
+// being forgotten as it is drawn.
+const _: () = assert!(2 * MOST_PAGE_BYTES <= MAX_NAPLPS_KEPT_BYTES);
 /// The most pages whose sheet, and sub-pages whose objects for a stream
 /// not yet begun, are kept: as many as the sub-pages kept.
 const MAX_WAITING: usize = MOST_NAPLPS_PAGES;

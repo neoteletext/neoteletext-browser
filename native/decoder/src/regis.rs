@@ -71,8 +71,11 @@ const MOST_PAGE_BYTES: usize = LEAST_PAGE_BYTES + regis::limits::MAX_HELD_BYTES;
 /// The most sub-pages kept: the bound over the least a sub-page holds.
 /// The bounds kept for sub-pages not yet begun follow it.
 pub const MOST_REGIS_PAGES: usize = MAX_REGIS_KEPT_BYTES / LEAST_PAGE_BYTES;
-// Four sub-pages at their renderer's every bound are kept, as before.
-const _: () = assert!(4 * MOST_PAGE_BYTES <= MAX_REGIS_KEPT_BYTES);
+// Two sub-pages at their renderer's every bound, the one being fed and
+// the one on screen, are always kept: the renderer's own bounds may rise
+// (its DEC-8354 raises them) without a sub-page being forgotten as it is
+// drawn.
+const _: () = assert!(2 * MOST_PAGE_BYTES <= MAX_REGIS_KEPT_BYTES);
 // The kept pictures of both renderers and the kept picture source are
 // within the half of the decoder's memory the instruments leave
 // (`instruments`' assertion holds them to the other half).
