@@ -55,7 +55,7 @@ use protocol::script::{Batch, ContextId};
 use self::limits::{
     CELL_BYTES, CELL_CHARACTER, CELL_CONTIGUOUS, CELL_NONE, CELL_SEPARATED, DEFAULT_INK, DEFAULT_PAPER, DEFAULT_SPRITE_LAYER, FIRST_SPRITE_LAYER,
     FIRST_SPRITE_ROW, LAST_SIXELS, LAST_SPRITE_LAYER, LAST_SPRITE_ROW, MAX_BLOCK_COLUMNS, MAX_BLOCK_ROWS, MAX_CYCLE_PERIOD, MAX_FRAMES, MAX_OBJECT_FRAMES,
-    MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, SPRITE_COLUMN_REACH, SPRITE_DECLARED_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
+    MAX_POOLED_FRAMES, MAX_SPRITE_NUMBER, MAX_SPRITES, NO_SETS, SPRITE_COLUMN_REACH, SPRITE_DECLARED_BYTES, SPRITE_ROW_REACH, TEXT_BYTES,
 };
 use super::enhancement::{Layout, Reference};
 use super::limits::MAX_ID_BYTES;
@@ -643,6 +643,26 @@ impl Sprites {
         Ok(())
     }
 
+    /// Whether the page's sprites, with `changed` in place of the sprites
+    /// of the same numbers, keep within [`MAX_POOLED_FRAMES`]: the frames
+    /// all the sprites hold together, which the engine pools for a
+    /// sub-page and refuses a declaration past (ANIM-7, DEC-8017).
+    fn pool_room(&self, changed: &[Sprite]) -> Result<(), Reply> {
+        let kept = self
+            .list
+            .iter()
+            .filter(|sprite| !changed.iter().any(|other| other.number == sprite.number && sprite.number != 0))
+            .fold(0_usize, |sum, sprite| sum.saturating_add(sprite.refs.len()));
+        let pooled = changed.iter().fold(kept, |sum, sprite| sum.saturating_add(sprite.refs.len()));
+        if pooled > MAX_POOLED_FRAMES {
+            return Err(range(
+                "MAX_POOLED_FRAMES",
+                &format!("a page's sprites hold at most {MAX_POOLED_FRAMES} frames together, the engine's frame pool of a sub-page; these would hold {pooled}"),
+            ));
+        }
+        Ok(())
+    }
+
     /// `sprite(id, sprite)` (section 5.7; operation `TT_SPRITE`): a new
     /// sprite, or with an id `context` has used one that replaces it,
     /// keeping its number and so its listeners. `defined` gives the type
@@ -684,6 +704,7 @@ impl Sprites {
         };
         let (_, label) = apply(&mut sprite, value, path, true, defined)?;
         self.wheel_room(core::slice::from_ref(&sprite))?;
+        self.pool_room(core::slice::from_ref(&sprite))?;
         if let Some(held) = replaced.and_then(|place| self.list.get_mut(place)) {
             *held = sprite;
         } else {
@@ -723,6 +744,7 @@ impl Sprites {
             return Err(path.type_error(&format!("no sprite has the id {}", json::quote(id))));
         }
         self.wheel_room(&changed)?;
+        self.pool_room(&changed)?;
         for next in changed {
             if let Some(held) = self.list.iter_mut().find(|held| held.number == next.number) {
                 *held = next;

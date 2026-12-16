@@ -121,13 +121,12 @@ let teletextSprites;
     words.push(points.length);
     for (const point of points) words.push(point);
   };
-  // A program's words, held to MAX_PROGRAM_WORDS and MAX_PROGRAM_OPERATIONS
-  // as they are added, so a script hears of a bound at the call that
-  // passes it; the host checks both again (sections 5.9 and 5.10).
+  // A program's words, held to MAX_PROGRAM_WORDS as they are added, so a
+  // script hears of the bound at the call that passes it; the host checks
+  // it again (sections 5.9 and 5.10).
   class ProgramWords {
     constructor(what) { this.what = what; this.words = []; this.operations = 0; }
     add(words) {
-      if (this.operations >= TT.MAX_PROGRAM_OPERATIONS) throw new RangeError("MAX_PROGRAM_OPERATIONS: " + this.what + " is at most " + TT.MAX_PROGRAM_OPERATIONS + " sub-operations");
       if (this.words.length + words.length > TT.MAX_PROGRAM_WORDS) throw new RangeError("MAX_PROGRAM_WORDS: " + this.what + " is at most " + TT.MAX_PROGRAM_WORDS + " words");
       for (const word of words) this.words.push(word);
       this.operations += 1;
@@ -213,7 +212,7 @@ let teletextSprites;
       if (this.#removed) throw new TypeError("the mosaic surface was removed");
       // A full program is sent first, so that the call that would pass the
       // bounds starts the next one.
-      if (this.#words.operations >= TT.MAX_PROGRAM_OPERATIONS || this.#words.words.length + words.length > TT.MAX_PROGRAM_WORDS) this.#flush();
+      if (this.#words.words.length + words.length > TT.MAX_PROGRAM_WORDS) this.#flush();
       this.#words.add(words);
     }
     #flush() {

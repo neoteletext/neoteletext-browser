@@ -12,7 +12,7 @@ use neoteletext_core::consts::{
 };
 use protocol::script::{Batch, ContextFlags, ContextId, ContextOpen, Level, Renderer};
 
-use super::{BITMAP_CELLS, BITMAP_HEIGHT, BITMAP_WIDTH, MAX_BITMAP_COORDINATE, NO_ROWS, PRESENT_LOSSY_FACTOR};
+use super::{BITMAP_CELLS, BITMAP_HEIGHT, BITMAP_WIDTH, NO_ROWS, PRESENT_LOSSY_FACTOR, clipped_line};
 use crate::host::{Host, Payload, Reply};
 use crate::ops::{EventKind, Op};
 use crate::random::SEED_BYTES;
@@ -429,9 +429,9 @@ fn a_row_is_the_bitmaps_or_the_pages_and_is_cleared_when_it_changes_owner() {
 
 /// Section 5.7's drawing calls and section 10.1 rules 1 to 3: `set`,
 /// `get`, `line`, `rect` and `blit` write the back buffer, clipped to
-/// the bitmap; a colour that is not 0 to 7 or 16 to 31, a coordinate past
-/// `MAX_BITMAP_COORDINATE`, data of the wrong length or of the wrong
-/// kind is refused by name, and a refused call has drawn nothing.
+/// the bitmap whatever their coordinates; a colour that is not 0 to 7 or
+/// 16 to 31, data of the wrong length or of the wrong kind is refused by
+/// name, and a refused call has drawn nothing.
 #[test]
 fn drawing_is_clipped_and_every_bound_is_named_and_changes_nothing() {
     let mut host = host();
@@ -451,13 +451,17 @@ fn drawing_is_clipped_and_every_bound_is_named_and_changes_nothing() {
 
     // A line draws both its ends, in any direction, and is clipped.
     done(&mut host, Op::BM_LINE, &[5, 5, 0, 0, 3]);
-    done(&mut host, Op::BM_LINE, &[-MAX_BITMAP_COORDINATE, 10, MAX_BITMAP_COORDINATE, 10, 4]);
-    done(&mut host, Op::BM_LINE, &[70, MAX_BITMAP_COORDINATE, 70, -MAX_BITMAP_COORDINATE, 5]);
+    done(&mut host, Op::BM_LINE, &[-1024, 10, 1024, 10, 4]);
+    done(&mut host, Op::BM_LINE, &[70, 1024, 70, -1024, 5]);
     assert_eq!([get(&mut host, 0, 0), get(&mut host, 5, 5), get(&mut host, 3, 3), get(&mut host, 6, 6)], [3, 3, 3, 0].map(Reply::Int));
     assert_eq!([get(&mut host, 0, 10), get(&mut host, 79, 10), get(&mut host, 70, 0), get(&mut host, 70, 68)], [4, 4, 5, 5].map(Reply::Int));
-    for ends in [[MAX_BITMAP_COORDINATE + 1, 0, 0, 0], [0, -MAX_BITMAP_COORDINATE - 1, 0, 0], [0, 0, i32::MAX, 0], [0, 0, 0, i32::MIN]] {
-        range_refused(&call(&mut host, Op::BM_LINE, &[ends[0], ends[1], ends[2], ends[3], 1]), "MAX_BITMAP_COORDINATE");
-    }
+    // Any ends at all: the whole-number range's own (section 5.11,
+    // "coordinates outside are clipped"; the limits audit's T-5).
+    done(&mut host, Op::BM_LINE, &[i32::MIN, 12, i32::MAX, 12, 6]);
+    done(&mut host, Op::BM_LINE, &[61, i32::MAX, 61, i32::MIN, 6]);
+    done(&mut host, Op::BM_LINE, &[i32::MIN + 62, i32::MIN, i32::MAX, i32::MAX - 62, 7]);
+    assert_eq!([get(&mut host, 0, 12), get(&mut host, 79, 12), get(&mut host, 61, 0), get(&mut host, 61, 68)], [6, 6, 6, 6].map(Reply::Int));
+    assert_eq!([get(&mut host, 62, 0), get(&mut host, 79, 17), get(&mut host, 63, 0)], [7, 7, 0].map(Reply::Int));
 
     // A rectangle, filled and as an outline one sixel thick.
     done(&mut host, Op::BM_RECT, &[20, 20, 5, 4, 6, 1]);
@@ -467,8 +471,11 @@ fn drawing_is_clipped_and_every_bound_is_named_and_changes_nothing() {
     assert_eq!([get(&mut host, 20, 20), get(&mut host, 24, 23), get(&mut host, 25, 23), get(&mut host, 24, 24)], [6, 6, 0, 0].map(Reply::Int));
     assert_eq!([get(&mut host, 30, 20), get(&mut host, 34, 24), get(&mut host, 32, 20), get(&mut host, 32, 22)], [1, 1, 1, 0].map(Reply::Int));
     assert_eq!([get(&mut host, 79, 68), get(&mut host, 74, 68), get(&mut host, 40, 40)], [2, 0, 0].map(Reply::Int));
-    range_refused(&call(&mut host, Op::BM_RECT, &[0, 0, -1, 5, 1, 1]), "MAX_BITMAP_COORDINATE");
-    range_refused(&call(&mut host, Op::BM_RECT, &[0, 0, 5, MAX_BITMAP_COORDINATE + 1, 1, 1]), "MAX_BITMAP_COORDINATE");
+    // A negative width covers nothing; any place and size is clipped.
+    done(&mut host, Op::BM_RECT, &[45, 45, -1, 5, 1, 1]);
+    done(&mut host, Op::BM_RECT, &[-1_000_000_000, 66, i32::MAX, i32::MAX, 3, 1]);
+    done(&mut host, Op::BM_RECT, &[i32::MAX, 0, i32::MAX, 5, 3, 0]);
+    assert_eq!([get(&mut host, 44, 45), get(&mut host, 45, 45), get(&mut host, 70, 66), get(&mut host, 0, 68)], [0, 0, 3, 3].map(Reply::Int));
     type_refused(&call(&mut host, Op::BM_RECT, &[50, 50, 5, 5, 1, 2]), "fill is true or false");
     assert_eq!(get(&mut host, 50, 50), Reply::Int(0));
 
@@ -484,8 +491,9 @@ fn drawing_is_clipped_and_every_bound_is_named_and_changes_nothing() {
     range_refused(&blit(&mut host, [60, 60, 2, 2, 255], &[1, 1, 1, 1, 1]), "BITMAP_BLIT");
     range_refused(&blit(&mut host, [60, 60, 2, 2, 256], &[1, 1, 1, 1]), "BITMAP_BLIT");
     range_refused(&blit(&mut host, [60, 60, 2, 2, 255], &[1, 1, 1, 8]), "BITMAP_COLOURS");
-    range_refused(&blit(&mut host, [60, 60, -2, -2, 255], &[1, 1, 1, 1]), "MAX_BITMAP_COORDINATE");
-    range_refused(&blit(&mut host, [MAX_BITMAP_COORDINATE + 1, 60, 1, 1, 255], &[1]), "MAX_BITMAP_COORDINATE");
+    range_refused(&blit(&mut host, [60, 60, -2, -2, 255], &[1, 1, 1, 1]), "BITMAP_BLIT");
+    assert_eq!(blit(&mut host, [i32::MAX, 60, 2, 1, 255], &[1, 1]), Reply::Undefined);
+    assert_eq!(blit(&mut host, [i32::MIN, i32::MAX, 1, 2, 255], &[1, 1]), Reply::Undefined);
     assert_eq!(get(&mut host, 60, 60), Reply::Int(0));
     type_refused(&host.call(PAGE, Op::BM_BLIT.number(), &[0, 0, 1, 1, 255], Payload::Text(b"1")), "operation BM_BLIT takes a Uint8Array");
     type_refused(&call(&mut host, Op::BM_SET, &[0, 0]), "operation BM_SET takes 3 whole numbers");
@@ -542,4 +550,60 @@ fn the_channel_context_draws_nothing_on_the_bitmap() {
         type_refused(&host.call(CHANNEL, op.number(), &ints, Payload::None), "only the page context draws");
     }
     unchanged(&mut host);
+}
+
+/// The stepping algorithm the bitmap's lines followed before they were
+/// clipped (Bresenham's, in whole numbers, both ends drawn), kept here as
+/// the reference: [`clipped_line`] must give the sixels inside of it, in
+/// its order.
+fn stepped(from: (i32, i32), to: (i32, i32), width: i32, height: i32) -> Vec<(i32, i32)> {
+    let ((x0, y0), (x1, y1)) = (from, to);
+    let (across, down) = ((x1 - x0).abs(), (y1 - y0).abs());
+    let (step_x, step_y) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let (mut x, mut y) = (x0, y0);
+    let mut error = across - down;
+    let mut out = Vec::new();
+    for _ in 0..=across.max(down) {
+        if (0..width).contains(&x) && (0..height).contains(&y) {
+            out.push((x, y));
+        }
+        let doubled = error * 2;
+        if doubled > -down {
+            error -= down;
+            x += step_x;
+        }
+        if doubled < across {
+            error += across;
+            y += step_y;
+        }
+    }
+    out
+}
+
+/// The limits audit's T-5 (DEC-8338): a line's sixels are computed for
+/// the steps inside the bitmap alone, and they are exactly those the
+/// stepping algorithm draws, for lines of every slope and direction with
+/// ends inside, outside and far outside the bitmap; and a line between
+/// the whole-number range's ends visits at most the bitmap's width.
+#[test]
+fn a_clipped_line_is_the_stepped_line_inside_the_bitmap() {
+    let (width, height) = (i32::try_from(BITMAP_WIDTH).unwrap(), i32::try_from(BITMAP_HEIGHT).unwrap());
+    let ends = [-1500, -200, -81, -1, 0, 1, 7, 34, 68, 69, 79, 80, 150, 1024, 3000];
+    let mut lines = 0;
+    for &x0 in &ends {
+        for &y0 in &ends {
+            for &(x1, y1) in &[(0, 0), (79, 68), (-300, 40), (40, 500), (1500, -1500), (33, 12), (x0 + 7, y0 - 300), (x0 - 1, y0 + 1)] {
+                assert_eq!(
+                    clipped_line((x0, y0), (x1, y1), (width, height)).collect::<Vec<_>>(),
+                    stepped((x0, y0), (x1, y1), width, height),
+                    "{x0},{y0} to {x1},{y1}"
+                );
+                lines += 1;
+            }
+        }
+    }
+    assert!(lines > 1000);
+    let far = clipped_line((i32::MIN, i32::MIN + 5), (i32::MAX, i32::MAX), (width, height)).count();
+    assert!(far <= BITMAP_WIDTH.max(BITMAP_HEIGHT), "{far} sixels");
+    assert_eq!(clipped_line((i32::MIN, 3), (i32::MAX, 3), (width, height)).count(), BITMAP_WIDTH);
 }

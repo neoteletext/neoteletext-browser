@@ -61,8 +61,13 @@ pub const LAST_RGB12: i32 = MAX_RGB12 as i32;
 pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
 /// The most characters of a text a script gives: the library's one bound.
 pub use crate::limits::MAX_TEXT_CHARS;
-/// The bytes of an id a script names a thing by (script-api.md section
-/// 3.9, `NtId`): a starting value, as `MAX_UI_ID_BYTES` (DEC-7834 item 8).
+/// The bytes of an id a script names a thing by, and of a thing's classes
+/// (script-api.md section 3.9, `NtId`): as `MAX_UI_ID_BYTES` (DEC-7834 item
+/// 8) and ReGIS's, one grammar of ids for every renderer, published on the
+/// teletext limits card as `maxIdBytes`. Kept at 64 under DEC-8338: the full
+/// ReGIS page that sets `MAX_HOST_STATE_BYTES` was measured with every id at
+/// this length (DEC-8340), and teletext's sprites, controls and frames are
+/// charged at it.
 pub const MAX_ID_BYTES: usize = 64;
 /// The greatest column offset of an Origin Modifier: "The valid range is
 /// 0 to 71 ... allowing access to the side-panels" (EN 300 706 Table 28,

@@ -45,11 +45,21 @@ use crate::host::{Payload, Reply};
 use crate::ops::Op;
 
 /// `MAX_PROGRAM_WORDS`: the words of one cell program or surface program,
-/// a starting value (DEC-7699 item 10's G1; script-api.md section 10.6).
-pub const MAX_PROGRAM_WORDS: usize = 16_384;
-/// `MAX_PROGRAM_OPERATIONS`: the sub-operations of one cell program or
-/// surface program, a starting value (DEC-7699 item 10's G1).
-pub const MAX_PROGRAM_OPERATIONS: usize = 256;
+/// as many as one host call's payload carries, `MAX_HOST_BYTES` of four
+/// bytes a word: 65,536. It replaced the starting value 16,384 (DEC-7699
+/// item 10's G1) under DEC-8338, the limits audit's T-4. The dearest
+/// whole program, measured on 16 December 2026 (chunko, release build,
+/// the unit tests `a_cell_program_of_a_whole_payload_runs` and
+/// `a_surface_program_of_a_whole_payload_runs`): 10,922 FILLs of the whole
+/// plane in 11.2 ms; 10,922 filled RECTs of a whole-plane surface, 59
+/// million pixels, in 44.9 ms (301 ms and 1.23 s in a debug build), both
+/// within the entry's `RUNAWAY_TIME_LIMIT` (500 ms); and a program's work
+/// is held to its entry's deadline by the clock (`crate::graphics`)
+/// whatever its length. Each sub-operation is at least one word, so this bound also
+/// holds their count: the count of sub-operations, `MAX_PROGRAM_OPERATIONS`
+/// (256), was withdrawn with it (REQ-7743: one bound a resource).
+pub const MAX_PROGRAM_WORDS: usize = crate::limits::MAX_HOST_BYTES / size_of::<i32>();
+const _: () = assert!(MAX_PROGRAM_WORDS == 65_536);
 
 /// FILL: every cell of a rectangle takes one code.
 pub const FILL: i32 = 1;
@@ -82,9 +92,7 @@ pub fn prelude_numbers() -> Vec<(&'static str, i64)> {
         ("PROGRAM_RUNS", i64::from(RUNS)),
         ("PROGRAM_BOX", i64::from(BOX)),
         ("MAX_PROGRAM_WORDS", count(MAX_PROGRAM_WORDS)),
-        ("MAX_PROGRAM_OPERATIONS", count(MAX_PROGRAM_OPERATIONS)),
         ("LIMIT_maxProgramWords", count(MAX_PROGRAM_WORDS)),
-        ("LIMIT_maxProgramOperations", count(MAX_PROGRAM_OPERATIONS)),
         ("LIMIT_graphicsCheckUnits", count(crate::graphics::GRAPHICS_CHECK_UNITS)),
     ]
 }
@@ -263,9 +271,6 @@ fn read(words: &mut Words<'_>, clock: &mut Clock) -> Result<Vec<Step>, Reply> {
     let mut steps = Vec::new();
     while !words.done() {
         let index = steps.len();
-        if index >= MAX_PROGRAM_OPERATIONS {
-            return Err(range("MAX_PROGRAM_OPERATIONS", &format!("{CALL}: a program is at most {MAX_PROGRAM_OPERATIONS} sub-operations")));
-        }
         let start = words.read;
         let operation = words.next()?;
         let step = read_step(operation, words).map_err(|reply| located(CALL, index, name(operation), reply))?;

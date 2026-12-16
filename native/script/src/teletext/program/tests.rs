@@ -10,7 +10,7 @@ use protocol::script::batch::MAX_ROW_CODE;
 
 use super::super::limits::{LOCAL_TRIPLETS, PLANE_ROWS};
 use super::super::tests::{CHANNEL, PAGE, PLAIN, call, host, language, put, refused, text, type_refused, unchanged};
-use super::{BOX, CODES, COPY, FILL, MAX_PROGRAM_OPERATIONS, MAX_PROGRAM_WORDS, RUNS};
+use super::{BOX, CODES, COPY, FILL, MAX_PROGRAM_WORDS, RUNS};
 use crate::host::{Host, Payload, Reply};
 use crate::ops::Op;
 use crate::teletext::NONE;
@@ -177,9 +177,6 @@ fn bounds_refuse_before_anything_changes() {
         let reply = run(&mut host, &program);
         refused(&mut host, &reply, bound);
     }
-    let too_many: Vec<i32> = (0..=MAX_PROGRAM_OPERATIONS).flat_map(|_| [FILL, 1, 0, 1, 1, 0x41]).collect();
-    let reply = run(&mut host, &too_many);
-    refused(&mut host, &reply, "MAX_PROGRAM_OPERATIONS");
     let too_long = vec![0; MAX_PROGRAM_WORDS + 1];
     let reply = run(&mut host, &too_long);
     refused(&mut host, &reply, "MAX_PROGRAM_WORDS");
@@ -255,4 +252,30 @@ fn a_run_in_another_language_writes_its_set() {
     assert_eq!(plane(&mut host), plane(&mut single));
     let cost = |host: &mut Host| call(host, Op::TT_ENHANCEMENT_COST, &[]);
     assert_eq!(cost(&mut host), cost(&mut single));
+}
+
+/// The limits audit's T-4 (DEC-8338): a cell program as long as one host
+/// call's payload carries, `MAX_PROGRAM_WORDS` (65,536), runs whole, with
+/// as many sub-operations as its words hold (the count of sub-operations
+/// withdrawn): 10,918 FILLs of the whole plane and four COPYs, the dearest
+/// work a payload buys. A word more is refused by name. The time is
+/// printed, the measurement `MAX_PROGRAM_WORDS` records.
+#[test]
+fn a_cell_program_of_a_whole_payload_runs() {
+    let mut host = host();
+    let rows = i32::try_from(PLANE_ROWS).unwrap();
+    let columns = i32::try_from(COLUMNS).unwrap();
+    let fills = (MAX_PROGRAM_WORDS - 4 * 7) / 6;
+    let mut program: Vec<i32> = (0..fills).flat_map(|at| [FILL, 1, 0, rows, columns, 0x41 + i32::try_from(at % 26).unwrap()]).collect();
+    program.extend((0..4).flat_map(|_| [COPY, 1, 0, rows, columns - 1, 1, 1]));
+    assert_eq!(program.len(), MAX_PROGRAM_WORDS);
+    let started = std::time::Instant::now();
+    let reply = run(&mut host, &program);
+    let took = started.elapsed();
+    assert!(matches!(reply, Reply::Int(_)), "{reply:?}");
+    println!("a cell program of {MAX_PROGRAM_WORDS} words, {} sub-operations: {took:?}", fills + 4);
+    let _ = host.take_batch(1, &[]);
+    program.push(0);
+    let reply = run(&mut host, &program);
+    refused(&mut host, &reply, "MAX_PROGRAM_WORDS");
 }

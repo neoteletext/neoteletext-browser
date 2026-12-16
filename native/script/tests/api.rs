@@ -1286,3 +1286,26 @@ fn the_text_tools_measure_and_wrap_in_the_renderers_unit() {
     let batch = container.step(&tick(1, 0)).unwrap();
     assert_checks(&lines(&batch), 12);
 }
+
+/// The limits audit's T-7 (DEC-8338): `nt.text.measure` takes
+/// `MAX_MEASURE_STRINGS` strings and `nt.text.wrap` gives `MAX_WRAP_LINES`
+/// lines (16,384 each, set by the time one call takes; they were 1,024 and
+/// 8,192): a text of that many characters at a width of one cell; one
+/// more of either is refused by name.
+#[test]
+fn the_text_tools_reach_their_bounds() {
+    use neoteletext_script::host::{MAX_MEASURE_STRINGS, MAX_WRAP_LINES};
+    let mut container = page(&script(&format!(
+        r#"
+        const widths = nt.text.measure(Array.from({{ length: {MAX_MEASURE_STRINGS} }}, () => "HELLO"), {{ renderer: "teletext" }});
+        equal("a width a string", widths.length, {MAX_MEASURE_STRINGS});
+        throws("a string more", RangeError, "MAX_MEASURE_STRINGS", () => nt.text.measure(Array.from({{ length: {MAX_MEASURE_STRINGS} + 1 }}, () => ""), {{ renderer: "teletext" }}));
+        const lines = nt.text.wrap("a".repeat({MAX_WRAP_LINES}), 1);
+        equal("a line a character", lines.length, 2 * {MAX_WRAP_LINES});
+        throws("a line more", RangeError, "MAX_WRAP_LINES", () => nt.text.wrap("a".repeat({MAX_WRAP_LINES} + 1), 1));
+        done();
+        "#
+    )));
+    let batch = container.step(&tick(1, 0)).unwrap();
+    assert_checks(&lines(&batch), 4);
+}

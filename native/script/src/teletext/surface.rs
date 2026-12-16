@@ -26,8 +26,9 @@
 //! - **Removing** (operation 143) ends the surface; its cells keep what they
 //!   show and are the plane's again.
 //!
-//! At most [`MAX_SURFACES`] a page; each at most `BITMAP_WIDTH` by
-//! `BITMAP_HEIGHT` pixels, the whole plane's sixels, so the buffers held
+//! Surfaces never meet, so together they own at most the plane's cells
+//! and their pixels are at most the plane's sixels, however many there
+//! are: [`MAX_SURFACES`] is the most the plane holds, and the buffers held
 //! are bounded by [`Surfaces::state_bytes`], counted in
 //! `MAX_HOST_STATE_BYTES`. Work: a line at most the surface's width plus
 //! height in pixels, a rectangle or `bits` at most its pixels (5,520), a
@@ -39,15 +40,32 @@ use neoteletext_picture::bitmap::{BITMAP_HEIGHT, BITMAP_WIDTH};
 
 use super::limits::{LAST_COLOUR8, PLANE_ROWS};
 use super::model::{self, PlaneCell, Rect};
-use super::program::{FIRST_MOSAIC_COLOUR, LAST_MOSAIC_COLOUR, MAX_PROGRAM_OPERATIONS, Words, located, mosaic_attributes};
+use super::program::{FIRST_MOSAIC_COLOUR, LAST_MOSAIC_COLOUR, Words, located, mosaic_attributes};
 use super::{NONE, Teletext, exactly, no_payload, optional, range, rect_of, type_error, within};
 use crate::graphics::Clock;
 use crate::host::{Payload, Reply};
 use crate::ops::Op;
 
-/// `MAX_SURFACES`: the mosaic surfaces of a page context, a starting value
-/// (DEC-7699 item 10's G2; script-api.md section 10.6).
-pub const MAX_SURFACES: usize = 8;
+/// The fewest cells a surface owns: one cell of its rectangle and the one
+/// attribute cell before it that holds its Mosaic colour, which every
+/// surface takes (`mosaic_attributes`, Table 26's 1/1 to 1/7).
+const LEAST_SURFACE_CELLS: usize = 2;
+/// `MAX_SURFACES`: the mosaic surfaces of a page context, the most the
+/// plane holds. Surfaces never meet (section 5.10), so the plane's 920
+/// cells (rows 1 to 23 of forty columns) hold at most 920 / 2 = 460 of the
+/// smallest, a cell and its attribute cell; their pixels together are at
+/// most the plane's 5,520 sixels, so the count costs only each surface's
+/// own fixed bytes ([`Surfaces::state_bytes`]). It replaced the starting
+/// value 8 (DEC-7699 item 10's G2) under DEC-8338, the limits audit's
+/// T-3. Measured on 16 December 2026 (chunko, release build, the unit
+/// test `the_plane_holds_its_most_surfaces`): 460 surfaces made and
+/// presented blank in 1.06 ms, a pixel drawn in each in 0.16 ms and all
+/// presented again in 0.80 ms (26, 3.3 and 9.9 ms in a debug build).
+/// Their bound in the host state is 73,768 bytes.
+pub const MAX_SURFACES: usize = PLANE_ROWS * COLUMNS / LEAST_SURFACE_CELLS;
+const _: () = assert!(MAX_SURFACES == 460);
+// A handle is the slot and its generation, which must fit a whole number.
+const _: () = assert!((u16::MAX as usize + 1) * MAX_SURFACES < i32::MAX as usize);
 
 /// Sixels across a cell: the plane's sixels over its forty columns (clause
 /// 15.6.1, two by three a cell).
@@ -181,23 +199,47 @@ fn owned(region: Rect) -> String {
     )
 }
 
-/// The page's mosaic surfaces, by slot.
+/// The page's mosaic surfaces, by slot: slots are made as they are first
+/// needed, up to [`MAX_SURFACES`].
 #[derive(Debug, Default)]
 pub struct Surfaces {
-    slots: [Option<Surface>; MAX_SURFACES],
+    slots: Vec<Option<Surface>>,
     /// Each slot's generation, raised when its surface is removed, so that
     /// a stale handle names nothing (section 10.1 rule 4).
-    generations: [u16; MAX_SURFACES],
+    generations: Vec<u16>,
 }
 
 impl Surfaces {
-    /// The most bytes the surfaces hold: [`MAX_SURFACES`] of the largest,
-    /// whatever a script makes.
+    /// The most bytes the surfaces hold, whatever a script makes: the
+    /// plane's sixels once and its cells once, since surfaces never meet
+    /// and so their pixels and their attribute codes together are at most
+    /// those; and for each of [`MAX_SURFACES`] its slot, its generation
+    /// and the allocator's overhead of its two buffers (the ReGIS
+    /// renderer's measured `ALLOCATION_OVERHEAD_BYTES`), the slots counted
+    /// at the doubling capacity a vector of that many reaches: 73,768
+    /// bytes, where eight surfaces each charged a whole plane were about
+    /// 45 KB.
     #[must_use]
     pub const fn state_bytes() -> usize {
         let pixels = BITMAP_WIDTH.saturating_mul(BITMAP_HEIGHT).saturating_mul(size_of::<bool>());
-        // A surface's attribute codes: at most a row's cells.
-        MAX_SURFACES.saturating_mul(size_of::<Surface>().saturating_add(pixels).saturating_add(COLUMNS))
+        let attribute_codes = PLANE_ROWS.saturating_mul(COLUMNS);
+        let slots = MAX_SURFACES.next_power_of_two().saturating_mul(size_of::<Option<Surface>>().saturating_add(size_of::<u16>()));
+        let buffers = MAX_SURFACES.saturating_mul(2).saturating_mul(regis::limits::ALLOCATION_OVERHEAD_BYTES);
+        pixels.saturating_add(attribute_codes).saturating_add(slots).saturating_add(buffers)
+    }
+
+    /// A free slot, made when every slot is taken and fewer than
+    /// [`MAX_SURFACES`] are; none when the page has its most.
+    fn free_slot(&mut self) -> Option<usize> {
+        if let Some(slot) = self.slots.iter().position(Option::is_none) {
+            return Some(slot);
+        }
+        if self.slots.len() >= MAX_SURFACES {
+            return None;
+        }
+        self.slots.push(None);
+        self.generations.push(0);
+        Some(self.slots.len().saturating_sub(1))
     }
 
     /// Whether any surface exists.
@@ -311,9 +353,6 @@ fn read_draws(words: &mut Words<'_>, width: usize, height: usize, clock: &mut Cl
     let mut draws = Vec::new();
     while !words.done() {
         let index = draws.len();
-        if index >= MAX_PROGRAM_OPERATIONS {
-            return Err(range("MAX_PROGRAM_OPERATIONS", &format!("{CALL}: a program is at most {MAX_PROGRAM_OPERATIONS} sub-operations")));
-        }
         let operation = words.next()?;
         let draw = read_draw(operation, words, width, height).map_err(|reply| located(CALL, index, draw_name(operation), reply))?;
         if let Draw::Bits { data, .. } = &draw {
@@ -501,7 +540,7 @@ impl Teletext {
                 &format!("the surface needs {} attribute cells before column {column}, and the row has {column} cells there", attributes.len()),
             ));
         }
-        let Some(slot) = self.surfaces.slots.iter().position(Option::is_none) else {
+        let Some(slot) = self.surfaces.free_slot() else {
             return Err(range("MAX_SURFACES", &format!("a page has at most {MAX_SURFACES} mosaic surfaces")));
         };
         let width = usize::from(rect.columns).saturating_mul(SIXELS_ACROSS);

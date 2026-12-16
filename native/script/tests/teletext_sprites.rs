@@ -17,13 +17,14 @@ use std::fmt::Write as _;
 
 use common::{Opens as _, all_lines, assert_checks, container, ints_event, key, lines, opening, plain_event, run, script, text_event, tick, view, with_events};
 use neoteletext_core::consts::{COLUMNS, MODE_CONTROL};
+use neoteletext_core::limits::MAX_POOLED_FRAMES;
 use neoteletext_core::packet::{ObjectKind, ObjectNumber, ObjectSource};
 use neoteletext_rules::animate::{Operation, OperationKind};
 use neoteletext_rules::table::Target;
 use neoteletext_script::limits::MAX_HOST_STATE_BYTES;
 use neoteletext_script::ops::PointerAction;
 use neoteletext_script::teletext::limits::MAX_CONTROLS;
-use neoteletext_script::teletext::sprites::limits::MAX_SPRITES;
+use neoteletext_script::teletext::sprites::limits::{MAX_OBJECT_FRAMES, MAX_SPRITES};
 use protocol::script::batch::{FrameRef, Label};
 use protocol::script::{Batch, ContextFlags, ContextId, EventKind, Renderer};
 use sprite_receiver::SpriteReceiver;
@@ -382,6 +383,48 @@ fn the_two_levels_local_objects_and_controls_are_apart() {
     receiver.take(&after, 1);
     let picture = receiver.picture(1);
     assert!(!picture.contains("02 text |  p") && picture.contains("03 text |   c"), "{picture}");
+}
+
+/// The engine pools a sub-page's sprites' frames, `MAX_POOLED_FRAMES`
+/// (4,009) of them (ANIM-7, DEC-8017), and the decoder refuses a batch
+/// whose sprites would pass it, which ends the script host. So the host
+/// refuses the call that would pass the pool, naming it, and every
+/// declaration it sends is one the engine takes: fifteen sprites of 255
+/// frames and a sixteenth of the 184 left fill the pool exactly; a frame
+/// more, by `sprite` or by `set`, is a `RangeError MAX_POOLED_FRAMES`; a
+/// sprite replaced by its id is counted once (DEC-8338; the limits
+/// audit's T-1).
+#[test]
+fn the_sprites_frames_are_refused_past_the_engines_pool_at_the_call() {
+    let full = MAX_POOLED_FRAMES / MAX_OBJECT_FRAMES;
+    let left = MAX_POOLED_FRAMES - full * MAX_OBJECT_FRAMES;
+    let mut container = container();
+    let page = script(&format!(
+        r#"
+        const tt = nt.teletext;
+        const star = {{ source: "public", objectNumber: 1 }};
+        const frames = (count) => Array.from({{ length: count }}, () => star);
+        const one = (count, column) => ({{ frames: frames(count), row: 2, column, rows: 1, columns: 1 }});
+        equal("published", tt.limits.maxPooledFrames, {MAX_POOLED_FRAMES});
+        for (let made = 0; made < {full}; made++) tt.sprite("full-" + made, one({MAX_OBJECT_FRAMES}, made));
+        throws("a frame past the pool", RangeError, "MAX_POOLED_FRAMES", () => tt.sprite("last", one({left} + 1, 20)));
+        tt.sprite("last", one({left}, 20));
+        throws("set past the pool", RangeError, "MAX_POOLED_FRAMES", () => tt.set("last", {{ frames: frames({left} + 1) }}));
+        tt.sprite("full-0", one({MAX_OBJECT_FRAMES}, 30));
+        tt.set("full-1", {{ frames: frames({MAX_OBJECT_FRAMES}) }});
+        throws("one sprite more, of one frame", RangeError, "MAX_POOLED_FRAMES", () => tt.sprite("more", one(1, 31)));
+        done();
+        "#
+    ));
+    container.open_with(opening(ContextId::Page), page.as_bytes()).unwrap();
+    let batch = container.step(&tick(0, 0)).unwrap();
+    assert_checks(&lines(&batch), 4);
+    let declared = batch.sprites.clone().unwrap();
+    assert_eq!(declared.iter().map(|sprite| sprite.frames.len()).sum::<usize>(), MAX_POOLED_FRAMES);
+    let mut receiver = SpriteReceiver::new("en");
+    receiver.take(&batch, 0);
+    assert_eq!(receiver.refused, Vec::<String>::new());
+    assert!(container.stopped().is_none());
 }
 
 /// What the hostile sprite page's host may hold beside what it held
