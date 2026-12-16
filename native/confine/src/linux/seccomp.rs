@@ -107,6 +107,7 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
     for syscall in [libc::SYS_fork, libc::SYS_vfork, libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_mknod] {
         rules.insert(number(syscall), always());
     }
+    file_attributes(role, &mut rules);
     rules.insert(number(libc::SYS_ioctl), terminal()?);
     signals(&mut rules)?;
     other_processes(&mut rules)?;
@@ -136,6 +137,56 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
     seccompiler::apply_filter(&no_x32(refused)?).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// `fchmodat2(2)`, `setxattrat(2)`, `removexattrat(2)` and
+/// `file_setattr(2)`: calls newer than the `libc` crate's tables, numbered
+/// alike on every architecture since Linux 5.1 unified the numbers from 424
+/// on (`include/uapi/asm-generic/unistd.h`, `scripts/syscall.tbl`).
+const SYS_FCHMODAT2: libc::c_long = 452;
+/// See [`SYS_FCHMODAT2`].
+const SYS_SETXATTRAT: libc::c_long = 463;
+/// See [`SYS_FCHMODAT2`].
+const SYS_REMOVEXATTRAT: libc::c_long = 466;
+/// See [`SYS_FCHMODAT2`].
+const SYS_FILE_SETATTR: libc::c_long = 469;
+
+/// No change to a file's attributes rather than its contents (TODO-8324,
+/// DEC-8322): its mode, owner, times and extended attributes. Landlock
+/// covers reading, writing, making, removing and renaming, but none of
+/// these, so without this rule a helper could make a file of the user's it
+/// may not open readable by all, or change its times or attributes,
+/// anywhere it can name (`sandboxing.md` section 9.11). No role changes an owner, a time or an extended attribute.
+/// A mode is set only on a file a role has open, by `fchmod`, and only by
+/// the two roles that write files: the trusted core keeps its files the
+/// user's alone, and the updater gives a program its mode.
+fn file_attributes(role: Role, rules: &mut BTreeMap<i64, Vec<SeccompRule>>) {
+    let refused: &[libc::c_long] = &[
+        libc::SYS_fchmodat,
+        SYS_FCHMODAT2,
+        libc::SYS_fchownat,
+        libc::SYS_fchown,
+        libc::SYS_utimensat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        SYS_SETXATTRAT,
+        SYS_REMOVEXATTRAT,
+        SYS_FILE_SETATTR,
+    ];
+    for &syscall in refused {
+        rules.insert(number(syscall), always());
+    }
+    #[cfg(target_arch = "x86_64")]
+    for syscall in [libc::SYS_chmod, libc::SYS_chown, libc::SYS_lchown, libc::SYS_utime, libc::SYS_utimes, libc::SYS_futimesat] {
+        rules.insert(number(syscall), always());
+    }
+    if !matches!(role, Role::Core | Role::Updater) {
+        rules.insert(number(libc::SYS_fchmod), always());
+    }
 }
 
 /// Sockets: none for a decoder or the trusted core; for the others, a

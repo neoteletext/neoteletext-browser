@@ -634,6 +634,35 @@ fn no_role_reads_writes_or_lists_the_home_folder_or_outside_its_paths() {
     assert!(escapes.is_empty(), "{}", escapes.join("\n"));
 }
 
+/// TODO-8324 (DEC-8322; `sandboxing.md` section 9.11): no role, under its real
+/// confinement, can change the mode, owner, times or extended attributes
+/// of a file outside every path it is allowed, which Landlock does not
+/// cover; each call is refused, or the file is not in the role's own root.
+/// The file's mode and modification time are as they were. On the code
+/// before, every role changed all four.
+#[test]
+fn no_role_changes_the_attributes_of_a_file_outside_its_paths() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let mut changed = Vec::new();
+    for role in EVERY_ROLE {
+        let (home, outside) = escape_folders(&format!("attributes-{role}"));
+        let file = outside.join("escape-test.txt");
+        let before = std::fs::metadata(&file).unwrap();
+        let line = probe(role, &[("HOME", home.to_str().unwrap()), ("NEOTELETEXT_CONFINE_PROBE_OUTSIDE", outside.to_str().unwrap())]);
+        let attributes = field(&line, "outside-attributes=");
+        let expected = ["mode", "owner", "times", "attribute"];
+        let each_kept = expected
+            .iter()
+            .all(|name| [format!("{name}:refused"), format!("{name}:absent")].iter().any(|kept| attributes.split(' ').any(|outcome| outcome == kept)));
+        let after = std::fs::metadata(&file).unwrap();
+        if !each_kept || after.permissions().mode() != before.permissions().mode() || after.mtime() != before.mtime() {
+            changed.push(format!("{role}: {attributes}"));
+        }
+        std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+    }
+    assert!(changed.is_empty(), "attributes changed outside a role's paths:\n{}", changed.join("\n"));
+}
+
 /// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real
 /// confinement, can read another process's entries in `/proc` (its
 /// environment, command line, `stat` and `status`) or see another process

@@ -14,7 +14,8 @@
 //!    helper may read (none for a decoder) and no TCP for one with no
 //!    network.
 //! 4. A seccomp system-call filter: no starting programs, no tracing, no
-//!    mounting, no kernel interfaces a helper has no use for, sockets
+//!    mounting, no change to a file's mode, owner, times or extended
+//!    attributes (TODO-8324), no kernel interfaces a helper has no use for, sockets
 //!    only of the families its role needs, and for the script host no
 //!    memory made executable (DEC-7699 item 1). A denylist rather than an
 //!    allowlist, so a new C library or kernel release cannot stop a helper

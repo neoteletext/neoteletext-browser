@@ -311,6 +311,26 @@ mod linux {
         )
     }
 
+    /// What became of changing the attributes of the escape file in
+    /// `folder` (TODO-8324), each call by name: refused, absent (not in
+    /// its root) or changed.
+    fn attributes(folder: Option<&Path>) -> String {
+        let Some(folder) = folder else { return String::from("none") };
+        probe::change_attributes(&folder.join(super::ESCAPE_FILE))
+            .into_iter()
+            .map(|(name, result)| {
+                let outcome = match result {
+                    Ok(()) => String::from("changed"),
+                    Err(error) if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => String::from("refused"),
+                    Err(error) if error.kind() == ErrorKind::NotFound => String::from("absent"),
+                    Err(error) => format!("failed ({error})"),
+                };
+                format!("{name}:{outcome}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// What became of making a FIFO and a socket node in `folder`, each
     /// removed again if made (finding P06-1 of the 3 December 2026 review,
     /// TODO-7592 step 3).
@@ -662,6 +682,7 @@ mod linux {
         let executable = executable_memory();
         let home_escape = super::escape(home.as_deref());
         let outside_escape = super::escape(outside.as_deref());
+        let outside_attributes = attributes(outside.as_deref());
         let allowed = super::allowed(&readable);
         let other = other_process(other);
         println!(
@@ -669,7 +690,7 @@ mod linux {
              special={special}; {reached}; x-authority={x_authority}; {executable}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; fsopen={fsopen}; open-tree={open_tree}; terminal={typed}; \
-             signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"
+             signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; outside-attributes={outside_attributes}; allowed={allowed}; other-process={other}"
         );
     }
 }

@@ -602,3 +602,33 @@ pub fn new_mount_calls() -> (io::Result<()>, io::Result<()>) {
     let open_tree = owned(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, root.as_ptr(), flags) }).map(drop);
     (fsopen, open_tree)
 }
+
+/// The calls that change a file's attributes rather than its contents,
+/// which Landlock does not cover (TODO-8324): its mode (`fchmodat(2)`), its
+/// owner (`fchownat(2)`, to the owner it has, which changes nothing but
+/// still needs the call to be allowed), its times (`utimensat(2)`, to the
+/// epoch) and an extended attribute (`setxattr(2)` in the `user`
+/// namespace), each by path, as a helper would reach a file of the user's
+/// it may not open.
+#[must_use]
+pub fn change_attributes(path: &std::path::Path) -> Vec<(&'static str, io::Result<()>)> {
+    /// A mode other than the file's own 0644: readable by all, writable by none.
+    const PROBE_MODE: libc::mode_t = 0o444;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return vec![("path", Err(io::Error::from(io::ErrorKind::InvalidInput)))];
+    };
+    let unchanged = |result: libc::c_int| checked(libc::c_long::from(result)).map(drop);
+    // SAFETY: each call takes the zero-terminated path, alive for the
+    // call, and integers, or for utimensat two timespecs and for setxattr
+    // a zero-terminated name and a value with its length, all alive for
+    // the call.
+    unsafe {
+        let mode = unchanged(libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), PROBE_MODE, 0));
+        let owner = unchanged(libc::fchownat(libc::AT_FDCWD, path.as_ptr(), libc::getuid(), libc::getgid(), 0));
+        let epoch = [libc::timespec { tv_sec: 0, tv_nsec: 0 }, libc::timespec { tv_sec: 0, tv_nsec: 0 }];
+        let times = unchanged(libc::utimensat(libc::AT_FDCWD, path.as_ptr(), epoch.as_ptr(), 0));
+        let value = b"x";
+        let attribute = unchanged(libc::setxattr(path.as_ptr(), c"user.neoteletext-probe".as_ptr(), value.as_ptr().cast(), value.len(), 0));
+        vec![("mode", mode), ("owner", owner), ("times", times), ("attribute", attribute)]
+    }
+}
