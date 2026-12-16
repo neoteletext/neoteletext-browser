@@ -345,23 +345,40 @@ mod tests {
         worker.join().unwrap();
     }
 
+    /// A shell running `script`, once it says it started its children: a
+    /// child is in its parent's list from the moment it is made, so after
+    /// the line every child the script starts before it is listed.
+    fn shell_once_started(script: &str) -> std::process::Child {
+        use std::io::BufRead as _;
+        let mut shell =
+            std::process::Command::new("sh").args(["-c", &format!("{script} echo started; wait")]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        io::BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n");
+        shell
+    }
+
     /// DEC-8106: the one child of a process is found, and a process with
-    /// none or two is refused.
+    /// none or two is refused. Each shell is waited for until it says its
+    /// children started. Before, the test looked again every 10
+    /// milliseconds for a second, and stopped as soon as the second shell
+    /// had any number of children but one: a shell slow to start its
+    /// children, as on a loaded machine, was caught with one of its two
+    /// ("two children" failed), or had none within the second. Measured on
+    /// 16 December 2026 with each shell's start delayed 1.2 seconds: it
+    /// failed so before, and passes now.
     #[test]
     fn only_a_single_child_is_taken() {
-        let mut one = std::process::Command::new("sh").args(["-c", "sleep 30 & wait"]).spawn().unwrap();
-        let mut two = std::process::Command::new("sh").args(["-c", "sleep 30 & sleep 30 & wait"]).spawn().unwrap();
+        let mut one = shell_once_started("sleep 30 &");
+        let mut two = shell_once_started("sleep 30 & sleep 30 &");
         let mut none = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        // The shells start their children: waited for, up to a second.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while (only_child(one.id()).is_err() || only_child(two.id()).is_ok()) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         let child = only_child(one.id()).unwrap();
         assert_ne!(child, one.id());
+        let twins = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", two.id())).unwrap();
+        assert_eq!(twins.split_whitespace().count(), 2, "the second shell's children: {twins}");
         assert!(only_child(two.id()).is_err(), "two children");
         assert!(only_child(none.id()).is_err(), "none");
-        let sleeps = format!("{} {child}", std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", two.id())).unwrap());
+        let sleeps = format!("{twins} {child}");
         for process in [&mut one, &mut two, &mut none] {
             process.kill().unwrap();
             process.wait().unwrap();
