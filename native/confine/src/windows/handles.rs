@@ -14,7 +14,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, PSID, SetHandleInformation,
 };
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
+#[cfg(test)]
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{FreeSid, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_NAME_NORMALIZED, GetFileInformationByHandle, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
@@ -98,11 +100,14 @@ impl Drop for ContainerSid {
 /// The longest SID as text, with its terminating NUL: the SDK's
 /// `SECURITY_MAX_SID_STRING_CHARACTERS` (`winnt.h`), `2 + 4 + 15 +
 /// (11 * SID_MAX_SUB_AUTHORITIES) + 1`, 187.
+#[cfg(test)]
 const MAX_SID_TEXT: usize = 2 + 4 + 15 + 11 * SID_MAX_SUB_AUTHORITIES + 1;
 /// The most sub-authorities a SID has (`SID_MAX_SUB_AUTHORITIES`, `winnt.h`).
 pub(super) const SID_MAX_SUB_AUTHORITIES: usize = 15;
 
-/// `sid` in its text form, `S-1-...`.
+/// `sid` in its text form, `S-1-...`, which the tests read access lists
+/// by.
+#[cfg(test)]
 pub(super) fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text: *mut u16 = ptr::null_mut();
     // SAFETY: `sid` is a valid SID its owner keeps alive for the call; the text is

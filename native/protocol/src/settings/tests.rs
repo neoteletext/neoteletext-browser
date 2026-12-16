@@ -20,7 +20,6 @@ fn view() -> SettingsView {
         regis_font: "myfont.regisfont".into(),
         naplps_font: String::new(),
         refusal: Some("Not an address on this computer or the local network".into()),
-        loopback_exemption: Some("CheckNetIsolation.exe LoopbackExempt -a -p=S-1-15-2-1-2-3-4-5-6-7".into()),
         proxy_address: Some("127.0.0.1:1080".into()),
     }
 }
@@ -61,7 +60,6 @@ fn the_view_and_every_change_round_trip() {
 fn what_breaks_a_bound_is_refused() {
     assert!(push_view(&mut Vec::new(), &SettingsView { volume: 101, ..view() }).is_err());
     assert!(push_view(&mut Vec::new(), &SettingsView { home: "a\u{202e}b".into(), ..view() }).is_err(), "hidden characters");
-    assert!(push_view(&mut Vec::new(), &SettingsView { loopback_exemption: Some("a".repeat(MAX_LOOPBACK_EXEMPTION + 1)), ..view() }).is_err());
     assert!(push_view(&mut Vec::new(), &SettingsView { proxy_address: Some("a".repeat(MAX_PROXY_ADDRESS + 1)), ..view() }).is_err());
     assert!(push_change(&mut Vec::new(), &SettingChange::Volume(101)).is_err());
     assert!(read_change(&mut Fields::new(&[CHANGE_VOLUME, 101])).is_err());

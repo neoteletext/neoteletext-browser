@@ -78,7 +78,6 @@ impl Core {
             regis_font: clean(&self.fonts.names().0, protocol::settings::MAX_FONT_NAME),
             naplps_font: clean(&self.fonts.names().1, protocol::settings::MAX_FONT_NAME),
             refusal: self.refusal.as_deref().map(|refusal| clean(refusal, protocol::settings::MAX_REFUSAL)),
-            loopback_exemption: self.loopback_exemption.clone(),
             proxy_address: self.proxy_address_view().map(|address| clean(&address, protocol::settings::MAX_PROXY_ADDRESS)),
         };
         self.send(&ToInterface::Settings(view))

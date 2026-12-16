@@ -95,7 +95,6 @@ pub(super) fn settings() -> SettingsView {
         regis_font: String::new(),
         naplps_font: String::new(),
         refusal: None,
-        loopback_exemption: None,
         proxy_address: None,
     }
 }
