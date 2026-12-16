@@ -23,7 +23,7 @@ use common::{
     Opens as _, all_lines, assert_checks, claim, container, ints_event, limited, lines, opening, script, tick, timed, view, waited_for_a_processor, with_events,
 };
 use neoteletext_script::Container;
-use neoteletext_script::limits::regis::MOST_DRAWINGS;
+use neoteletext_script::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MOST_DRAWINGS};
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, WASM_MEMORY_BYTES};
 use neoteletext_script::ops::PointerAction;
 use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer};
@@ -404,12 +404,15 @@ fn a_script_that_fills_every_regis_table_is_held_to_the_hosts_bound() {
     let (defined, refused) = said.split_once(" refused by ").unwrap();
     let (made, defined) = (made.parse::<usize>().unwrap(), defined.parse::<usize>().unwrap());
     // Each drawing's contents are about 54,000 bytes: past the withdrawn
-    // 1 MiB of the page (18 of them), the host's bytes are what bound the
-    // tables (TODO-7754 step 3), before the renderer's drawing records.
+    // 1 MiB of the page (18 of them). The host holds contents once, so
+    // the renderer's MAX_DRAWING_CONTENT_BYTES refuses them before the
+    // host's bound (TODO-8235), and the host's bytes are then what bound
+    // the drawings without contents (TODO-7754 step 3), before the
+    // renderer's drawing records.
     assert!(defined > 18 && made > defined && made < MOST_DRAWINGS, "{made} made, {defined} defined");
-    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_HOST_STATE_BYTES");
+    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_DRAWING_CONTENT_BYTES,MAX_HOST_STATE_BYTES");
     assert_eq!(cost.refused_commits, 0);
-    // The contents alone are held twice by the validator: the tables are full.
+    // The tables are full: what refused the script is the host's bound.
     assert!(cost.host_bytes > MAX_HOST_STATE_BYTES / 2 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
 }
 
@@ -436,6 +439,64 @@ done();
     let mut container = regis_page(&script(body));
     let batches = common::run(&mut container, 0, 1);
     assert_checks(&all_lines(&batches), 2);
+}
+
+/// A page fills its drawings with contents a step at a time, as
+/// neoteletext-common's conformance page 208 does, to exactly
+/// `MAX_DRAWING_CONTENT_BYTES` (4,194,304), and one byte more is refused
+/// naming that bound. The host holds a drawing's contents once, so the
+/// published bound is reached inside `MAX_HOST_STATE_BYTES` (8,388,608,
+/// section 10.1 rule 7, the security review's finding S-06): rdm
+/// TODO-8235, DEC-8300 item 1. With the host's own copy beside its
+/// terminal's, the host refused the fill at about 3.4 MB of contents.
+/// The host's bytes with the drawings full are printed.
+#[test]
+fn the_drawings_hold_max_drawing_content_bytes_inside_the_hosts_bound() {
+    const FILL: &str = r#"/*! nt {"api":3,"renderer":"regis"} */
+const g = nt.regis;
+const contents = () => nt.budget().renderer.contentsBytes;
+// A raw fragment of exactly `bytes` bytes: moves there and back, which
+// draw nothing, then spaces (VT 4.1.2, 1.3.1).
+const sized = (bytes) => {
+  const extents = Math.min(g.limits.maxPoints, 2 * Math.floor((bytes - 1) / 8));
+  const text = "P" + "[+1][-1]".repeat(extents / 2);
+  return [{ raw: text + " ".repeat(bytes - text.length) }];
+};
+const PROBE = 9;
+g.drawing("probe", { contents: sized(PROBE) });
+const overhead = contents().used - PROBE;
+// Twelve fragments of 16,385 bytes a step: well under MAX_BATCH_BYTES.
+const fragment = "P[+1][-1]".padEnd(1 + 8 * (g.limits.maxPoints / 2), " ");
+const step = Array.from({ length: 12 }, () => ({ raw: fragment }));
+const stepBytes = step.length * (fragment.length + overhead);
+let made = 0, done = false;
+setInterval(() => {
+  if (done) return;
+  const { used, limit } = contents();
+  if (limit - used > stepBytes + 2 * PROBE) {
+    try { g.drawing("big-" + made++, { contents: step }); }
+    catch (error) { done = true; nt.log("refused at " + used + ": " + error.name + ": " + error.message); }
+    return;
+  }
+  done = true;
+  const room = limit - used;
+  let past = "none";
+  try { g.drawing("last", { contents: sized(room - overhead + 1) }); }
+  catch (error) { past = error.name + ": " + error.message.split(":")[0]; }
+  g.drawing("last", { contents: sized(room - overhead) });
+  const host = nt.budget().hostBytes;
+  nt.log("full " + contents().used + " of " + contents().limit + "; past it " + past + "; host " + host.used + " of " + host.limit);
+}, 0);
+"#;
+    let (cost, log) = run_hostile(FILL, 40, true);
+    println!("filled to MAX_DRAWING_CONTENT_BYTES: {cost:?}, {log:?}");
+    assert_eq!(log.len(), 1, "{log:?}");
+    let full = format!("full {MAX_DRAWING_CONTENT_BYTES} of {MAX_DRAWING_CONTENT_BYTES}; past it RangeError: MAX_DRAWING_CONTENT_BYTES; host ");
+    let host = log[0].strip_prefix(&full).unwrap_or_else(|| panic!("the drawings did not fill: {log:?}"));
+    let (used, limit) = host.split_once(" of ").unwrap();
+    assert_eq!(limit.parse::<usize>().unwrap(), MAX_HOST_STATE_BYTES);
+    assert!(used.parse::<usize>().unwrap() <= MAX_HOST_STATE_BYTES, "{log:?}");
+    assert_eq!(cost.refused_commits, 0, "the receiver takes every commit: {log:?}");
 }
 
 /// What one way of moving the page's drawings each tick costs. The times

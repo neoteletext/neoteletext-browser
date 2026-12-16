@@ -1067,7 +1067,7 @@ impl<'a> Components<'a> {
             }
             let program = told(&want.program);
             if program != program_before {
-                self.host.regis_define_contents(context, number, want.program.clone())?;
+                self.host.regis_define_contents(context, number, &want.program)?;
             }
             numbers.insert(want.role, number);
             nodes.push(Node { component, role: want.role, number, program, part: want.part.map(place) });

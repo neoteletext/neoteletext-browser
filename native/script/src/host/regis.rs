@@ -192,8 +192,12 @@ pub(crate) const fn commit_error_name(error: u8) -> (&'static str, &'static str)
 }
 
 /// One numbered drawing as the host holds it: its owner and id, its
-/// attributes as staged, its classes, the contents last sent, and what
-/// the receiver's animation state was last asked for.
+/// attributes as staged, its classes, the size of the contents last sent
+/// and where the step's output holds them while they wait for its
+/// commit, and what the receiver's animation state was last asked for.
+/// The contents themselves are held once, by the host's terminal once
+/// committed and in the step's output until then (DEC-8300 item 1,
+/// TODO-8235): [`Regis::sent`] reads them from there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "each is one attribute or one fact of section 6.4's table, read where it is named")]
 struct Drawing {
@@ -230,9 +234,13 @@ struct Drawing {
     /// follow (section 6.13, "at this tick").
     moved: Option<(i16, i16)>,
     clip: Option<[i16; 4]>,
-    /// The contents last sent, to send nothing when the next encoding is
-    /// the same (section 6.4; TODO-7734 step 5).
-    sent: Box<[u8]>,
+    /// The bytes of the contents last sent, counted against
+    /// `MAX_DRAWING_CONTENT_BYTES`.
+    contents: usize,
+    /// Where in the step's output its contents are staged, when the step
+    /// defined them; `None` once they are committed, or when the step did
+    /// not define them.
+    staged: Option<core::ops::Range<usize>>,
     label: Option<Box<str>>,
     frames: Option<Box<[u16]>>,
     /// Whether it is a part of a component (section 8), which a script
@@ -526,6 +534,18 @@ impl Regis {
         self.contents.iter().fold(0, |sum, held| sum.saturating_add(*held))
     }
 
+    /// The contents last sent for `drawing`, to send nothing when the next
+    /// encoding is the same (section 6.4; TODO-7734 step 5) and to read
+    /// them again where they call a macrograph (section 6.8): staged in
+    /// the step's output when the step defined them, else as the host's
+    /// terminal took them at the last commit. Never a copy (TODO-8235).
+    fn sent(&self, drawing: &Drawing) -> &[u8] {
+        match &drawing.staged {
+            Some(staged) => self.out.get(staged.clone()).unwrap_or_default(),
+            None => self.receiver.as_ref().and_then(|receiver| receiver.terminal.contents(drawing.number)).unwrap_or_default(),
+        }
+    }
+
     /// Whether contents of `bytes` may take the place of contents of
     /// `before` bytes: the renderer's bound on every drawing's contents
     /// together, or the `RangeError` naming it.
@@ -661,7 +681,9 @@ impl Regis {
         // copy of its id: counted in the same pass.
         let mut bytes = self.drawings.iter().fold(self.drawings.len().saturating_mul(TABLE_BYTES_A_DRAWING), |sum, drawing| {
             let indexed = if drawing.component { 0 } else { INDEX_BYTES_A_DRAWING.saturating_add(drawing.id.len()) };
-            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(drawing.sent.len()).saturating_add(indexed)
+            // Its contents are not held here: the terminal's figure counts
+            // them once committed, and what is staged counts them until then.
+            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(indexed)
         });
         bytes = bytes.saturating_add(self.snapshot.as_ref().map_or(0, |snapshot| {
             // Drawings removed in the step are still held as they began it.
@@ -715,7 +737,7 @@ impl Regis {
     fn forget(&mut self, numbers: &[u16]) {
         for drawing in self.drawings.iter().filter(|drawing| numbers.binary_search(&drawing.number).is_ok()) {
             if let Some(held) = self.contents.get_mut(slot(drawing.owner)) {
-                *held = held.saturating_sub(drawing.sent.len());
+                *held = held.saturating_sub(drawing.contents);
             }
         }
         self.drawings.retain(|drawing| numbers.binary_search(&drawing.number).is_err());
@@ -1319,7 +1341,7 @@ impl Host {
                 let (contents, contents_at) = fields.required("contents")?;
                 fields.finish(&["id", "contents"])?;
                 let bytes = self.regis_encode(context, contents, &contents_at, Place::Drawing)?;
-                self.regis_define_contents(context, number, bytes)?;
+                self.regis_define_contents(context, number, &bytes)?;
                 Ok(Reply::Undefined)
             }
             Op::RG_REMOVE => {
@@ -1513,7 +1535,7 @@ impl Host {
             self.regis.contents_fit(0, bytes.len())?;
             let staged = drawing_attributes(&new).len().saturating_add(SET_WRAPPER_BYTES).saturating_add(bytes.len()).saturating_add(DEFINE_WRAPPER_BYTES);
             let needs = self.regis_needs(staged, 1);
-            self.room(needs.held.saturating_add(id.len()).saturating_add(bytes.len()), needs.output)?;
+            self.room(needs.held.saturating_add(id.len()), needs.output)?;
         }
         let number = self.regis_drawing(context, new, id)?;
         // What making it did not give: the looks, the clip, frames, label
@@ -1530,7 +1552,7 @@ impl Host {
         };
         self.regis_apply(context, number, &rest, root)?;
         if let Some((bytes, _)) = contents_bytes {
-            self.regis_define_contents(context, number, bytes)?;
+            self.regis_define_contents(context, number, &bytes)?;
         }
         // The prelude's own: the number is the handle its events name
         // (section 10.3); the script never sees it (section 3.9).
@@ -1651,23 +1673,26 @@ impl Host {
     /// Gives drawing `number` of `context` the contents `contents`, the
     /// encoder's checked text (`define`); stages nothing when they are
     /// the contents last sent (section 6.4; TODO-7734 step 5).
-    pub(super) fn regis_define_contents(&mut self, context: ContextId, number: u16, contents: Vec<u8>) -> Result<(), Reply> {
-        let Some(before) = self.regis.get(number).map(|drawing| drawing.sent.len()) else { return Err(type_error("not a drawing")) };
-        if self.regis.get(number).is_some_and(|drawing| *drawing.sent == *contents) {
+    pub(super) fn regis_define_contents(&mut self, context: ContextId, number: u16, contents: &[u8]) -> Result<(), Reply> {
+        let Some(drawing) = self.regis.get(number) else { return Err(type_error("not a drawing")) };
+        let before = drawing.contents;
+        if before == contents.len() && self.regis.sent(drawing) == contents {
             return Ok(());
         }
         let held = self.regis.contents.get(slot(context)).copied().unwrap_or(0);
         let after = held.saturating_sub(before).saturating_add(contents.len());
         self.regis.contents_fit(before, contents.len())?;
         self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), 0)?;
-        self.room(contents.len(), 0)?;
         let mut begin = Vec::new();
         put(&mut begin, format_args!("D(B{number})"));
         self.regis.stage(&begin);
-        self.regis.stage(&contents);
+        let start = self.regis.out.len();
+        self.regis.stage(contents);
+        let staged = start..self.regis.out.len();
         self.regis.stage(b"D(E)");
         if let Some(drawing) = self.regis.get_mut(number) {
-            drawing.sent = contents.into_boxed_slice();
+            drawing.contents = contents.len();
+            drawing.staged = Some(staged);
         }
         if let Some(held) = self.regis.contents.get_mut(slot(context)) {
             *held = after;
@@ -1784,9 +1809,10 @@ impl Host {
             let calls = [b'@', letter];
             let lower = [b'@', letter.to_ascii_lowercase()];
             for drawing in regis.drawings.iter().filter(|drawing| drawing.owner == context) {
-                let calls_it = drawing.sent.windows(calls.len()).any(|window| window == calls || window == lower);
+                let sent = regis.sent(drawing);
+                let calls_it = sent.windows(calls.len()).any(|window| window == calls || window == lower);
                 if calls_it {
-                    let piece = Piece { kind: contents::Kind::Typed, bytes: drawing.sent.to_vec() };
+                    let piece = Piece { kind: contents::Kind::Typed, bytes: sent.to_vec() };
                     if let Err(reply) = check::contents(&[piece], Place::Drawing, &Bodies { macrographs: &trial, context }) {
                         let detail = match reply {
                             Reply::Type(text) | Reply::Range(text) => text,
@@ -1986,7 +2012,8 @@ impl Host {
             look: 0,
             moved: None,
             clip: None,
-            sent: Box::default(),
+            contents: 0,
+            staged: None,
             label: None,
             frames: None,
             component,
@@ -2367,6 +2394,11 @@ impl Host {
         }
         let regis = &mut self.regis;
         let mut bytes = core::mem::take(&mut regis.out);
+        // The output leaves now: what it staged is the terminal's at the
+        // commit, or is put back with the tables if the commit fails.
+        for drawing in &mut regis.drawings {
+            drawing.staged = None;
+        }
         let base = core::mem::take(&mut regis.base);
         regis.open_set = None;
         let batch = bytes.len() > base.len();
