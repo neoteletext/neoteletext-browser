@@ -1014,7 +1014,7 @@ fn draw(
         let image = match before {
             None => Image::Whole,
             Some(before) if before.palette != rendered.palette || before.screen != rendered.screen => Image::Whole,
-            Some(before) => rendered.damage.and_then(|damage| changed_area(before, &rendered, damage)).map_or(Image::Same, Image::Area),
+            Some(before) => rendered.damage.and_then(|damage| changed_areas(before, &rendered, damage)).map_or(Image::Same, Image::Areas),
         };
         let new_image = !matches!(image, Image::Same);
         #[cfg(feature = "links")]
@@ -1043,10 +1043,11 @@ fn draw(
         }
         match image {
             Image::Same => {}
-            // ANIM-5: only the rectangle that changed, laid by the trusted
-            // core over the frame last sent of the page in the same colours.
-            Image::Area((area, indices)) => {
-                let message = FromDecoder::FrameArea { page, palette: rendered.palette.clone(), screen: rendered.screen, area, indices };
+            // ANIM-5: only the rectangles that changed, one a band
+            // (DEC-8358), laid by the trusted core over the frame last sent
+            // of the page in the same colours.
+            Image::Areas((areas, indices)) => {
+                let message = FromDecoder::FrameAreas { page, palette: rendered.palette.clone(), screen: rendered.screen, areas, indices };
                 write_to_core(output, &message)?;
             }
             Image::Whole => write_frame_to_core(output, page, &rendered.palette, rendered.screen, &rendered.indices)?,
@@ -1062,22 +1063,24 @@ fn draw(
 enum Image {
     /// Nothing: its dots are those last sent.
     Same,
-    /// The rectangle that changed and its dots.
-    Area((protocol::decoder::PageArea, Vec<u8>)),
+    /// The rectangles that changed, one a band, and their dots in turn.
+    Areas((Vec<protocol::decoder::PageArea>, Vec<u8>)),
     /// The whole page: its first frame, or one in other colours.
     Whole,
 }
 
-/// The rectangle of `after` that differs from `before`, looked for only
-/// within `damage`, the engine's rectangle of the dots that may differ, and
-/// its dots; none when no dot does (animation.md ANIM-5). Both are whole
-/// pages in the same palette and screen colour.
-fn changed_area(before: &Rendered, after: &Rendered, damage: protocol::decoder::PageArea) -> Option<(protocol::decoder::PageArea, Vec<u8>)> {
+/// The rectangles of `after` that differ from `before`, one in each band
+/// of a text row (DEC-8358), looked for only within `damage`, the engine's
+/// rectangle of the dots that may differ, and their dots, band by band;
+/// none when no dot differs (animation.md ANIM-5). Both are whole pages in
+/// the same palette and screen colour. Sprites spread over a page are so
+/// sent as a few small rectangles, not the one that holds them all.
+fn changed_areas(before: &Rendered, after: &Rendered, damage: protocol::decoder::PageArea) -> Option<(Vec<protocol::decoder::PageArea>, Vec<u8>)> {
     if before.indices.len() != after.indices.len() || !damage.fits() {
         return None;
     }
-    let (left, top) = (usize::from(damage.x), usize::from(damage.y));
-    let (mut first_column, mut first_row, mut end_column, mut end_row) = (usize::MAX, usize::MAX, 0_usize, 0_usize);
+    let left = usize::from(damage.x);
+    let mut bands = protocol::frame::Bands::default();
     for row in 0..usize::from(damage.height) {
         let range = damage.row(row)?;
         let (was, now) = (before.indices.get(range.clone())?, after.indices.get(range)?);
@@ -1086,23 +1089,24 @@ fn changed_area(before: &Rendered, after: &Rendered, damage: protocol::decoder::
         }
         let Some(first) = was.iter().zip(now).position(|(was, now)| was != now) else { continue };
         let last = was.iter().zip(now).rposition(|(was, now)| was != now).unwrap_or(first);
-        first_column = first_column.min(left.saturating_add(first));
-        end_column = end_column.max(left.saturating_add(last).saturating_add(1));
-        first_row = first_row.min(top.saturating_add(row));
-        end_row = top.saturating_add(row).saturating_add(1);
+        bands.add(protocol::decoder::PageArea {
+            x: u16::try_from(left.saturating_add(first)).ok()?,
+            y: damage.y.checked_add(u16::try_from(row).ok()?)?,
+            width: u16::try_from(last.saturating_sub(first).saturating_add(1)).ok()?,
+            height: 1,
+        });
     }
-    let (across, down) = (end_column.checked_sub(first_column)?, end_row.checked_sub(first_row)?);
-    let area = protocol::decoder::PageArea {
-        x: u16::try_from(first_column).ok()?,
-        y: u16::try_from(first_row).ok()?,
-        width: u16::try_from(across).ok()?,
-        height: u16::try_from(down).ok()?,
-    };
-    let mut dots = Vec::with_capacity(area.dots());
-    for row in 0..usize::from(area.height) {
-        dots.extend_from_slice(after.indices.get(area.row(row)?)?);
+    if bands.is_empty() {
+        return None;
     }
-    Some((area, dots))
+    let areas: Vec<protocol::decoder::PageArea> = bands.areas().collect();
+    let mut dots = Vec::with_capacity(areas.iter().map(|area| area.dots()).sum());
+    for area in &areas {
+        for row in 0..usize::from(area.height) {
+            dots.extend_from_slice(after.indices.get(area.row(row)?)?);
+        }
+    }
+    Some((areas, dots))
 }
 
 /// Sends the voice operations the audio receiver produced, and the
@@ -1177,14 +1181,34 @@ mod tests {
         dots[45 * width + 40] = 0;
         let after = rendered(dots);
         let cell = PageArea { x: 36, y: 40, width: 12, height: 20 };
-        let (area, indices) = changed_area(&before, &after, PageArea::WHOLE).unwrap();
-        assert_eq!(area, cell);
+        let (areas, indices) = changed_areas(&before, &after, PageArea::WHOLE).unwrap();
+        assert_eq!(areas, [cell]);
         assert_eq!(indices.len(), 240);
         assert_eq!(indices.iter().filter(|&&index| index == 1).count(), 239, "the cell's dots as drawn");
         let row = PageArea { x: 0, y: 40, width: 480, height: 20 };
-        assert_eq!(changed_area(&before, &after, row).map(|(area, _)| area), Some(cell), "within the engine's damage, the same rectangle");
+        assert_eq!(changed_areas(&before, &after, row).map(|(areas, _)| areas), Some(vec![cell]), "within the engine's damage, the same rectangle");
         let elsewhere = PageArea { x: 0, y: 100, width: 480, height: 20 };
-        assert_eq!(changed_area(&before, &after, elsewhere), None, "only the damage is compared");
-        assert_eq!(changed_area(&after, &after, row), None, "a damage drawn as it was sends nothing");
+        assert_eq!(changed_areas(&before, &after, elsewhere), None, "only the damage is compared");
+        assert_eq!(changed_areas(&after, &after, row), None, "a damage drawn as it was sends nothing");
+    }
+
+    /// DEC-8358: two cells changed far apart, as two sprites moving at the
+    /// top and the foot of a page, send their two rectangles, one in each
+    /// band, not the rectangle from one to the other.
+    #[test]
+    fn changes_far_apart_send_a_rectangle_each() {
+        use protocol::frame::PageArea;
+        let width = usize::from(interface_core::canvas::PAGE_WIDTH);
+        let before = rendered(vec![0; protocol::frame::PAGE_DOTS]);
+        let mut dots = before.indices.clone();
+        let cells = [PageArea { x: 36, y: 40, width: 12, height: 20 }, PageArea { x: 420, y: 460, width: 24, height: 20 }];
+        for cell in cells {
+            for y in usize::from(cell.y)..usize::from(cell.y + cell.height) {
+                dots[y * width + usize::from(cell.x)..y * width + usize::from(cell.x + cell.width)].fill(1);
+            }
+        }
+        let (areas, indices) = changed_areas(&before, &rendered(dots), PageArea::WHOLE).unwrap();
+        assert_eq!(areas, cells, "a rectangle a band");
+        assert_eq!(indices, vec![1; 240 + 480], "only their dots");
     }
 }

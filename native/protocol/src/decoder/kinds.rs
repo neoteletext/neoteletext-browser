@@ -108,10 +108,10 @@ pub(super) const KIND_CUE_HEARD: u8 = 190;
 // number free across every pipe on 6 December 2026.
 pub(super) const KIND_SOUND_REFUSED: u8 = 166;
 pub(super) const KIND_FRAME_PHASE: u8 = 191;
-// Decoder to trusted core: the rectangle of a teletext page that changed
-// (animation.md ANIM-5), in the next number free across every pipe after
-// the interface's 192.
-pub(super) const KIND_FRAME_AREA: u8 = 193;
+// Decoder to trusted core: the rectangles of a teletext page that changed,
+// one a band (animation.md ANIM-5, DEC-8358), in the number the one
+// rectangle had, the next free across every pipe after the interface's 192.
+pub(super) const KIND_FRAME_AREAS: u8 = 193;
 // Decoder to trusted core: a picture's title that came after its page
 // arrived (DEC-6638 item 3, TODO-6748), in a number clear of the fetcher's
 // 200 and of what other work in flight on 19 November 2026 may take

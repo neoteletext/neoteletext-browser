@@ -239,15 +239,18 @@ impl Painter {
         if self.regis.contains_key(key) {
             return None;
         }
-        let dots = self.changed.get(key)?;
         let (across, down) = (area.width() / f64::from(PAGE_WIDTH), area.height() / f64::from(PAGE_HEIGHT));
-        let changed = Rect {
-            x0: area.x0 + f64::from(dots.x0) * across,
-            y0: area.y0 + f64::from(dots.y0) * down,
-            x1: area.x0 + f64::from(dots.x1) * across,
-            y1: area.y0 + f64::from(dots.y1) * down,
+        let device = |dots: &DeviceBox| {
+            let changed = Rect {
+                x0: area.x0 + f64::from(dots.x0) * across,
+                y0: area.y0 + f64::from(dots.y0) * down,
+                x1: area.x0 + f64::from(dots.x1) * across,
+                y1: area.y0 + f64::from(dots.y1) * down,
+            };
+            DeviceBox::covering(changed, self.scale, self.surface()).intersect(clip)
         };
-        Some(vec![DeviceBox::covering(changed, self.scale, self.surface()).intersect(clip)])
+        // A box for each rectangle that changed (DEC-8358).
+        Some(self.changed.get(key)?.boxes().iter().map(device).collect())
     }
 }
 

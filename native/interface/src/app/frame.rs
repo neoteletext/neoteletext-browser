@@ -328,9 +328,8 @@ impl App {
     /// it is not shown: changes to a page no longer held, or a broken frame,
     /// which ends the interface.
     pub(super) fn show_frame(&mut self, event_loop: &ActiveEventLoop, key: PageKey, version: u32, image: &[u8]) -> bool {
-        // The frame held is read into in place: a changed area is laid over
-        // it, and only that area is coloured again and drawn (TODO-6563
-        // item 3).
+        // The frame held is read into in place: changed areas are laid over
+        // it, and only they are coloured again and drawn (TODO-6563 item 3).
         let (base, colours, mut indices) =
             self.view.held.remove(&key).map_or((None, None, Vec::new()), |(version, colours, indices)| (Some(version), Some(colours), indices));
         let held = base.map(|version| frame::Held { version, colours });
@@ -346,12 +345,15 @@ impl App {
                 return false;
             }
         };
-        let painted = match read.area.filter(|area| !area.whole()) {
-            Some(area) => {
+        // The rectangles that changed, one a band (DEC-8358), are each
+        // coloured again and drawn; a whole image is set whole.
+        let painted = if read.areas.is_empty() {
+            self.view.painter.set_page(key, &read.palette, read.screen, &indices)
+        } else {
+            read.areas.iter().try_for_each(|area| {
                 let dots = draw_raster::DeviceBox { x0: area.x, y0: area.y, x1: area.x.saturating_add(area.width), y1: area.y.saturating_add(area.height) };
                 self.view.painter.set_page_area(key, &read.palette, read.screen, &indices, dots)
-            }
-            None => self.view.painter.set_page(key, &read.palette, read.screen, &indices),
+            })
         };
         if let Err(error) = painted {
             self.exit = Some(format!("bad page image: {error:?}"));

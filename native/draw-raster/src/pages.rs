@@ -222,14 +222,13 @@ impl Painter {
         if held.is_some_and(|held| held.screen != screen) {
             // The screen colour is drawn around the page, by other calls,
             // which differ in their own right; the image is whole again.
-            self.changed.insert(key, DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
+            self.changed.entry(key).or_default().add(DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
         } else {
             let dots = held.map_or(DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT), |held| changed_dots(&held.pixels, &rgba));
             if dots.is_empty() {
                 return Ok(());
             }
-            let since = self.changed.get(&key).copied().unwrap_or_default();
-            self.changed.insert(key, since.union(dots));
+            self.changed.entry(key).or_default().add(dots);
         }
         let pixels = Arc::new(Pixels::new(PAGE_WIDTH, PAGE_HEIGHT, rgba).ok_or(PageError::Size)?);
         let number = self.next_image;
@@ -285,8 +284,7 @@ impl Painter {
         }
         held.number = self.next_image;
         self.next_image = self.next_image.wrapping_add(1);
-        let since = self.changed.get(&key).copied().unwrap_or_default();
-        self.changed.insert(key, since.union(changed));
+        self.changed.entry(key).or_default().add(changed);
         Ok(())
     }
 
@@ -380,7 +378,7 @@ impl Painter {
                 if held.background != background {
                     // Colour 0 is drawn around the picture too.
                     held.background = background;
-                    self.changed.insert(key, DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
+                    self.changed.entry(key).or_default().add(DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
                 }
             }
             held.number = self.next_image;
@@ -424,7 +422,7 @@ impl Painter {
                 self.regis_changed.entry(key).or_default().add(pixels);
             }
             None => {
-                self.changed.insert(key, DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
+                self.changed.entry(key).or_default().add(DeviceBox::whole(PAGE_WIDTH, PAGE_HEIGHT));
             }
         }
         let pixels = picture(rgba, language)?;

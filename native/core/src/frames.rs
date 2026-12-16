@@ -19,7 +19,7 @@
 //! given here by reference, with the rectangle laid, and never copied. Only
 //! the rectangles laid since the last frame sent can differ from it, so
 //! only they are compared, looked at for the looks asked for, and sent, in
-//! the area form, which the interface lays over the frame it holds and
+//! the areas form, one a band (DEC-8358), which the interface lays over the frame it holds and
 //! draws alone (TODO-6563 item 3). A frame that comes whole, or after one
 //! this window did not see, is compared and sent whole.
 //!
@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use interface_core::canvas::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, PageKey, ROWS};
-use protocol::frame::{self, PageArea};
+use protocol::frame::{self, Bands, PageArea};
 
 /// The least time between two frames of one page on each of its clocks
 /// (finding F-11): one tick of the presentation clock, a sixtieth of a
@@ -96,9 +96,9 @@ struct Sent {
     version: u32,
     image: Image,
     /// The only dots of the decoder's frame that may differ from `image`:
-    /// the union of the rectangles laid since it was sent, none when none
-    /// were.
-    pending: Option<PageArea>,
+    /// the rectangles laid since it was sent, joined one a band (DEC-8358),
+    /// none when none were.
+    pending: Option<Bands>,
     /// The serial of the decoder's frame last seen.
     seen: u64,
     /// The last frame of the page's content.
@@ -158,12 +158,12 @@ fn opens(at: Option<Instant>, since: Instant) -> Option<Instant> {
     at.map_or(Some(since), |at| at.checked_add(MIN_FRAME_INTERVAL))
 }
 
-/// Whether `one` and `other`, whole pages, are the same within `area`.
-fn same_within(one: &[u8], other: &[u8], area: PageArea) -> bool {
-    if area.whole() {
+/// Whether `one` and `other`, whole pages, are the same within `bands`.
+fn same_within(one: &[u8], other: &[u8], bands: &Bands) -> bool {
+    if bands.whole_page() {
         return one == other;
     }
-    (0..usize::from(area.height)).all(|row| area.row(row).is_some_and(|range| one.get(range.clone()) == other.get(range)))
+    bands.areas().all(|area| (0..usize::from(area.height)).all(|row| area.row(row).is_some_and(|range| one.get(range.clone()) == other.get(range))))
 }
 
 impl Frames {
@@ -216,7 +216,7 @@ impl Frames {
     /// whole: only the rectangles laid since the last frame sent are
     /// compared, so an unchanged rectangle costs its own comparison and
     /// nothing else.
-    pub fn accept(&mut self, key: PageKey, current: Current<'_>, area: Option<PageArea>, now: Instant) -> Option<(u32, Vec<u8>)> {
+    pub fn accept(&mut self, key: PageKey, current: Current<'_>, areas: Option<Bands>, now: Instant) -> Option<(u32, Vec<u8>)> {
         if !self.visible.contains(&key) {
             return None;
         }
@@ -226,17 +226,20 @@ impl Frames {
         };
         // A rectangle laid over the frame this window saw last; anything
         // else may have changed the whole page.
-        let area = area.filter(|area| area.fits() && last.seen == current.after).unwrap_or(PageArea::WHOLE);
+        let areas = areas.filter(|areas| !areas.is_empty() && last.seen == current.after).unwrap_or_else(Bands::whole);
         last.seen = current.serial;
-        let pending = last.pending.map_or(area, |pending| pending.union(area));
+        let pending = last.pending.map_or(areas, |mut pending| {
+            pending.join(&areas);
+            pending
+        });
         last.pending = Some(pending);
-        if last.image.palette == current.palette && last.image.screen == current.screen && same_within(&last.image.indices, current.indices, pending) {
+        if last.image.palette == current.palette && last.image.screen == current.screen && same_within(&last.image.indices, current.indices, &pending) {
             // The page is back to what was sent: nothing held is wanted.
             last.pending = None;
             return None;
         }
         let last = self.sent.get(&key)?;
-        let kind = self.kind(key, &last.image, current, pending);
+        let kind = self.kind(key, &last.image, current, &pending);
         let after_input = self.inputs.contains(&key);
         let by_own = open(last.clock(kind), now);
         let by_input = !by_own && after_input && open(last.input_at, now);
@@ -248,8 +251,8 @@ impl Frames {
     }
 
     /// What `current` changed against `last`, the last frame sent for
-    /// `key`, which differ only within `area`.
-    fn kind(&self, key: PageKey, last: &Image, current: Current<'_>, area: PageArea) -> Kind {
+    /// `key`, which differ only within `bands`.
+    fn kind(&self, key: PageKey, last: &Image, current: Current<'_>, bands: &Bands) -> Kind {
         let Some(cells) = self.looks.get(&key) else { return Kind::Content };
         if last.palette != current.palette || last.screen != current.screen || last.indices.len() != current.indices.len() {
             return Kind::Content;
@@ -261,12 +264,14 @@ impl Frames {
             let bit = column.and_then(|column| u32::try_from(column).ok()).and_then(|column| 1_u64.checked_shl(column)).unwrap_or(0);
             row.and_then(|row| cells.get(row)).is_some_and(|word| word & bit != 0)
         };
-        let only_looks = (0..usize::from(area.height)).all(|row| {
-            let Some(range) = area.row(row) else { return false };
-            let (Some(before), Some(after)) = (last.indices.get(range.clone()), current.indices.get(range)) else { return false };
-            let y = usize::from(area.y).saturating_add(row);
-            before == after
-                || before.iter().zip(after).enumerate().all(|(column, (was, now))| was == now || looked(usize::from(area.x).saturating_add(column), y))
+        let only_looks = bands.areas().all(|area| {
+            (0..usize::from(area.height)).all(|row| {
+                let Some(range) = area.row(row) else { return false };
+                let (Some(before), Some(after)) = (last.indices.get(range.clone()), current.indices.get(range)) else { return false };
+                let y = usize::from(area.y).saturating_add(row);
+                before == after
+                    || before.iter().zip(after).enumerate().all(|(column, (was, now))| was == now || looked(usize::from(area.x).saturating_add(column), y))
+            })
         });
         if only_looks { Kind::Look } else { Kind::Content }
     }
@@ -307,21 +312,22 @@ impl Frames {
 
     /// Sends `current` as `key`'s next
     /// frame, of `kind`, let go by the input's clock when `by_input`: in
-    /// the area form when only a rectangle of it changed since the last
+    /// the areas form when only rectangles of it changed since the last
     /// frame sent, in the same colours, else whole against the last.
     fn send(&mut self, key: PageKey, current: Current<'_>, kind: Kind, by_input: bool, now: Instant) -> Option<(u32, Vec<u8>)> {
         let last = self.sent.get(&key);
         let version = last.map_or(0, |last| last.version.wrapping_add(1));
-        // The rectangle that alone changed, when the colours did not.
-        // A change of the decoder's frame this window was not told of (a
-        // frame due after one it missed) may lie anywhere: whole.
-        let area = last
+        // The rectangles that alone changed, one a band, when the colours
+        // did not. A change of the decoder's frame this window was not told
+        // of (a frame due after one it missed) may lie anywhere: whole.
+        let bands = last
             .filter(|last| last.seen == current.serial && last.image.palette == current.palette && last.image.screen == current.screen)
             .and_then(|last| last.pending)
-            .filter(|area| !area.whole());
+            .filter(|bands| !bands.whole_page());
+        let areas: Option<Vec<PageArea>> = bands.map(|bands| bands.areas().collect());
         let against = last.map(|last| (last.version, last.image.indices.as_slice()));
-        let encoded = match (area, against) {
-            (Some(area), Some((base, _))) => frame::encode_area(current.palette, current.screen, current.indices, area, base),
+        let encoded = match (&areas, against) {
+            (Some(areas), Some((base, _))) => frame::encode_areas(current.palette, current.screen, current.indices, areas, base),
             _ => None,
         };
         let encoded = match encoded {
@@ -344,12 +350,14 @@ impl Frames {
         }
         // The frame sent becomes the one the next is compared with: only
         // its changed rectangle is copied, in place.
-        let image = match (self.sent.remove(&key), area) {
-            (Some(mut sent), Some(area)) => {
-                for row in 0..usize::from(area.height) {
-                    let Some(range) = area.row(row) else { continue };
-                    if let (Some(place), Some(line)) = (sent.image.indices.get_mut(range.clone()), current.indices.get(range)) {
-                        place.copy_from_slice(line);
+        let image = match (self.sent.remove(&key), areas) {
+            (Some(mut sent), Some(areas)) => {
+                for area in areas {
+                    for row in 0..usize::from(area.height) {
+                        let Some(range) = area.row(row) else { continue };
+                        if let (Some(place), Some(line)) = (sent.image.indices.get_mut(range.clone()), current.indices.get(range)) {
+                            place.copy_from_slice(line);
+                        }
                     }
                 }
                 sent.image
@@ -430,7 +438,7 @@ mod tests {
             self.serial += 1 + missed;
             held.4 = held.3 + missed;
             held.3 = self.serial;
-            self.frames.accept(key, Self::current(&self.decoded, key)?, Some(area), now)
+            self.frames.accept(key, Self::current(&self.decoded, key)?, Some(Bands::of(area)), now)
         }
 
         /// A dot of the decoder's frame changed where this window does not
@@ -703,7 +711,7 @@ mod tests {
     }
 
     /// TODO-6563 item 3: a rectangle the decoder changed is sent to the
-    /// interface as that rectangle alone, in the area form against the
+    /// interface as that rectangle alone, in the areas form against the
     /// frame it holds, which it lays it over to make the whole page; a
     /// rectangle laid as it was sends nothing.
     #[test]
@@ -719,7 +727,7 @@ mod tests {
         assert!(image.len() < 64, "one cell is a few bytes: {}", image.len());
         let mut held_area = held.clone();
         let read_area = frame::decode_into(&image, Some(frame::Held { version: first, colours: Some(palette.len()) }), &mut held_area).unwrap();
-        assert_eq!(read_area.area, Some(cell(20, 10)), "the interface is told the area to draw again");
+        assert_eq!(read_area.areas, [cell(20, 10)], "the interface is told the area to draw again");
         assert_eq!(held_area, painted(&black, 20, 10, 1), "and the page it makes is the decoder's");
         assert_eq!(frames.accept_area(KEY, cell(20, 10), 1, 0, clock.next()), None, "the same cell again: nothing new");
         let (_, again) = frames.accept_area(KEY, cell(3, 4), 1, 0, clock.next()).unwrap();
@@ -727,9 +735,10 @@ mod tests {
         assert_eq!(read(&again, Some((version, &held_area))), painted(&painted(&black, 20, 10, 1), 3, 4, 1));
     }
 
-    /// TODO-6563 item 3: rectangles that come too soon are held, and the
-    /// frame that then falls due carries all of them, as the union of
-    /// their areas, so the interface ends with the decoder's page.
+    /// TODO-6563 item 3 and DEC-8358: rectangles that come too soon are
+    /// held, and the frame that then falls due carries all of them, one a
+    /// band, so the interface ends with the decoder's page and draws again
+    /// two cells, not the rectangle from one to the other.
     #[test]
     fn rectangles_held_go_together() {
         let mut frames = Harness::default();
@@ -745,6 +754,9 @@ mod tests {
         assert_eq!(*next, version + 1);
         assert_eq!(frame::base(image), Some(version));
         assert_eq!(read(image, Some((version, &black))), painted(&painted(&black, 1, 1, 1), 30, 20, 1), "both cells");
+        let mut held = black.clone();
+        let areas = frame::decode_into(image, Some(frame::Held { version, colours: None }), &mut held).unwrap().areas;
+        assert_eq!(areas, [cell(1, 1), cell(30, 20)], "a rectangle each, not their union");
     }
 
     /// TODO-6563 item 3: a window that missed a change of the decoder's

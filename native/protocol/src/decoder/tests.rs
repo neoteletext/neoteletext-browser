@@ -178,15 +178,29 @@ fn every_kind_round_trips() {
         FromDecoder::StoreFull,
         FromDecoder::Missing(vec![0x100, 0x899]),
         FromDecoder::Frame { page: 0x123, palette: vec![[0, 0, 0], [255, 255, 255]], screen: 1, indices },
-        // ANIM-5: a page's changed rectangle, one cell and the page's last dot.
-        FromDecoder::FrameArea {
+        // ANIM-5 and DEC-8358: a page's changed rectangles, one cell; two
+        // cells in bands far apart; and the page's last dot.
+        FromDecoder::FrameAreas {
             page: 0x123,
             palette: vec![[0, 0, 0], [255, 255, 255]],
             screen: 1,
-            area: PageArea { x: 12, y: 20, width: 12, height: 20 },
+            areas: vec![PageArea { x: 12, y: 20, width: 12, height: 20 }],
             indices: vec![1; 240],
         },
-        FromDecoder::FrameArea { page: 0x123, palette: vec![[0, 0, 0]], screen: 0, area: PageArea { x: 479, y: 499, width: 1, height: 1 }, indices: vec![0] },
+        FromDecoder::FrameAreas {
+            page: 0x123,
+            palette: vec![[0, 0, 0], [255, 255, 255]],
+            screen: 1,
+            areas: vec![PageArea { x: 12, y: 20, width: 12, height: 20 }, PageArea { x: 300, y: 440, width: 24, height: 20 }],
+            indices: [vec![1; 240], vec![0; 480]].concat(),
+        },
+        FromDecoder::FrameAreas {
+            page: 0x123,
+            palette: vec![[0, 0, 0]],
+            screen: 0,
+            areas: vec![PageArea { x: 479, y: 499, width: 1, height: 1 }],
+            indices: vec![0],
+        },
         FromDecoder::Regis { page: 0x123, sub: 2, picture: regis_picture(), pick: Some(regis_pick()) },
         // REQ-6399: a part of a picture, with no pick record; and a part that changed nowhere.
         FromDecoder::Regis { page: 0x123, sub: 2, picture: regis_part(crate::regis::RegisArea { x: 10, y: 20, width: 6, height: 2 }), pick: None },
@@ -372,29 +386,51 @@ fn picture_messages_are_bounded() {
 
 /// ANIM-5: a page's rectangle is refused outside the page, empty, with
 /// dots that are not its own, or an index outside the palette.
+/// DEC-8358: a decoder's changed rectangles are refused when one is off
+/// the page, empty, across two bands, in a band at or above the one before
+/// it, or more than the bands, or when the dots are not theirs or lie
+/// outside the palette; written past the writer's check, the reader
+/// refuses them too.
 #[test]
-fn a_frame_area_outside_its_bounds_is_refused() {
+fn frame_areas_outside_their_bounds_are_refused() {
     let palette = vec![[0, 0, 0], [255, 255, 255]];
-    for (area, indices) in [
-        (PageArea { x: 470, y: 0, width: 11, height: 1 }, vec![0; 11]),
-        (PageArea { x: 0, y: 499, width: 1, height: 2 }, vec![0; 2]),
-        (PageArea { x: 0, y: 0, width: 0, height: 5 }, vec![]),
-        (PageArea { x: 0, y: 0, width: 2, height: 2 }, vec![0; 3]),
-        (PageArea { x: 0, y: 0, width: 1, height: 1 }, vec![2]),
+    let cell = |y: u16| PageArea { x: 0, y, width: 1, height: 1 };
+    let mut too_many: Vec<PageArea> = (0..25).map(|band| cell(band * 20)).collect();
+    too_many.push(cell(499));
+    for (areas, indices) in [
+        (vec![PageArea { x: 470, y: 0, width: 11, height: 1 }], vec![0; 11]),
+        (vec![PageArea { x: 0, y: 499, width: 1, height: 2 }], vec![0; 2]),
+        (vec![PageArea { x: 0, y: 0, width: 0, height: 5 }], vec![]),
+        (vec![PageArea { x: 0, y: 0, width: 2, height: 2 }], vec![0; 3]),
+        (vec![PageArea { x: 0, y: 0, width: 1, height: 1 }], vec![2]),
+        (vec![PageArea { x: 0, y: 19, width: 1, height: 2 }], vec![0; 2]),
+        (vec![cell(40), cell(20)], vec![0; 2]),
+        (vec![cell(20), cell(39)], vec![0; 2]),
+        (vec![], vec![]),
+        (too_many, vec![0; 26]),
     ] {
-        let message = FromDecoder::FrameArea { page: 0x100, palette: palette.clone(), screen: 0, area, indices };
-        assert!(write_to_core(&mut Vec::new(), &message).is_err(), "{area:?}");
+        let message = FromDecoder::FrameAreas { page: 0x100, palette: palette.clone(), screen: 0, areas: areas.clone(), indices };
+        assert!(write_to_core(&mut Vec::new(), &message).is_err(), "{areas:?}");
     }
-    // Written past the writer's check: an area off the page is refused on reading.
-    let mut payload = vec![0x01, 0x00, 1, 0, 0, 0, 0];
-    for field in [470_u16, 0, 11, 1] {
-        payload.extend_from_slice(&field.to_be_bytes());
-    }
-    payload.extend_from_slice(&[0; 11]);
-    let mut bytes = vec![kinds::KIND_FRAME_AREA];
-    bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
-    bytes.extend_from_slice(&payload);
-    assert!(read_from_decoder(&mut bytes.as_slice()).is_err());
+    let read = |areas: &[[u16; 4]], dots: usize| {
+        let mut payload = vec![0x01, 0x00, 1, 0, 0, 0, 0, u8::try_from(areas.len()).unwrap()];
+        for area in areas {
+            for field in area {
+                payload.extend_from_slice(&field.to_be_bytes());
+            }
+        }
+        payload.extend_from_slice(&vec![0; dots]);
+        let mut bytes = vec![kinds::KIND_FRAME_AREAS];
+        bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(&payload);
+        read_from_decoder(&mut bytes.as_slice())
+    };
+    assert!(read(&[[0, 0, 1, 1]], 1).is_ok(), "the reader's own form, well made");
+    assert!(read(&[[470, 0, 11, 1]], 11).is_err(), "off the page");
+    assert!(read(&[[0, 40, 1, 1], [0, 20, 1, 1]], 2).is_err(), "bands out of order");
+    assert!(read(&[[0, 20, 1, 1], [0, 39, 1, 1]], 2).is_err(), "two in one band");
+    assert!(read(&[[0, 19, 1, 2]], 2).is_err(), "across two bands");
+    assert!(read(&[], 0).is_err(), "no area");
 }
 
 /// Renderer parity PAR-36 item 2: a picture converter's output in a
