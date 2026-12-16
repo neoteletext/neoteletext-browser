@@ -816,6 +816,20 @@ impl Enhancement {
         Ok(())
     }
 
+    /// Whether the local enhancement data of `data` triplets ends with a
+    /// Termination Marker: always, but where no Object Definition follows
+    /// and the data fills every triplet, `LOCAL_TRIPLETS`. EN 300 706
+    /// Annex A.3: "a Termination Marker triplet should be transmitted
+    /// after the local enhancement data, prior to any Object Definition
+    /// triplets"; with no definition after it and no triplet left there is
+    /// nothing to mark, and a receiver reads no further than the last; without this rule a page could
+    /// not reach the engine's `MAX_CONTROLS` (202: five rows of forty
+    /// controls and a sixth of two, beside their six row addresses, every
+    /// triplet; the engine's DEC-8349, the limits audit's T-2), only 201.
+    const fn data_marker(data: usize, no_objects: bool) -> bool {
+        !(no_objects && data >= LOCAL)
+    }
+
     /// The number of triplets [`Self::layout`] would give for the plane
     /// triplets `placed` (as [`placed_in_row`] gives them, row after
     /// row), counted without writing them: the page's running count (G0
@@ -830,7 +844,7 @@ impl Enhancement {
         if data.0 == 0 && self.objects.is_empty() {
             return 0;
         }
-        let mut total = data.0.saturating_add(1);
+        let mut total = data.0.saturating_add(usize::from(Self::data_marker(data.0, self.objects.is_empty())));
         for (_, _, object) in &self.objects {
             total = total.saturating_add(object.elements.len()).saturating_add(1);
         }
@@ -887,8 +901,10 @@ impl Enhancement {
             }
         };
         let mut triplets: Vec<Triplet> = data.iter().map(|element| resolve(ContextId::Page, element)).collect();
-        let ending = if self.objects.is_empty() { TERMINATION_LOCAL_DATA_END } else { TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW };
-        triplets.push(TripletFunction::Termination { kind: ending }.to_triplet());
+        if Self::data_marker(triplets.len(), self.objects.is_empty()) {
+            let ending = if self.objects.is_empty() { TERMINATION_LOCAL_DATA_END } else { TERMINATION_LOCAL_DATA_OBJECTS_FOLLOW };
+            triplets.push(TripletFunction::Termination { kind: ending }.to_triplet());
+        }
         for ((owner, _, object), (_, _, _, number)) in self.objects.iter().zip(&placed) {
             triplets.push(TripletFunction::ObjectDefinition { usage: ObjectUsage(object.usage), kind: object.kind, number: *number }.to_triplet());
             triplets.extend(object.elements.iter().map(|element| resolve(*owner, element)));

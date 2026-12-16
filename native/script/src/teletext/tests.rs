@@ -508,6 +508,14 @@ fn a_call_that_would_pass_the_pages_local_triplets_changes_nothing() {
     assert_eq!(text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &program(LOCAL_TRIPLETS - 1)), Reply::Int(i32::try_from(LOCAL_TRIPLETS - 1).unwrap()));
     assert_eq!(budget(&mut host, "localEnhancementTriplets"), LOCAL_TRIPLETS);
     assert_eq!(triplets(&batch(&mut host)).len(), LOCAL_TRIPLETS);
+    // One triplet more takes the marker's place: with no Local Object
+    // after it, data that fills every triplet needs no Termination Marker
+    // (EN 300 706 Annex A.3), so a page reaches the engine's MAX_CONTROLS
+    // (the limits audit's T-2, the engine's DEC-8349).
+    let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{colour}]"));
+    assert!(matches!(reply, Reply::Int(_)), "{reply:?}");
+    assert_eq!(budget(&mut host, "localEnhancementTriplets"), LOCAL_TRIPLETS);
+    assert_eq!(triplets(&batch(&mut host)).len(), LOCAL_TRIPLETS);
     let reply = text(&mut host, Op::TT_ENHANCEMENT_PROGRAM, &[], &format!("[{colour}]"));
     refused(&mut host, &reply, "LOCAL_TRIPLETS");
     let Reply::Range(message) = &reply else { panic!() };
@@ -615,14 +623,19 @@ fn controls_by_id_are_control_triplets_and_looks_follow_the_engines_numbering() 
     assert_eq!(text(&mut host, Op::TT_REMOVE, &[], "forecast"), Reply::Int(0));
 
     // The page's controls are at most `MAX_CONTROLS`, counted apart from
-    // its sprites (section 5.7; DEC-8009 items 3 and 4): one a cell along
-    // row 10 until they are full, and one more refused by that name,
-    // while a sprite is still made.
-    for column in 0..i32::try_from(MAX_CONTROLS).unwrap() {
-        assert!(matches!(control(&mut host, [10, column, 1, 0], &format!(r#"{{"id":"c{column}"}}"#)), Reply::Int(_)));
+    // its sprites (section 5.7; DEC-8009 items 3 and 4): one a cell, forty
+    // a row from row 1, until they are full (202, every control the 208
+    // local triplets declare beside each row's Set Active Position, the
+    // engine's DEC-8349), and one more refused by that name, while a
+    // sprite is still made.
+    let most = i32::try_from(MAX_CONTROLS).unwrap();
+    let a_row = i32::try_from(COLUMNS).unwrap();
+    for index in 0..most {
+        let reply = control(&mut host, [1 + index / a_row, index % a_row, 1, 0], &format!(r#"{{"id":"c{index}"}}"#));
+        assert!(matches!(reply, Reply::Int(_)), "control {index}: {reply:?}");
     }
     let _ = batch(&mut host);
-    let reply = control(&mut host, [11, 0, 1, 0], r#"{"id":"one-more"}"#);
+    let reply = control(&mut host, [1 + most / a_row, most % a_row, 1, 0], r#"{"id":"one-more"}"#);
     refused(&mut host, &reply, "MAX_CONTROLS");
     let reply =
         text(&mut host, Op::TT_SPRITE, &[], r#"{"id":"s","sprite":{"frames":[{"source":"public","objectNumber":0}],"row":1,"column":1,"rows":1,"columns":1}}"#);
