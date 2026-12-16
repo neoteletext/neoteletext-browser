@@ -24,7 +24,7 @@ use common::{
 };
 use neoteletext_script::Container;
 use neoteletext_script::limits::regis::{MAX_DRAWING_CONTENT_BYTES, MOST_DRAWINGS};
-use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, WASM_MEMORY_BYTES};
+use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES, MEASURED_FULL_REGIS_PAGE_BYTES, WASM_MEMORY_BYTES};
 use neoteletext_script::ops::PointerAction;
 use protocol::script::{Bounds, ContextId, ContextOpen, EventKind, Renderer};
 use receiver::{GOLDEN_FORMAT, Receiver, keep};
@@ -403,17 +403,21 @@ fn a_script_that_fills_every_regis_table_is_held_to_the_hosts_bound() {
     let (made, said) = said.split_once(" defined ").unwrap();
     let (defined, refused) = said.split_once(" refused by ").unwrap();
     let (made, defined) = (made.parse::<usize>().unwrap(), defined.parse::<usize>().unwrap());
+    println!("{made} made, {defined} defined");
     // Each drawing's contents are about 54,000 bytes: past the withdrawn
     // 1 MiB of the page (18 of them). The host holds contents once, so
     // the renderer's MAX_DRAWING_CONTENT_BYTES refuses them before the
-    // host's bound (TODO-8235), and the host's bytes are then what bound
-    // the drawings without contents (TODO-7754 step 3), before the
-    // renderer's drawing records.
+    // host's bound (TODO-8235). Each drawing has a label of 64 bytes, so
+    // its record costs the renderer more than the 345 bytes MOST_DRAWINGS
+    // is derived from: the renderer's MAX_DRAWING_RECORD_BYTES refuses the
+    // drawings, by name, when the call is made and not at the commit
+    // (TODO-8142: before, the host's bound refused them at about 2,300,
+    // charging each drawing a label and frame list at their longest).
     assert!(defined > 18 && made > defined && made < MOST_DRAWINGS, "{made} made, {defined} defined");
-    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_DRAWING_CONTENT_BYTES,MAX_HOST_STATE_BYTES");
+    assert_eq!(refused, "MAX_BATCH_BYTES,MAX_DRAWING_CONTENT_BYTES,MAX_DRAWING_RECORD_BYTES");
     assert_eq!(cost.refused_commits, 0);
-    // The tables are full: what refused the script is the host's bound.
-    assert!(cost.host_bytes > MAX_HOST_STATE_BYTES / 2 && cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
+    // What the host holds with the tables full is within its bound.
+    assert!(cost.host_bytes <= MAX_HOST_STATE_BYTES, "{cost:?}");
 }
 
 /// A `drawing` call whose contents are refused changes nothing (section
@@ -445,7 +449,7 @@ done();
 /// neoteletext-common's conformance page 208 does, to exactly
 /// `MAX_DRAWING_CONTENT_BYTES` (4,194,304), and one byte more is refused
 /// naming that bound. The host holds a drawing's contents once, so the
-/// published bound is reached inside `MAX_HOST_STATE_BYTES` (8,388,608,
+/// published bound is reached inside `MAX_HOST_STATE_BYTES` (8,388,608 then,
 /// section 10.1 rule 7, the security review's finding S-06): rdm
 /// TODO-8235, DEC-8300 item 1. With the host's own copy beside its
 /// terminal's, the host refused the fill at about 3.4 MB of contents.
@@ -496,6 +500,94 @@ setInterval(() => {
     let (used, limit) = host.split_once(" of ").unwrap();
     assert_eq!(limit.parse::<usize>().unwrap(), MAX_HOST_STATE_BYTES);
     assert!(used.parse::<usize>().unwrap() <= MAX_HOST_STATE_BYTES, "{log:?}");
+    assert_eq!(cost.refused_commits, 0, "the receiver takes every commit: {log:?}");
+}
+
+/// A page makes `MOST_DRAWINGS` drawings (12,157), each with the
+/// longest id a script may give (`MAX_ID_BYTES`, 64 bytes), 500 a step
+/// as neoteletext-common's conformance pages 207 and 2F2 make them; one
+/// more is refused naming `MOST_DRAWINGS`; it then moves every one of
+/// them in one step, and fills them with contents to exactly
+/// `MAX_DRAWING_CONTENT_BYTES`, one byte more refused naming that bound.
+/// Both published bounds are reached together inside
+/// `MAX_HOST_STATE_BYTES` (rdm TODO-8142, DEC-8338). Before, the host
+/// charged every drawing a label and a frame list at their longest,
+/// twice, against 8 MiB, and refused the 2,233rd drawing naming
+/// `MAX_HOST_STATE_BYTES`. The host's most bytes after each part are
+/// printed, and held to `MEASURED_FULL_REGIS_PAGE_BYTES`, the measurement
+/// that sets `MAX_HOST_STATE_BYTES`: a change that makes the host hold
+/// more fails here, and the bound is measured again.
+#[test]
+fn the_most_drawings_and_their_most_contents_are_reached_together() {
+    const FILL: &str = r#"/*! nt {"api":3,"renderer":"regis"} */
+const g = nt.regis;
+const drawings = () => nt.budget().renderer.drawings;
+const contents = () => nt.budget().renderer.contentsBytes;
+const hostBytes = () => nt.budget().hostBytes;
+// The longest id a script may give (MAX_ID_BYTES, section 3.9).
+const id = (n) => ("d" + n).padEnd(64, "-");
+const sized = (bytes) => {
+  const extents = Math.min(g.limits.maxPoints, 2 * Math.floor((bytes - 1) / 8));
+  const text = "P" + "[+1][-1]".repeat(extents / 2);
+  return [{ raw: text + " ".repeat(bytes - text.length) }];
+};
+const PROBE = 9;
+const fragment = "P[+1][-1]".padEnd(1 + 8 * (g.limits.maxPoints / 2), " ");
+const step = Array.from({ length: 12 }, () => ({ raw: fragment }));
+let made = 0, filled = 1, overhead = 0, phase = "make", said = "", peak = 0;
+const peaks = [];
+const end = (part) => { peaks.push(part + " " + peak); };
+setInterval(() => {
+  peak = Math.max(peak, hostBytes().used);
+  try {
+    if (phase === "make") {
+      const limit = drawings().limit;
+      for (let index = 0; index < 500 && made < limit; index++) { g.drawing(id(made)); made += 1; }
+      if (made >= limit) { phase = "past"; end("made"); }
+    } else if (phase === "past") {
+      let past = "none";
+      try { g.drawing("one-more"); } catch (error) { past = error.name + ": " + error.message.split(":")[0]; }
+      said = "made " + made + "; past it " + past;
+      phase = "move";
+    } else if (phase === "move") {
+      for (let index = 0; index < made; index++) g.set(id(index), { x: 1 });
+      said += "; moved all";
+      phase = "probe";
+      end("moved");
+    } else if (phase === "probe") {
+      g.define(id(0), sized(PROBE));
+      overhead = contents().used - PROBE;
+      phase = "fill";
+    } else if (phase === "fill") {
+      const { used, limit } = contents();
+      const stepBytes = step.length * (fragment.length + overhead);
+      if (limit - used > stepBytes + 2 * PROBE) { g.define(id(filled++), step); return; }
+      const room = limit - used;
+      let past = "none";
+      try { g.define(id(filled), sized(room - overhead + 1)); } catch (error) { past = error.name + ": " + error.message.split(":")[0]; }
+      g.define(id(filled), sized(room - overhead));
+      said += "; full " + contents().used + " of " + contents().limit + "; past it " + past;
+      phase = "told";
+    } else if (phase === "told") {
+      end("filled");
+      nt.log(said + "; host most " + peaks.join(", ") + " of " + hostBytes().limit);
+      phase = "done";
+    }
+  } catch (error) {
+    if (phase !== "done") { nt.log("refused in " + phase + " at " + made + ": " + error.name + ": " + error.message); phase = "done"; }
+  }
+}, 0);
+"#;
+    let (cost, log) = run_hostile(FILL, 80, true);
+    println!("the most drawings and contents: {cost:?}, {log:?}");
+    assert_eq!(log.len(), 1, "{log:?}");
+    let expected = format!(
+        "made {MOST_DRAWINGS}; past it RangeError: MOST_DRAWINGS; moved all; full {MAX_DRAWING_CONTENT_BYTES} of {MAX_DRAWING_CONTENT_BYTES}; past it RangeError: MAX_DRAWING_CONTENT_BYTES; host most "
+    );
+    let host = log[0].strip_prefix(&expected).unwrap_or_else(|| panic!("the bounds were not reached: {log:?}"));
+    let (_, limit) = host.rsplit_once(" of ").unwrap();
+    assert_eq!(limit.parse::<usize>().unwrap(), MAX_HOST_STATE_BYTES);
+    assert!(cost.host_bytes <= MEASURED_FULL_REGIS_PAGE_BYTES, "{cost:?}");
     assert_eq!(cost.refused_commits, 0, "the receiver takes every commit: {log:?}");
 }
 

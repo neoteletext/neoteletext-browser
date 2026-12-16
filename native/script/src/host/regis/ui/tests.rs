@@ -10,6 +10,7 @@ use crate::host::{Host, Payload, Reply};
 use crate::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use crate::ops::Op;
 use crate::ui::Kind;
+use crate::ui::limits::MAX_UI_OPTION_BYTES;
 
 /// The page context's number in a host call.
 const PAGE: i32 = 2;
@@ -98,19 +99,22 @@ fn a_scripts_own_operations_do_not_reach_a_components_drawings() {
 fn a_component_the_page_has_no_room_for_changes_nothing() {
     let mut host = host();
     assert!(matches!(create(&mut host, Kind::Button, r#"{"text":"Go"}"#), Reply::Int(_)));
-    // The host's bytes are lowered to leave room for sixteen text
-    // components, as one costs, where a menu of ten rows needs about
-    // twenty: what bounds the page's drawings is its bytes (TODO-7754
-    // step 3).
+    // The host's bytes are lowered to leave room for four text
+    // components, as one costs, beside the room every component call
+    // asks for its options (two of `MAX_UI_OPTION_BYTES`), where a menu of
+    // forty rows needs about eighty: what bounds the page's drawings is its
+    // bytes (TODO-7754 step 3). Since drawings are charged at their real
+    // size (TODO-8142) a text costs about 1.4 KB, and sixteen of them were
+    // less than the options' room.
     let held = host.state_bytes();
     assert!(matches!(create(&mut host, Kind::Text, r#"{"text":"room"}"#), Reply::Int(_)));
     let each = host.state_bytes() - held;
-    host.set_limits_for_test(host.state_bytes() + 16 * each, MAX_BATCH_BYTES);
+    host.set_limits_for_test(host.state_bytes() + 2 * MAX_UI_OPTION_BYTES + 4 * each, MAX_BATCH_BYTES);
     let base = host.regis.drawings.len();
     let before = (host.regis.drawings.clone(), host.regis.out.clone(), host.regis.contents, host.regis.ui.nodes.clone(), host.budget(ContextId::Page));
-    // A menu of ten rows wants twenty-seven drawings: one of them is
-    // refused, by ReGIS's own bound, and the ten made are taken back.
-    let items = (0..10).map(|n| format!(r#"{{"text":"item {n}"}}"#)).collect::<Vec<_>>().join(",");
+    // A menu of forty rows wants about a hundred drawings: one of them is
+    // refused, by the host's bound, and those made are taken back.
+    let items = (0..40).map(|n| format!(r#"{{"text":"item {n}"}}"#)).collect::<Vec<_>>().join(",");
     let Reply::Range(message) = create(&mut host, Kind::Menu, &format!(r#"{{"items":[{items}]}}"#)) else { panic!("the menu is refused") };
     assert!(message.starts_with("MAX_HOST_STATE_BYTES: "), "{message}");
     let after = (host.regis.drawings.clone(), host.regis.out.clone(), host.regis.contents, host.regis.ui.nodes.clone(), host.budget(ContextId::Page));

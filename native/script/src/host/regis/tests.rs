@@ -358,6 +358,45 @@ fn ids_and_classes() {
     assert!(matches!(host.call(CHANNEL, Op::RG_SET.number(), &[], Payload::Text(br#"{ "target": "a", "attributes": {} }"#)), Reply::Type(_)));
 }
 
+/// The counts of what the drawings hold and of what the renderer charges
+/// their records, kept as they change, are what counting them all again
+/// gives, through every change that alters it:
+/// made, a class, a label and a frame list given, changed and taken away,
+/// removed, and a refused commit's tables put back (rdm TODO-8142).
+#[test]
+fn the_drawings_held_bytes_are_kept_as_they_change() {
+    let counted_again = |host: &Host| {
+        assert_eq!(host.regis.records, host.regis.drawings.iter().map(Drawing::record_bytes).sum::<usize>());
+        host.regis.drawings.iter().map(Drawing::heap_bytes).sum::<usize>()
+    };
+    let mut host = host();
+    assert_eq!(call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "b" }"#), Reply::Int(1));
+    assert_eq!(call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "c" }"#), Reply::Int(2));
+    let made = call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "a", "drawing": { "class": "rock", "label": "A rock", "frames": ["b", "c", "b"] } }"#);
+    assert_eq!(made, Reply::Int(3));
+    assert_eq!(call(&mut host, Op::RG_SET, &[], r#"{ "target": "b", "attributes": { "parent": "a" } }"#), Reply::Int(1));
+    assert_eq!(host.regis.heap, counted_again(&host));
+    assert!(host.regis.heap > 0);
+    call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "class": "rock stone", "label": "", "frames": ["c"] } }"#);
+    call(&mut host, Op::RG_SET, &[], r#"{ "target": "c", "attributes": { "label": "A longer label than any before" } }"#);
+    assert_eq!(host.regis.heap, counted_again(&host));
+    let _ = sent(&mut host);
+    host.begin_step(1);
+    assert_eq!(call(&mut host, Op::RG_REMOVE, &[], r#""c""#), Reply::Int(1));
+    assert_eq!(host.regis.heap, counted_again(&host));
+    let _ = sent(&mut host);
+    host.begin_step(2);
+    // Sources that name each other: the commit is refused and the tables
+    // are put back as the step began.
+    call(&mut host, Op::RG_DRAWING, &[], r#"{ "id": "d", "drawing": { "label": "Gone again" } }"#);
+    call(&mut host, Op::RG_SET, &[], r#"{ "target": "a", "attributes": { "source": "b" } }"#);
+    call(&mut host, Op::RG_SET, &[], r#"{ "target": "b", "attributes": { "source": "a" } }"#);
+    let after = sent(&mut host);
+    assert!(host.regis_take_failure(ContextId::Page).is_some(), "{after}");
+    assert_eq!(host.regis.drawings.len(), 2);
+    assert_eq!(host.regis.heap, counted_again(&host));
+}
+
 /// The base's commands are sent even when the step's commit is refused,
 /// and the context is told of the refusal (section 6.2; section 6.4,
 /// "Commit").

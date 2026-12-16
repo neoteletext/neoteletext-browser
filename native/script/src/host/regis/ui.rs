@@ -5,7 +5,7 @@
 //! - **a component is a group of numbered drawings** under one top-level
 //!   drawing in the scene layer, which carries its label. They are the
 //!   page's drawings, on the page's own table: they count against
-//!   `MAX_DRAWING_RECORD_BYTES` and `MAX_DRAWING_CONTENT_BYTES` with the
+//!   `MOST_DRAWINGS` and `MAX_DRAWING_CONTENT_BYTES` with the
 //!   script's, and a component the page has no room for is refused by
 //!   that bound's name with nothing changed;
 //! - **what changes is an attribute wherever one will do.** A component
@@ -902,6 +902,9 @@ fn told(program: &[u8]) -> u64 {
 /// the renderer has no room for all of it.
 struct Mark {
     drawings: Vec<Drawing>,
+    /// The places the table had, which a rewind gives it again, so that
+    /// what the host counts it holding is as it was (TODO-8142).
+    places: usize,
     next: [u16; crate::limits::CONTEXTS],
     contents: [usize; crate::limits::CONTEXTS],
     out: usize,
@@ -954,6 +957,7 @@ impl<'a> Components<'a> {
         regis.open_set = None;
         Mark {
             drawings: regis.drawings.clone(),
+            places: regis.drawings.capacity(),
             next: regis.next,
             contents: regis.contents,
             out: regis.out.len(),
@@ -967,6 +971,7 @@ impl<'a> Components<'a> {
     fn rewind(&mut self, mark: Mark) {
         let regis = &mut self.host.regis;
         regis.drawings = mark.drawings;
+        regis.drawings.reserve_exact(mark.places.saturating_sub(regis.drawings.len()));
         regis.index_again();
         regis.next = mark.next;
         regis.contents = mark.contents;

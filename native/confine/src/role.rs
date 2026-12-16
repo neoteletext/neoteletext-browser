@@ -7,7 +7,7 @@ use std::fmt;
 /// (`script-api.md` section 10.6, `SCRIPT_PROCESS_MEMORY_BYTES`): 128 MiB,
 /// twice the 64 MiB of the WebAssembly memory a container may grow to,
 /// which leaves the interpreter's compiled module, the host's state
-/// (`MAX_HOST_STATE_BYTES`, 8 MiB) and the process's own room. The script
+/// (`MAX_HOST_STATE_BYTES`, 24 MiB) and the process's own room. The script
 /// library names the same figure, and the script-host program asserts
 /// that the two agree.
 pub const SCRIPT_MEMORY_BYTES: usize = 128 * 1024 * 1024;

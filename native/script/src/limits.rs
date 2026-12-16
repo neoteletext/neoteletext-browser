@@ -342,11 +342,47 @@ pub const MAX_MIDI_BEND: i32 = 16_383;
 /// by name, so that a batch is always one frame.
 pub const MAX_BATCH_BYTES: usize = protocol::script::batch::MAX_BATCH_BYTES;
 const _: () = assert!(MAX_BATCH_BYTES == neoteletext_web::consts::MAX_FRAME_BYTES);
+/// What the host holds at its most for a ReGIS page that reaches both of
+/// the ReGIS API's published bounds together: `MOST_DRAWINGS` drawings,
+/// each with the longest id (`MAX_ID_BYTES`), every one of them moved in
+/// one step, and `MAX_DRAWING_CONTENT_BYTES` of contents among them.
+/// Measured on 16 December 2026 by the test
+/// `the_most_drawings_and_their_most_contents_are_reached_together`
+/// (`tests/regis.rs`), which holds the host to it: 12,084,245 bytes with
+/// the drawings made, 12,190,063 while they all moved, 16,384,367 with
+/// the contents. The process's resident anonymous memory less its
+/// WebAssembly memory's growth was 16.26 MB at the same point, so the
+/// host's count is its real memory (rdm TODO-8142, DEC-8338). The
+/// heaviest page of any renderer: a NAPLPS page's tables are at most
+/// 65,536 and 65,360 bytes, and a teletext page's are fixed (script-api.md
+/// section 10.6, "Host state by table").
+pub const MEASURED_FULL_REGIS_PAGE_BYTES: usize = 16_384_367;
 /// The most bytes the host holds for one container outside the
 /// WebAssembly memory: tables, staged output, the log, the shared store
 /// (script-api.md section 10.1 rule 7; the security review's finding
-/// S-06, TODO-7272).
-pub const MAX_HOST_STATE_BYTES: usize = 8 * 1024 * 1024;
+/// S-06, TODO-7272). Derivation (rdm TODO-8142, DEC-8338: every published
+/// bound reachable, each bound set by a measured need): a ReGIS page with
+/// its drawings and their contents full
+/// ([`MEASURED_FULL_REGIS_PAGE_BYTES`]), with the network buffers and the
+/// components full beside it, and about 4 MiB more for what has no table
+/// bound of its own (timers, listeners, scopes, the shared store, the log
+/// and running animations), taken up to a whole 24 MiB. It was 8 MiB,
+/// which refused a page at about 2,300 of the 12,157 drawings published
+/// to it. Memory per tab: one container a script host process (the
+/// script-host program holds one), whose operating-system limit
+/// [`SCRIPT_PROCESS_MEMORY_BYTES`] still holds it with the WebAssembly
+/// memory and the scripts' stack (asserted below).
+pub const MAX_HOST_STATE_BYTES: usize = 24 * 1024 * 1024;
+/// The room [`MAX_HOST_STATE_BYTES`] keeps, beside the tables' own
+/// bounds at their fullest, for what is charged its bytes with no table
+/// bound of its own: timers, listeners, scopes, the shared store, the log
+/// and running animations (REQ-7743 item 2). The figure is the part of
+/// the whole 24 MiB the tables leave, about 4 MiB.
+const UNTABLED_ROOM_BYTES: usize = 4 * 1024 * 1024;
+const _: () = assert!(
+    MEASURED_FULL_REGIS_PAGE_BYTES + crate::host::web::limits::MAX_NETWORK_BUFFER_BYTES + crate::ui::limits::MAX_UI_STATE_BYTES + UNTABLED_ROOM_BYTES
+        <= MAX_HOST_STATE_BYTES
+);
 /// The operating system's limit on a script-host process's memory, set by
 /// the program that runs the library (work package F3).
 pub const SCRIPT_PROCESS_MEMORY_BYTES: usize = 128 * 1024 * 1024;

@@ -34,6 +34,7 @@
 
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::sync::Arc;
 
 use neoteletext_rules::animate::{Operation, OperationKind, code};
 use neoteletext_rules::table::{Target, TargetKind};
@@ -46,9 +47,9 @@ use super::{Host, Ints, LEVEL_WARN, Payload, Reply, cost, has_control, no_payloa
 use crate::json::{self, Fields, Path, Value};
 use crate::limits::regis::{
     API_SCREEN_HEIGHT, API_SCREEN_WIDTH, DEFAULT_LAYER, DEFINABLE_LOCATIONS, FIRST_DRAWING_NUMBER, LAST_DRAWING_NUMBER, LAST_PAGE_DRAWING_NUMBER, LAYERS,
-    MACROGRAPHS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_FILL_VERTICES, MAX_FRAME,
-    MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS, MAX_WHEEL_THINGS, MIN_COORDINATE,
-    MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
+    MACROGRAPHS, MAX_COLOUR_NAME_BYTES, MAX_COORDINATE, MAX_CYCLE_PERIOD, MAX_DRAWING_CONTENT_BYTES, MAX_DRAWING_DEPTH, MAX_DRAWING_RECORD_BYTES,
+    MAX_FILL_VERTICES, MAX_FRAME, MAX_ID_BYTES, MAX_LOOK, MAX_MACROGRAPH_BYTES, MAX_OBJECT_FRAMES, MAX_PAINT_RATE, MAX_POINTS, MAX_WATCHED_PAINTINGS,
+    MAX_WHEEL_THINGS, MIN_COORDINATE, MOST_DRAWINGS, OVERLAY_LAYER, PAINT_RATE_UNSET, REGIS_COLOURS,
 };
 use crate::limits::{CONTEXTS, MAX_LABEL_BYTES, MAX_POINTER_OBJECTS};
 use crate::link::Context as _;
@@ -100,20 +101,79 @@ const COLOUR_WRAPPER_BYTES: usize = 6;
 /// which the terminal's own figure says what it holds.
 const HELD_FOR_STAGED_BYTE: usize = 3;
 /// What the host counts as held for a drawing made in this step, until
-/// the commit: its record in the terminal's committed scene and in its
-/// staged scene, each with a label and a frame list at their longest.
-const HELD_FOR_NEW_DRAWING: usize =
-    2 * (regis::limits::DRAWING_RECORD_BYTES + regis::limits::DRAWING_EXTRAS_BYTES + MAX_LABEL_BYTES + MAX_OBJECT_FRAMES * size_of::<u16>());
-/// What the host's own table holds for a drawing, beside its id, classes
-/// and contents (counted as they are): its record now and as the step
-/// began, each with a label at its longest (two bytes of UTF-8 for each
-/// of ISO 8859-1's characters) and a frame list at its longest.
-const TABLE_BYTES_A_DRAWING: usize = 2 * (size_of::<Drawing>() + 2 * MAX_LABEL_BYTES + MAX_OBJECT_FRAMES * size_of::<u16>());
-/// What the map from a script's id to its drawing's number holds for a
-/// drawing, beside the id's own bytes: its entry and the table's control
-/// byte, twice over, since the table keeps at most seven of each eight
-/// places full and grows by doubling (the standard library's `HashMap`).
-const INDEX_BYTES_A_DRAWING: usize = 2 * (size_of::<(Box<str>, u16)>() + 1);
+/// the commit: its record in the terminal's staged scene and, from the
+/// commit, in its committed scene, at the renderer's own figure for an
+/// empty drawing's record (a label and a frame list are counted when
+/// given, [`HELD_FOR_EXTRAS`]). After the commit the terminal's own
+/// figure says what it holds (TODO-8142: the longest label and frame list
+/// were counted for every drawing before).
+const HELD_FOR_NEW_DRAWING: usize = 2 * regis::limits::DRAWING_RECORD_BYTES;
+/// What the host counts as held, until the commit, for a label or a frame
+/// list given to a drawing: the allocation the terminal's staged and
+/// committed scenes each keep them in (their bytes are counted as staged,
+/// [`HELD_FOR_STAGED_BYTE`]).
+const HELD_FOR_EXTRAS: usize = 2 * regis::limits::DRAWING_EXTRAS_BYTES;
+/// The two counts in front of an `Arc`'s value (the standard library's
+/// `ArcInner`): a drawing's id is held in one, shared by the table, the
+/// map from ids and the step's snapshot.
+const SHARED_COUNTS_BYTES: usize = 2 * size_of::<usize>();
+/// The control bytes the standard library's hash map keeps beyond one
+/// for each bucket: one group, so that a probe never wraps (16 on the
+/// targets with SSE2 or NEON, 8 elsewhere; 16 counted).
+const MAP_GROUP_BYTES: usize = 16;
+/// The places a table of drawings is first given, as the standard
+/// library's vector first gives four for a value of this size; the table
+/// then doubles.
+const MIN_DRAWING_PLACES: usize = 4;
+
+/// The memory one allocation of `bytes` holds, the allocator's header and
+/// rounding with it (the renderer's figure, `ALLOCATION_OVERHEAD_BYTES`);
+/// none for none.
+const fn allocation(bytes: usize) -> usize {
+    if bytes == 0 { 0 } else { bytes.saturating_add(regis::limits::ALLOCATION_OVERHEAD_BYTES) }
+}
+
+/// What the renderer charges its drawing records for a drawing with a
+/// label of `label_bytes` (ISO 8859-1, a byte a character) and a frame
+/// list of `frames` entries, as its stage charges them against
+/// `MAX_DRAWING_RECORD_BYTES`: the record, and the allocation that holds
+/// a label and a frame list, once either is given, with each at its
+/// length (`neoteletext-renderer-regis`, `scene/stage.rs`, `create` and
+/// `set_extra`).
+const fn renderer_record_bytes(label_bytes: usize, frames: usize) -> usize {
+    let extras = if label_bytes == 0 && frames == 0 {
+        0
+    } else {
+        regis::limits::DRAWING_EXTRAS_BYTES.saturating_add(allocation(label_bytes)).saturating_add(allocation(frames.saturating_mul(size_of::<u16>())))
+    };
+    regis::limits::DRAWING_RECORD_BYTES.saturating_add(extras)
+}
+
+/// The buckets of the standard library's hash map of `capacity`: a power
+/// of two, at least one more than the capacity, of which at most seven of
+/// each eight are full from eight buckets up.
+fn map_buckets(capacity: usize) -> usize {
+    if capacity == 0 { 0 } else { capacity.saturating_add(1).max(capacity.saturating_mul(8) / 7).next_power_of_two() }
+}
+
+/// The memory the map from ids holds with `buckets`: an entry and a
+/// control byte for each, and one group of control bytes more.
+const fn map_bytes(buckets: usize) -> usize {
+    if buckets == 0 { 0 } else { allocation(buckets.saturating_mul(size_of::<(Arc<str>, u16)>().saturating_add(1)).saturating_add(MAP_GROUP_BYTES)) }
+}
+
+/// What a change to the ReGIS state holds beside the step's output: in
+/// the host's own tables, and in its terminal until the commit.
+#[derive(Clone, Copy, Debug, Default)]
+struct Holds {
+    table: usize,
+    until_commit: usize,
+}
+
+impl Holds {
+    /// A change that holds nothing beside its output.
+    const NONE: Self = Self { table: 0, until_commit: 0 };
+}
 /// The most bytes that wrap a macrograph's definition: `@:A` and `@;`
 /// (VT section 9.1).
 const MACROGRAPH_WRAPPER_BYTES: usize = 5;
@@ -204,8 +264,9 @@ struct Drawing {
     number: u16,
     owner: ContextId,
     /// The id the script gave it (section 3.9); a component's drawing has
-    /// one beginning with a full stop, which no script can name.
-    id: Box<str>,
+    /// one beginning with a full stop, which no script can name. Held once,
+    /// shared by the map from ids and the step's snapshot.
+    id: Arc<str>,
     /// Its class names, space-separated as given.
     class: Box<str>,
     parent: u16,
@@ -252,6 +313,25 @@ struct Drawing {
 }
 
 impl Drawing {
+    /// The memory it holds beside its place in the table: its id, and
+    /// what [`Self::copied_bytes`] gives.
+    fn heap_bytes(&self) -> usize {
+        allocation(SHARED_COUNTS_BYTES.saturating_add(self.id.len())).saturating_add(self.copied_bytes())
+    }
+
+    /// The memory a copy of it allocates beside its place in a table: its
+    /// classes, label and frame list, each at its length (its id is shared).
+    fn copied_bytes(&self) -> usize {
+        allocation(self.class.len())
+            .saturating_add(self.label.as_deref().map_or(0, |label| allocation(label.len())))
+            .saturating_add(self.frames.as_deref().map_or(0, |frames| allocation(size_of_val(frames))))
+    }
+
+    /// What the renderer charges its drawing records for it.
+    fn record_bytes(&self) -> usize {
+        renderer_record_bytes(self.label.as_deref().map_or(0, |label| label.chars().count()), self.frames.as_deref().map_or(0, <[u16]>::len))
+    }
+
     /// Whether it has the class `name`.
     fn has_class(&self, name: &str) -> bool {
         self.class.split(' ').any(|class| class == name)
@@ -301,6 +381,10 @@ struct Macrograph {
 
 /// The tables as a step began, to put back if its commit fails.
 struct Snapshot {
+    /// The memory its copy of the drawings holds: their places, what each
+    /// copy allocated, and the ids of drawings removed since, which only
+    /// it holds now.
+    held: usize,
     macrographs: [Option<Macrograph>; MACROGRAPHS],
     drawings: Vec<Drawing>,
     next: [u16; CONTEXTS],
@@ -346,7 +430,17 @@ pub(super) struct Regis {
     /// The number of each script's drawing by its id, for each context:
     /// what names a drawing in every call (section 3.9), found without
     /// looking through the drawings. A component's drawings have none.
-    ids: [HashMap<Box<str>, u16>; CONTEXTS],
+    ids: [HashMap<Arc<str>, u16>; CONTEXTS],
+    /// The memory the drawings hold beside their places in the table
+    /// (each one's [`Drawing::heap_bytes`]), kept as they change, so that
+    /// counting the host's bytes at every call does not visit every
+    /// drawing.
+    heap: usize,
+    /// What the renderer charges its drawing records for the drawings
+    /// (each one's [`Drawing::record_bytes`]), kept as they change: the
+    /// host refuses by `MAX_DRAWING_RECORD_BYTES` before its commit would
+    /// be refused for it.
+    records: usize,
     /// Where each context's next number is looked for.
     next: [u16; CONTEXTS],
     /// The bytes of contents each context's drawings hold.
@@ -405,6 +499,8 @@ impl Regis {
     pub(super) fn new() -> Self {
         Self {
             drawings: Vec::new(),
+            heap: 0,
+            records: 0,
             ids: Default::default(),
             next: Self::first_numbers(),
             contents: [0; CONTEXTS],
@@ -468,10 +564,17 @@ impl Regis {
         self.ids.get(slot(context))?.get(id).copied()
     }
 
-    /// Makes the map from ids to numbers again from the drawings, after
+    /// Makes the map from ids to numbers, and the counts of what the
+    /// drawings hold and of their records, again from the drawings, after
     /// the drawings were put back as they stood.
     fn index_again(&mut self) {
-        self.ids = Default::default();
+        self.heap = self.drawings.iter().fold(0, |sum, drawing| sum.saturating_add(drawing.heap_bytes()));
+        self.records = self.drawings.iter().fold(0, |sum, drawing| sum.saturating_add(drawing.record_bytes()));
+        // Each map keeps its room: what the host counts it holding is
+        // what it allocated.
+        for ids in &mut self.ids {
+            ids.clear();
+        }
         for drawing in self.drawings.iter().filter(|drawing| !drawing.component) {
             if let Some(ids) = self.ids.get_mut(slot(drawing.owner)) {
                 ids.insert(drawing.id.clone(), drawing.number);
@@ -672,22 +775,80 @@ impl Regis {
             .saturating_add(self.animate.len().saturating_mul(size_of::<Operation>()))
     }
 
-    /// The bytes held beside the step's output: the table, twice; the
-    /// receiver; what the step's operations will add to it; the colour
-    /// names; a failure not yet told; and the bytes checked and waiting for
-    /// the batch.
+    /// The memory the table of drawings holds, at their real sizes
+    /// (TODO-8142): the vector's places, every one it has room for, and
+    /// each drawing's id, classes, label and frame list at their lengths.
+    /// Its contents are not held here: the terminal's figure counts them
+    /// once committed, and what is staged counts them until then.
+    fn table_bytes(&self) -> usize {
+        allocation(self.drawings.capacity().saturating_mul(size_of::<Drawing>())).saturating_add(self.heap)
+    }
+
+    /// Changes drawing `number` by `change`, keeping the count of what
+    /// the drawings hold.
+    fn change_held(&mut self, number: u16, change: impl FnOnce(&mut Drawing)) {
+        let (mut heap, mut records) = (self.heap, self.records);
+        if let Some(drawing) = self.get_mut(number) {
+            heap = heap.saturating_sub(drawing.heap_bytes());
+            records = records.saturating_sub(drawing.record_bytes());
+            change(drawing);
+            heap = heap.saturating_add(drawing.heap_bytes());
+            records = records.saturating_add(drawing.record_bytes());
+        }
+        (self.heap, self.records) = (heap, records);
+    }
+
+    /// Whether the renderer's drawing records have room for drawing
+    /// `number` (none for a drawing not yet made) to be charged `after`,
+    /// or the `RangeError` naming `MAX_DRAWING_RECORD_BYTES`.
+    fn records_fit(&self, number: u16, after: usize) -> Result<(), Reply> {
+        let before = self.get(number).map_or(0, Drawing::record_bytes);
+        if self.records.saturating_sub(before).saturating_add(after) > MAX_DRAWING_RECORD_BYTES {
+            return Err(range("MAX_DRAWING_RECORD_BYTES", "the renderer's drawing records hold as much as they may"));
+        }
+        Ok(())
+    }
+
+    /// The memory the maps from ids hold, each at the buckets its capacity
+    /// gives (the ids themselves are the drawings').
+    fn index_bytes(&self) -> usize {
+        self.ids.iter().fold(0, |sum, ids| sum.saturating_add(map_bytes(map_buckets(ids.capacity()))))
+    }
+
+    /// What a copy of the drawings made now for the step's snapshot holds:
+    /// exactly their places, and what each copy allocates.
+    fn snapshot_drawings_bytes(&self) -> usize {
+        let places = allocation(self.drawings.len().saturating_mul(size_of::<Drawing>()));
+        self.drawings.iter().fold(places, |sum, drawing| sum.saturating_add(drawing.copied_bytes()))
+    }
+
+    /// What making one more drawing of `context` with an id of `id_bytes`
+    /// holds: the table's growth when it is full (it doubles, the new
+    /// places held beside the old while they are moved), the id, the map
+    /// from ids' growth when it is full, and the drawing's records in the
+    /// terminal until the commit.
+    fn new_drawing_holds(&self, context: ContextId, id_bytes: usize, component: bool) -> Holds {
+        let grows = if self.drawings.len() < self.drawings.capacity() {
+            0
+        } else {
+            allocation(self.drawings.capacity().saturating_mul(2).max(MIN_DRAWING_PLACES).saturating_mul(size_of::<Drawing>()))
+        };
+        let index = match self.ids.get(slot(context)) {
+            Some(ids) if !component && ids.len() >= ids.capacity() => map_bytes(map_buckets(ids.capacity().saturating_add(1))),
+            _ => 0,
+        };
+        let id = allocation(SHARED_COUNTS_BYTES.saturating_add(id_bytes));
+        Holds { table: grows.saturating_add(index).saturating_add(id), until_commit: HELD_FOR_NEW_DRAWING }
+    }
+
+    /// The bytes held beside the step's output: the table, its snapshot
+    /// while a step changes it, the maps from ids; the receiver; what the
+    /// step's operations will add to it; the colour names; a failure not
+    /// yet told; and the bytes checked and waiting for the batch.
     pub(super) fn held_bytes(&self) -> usize {
-        // A script's drawing is also in the map from ids, which holds a
-        // copy of its id: counted in the same pass.
-        let mut bytes = self.drawings.iter().fold(self.drawings.len().saturating_mul(TABLE_BYTES_A_DRAWING), |sum, drawing| {
-            let indexed = if drawing.component { 0 } else { INDEX_BYTES_A_DRAWING.saturating_add(drawing.id.len()) };
-            // Its contents are not held here: the terminal's figure counts
-            // them once committed, and what is staged counts them until then.
-            sum.saturating_add(drawing.id.len()).saturating_add(drawing.class.len()).saturating_add(indexed)
-        });
+        let mut bytes = self.table_bytes().saturating_add(self.index_bytes());
         bytes = bytes.saturating_add(self.snapshot.as_ref().map_or(0, |snapshot| {
-            // Drawings removed in the step are still held as they began it.
-            snapshot.drawings.len().saturating_sub(self.drawings.len()).saturating_mul(TABLE_BYTES_A_DRAWING).saturating_add(
+            snapshot.held.saturating_add(
                 snapshot
                     .listens
                     .len()
@@ -738,6 +899,12 @@ impl Regis {
         for drawing in self.drawings.iter().filter(|drawing| numbers.binary_search(&drawing.number).is_ok()) {
             if let Some(held) = self.contents.get_mut(slot(drawing.owner)) {
                 *held = held.saturating_sub(drawing.contents);
+            }
+            self.heap = self.heap.saturating_sub(drawing.heap_bytes());
+            self.records = self.records.saturating_sub(drawing.record_bytes());
+            // The step's snapshot shares its id, and now alone holds it.
+            if let Some(snapshot) = &mut self.snapshot {
+                snapshot.held = snapshot.held.saturating_add(allocation(SHARED_COUNTS_BYTES.saturating_add(drawing.id.len())));
             }
         }
         self.drawings.retain(|drawing| numbers.binary_search(&drawing.number).is_err());
@@ -1081,34 +1248,34 @@ impl Host {
     }
 
     /// Room for `output` more bytes of ReGIS in the step's output and
-    /// `drawings` more drawings, or the `RangeError`; then the step's
-    /// first change keeps the tables as they stood.
-    fn regis_room(&mut self, output: usize, drawings: usize) -> Result<(), Reply> {
-        let needs = self.regis_needs(output, drawings);
+    /// what the change `holds` beside it, or the `RangeError`; then the
+    /// step's first change keeps the tables as they stood.
+    fn regis_room(&mut self, output: usize, holds: Holds) -> Result<(), Reply> {
+        let needs = self.regis_needs(output, holds);
         self.room(needs.held, needs.output)?;
         self.regis_begin_change();
         self.regis.pending = self.regis.pending.saturating_add(needs.until_commit);
         Ok(())
     }
 
-    /// What staging `output` more bytes of ReGIS and making `drawings`
-    /// more drawings add to the host's bytes and to the step's output, as
-    /// [`Self::regis_room`] asks room for them.
-    fn regis_needs(&self, output: usize, drawings: usize) -> Needs {
-        let until_commit = output.saturating_mul(HELD_FOR_STAGED_BYTE).saturating_add(drawings.saturating_mul(HELD_FOR_NEW_DRAWING));
-        let table = drawings.saturating_mul(TABLE_BYTES_A_DRAWING);
+    /// What staging `output` more bytes of ReGIS, with what the change
+    /// `holds` beside them, adds to the host's bytes and to the step's
+    /// output, as [`Self::regis_room`] asks room for them.
+    fn regis_needs(&self, output: usize, holds: Holds) -> Needs {
+        let until_commit = output.saturating_mul(HELD_FOR_STAGED_BYTE).saturating_add(holds.until_commit);
         // Before the snapshot, its cost is the cost of what it would hold.
         let snapshot = if self.regis.snapshot.is_none() {
             self.regis_listens()
                 .len()
                 .saturating_mul(size_of::<(ContextId, i32, EventKind)>())
                 .saturating_add(self.regis.ui.nodes.len().saturating_mul(size_of::<ui::Node>()))
+                .saturating_add(self.regis.snapshot_drawings_bytes())
         } else {
             0
         };
         // The first operation staged brings the step's commit with it.
         let output = if output > 0 && self.regis.out.is_empty() { output.saturating_add(COMMIT.len()) } else { output };
-        Needs { held: until_commit.saturating_add(output).saturating_add(table).saturating_add(snapshot), output, until_commit }
+        Needs { held: until_commit.saturating_add(output).saturating_add(holds.table).saturating_add(snapshot), output, until_commit }
     }
 
     /// The drawings the contexts listen to, and for what.
@@ -1126,6 +1293,7 @@ impl Host {
             let listens = self.regis_listens();
             let regis = &self.regis;
             let snapshot = Snapshot {
+                held: regis.snapshot_drawings_bytes(),
                 macrographs: regis.macrographs.clone(),
                 drawings: regis.drawings.clone(),
                 next: regis.next,
@@ -1515,6 +1683,10 @@ impl Host {
         // 6.4, `layer`).
         let default = if context == ContextId::Channel { OVERLAY_LAYER } else { DEFAULT_LAYER };
         let layer = read.layer.unwrap_or_else(|| u8::try_from(default).unwrap_or(0));
+        // A label or frame list the records have no room for refuses the
+        // call before the drawing is made (section 3.8).
+        let label_bytes = read.label.as_deref().map_or(0, |label| label.chars().count());
+        self.regis.records_fit(0, renderer_record_bytes(label_bytes, read.frames.as_ref().map_or(0, Vec::len)))?;
         let new = NewDrawing {
             parent: read.parent.unwrap_or(0),
             source: read.source.unwrap_or(0),
@@ -1534,8 +1706,8 @@ impl Host {
             // ask room for, together.
             self.regis.contents_fit(0, bytes.len())?;
             let staged = drawing_attributes(&new).len().saturating_add(SET_WRAPPER_BYTES).saturating_add(bytes.len()).saturating_add(DEFINE_WRAPPER_BYTES);
-            let needs = self.regis_needs(staged, 1);
-            self.room(needs.held.saturating_add(id.len()), needs.output)?;
+            let needs = self.regis_needs(staged, self.regis.new_drawing_holds(context, id.len(), self.regis.ui.painting));
+            self.room(needs.held, needs.output)?;
         }
         let number = self.regis_drawing(context, new, id)?;
         // What making it did not give: the looks, the clip, frames, label
@@ -1597,11 +1769,8 @@ impl Host {
             self.regis_label(number, label)?;
         }
         if let Some(class) = &read.class {
-            self.regis_room(0, 0)?;
-            self.room(cost(class), 0)?;
-            if let Some(drawing) = self.regis.get_mut(number) {
-                drawing.class = class.as_str().into();
-            }
+            self.regis_room(0, Holds { table: allocation(class.len()), until_commit: 0 })?;
+            self.regis.change_held(number, |drawing| drawing.class = class.as_str().into());
         }
         Ok(())
     }
@@ -1613,7 +1782,7 @@ impl Host {
             Some([x, y, width, height]) => put(&mut text, format_args!("C(X{x},Y{y},W{width},H{height})")),
             None => text.extend_from_slice(b"C0"),
         }
-        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
+        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), Holds::NONE)?;
         if let Some(drawing) = self.regis.get_mut(number) {
             drawing.clip = clip;
         }
@@ -1634,10 +1803,11 @@ impl Host {
             }
             text.push(b')');
         }
-        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
-        if let Some(drawing) = self.regis.get_mut(number) {
-            drawing.frames = (!frames.is_empty()).then(|| frames.into_boxed_slice());
-        }
+        let label_bytes = self.regis.get(number).and_then(|drawing| drawing.label.as_deref()).map_or(0, |label| label.chars().count());
+        self.regis.records_fit(number, renderer_record_bytes(label_bytes, frames.len()))?;
+        let holds = Holds { table: allocation(size_of_val(frames.as_slice())), until_commit: HELD_FOR_EXTRAS };
+        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), holds)?;
+        self.regis.change_held(number, |drawing| drawing.frames = (!frames.is_empty()).then(|| frames.into_boxed_slice()));
         self.regis.stage_set(number, &text);
         Ok(())
     }
@@ -1662,10 +1832,11 @@ impl Host {
             text.push(byte);
         }
         text.push(b'\'');
-        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
-        if let Some(drawing) = self.regis.get_mut(number) {
-            drawing.label = (!label.is_empty()).then(|| label.into());
-        }
+        let frames = self.regis.get(number).and_then(|drawing| drawing.frames.as_deref()).map_or(0, <[u16]>::len);
+        self.regis.records_fit(number, renderer_record_bytes(length, frames))?;
+        let holds = Holds { table: allocation(label.len()), until_commit: HELD_FOR_EXTRAS };
+        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), holds)?;
+        self.regis.change_held(number, |drawing| drawing.label = (!label.is_empty()).then(|| label.into()));
         self.regis.stage_set(number, &text);
         Ok(())
     }
@@ -1682,7 +1853,7 @@ impl Host {
         let held = self.regis.contents.get(slot(context)).copied().unwrap_or(0);
         let after = held.saturating_sub(before).saturating_add(contents.len());
         self.regis.contents_fit(before, contents.len())?;
-        self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), 0)?;
+        self.regis_room(contents.len().saturating_add(DEFINE_WRAPPER_BYTES), Holds::NONE)?;
         let mut begin = Vec::new();
         put(&mut begin, format_args!("D(B{number})"));
         self.regis.stage(&begin);
@@ -1705,7 +1876,7 @@ impl Host {
     fn regis_remove(&mut self, number: u16) -> Result<usize, Reply> {
         let mut text = Vec::new();
         put(&mut text, format_args!("D(K{number})"));
-        self.regis_room(text.len(), 0)?;
+        self.regis_room(text.len(), Holds::NONE)?;
         let removed = self.regis.with_descendants(number);
         self.regis.stage(&text);
         self.regis_removed(&removed);
@@ -1732,7 +1903,7 @@ impl Host {
                 put(&mut text, format_args!("D(K{})", drawing.number));
             }
         }
-        self.regis_room(text.len(), 0)?;
+        self.regis_room(text.len(), Holds::NONE)?;
         self.regis.stage(&text);
         self.regis_removed(&own);
         Ok(())
@@ -1826,7 +1997,7 @@ impl Host {
                 }
             }
         }
-        self.regis_room(body.len().saturating_add(MACROGRAPH_WRAPPER_BYTES), 0)?;
+        self.regis_room(body.len().saturating_add(MACROGRAPH_WRAPPER_BYTES), Holds::NONE)?;
         self.room(body.len().saturating_add(id.len()), 0)?;
         let mut text = vec![b'@', b':', letter];
         text.extend_from_slice(&body);
@@ -1869,7 +2040,7 @@ impl Host {
                 text.extend_from_slice(&[b'@', b':', letter_of(*index), b'@', b';']);
             }
         }
-        self.regis_room(text.len(), 0)?;
+        self.regis_room(text.len(), Holds::NONE)?;
         self.regis.stage_base(&text);
         for index in indices {
             if let Some(slot) = self.regis.macrographs.get_mut(index) {
@@ -1887,7 +2058,7 @@ impl Host {
             return Err(type_error("only the page context draws on the base (section 6.2)"));
         }
         let bytes = self.regis_encode(context, value, root, Place::Base)?;
-        self.regis_room(bytes.len(), 0)?;
+        self.regis_room(bytes.len(), Holds::NONE)?;
         self.regis.stage_base(&bytes);
         Ok(())
     }
@@ -1947,7 +2118,7 @@ impl Host {
         if context != ContextId::Page {
             return Err(type_error("only the page context sets the output map (section 6.3)"));
         }
-        self.regis_room(colour.len().saturating_add(COLOUR_WRAPPER_BYTES), 0)?;
+        self.regis_room(colour.len().saturating_add(COLOUR_WRAPPER_BYTES), Holds::NONE)?;
         self.room(colour.len(), 0)?;
         if let Some(held) = self.regis.colours.get_mut(location) {
             held.pending = Some(colour);
@@ -1972,8 +2143,9 @@ impl Host {
             return Err(type_error("the channel context draws only in the overlay layer, 3"));
         }
         if regis.drawings.len() >= MOST_DRAWINGS {
-            return Err(range("MAX_DRAWING_RECORD_BYTES", "the renderer's drawing records hold as many drawings as they may"));
+            return Err(range("MOST_DRAWINGS", &format!("a page's two contexts hold at most {MOST_DRAWINGS} drawings together")));
         }
+        regis.records_fit(0, renderer_record_bytes(0, 0))?;
         if parent != 0 && regis.chain(parent).is_none_or(|length| length >= MAX_DRAWING_DEPTH) {
             return Err(range("MAX_DRAWING_DEPTH", &format!("a chain of parents is at most {MAX_DRAWING_DEPTH} drawings")));
         }
@@ -1981,17 +2153,19 @@ impl Host {
             return Err(range("MAX_WHEEL_THINGS", "as many drawings take the wheel as may"));
         }
         let text = drawing_attributes(&new);
-        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 1)?;
-        self.room(id.len(), 0)?;
-        let Some(number) = self.regis.allocate(context) else { return Err(Reply::Error("no drawing number is free".to_owned())) };
         let component = self.regis.ui.painting;
+        // A component's drawing is named by its number after a full stop,
+        // which no script's id can be; its number is not given yet, so the
+        // longest is counted.
+        let id_bytes = if component { CLASS_MARK.len_utf8().saturating_add(LAST_DRAWING_NUMBER.to_string().len()) } else { id.len() };
+        let holds = self.regis.new_drawing_holds(context, id_bytes, component);
+        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), holds)?;
+        let Some(number) = self.regis.allocate(context) else { return Err(Reply::Error("no drawing number is free".to_owned())) };
         let scope = self.context(context).and_then(|held| held.scope_stack.last().copied()).unwrap_or(0);
         let drawing = Drawing {
             number,
             owner: context,
-            // A component's drawing is named by its number after a full
-            // stop, which no script's id can be.
-            id: if component { format!("{CLASS_MARK}{number}").into() } else { id.into() },
+            id: if component { Arc::from(format!("{CLASS_MARK}{number}")) } else { Arc::from(id) },
             class: "".into(),
             parent,
             source,
@@ -2021,9 +2195,15 @@ impl Host {
         };
         let regis = &mut self.regis;
         if !component && let Some(ids) = regis.ids.get_mut(slot(context)) {
-            ids.insert(Box::from(id), number);
+            ids.insert(Arc::clone(&drawing.id), number);
+        }
+        // The table doubles when full, as its room was asked for.
+        if regis.drawings.len() >= regis.drawings.capacity() {
+            regis.drawings.reserve_exact(regis.drawings.capacity().max(MIN_DRAWING_PLACES));
         }
         let at = regis.drawings.binary_search_by_key(&number, |drawing| drawing.number).unwrap_or_else(|at| at);
+        regis.heap = regis.heap.saturating_add(drawing.heap_bytes());
+        regis.records = regis.records.saturating_add(drawing.record_bytes());
         regis.drawings.insert(at, drawing);
         regis.stage_set(number, &text);
         regis.lists_changed |= wheel;
@@ -2157,7 +2337,7 @@ impl Host {
                 }
                 // The host's own, never written to the stream; kept with
                 // the step all the same, to be put back if its commit fails.
-                self.regis_room(0, 0)?;
+                self.regis_room(0, Holds::NONE)?;
                 let regis = &mut self.regis;
                 if let Some(drawing) = regis.get_mut(number) {
                     drawing.wheel = on;
@@ -2190,7 +2370,7 @@ impl Host {
             Property::VISIBLE => &[Animated::Shown],
             _ => &[],
         };
-        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), 0)?;
+        self.regis_room(text.len().saturating_add(SET_WRAPPER_BYTES), Holds::NONE)?;
         self.animations_forgotten(&Subject::RegisDrawing { id: Box::default(), number }, forgotten);
         if let Some(drawing) = self.regis.get_mut(number) {
             change(drawing);
