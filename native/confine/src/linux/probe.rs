@@ -693,3 +693,61 @@ pub fn window_size_request() -> io::Result<()> {
     // alive for the call.
     checked(libc::c_long::from(unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &raw mut size) })).map(drop)
 }
+
+/// What the caller holds of its capabilities and dumpability (TODO-8325):
+/// the effective and permitted sets as `capget(2)` gives them (both words
+/// of version 3), how many capabilities its bounding set still has
+/// (`PR_CAPBSET_READ`), and `PR_GET_DUMPABLE`.
+///
+/// # Errors
+/// As `capget(2)` and `prctl(2)`.
+pub fn capabilities() -> io::Result<(u64, u64, usize, libc::c_int)> {
+    /// `_LINUX_CAPABILITY_VERSION_3` (`include/uapi/linux/capability.h`).
+    const VERSION_3: u32 = 0x2008_0522;
+    let mut header = [VERSION_3, 0_u32];
+    let mut data = [0_u32; 6];
+    // SAFETY: capget reads the header, its version and process 0, and
+    // writes two data records of three words, all alive for the call.
+    checked(unsafe { libc::syscall(libc::SYS_capget, header.as_mut_ptr(), data.as_mut_ptr()) })?;
+    let [effective_low, permitted_low, _, effective_high, permitted_high, _] = data;
+    let effective = u64::from(effective_high) << 32 | u64::from(effective_low);
+    let permitted = u64::from(permitted_high) << 32 | u64::from(permitted_low);
+    let mut bounding = 0_usize;
+    let mut capability: libc::c_ulong = 0;
+    // SAFETY: prctl with PR_CAPBSET_READ takes integers only.
+    while let present @ 0.. = unsafe { libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) } {
+        bounding = bounding.saturating_add(usize::from(present == 1));
+        capability = capability.saturating_add(1);
+    }
+    // SAFETY: prctl with PR_GET_DUMPABLE takes integers only.
+    let dumpable = checked(libc::c_long::from(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }))?;
+    Ok((effective, permitted, bounding, libc::c_int::try_from(dumpable).unwrap_or(-1)))
+}
+
+/// The child of [`thread_in_a_new_network`]: it ends at once, touching
+/// nothing, its thread storage being its parent's.
+extern "C" fn ends_at_once(_argument: *mut libc::c_void) -> libc::c_int {
+    0
+}
+
+/// Starts a thread, by the C library's `clone(2)` on a stack of its own,
+/// that would also be in a network namespace of its own (`CLONE_NEWNET`):
+/// the clone of a thread that carries a namespace flag, which a helper
+/// must not make (TODO-8325). The thread, if made, ends at once.
+///
+/// # Errors
+/// As `clone(2)`.
+pub fn thread_in_a_new_network() -> io::Result<()> {
+    /// The thread's stack, which it barely uses.
+    const STACK_BYTES: usize = 64 * 1024;
+    let mut stack = vec![0_u8; STACK_BYTES];
+    let flags = libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_FILES | libc::CLONE_SIGHAND | libc::CLONE_THREAD | libc::CLONE_SYSVSEM | libc::CLONE_NEWNET;
+    // SAFETY: the stack's top is the end of the buffer, which outlives
+    // the thread: the probe sleeps before it returns, and the thread ends
+    // as it starts; the function takes and touches nothing.
+    let result = unsafe { libc::clone(ends_at_once, stack.as_mut_ptr().add(STACK_BYTES).cast(), flags, std::ptr::null_mut()) };
+    checked(libc::c_long::from(result))?;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    drop(stack);
+    Ok(())
+}

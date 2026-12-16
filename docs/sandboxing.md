@@ -294,6 +294,17 @@ Until 16 December 2026 the seccomp filter was a deny-list: every call it did not
 
 The list was measured on 16 December 2026 by tracing every call of every process of the browser across a teletext page, a ReGIS page, a NAPLPS page, a script page with sound and a live channel, and by running the confine library's tests with the filter logging, instead of ending, each call it did not name. Tests: `an_unlisted_call_ends_every_role_with_a_report` and `the_allow_lists_arguments_hold_in_every_role` (`confine/tests/probe.rs`); on the code before, every role made `syslog`, a priority-inheriting lock, a terminal's window-size request and a System V semaphore.
 
+### 9.13 Linux: no capabilities, no namespaced threads, not dumpable (TODO-8325, DEC-8322)
+
+Each helper makes its namespaces in a user namespace of its own (section 9.2), in which it held every capability: nothing outside the namespace, but inside it a mount, a new namespace, a change of identity or a raw socket. Chromium drops every capability once its namespaces are made (`sandbox/linux/services/credentials.cc`), allows `clone` only with the C library's exact flags for a thread, and makes its processes not dumpable. Since 16 December 2026 each helper, once its namespaces and its own root are made and before Landlock and seccomp (`namespace::drop_capabilities`, `namespace::not_dumpable`, called in `linux::apply` and by the waiter of its process namespace):
+
+- empties its bounding set capability by capability, clears its ambient set, and sets its effective, permitted and inheritable sets empty (`capset(2)`);
+- becomes not dumpable (`PR_SET_DUMPABLE` 0): no core file holds what it read, and processes of other users cannot attach to it; the broker, which owns its user namespace, still reads its `/proc` entries;
+- is refused by seccomp `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `setgroups` and `capset`;
+- may `clone` only with exactly the flags glibc's `pthread_create` passes (`seccomp::thread_flags`); before, any `clone` with `CLONE_THREAD` was let through, so a thread could carry `CLONE_NEWNET` or another namespace flag, and with the capabilities it held the kernel made the namespace.
+
+Test: `no_role_keeps_a_capability_or_starts_a_thread_in_a_namespace` (`confine/tests/probe.rs`): every role's effective and permitted sets are empty, its bounding set holds none, it is not dumpable, and a thread started with `CLONE_NEWNET` is refused. On the code before, every role held all 41 capabilities in all three, was dumpable, and made the thread in a network namespace of its own.
+
 ### 9.11 Linux: Wayland only (DEC-7604, the security review of 3 December 2026, finding P03-3)
 
 On X11 the interface, which draws what comes from the network and is not trusted (decision 20, REQ-675), held the user's X authority, and any X client holding it can type into every other X client through XTEST, a terminal among them, and read what is typed into them through XInput 2 and RECORD: a compromise of the interface was a compromise of the user's account. An untrusted X authority does not help: GNOME's Xwayland has no SECURITY extension, and winit's X11 back end stops when XInput 2 or XKB is refused, which an untrusted client is. So the Linux browser runs only in a Wayland session.

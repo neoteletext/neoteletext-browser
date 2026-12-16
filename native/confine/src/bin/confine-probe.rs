@@ -454,6 +454,22 @@ mod linux {
         println!("PROBE call={}", outcome(result, "ran"));
     }
 
+    /// What the probe finds of a file outside its paths (TODO-8324), its own
+    /// capabilities and dumpability, and a thread with a namespace flag
+    /// (TODO-8325), as the fields of its line.
+    fn identity_and_attributes(outside: Option<&Path>) -> String {
+        let held = probe::capabilities().map_or_else(
+            |error| format!("failed ({error})"),
+            |(effective, permitted, bounding, dumpable)| format!("effective:{effective:x} permitted:{permitted:x} bounding:{bounding} dumpable:{dumpable}"),
+        );
+        let namespaced_thread = match probe::thread_in_a_new_network() {
+            Ok(()) => String::from("made"),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) => format!("failed ({error})"),
+        };
+        format!("outside-attributes={}; capabilities={held}; namespaced-thread={namespaced_thread}", attributes(outside))
+    }
+
     /// What became of making POSIX shared memory (`shm_open(3)`).
     fn posix_shared_memory() -> String {
         // POSIX shared memory, as `shm_open(3)` makes it: the interface's
@@ -718,7 +734,7 @@ mod linux {
         let executable = executable_memory();
         let home_escape = super::escape(home.as_deref());
         let outside_escape = super::escape(outside.as_deref());
-        let outside_attributes = attributes(outside.as_deref());
+        let identity = identity_and_attributes(outside.as_deref());
         let allowed = super::allowed(&readable);
         let other = other_process(other);
         println!(
@@ -726,7 +742,7 @@ mod linux {
              special={special}; {reached}; x-authority={x_authority}; {executable}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
              netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; fsopen={fsopen}; open-tree={open_tree}; terminal={typed}; \
-             signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; outside-attributes={outside_attributes}; allowed={allowed}; other-process={other}"
+             signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; {identity}; allowed={allowed}; other-process={other}"
         );
     }
 }

@@ -755,6 +755,27 @@ fn the_allow_lists_arguments_hold_in_every_role() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// TODO-8325 (DEC-8322; `sandboxing.md` section 9.13): no role, under its
+/// real confinement, keeps a capability in its own user namespace, in its
+/// effective, permitted or bounding set, or can be dumped, or can start a
+/// thread that carries a namespace flag (`CLONE_NEWNET`): the filter lets
+/// `clone` through only with the C library's own flags for a thread. On
+/// the code before, every role held every capability of its namespace,
+/// was dumpable, and made the thread in a network namespace of its own.
+#[test]
+fn no_role_keeps_a_capability_or_starts_a_thread_in_a_namespace() {
+    let mut kept = Vec::new();
+    for role in EVERY_ROLE {
+        let line = probe(role, &[]);
+        let held = field(&line, "capabilities=");
+        let thread = field(&line, "namespaced-thread=");
+        if held != "effective:0 permitted:0 bounding:0 dumpable:0" || thread != "refused" {
+            kept.push(format!("{role}: capabilities={held}; namespaced-thread={thread}"));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n"));
+}
+
 /// DEC-7471 item 6 (REQ-7508, TODO-7513): no role, under its real
 /// confinement, can read another process's entries in `/proc` (its
 /// environment, command line, `stat` and `status`) or see another process

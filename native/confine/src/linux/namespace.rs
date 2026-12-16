@@ -48,6 +48,78 @@ pub(super) fn network_namespace(own_processes: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `_LINUX_CAPABILITY_VERSION_3` (`include/uapi/linux/capability.h`): the
+/// version of `capget(2)` and `capset(2)` with two 32-bit words per set.
+const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+/// `struct __user_cap_header_struct` (`include/uapi/linux/capability.h`).
+#[repr(C)]
+struct CapabilityHeader {
+    /// [`CAPABILITY_VERSION_3`].
+    version: u32,
+    /// The process, 0 for the caller.
+    pid: libc::c_int,
+}
+
+/// `struct __user_cap_data_struct` (`include/uapi/linux/capability.h`):
+/// one 32-bit word of each set; version 3 takes two.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilityData {
+    /// The effective set's word.
+    effective: u32,
+    /// The permitted set's word.
+    permitted: u32,
+    /// The inheritable set's word.
+    inheritable: u32,
+}
+
+/// Drops every capability the helper holds in its own user namespace
+/// (TODO-8325, DEC-8322; `sandboxing.md` section 9.13): the bounding set,
+/// the ambient set, and the effective, permitted and inheritable sets, so
+/// that nothing the helper does from here on is privileged even within its
+/// own namespaces: no mount, no namespace, no change of identity, no raw
+/// socket. Called once the namespaces and the own root are made, which
+/// need them, and before Landlock and seccomp.
+pub(super) fn drop_capabilities() -> Result<(), String> {
+    // The bounding set, each capability from the first until the kernel
+    // knows no more (`PR_CAPBSET_READ` fails with EINVAL past the last).
+    let mut capability: libc::c_ulong = 0;
+    loop {
+        // SAFETY: prctl with PR_CAPBSET_READ takes integers only.
+        let present = unsafe { libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) };
+        if present < 0 {
+            break;
+        }
+        // SAFETY: as above, with PR_CAPBSET_DROP.
+        if present == 1 && unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) } != 0 {
+            return Err(format!("cannot drop capability {capability} from its bounding set: {}", std::io::Error::last_os_error()));
+        }
+        capability = capability.checked_add(1).ok_or("more capabilities than a number holds")?;
+    }
+    // SAFETY: prctl with PR_CAP_AMBIENT takes integers only.
+    if unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) } != 0 {
+        return Err(format!("cannot clear its ambient capabilities: {}", std::io::Error::last_os_error()));
+    }
+    let mut header = CapabilityHeader { version: CAPABILITY_VERSION_3, pid: 0 };
+    let empty = [CapabilityData::default(); 2];
+    // SAFETY: capset reads the header and the two data records, alive for
+    // the call.
+    if unsafe { libc::syscall(libc::SYS_capset, &raw mut header, empty.as_ptr()) } != 0 {
+        return Err(format!("cannot drop its capabilities: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// The helper is not dumpable (TODO-8325): no core file of its memory is
+/// written when it crashes, which would hold what it read of a channel,
+/// and the processes of other users cannot attach to it; the broker, which
+/// owns the helper's user namespace, still reads its `/proc` entries.
+pub(super) fn not_dumpable() -> Result<(), String> {
+    // SAFETY: prctl with PR_SET_DUMPABLE takes integers only.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
+}
+
 /// The helper is killed when its parent, the broker, ends, however it
 /// ends (finding F-34): otherwise a helper of a broker that crashed lives
 /// on, reparented, with its sandbox but with no one to end it. The signal

@@ -90,6 +90,9 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
     }
     runtime::own_root(role, writable).map_err(|error| format!("cannot make its own root: {error}"))?;
     report.layers.push(String::from("own root"));
+    // Once nothing more is mounted or made (TODO-8325).
+    namespace::drop_capabilities().map_err(|error| format!("cannot drop its capabilities: {error}"))?;
+    namespace::not_dumpable().map_err(|error| format!("cannot stop being dumpable: {error}"))?;
     landlock::landlock(role, writable).map_err(|error| format!("cannot apply Landlock: {error}"))?;
     report.layers.push(String::from("Landlock"));
     let arch = seccomp::architecture().ok_or("no system-call filter exists for this architecture")?;
@@ -102,6 +105,8 @@ pub(crate) fn apply(role: Role, writable: Option<&Path>) -> Result<Report, Strin
 /// process namespace (`processes`): a decoder's, as it reads nothing and
 /// connects nowhere.
 fn confine_waiter() -> Result<(), String> {
+    namespace::drop_capabilities()?;
+    namespace::not_dumpable()?;
     landlock::landlock(Role::Decoder, None)?;
     let arch = seccomp::architecture().ok_or("no system-call filter exists for this architecture")?;
     seccomp::seccomp(Role::Decoder, arch)

@@ -62,6 +62,19 @@ const DENIED: &[libc::c_long] = &[
     libc::SYS_fsconfig,
     libc::SYS_fsmount,
     libc::SYS_fspick,
+    // A change of identity or of capabilities (TODO-8325): every
+    // capability is dropped before this filter (`namespace`), and
+    // none of these is any helper's to use.
+    libc::SYS_setuid,
+    libc::SYS_setgid,
+    libc::SYS_setreuid,
+    libc::SYS_setregid,
+    libc::SYS_setresuid,
+    libc::SYS_setresgid,
+    libc::SYS_setfsuid,
+    libc::SYS_setfsgid,
+    libc::SYS_setgroups,
+    libc::SYS_capset,
     // Kernel interfaces a helper has no use for.
     libc::SYS_io_uring_setup,
     libc::SYS_io_uring_enter,
@@ -147,12 +160,14 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
     rules.insert(number(libc::SYS_ioctl), terminal()?);
     signals(&mut rules)?;
     other_processes(&mut rules)?;
-    // A new process, but not a new thread: clone without CLONE_THREAD.
-    let thread_flag = u64::try_from(libc::CLONE_THREAD).map_err(|_| "CLONE_THREAD")?;
-    let not_a_thread =
-        SeccompRule::new(vec![SeccompCondition::new(0, SeccompCmpArgLen::Qword, SeccompCmpOp::MaskedEq(thread_flag), 0).map_err(|error| error.to_string())?])
+    // A new thread only, with exactly the flags the C library's
+    // `pthread_create` gives it (TODO-8325): any other `clone` is a new
+    // process, or a thread that would carry a namespace flag such as
+    // `CLONE_NEWNET` into a namespace of its own.
+    let not_a_plain_thread =
+        SeccompRule::new(vec![SeccompCondition::new(0, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, thread_flags()?).map_err(|error| error.to_string())?])
             .map_err(|error| error.to_string())?;
-    rules.insert(number(libc::SYS_clone), vec![not_a_thread]);
+    rules.insert(number(libc::SYS_clone), vec![not_a_plain_thread]);
     sockets(role, &mut rules)?;
     // No persona but the one it has, in any role (TODO-8323): only the
     // query, so `READ_IMPLIES_EXEC`, under which every readable mapping is
@@ -231,6 +246,25 @@ fn file_attributes(role: Role, rules: &mut BTreeMap<i64, Vec<SeccompRule>>) {
     if !matches!(role, Role::Core | Role::Updater) {
         rules.insert(number(libc::SYS_fchmod), always());
     }
+}
+
+/// The flags of a thread as the C library's `pthread_create` makes one on
+/// Linux (glibc's `sysdeps/unix/sysv/linux/createthread.c`, `clone_flags`),
+/// the one `clone` a helper may make (TODO-8325): the same memory, file
+/// system information, descriptors, signal handlers and System V semaphore
+/// undo, as a thread of this process, with its thread storage and the
+/// thread number written for the parent and cleared for the child.
+pub(super) fn thread_flags() -> Result<u64, String> {
+    let flags = libc::CLONE_VM
+        | libc::CLONE_FS
+        | libc::CLONE_FILES
+        | libc::CLONE_SIGHAND
+        | libc::CLONE_THREAD
+        | libc::CLONE_SYSVSEM
+        | libc::CLONE_SETTLS
+        | libc::CLONE_PARENT_SETTID
+        | libc::CLONE_CHILD_CLEARTID;
+    u64::try_from(flags).map_err(|_| String::from("a thread's flags"))
 }
 
 /// Sockets: none for a decoder or the trusted core; for the others, a

@@ -138,6 +138,9 @@ const EVERY_ROLE: &[libc::c_long] = &[
     libc::SYS_getegid,
     libc::SYS_getresuid,
     libc::SYS_getresgid,
+    // Reading its own capabilities, which every role has dropped
+    // (TODO-8325): nothing to learn but that they are gone.
+    libc::SYS_capget,
     libc::SYS_uname,
     libc::SYS_sysinfo,
 ];
@@ -193,8 +196,10 @@ const FUTEX_PRIORITY_INHERITANCE: [u64; 6] = [6, 7, 8, 11, 12, 13];
 /// `PR_GET_NAME`), whether the process may be dumped (`PR_GET_DUMPABLE`),
 /// no new privileges, which only narrows (`PR_SET_NO_NEW_PRIVS`,
 /// `PR_GET_NO_NEW_PRIVS`), as the reference model and the C
-/// library use them; `PR_SET_VMA` only to name an anonymous mapping, below.
-const PRCTL_OPTIONS: [u64; 5] = [15, 16, 3, 38, 39];
+/// library use them; whether a capability is in its bounding set
+/// (`PR_CAPBSET_READ`), which every role has emptied (TODO-8325);
+/// `PR_SET_VMA` only to name an anonymous mapping, below.
+const PRCTL_OPTIONS: [u64; 6] = [15, 16, 3, 38, 39, 23];
 
 /// The `madvise(2)` advice allowed: normal, random, sequential, will
 /// need, do not need, free, remove (the reference model's list); huge pages or not,
