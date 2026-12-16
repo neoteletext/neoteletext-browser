@@ -9,12 +9,16 @@
 
 use libfuzzer_sys::fuzz_target;
 use naplps::{Refusal, Validator};
-use neoteletext_script::host::naplps::limits::MAX_PAINTER_WORDS;
+use neoteletext_script::limits::MAX_HOST_BYTES;
 use neoteletext_script::host::naplps::program::Paint;
 use neoteletext_script::host::naplps::writer::{NoDefinitions, Painter, Target};
 
 /// The most calls one input gives.
 const MAX_CALLS: usize = 256;
+/// The most words of a painter program: a host call's payload
+/// (`MAX_HOST_BYTES`) of four-byte whole numbers, the one bound on a
+/// program's length.
+const MAX_PAINTER_WORDS: usize = MAX_HOST_BYTES / size_of::<i32>();
 /// Whole numbers at the edges of the painter's ranges: the canvas's
 /// sides, the places an operand reaches, the bounds on counts.
 const EDGES: [i32; 24] = [0, 1, -1, 2, 3, 15, 16, 63, 64, 128, 539, 540, 541, 958, 959, 960, 961, -959, -960, -961, 1_079, 1_080, 4_096, i32::MAX];

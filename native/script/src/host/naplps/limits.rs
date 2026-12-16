@@ -43,13 +43,6 @@ pub const MAX_COLOUR_NAME_BYTES: usize = crate::limits::MAX_LABEL_BYTES;
 /// The most redefinitions of one colour entry in a second (section 10.5),
 /// which every renderer holds: the script library's one definition.
 pub use crate::limits::MAX_COLOUR_SETS_PER_SECOND;
-/// The most blink processes: one for every pair of the colour map's
-/// entries, the renderer's `blink_pairs` (ANSI X3.110-1983 section
-/// 5.3.2.7.4; REQ-7743 item 4), which replaced its count of 32.
-pub const MAX_BLINKS: usize = naplps::limits::blink_pairs(PALETTE_BITS as u32);
-/// The longest interval of a blink, in tenths of a second: an operand
-/// byte's six bits (ANSI X3.110-1983 section 5.3.2.7).
-pub const MAX_BLINK_TENTHS: i32 = 63;
 /// The shortest cycle of a blink that flashes (section 10.5): the script
 /// library's one definition.
 pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
@@ -88,8 +81,6 @@ pub const NAPLPS_MAX_IMAGE_HEIGHT: i32 = {
     let rows = rows as i32;
     rows
 };
-/// The most words of a painter program (section 10.6).
-pub const MAX_PAINTER_WORDS: usize = 65_536;
 /// The most points of a polyline: the library's one bound.
 pub use crate::limits::MAX_POINTS;
 /// The most vertices of a polygon (the renderer's bound, by name).
@@ -106,17 +97,15 @@ pub const MAX_MASK_DOTS: i32 = whole(MASK_SIDE);
 /// WAIT whole (it withdrew its budget of WAIT ticks, `WAIT_BUDGET_TICKS`),
 /// and a WAIT's tenths are the sum of its interval bytes, six bits each
 /// (ANSI X3.110-1983 section 5.3.2.8), so the longest is one PDI of the
-/// renderer's `MAX_PDI_BYTES`, its format byte and then intervals of 63
-/// (REQ-7743 item 4).
+/// renderer's `MAX_PDI_BYTES`, its format byte and then intervals of the
+/// most one byte holds, `MAX_TENTHS_A_BYTE` (REQ-7743 item 4).
 pub const MAX_WAIT_TENTHS: i32 = {
-    let tenths = (MAX_PDI_BYTES - 1) * WAIT_INTERVAL_TENTHS;
+    let tenths = (MAX_PDI_BYTES - 1) * super::stream::MAX_TENTHS_A_BYTE as usize;
     assert!(tenths <= i32::MAX as usize);
     #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "the assertion above holds it to 31 bits")]
     let whole = tenths as i32;
     whole
 };
-/// The most tenths of one interval byte of a WAIT: six bits.
-pub const WAIT_INTERVAL_TENTHS: usize = 63;
 
 /// The text grid: the renderer's 80 columns of 12 dots by 27 rows of 20
 /// lines (DEC-7716 item 4).
@@ -132,8 +121,6 @@ pub const LAST_TEXT_ROW: i32 = whole(TEXT_ROWS) - 1;
 
 const _: () = assert!(CELL_DOTS * GRID_COLUMNS == CANVAS_WIDTH && CELL_LINES * (LAST_TEXT_ROW + 1) == CANVAS_HEIGHT && LAST_TEXT_ROW == 26);
 const _: () = assert!(NAPLPS_MAX_IMAGE_HEIGHT == 128);
-// A painter program is one payload of a host call.
-const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= crate::limits::MAX_HOST_BYTES);
 // An image's rows of four bits a pel, each padded to a whole byte, fit one PDI.
 const _: () = assert!(NAPLPS_MAX_IMAGE_PELS + NAPLPS_MAX_IMAGE_HEIGHT as usize <= MAX_PDI_BYTES);
 // A polygon's operands, six bytes a vertex, fit one PDI.
@@ -188,7 +175,5 @@ const _: () = assert!(MAX_OBJECT_FRAMES <= MAX_FRAME as usize + 1 && MAX_OBJECT_
 // decoder reads: the same body bound and the same most frames an object.
 const _: () = assert!(naplps::limits::OBJECTS_RECORD_MAX_BODY_BYTES == neoteletext_web::records::naplps_objects::MAX_BYTES);
 const _: () = assert!(naplps::limits::OBJECTS_RECORD_MOST_FRAMES == neoteletext_web::records::naplps_objects::MAX_OBJECT_FRAMES);
-// One WAIT's operand fits one PDI.
-const _: () = assert!(WAIT_INTERVAL_TENTHS == 0x3F);
 // A symbol's handle holds its slot in eight bits.
 const _: () = assert!(DEFINABLE_CODES <= 256);
