@@ -331,7 +331,7 @@ pub fn menu_item(number: usize) -> Option<&'static MenuItem> {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    install, install_menu_bar, install_opener, pointer_in_view, reduced_motion, set, set_about, set_aspect, set_full_screen, set_icon, yield_activation,
+    install, install_menu_bar, install_opener, pointer_in_window, reduced_motion, set, set_about, set_aspect, set_full_screen, set_icon, yield_activation,
 };
 
 /// Elsewhere there is no menu bar: the menu button's menu is its

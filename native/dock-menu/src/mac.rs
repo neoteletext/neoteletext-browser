@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, ffi, msg_send, msg_send_id, mutability, sel};
 use objc2_app_kit::{
-    NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSApplication, NSControlStateValueOn, NSEventModifierFlags, NSImage,
-    NSLeftArrowFunctionKey, NSMenu, NSMenuItem, NSRightArrowFunctionKey, NSView, NSWorkspace,
+    NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSApplication, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSImage,
+    NSLeftArrowFunctionKey, NSMenu, NSMenuItem, NSRightArrowFunctionKey, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSBundle, NSData, NSDictionary, NSInteger, NSObject, NSObjectProtocol, NSString, NSURL};
 
@@ -479,19 +479,29 @@ pub fn install_opener(open: impl Fn(Vec<String>) + 'static) {
     app.setDelegate(Some(&delegate));
 }
 
-/// Where the pointer is now in the view at `view`, in points from its top
-/// left: winit's events do not follow a drag from another application.
-/// `view` is the address of a live `NSView` of this process, as the window
-/// handle gives it. Off the main thread, or outside a window, there is none.
+/// Where the pointer is now in this application's window under it, in
+/// points from the top left of the window's content view, when the window
+/// in front at the pointer is this application's: winit's events
+/// do not follow a drag from another application. Off the main thread, or
+/// over no window of this application, there is none. It takes no address
+/// of a view: a safe function that read whatever address its caller gave
+/// let safe code read any memory (P07-1 of the security review of 3
+/// December 2026, TODO-7595); the window is the window server's answer.
 #[must_use]
-pub fn pointer_in_view(view: usize) -> Option<(f64, f64)> {
-    MainThreadMarker::new()?;
-    // SAFETY: the caller gives the address of a view its window holds alive, on the
-    // main thread, as checked, for the length of this call.
-    let view: &NSView = unsafe { (view as *const NSView).as_ref() }?;
-    let window = view.window()?;
-    // SAFETY: reads a live window's own property, with no requirements.
-    let point = view.convertPoint_fromView(unsafe { window.mouseLocationOutsideOfEventStream() }, None);
+pub fn pointer_in_window() -> Option<(f64, f64)> {
+    let mtm = MainThreadMarker::new()?;
+    // SAFETY: a class property of the pointer's place on the screen, read
+    // on the main thread, as checked, with no other requirement.
+    let at = unsafe { NSEvent::mouseLocation() };
+    // SAFETY: the window server's front-most window at a point of the
+    // screen, any application's, asked on the main thread, as checked;
+    // 0 asks from the top.
+    let number = unsafe { NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, mtm) };
+    // SAFETY: a window of this application by its number, or none when the
+    // window there is another application's, asked on the main thread.
+    let window = unsafe { NSApplication::sharedApplication(mtm).windowWithWindowNumber(number) }?;
+    let view = window.contentView()?;
+    let point = view.convertPoint_fromView(window.convertPointFromScreen(at), None);
     let y = if view.isFlipped() { point.y } else { view.bounds().size.height - point.y };
     Some((point.x, y))
 }

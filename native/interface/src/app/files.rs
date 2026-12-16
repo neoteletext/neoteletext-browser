@@ -54,10 +54,8 @@ impl App {
     #[cfg_attr(target_os = "linux", allow(clippy::unused_self, reason = "Linux takes no drops"))]
     fn pointer_in_drag(&self) -> Option<Point> {
         #[cfg(target_os = "macos")]
-        if let Some(graphics) = &self.view.graphics
-            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&*graphics.window)
-            && let winit::raw_window_handle::RawWindowHandle::AppKit(view) = handle.as_raw()
-            && let Some((x, y)) = dock_menu::pointer_in_view(view.ns_view.as_ptr() as usize)
+        if self.view.graphics.is_some()
+            && let Some((x, y)) = dock_menu::pointer_in_window()
         {
             return Some(Point::new(x, y));
         }
