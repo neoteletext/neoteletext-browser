@@ -305,12 +305,10 @@ fn the_operations_write_the_stream() {
     at(&mut host, 3);
     assert_eq!(call(&mut host, Op::NP_DEFINE_MACRO, r#"{ "id": "dot", "instructions": [{ "op": "point", "to": [[0, 0]] }] }"#), Reply::Undefined);
     assert_eq!(host.take_batch(0, &[]).naplps, None);
-    // A repaint within NAPLPS_REPAINT_TICKS of the first generation is
-    // held, never thrown, and goes out when the rate allows.
+    // A repaint goes out in its own step, a few ticks after the first
+    // generation (DEC-8338).
     at(&mut host, 4);
     assert_eq!(call(&mut host, Op::NP_REPAINT, r#"[{ "op": "macro", "id": "dot" }]"#), Reply::Undefined);
-    assert_eq!(host.take_batch(0, &[]).naplps, None);
-    at(&mut host, NAPLPS_REPAINT_TICKS);
     let append = host.take_batch(0, &[]).naplps.unwrap();
     assert!(append.new_generation);
     let bytes = &append.bytes;
@@ -318,6 +316,26 @@ fn the_operations_write_the_stream() {
     assert!(bytes.windows(8).any(|window| window == [0x3E, 0x44, 0x3C, 0x49, 0x49, 0x49, SUB, 0x1F]), "the entry again, then NSR: {bytes:02X?}");
     assert!(bytes.windows(8).any(|window| window == [0x1B, 0x2B, 0x7A, 0x1D, 0x20, 0x1B, 0x2B, 0x7D]), "the call: {bytes:02X?}");
     reads_clean(bytes);
+}
+
+/// TODO-7754 step 5, DEC-8338: a script's repaints are not held to a count
+/// of ticks between generations. Two repaints ten ticks apart each go out
+/// in their own step as a new generation; the decoder's drawing meter,
+/// rebuild meter and repaint meter (REQ-7617) pace what they cost. Before,
+/// the second was held until thirty ticks had passed (`NAPLPS_REPAINT_TICKS`).
+#[test]
+fn repaints_ten_ticks_apart_each_go_out_as_a_generation() {
+    let mut host = host();
+    assert_eq!(call(&mut host, Op::NP_PAINT, r#"[{ "op": "pointSet", "to": [0.5, 0.25] }]"#), Reply::Undefined);
+    assert!(host.take_batch(0, &[]).naplps.unwrap().new_generation);
+    for tick in [10, 20] {
+        at(&mut host, tick);
+        assert_eq!(call(&mut host, Op::NP_REPAINT, r#"[{ "op": "pointSet", "to": [0.25, 0.25] }]"#), Reply::Undefined);
+        let append = host.take_batch(0, &[]).naplps.expect("the repaint goes out in its own step");
+        assert!(append.new_generation, "tick {tick}");
+        assert_eq!(&append.bytes[..4], &[SO, 0x20, 0x7F, 0x7F], "RESET with both bytes 7/15");
+        reads_clean(&append.bytes);
+    }
 }
 
 /// The objects record by id (section 7.10): the unit screen as whole

@@ -50,8 +50,6 @@ pub const MAX_BLINK_TENTHS: i32 = 63;
 /// library's one definition.
 pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 
-/// The ticks between two generations (section 10.6).
-pub const NAPLPS_REPAINT_TICKS: u64 = 30;
 // A callback's NAPLPS has no bound of its own (DEC-8338): it withdrew
 // `NAPLPS_MAX_BYTES_PER_CALLBACK`, 65,536 bytes, a figure from the first
 // prototype never measured against a cost (TODO-7754 calls it a proxy).

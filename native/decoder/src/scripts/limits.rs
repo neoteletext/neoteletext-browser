@@ -19,9 +19,13 @@ pub const MAX_MANIFEST_BYTES: usize = 4096;
 /// section 10.5): four batches at their bound.
 pub const MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND: usize = 1024 * 1024;
 const _: () = assert!(MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND >= protocol::script::batch::MAX_BATCH_BYTES, "a batch at its bound is within a second's output");
-/// The fewest ticks between two generations of a page's NAPLPS picture
-/// (`NAPLPS_REPAINT_TICKS`, section 10.5): half a second.
-pub const NAPLPS_REPAINT_TICKS: u64 = 30;
+// A page's NAPLPS generations have no count of ticks between them
+// (DEC-8338; TODO-7754 step 5 withdrew `NAPLPS_REPAINT_TICKS`, 30 ticks,
+// here and in the script library in one change): a generation's drawing
+// is held by the drawing meter below, its terminal begun afresh by the
+// rebuild meter and its composing by the repaint meter (REQ-7617), which
+// measure what it costs; a count of ticks measured nothing, and only a
+// subverted script host ever met this copy of it.
 /// The NAPLPS renderer's work a channel's scripts may have it do in a
 /// second of ticks, drawing what they append to the open page's stream
 /// (`NAPLPS_DRAWING_WORK_PER_SECOND`; DEC-8009 item 2, REQ-7743 item 2: the

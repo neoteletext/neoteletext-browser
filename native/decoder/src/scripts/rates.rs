@@ -32,7 +32,7 @@ use protocol::script::batch::TeletextSettings;
 
 use super::limits::{
     MAX_COLOUR_SETS_PER_SECOND, MAX_NAVIGATIONS_PER_SECOND, MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND, NAPLPS_DRAWING_WORK_HELD, NAPLPS_DRAWING_WORK_PER_SECOND,
-    NAPLPS_REPAINT_TICKS, SECOND_TICKS,
+    SECOND_TICKS,
 };
 use crate::work_meter::Meter;
 
@@ -126,8 +126,6 @@ pub struct Rates {
     output: Window,
     drawing: Drawing,
     navigations: Window,
-    /// The tick of the last new generation of the page's NAPLPS picture.
-    generation: Option<u64>,
     /// Each Colour Map entry's value as last set, and the ticks it was
     /// changed at within the last second: all 32, since a page redefines
     /// CLUTs 0 and 1 by X/28/4 as well as CLUTs 2 and 3 (EN 300 706
@@ -229,12 +227,6 @@ impl Rates {
             return Err(Passed("MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND"));
         }
         if let Some(append) = &batch.naplps {
-            if append.new_generation {
-                if self.generation.is_some_and(|last| tick.saturating_sub(last) < NAPLPS_REPAINT_TICKS) {
-                    return Err(Passed("NAPLPS_REPAINT_TICKS"));
-                }
-                self.generation = Some(tick);
-            }
             self.earn_drawing(tick);
             if !append.bytes.is_empty() && !self.drawing.meter.may_spend() {
                 return Err(Passed("NAPLPS_DRAWING_WORK_PER_SECOND"));
@@ -288,7 +280,6 @@ impl Rates {
     /// afresh, and what the channel's scripts spent of a second stays
     /// spent, so that changing page restores no budget.
     pub fn page_ended(&mut self) {
-        self.generation = None;
         for (last, _) in &mut self.colours {
             *last = None;
         }
@@ -330,24 +321,27 @@ mod tests {
         assert!(rates.count(SECOND_TICKS, &regis(piece)).is_err());
     }
 
-    /// Section 10.5: one NAPLPS generation each `NAPLPS_REPAINT_TICKS`;
-    /// and DEC-8009 item 2: NAPLPS is appended while the renderer's work
-    /// for the scripts is within `NAPLPS_DRAWING_WORK_PER_SECOND`, whatever the
+    /// TODO-7754 step 5, DEC-8338: generations of the page's NAPLPS ten
+    /// ticks apart pass no rate: what they cost is the renderer's drawing
+    /// work, which the drawing meter holds, and their composing, which the
+    /// repaint meter holds (REQ-7617). Before, the second passed
+    /// `NAPLPS_REPAINT_TICKS` and the script host was stopped.
+    #[test]
+    fn naplps_generations_ten_ticks_apart_pass_no_rate() {
+        let generation = Batch { naplps: Some(NaplpsAppend { new_generation: true, bytes: vec![0x20; 10] }), ..Batch::new(0) };
+        let mut rates = Rates::default();
+        for tick in [0, 10, 20] {
+            assert_eq!(rates.count(tick, &generation), Ok(()), "tick {tick}");
+        }
+    }
+
+    /// DEC-8009 item 2: NAPLPS is appended while the renderer's work for
+    /// the scripts is within `NAPLPS_DRAWING_WORK_PER_SECOND`, whatever the
     /// bytes, and a second later after it passed.
     #[test]
-    fn naplps_generations_and_drawing_work_are_held() {
+    fn naplps_drawing_work_is_held() {
         let generation =
             |bytes: usize, new_generation: bool| Batch { naplps: Some(NaplpsAppend { new_generation, bytes: vec![0x20; bytes] }), ..Batch::new(0) };
-        let mut rates = Rates::default();
-        assert_eq!(rates.count(5, &generation(10, true)), Ok(()));
-        assert_eq!(rates.count(5 + NAPLPS_REPAINT_TICKS - 1, &generation(10, false)), Ok(()), "an append is no generation");
-        assert_eq!(rates.count(5 + NAPLPS_REPAINT_TICKS - 1, &generation(10, true)), Err(Passed("NAPLPS_REPAINT_TICKS")));
-        let mut rates = Rates::default();
-        assert_eq!(rates.count(0, &generation(10, true)), Ok(()));
-        assert_eq!(rates.count(NAPLPS_REPAINT_TICKS, &generation(10, true)), Ok(()));
-        rates.page_ended();
-        assert_eq!(rates.count(NAPLPS_REPAINT_TICKS + 1, &generation(10, true)), Ok(()), "a new page's first generation");
-
         // Bytes that cost the renderer little: far more than the 262,144
         // a second the byte rate allowed.
         let mut rates = Rates::default();

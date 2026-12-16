@@ -21,7 +21,7 @@ pub mod writer;
 use protocol::script::batch::NaplpsAppend;
 use protocol::script::{Batch, ContextId, ContextOpen, Renderer};
 
-use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS, NAPLPS_REPAINT_TICKS};
+use self::limits::{MAX_COLOUR_NAME_BYTES, MAX_TEXT_CHARS};
 use self::stream::{Changed, ENTRIES, Encoder, Lengths, Mode, Place, State, Tracked};
 use self::writer::Painter;
 use super::{Host, Ints, Payload, Reply, has_control, no_payload, range, text_of, type_error};
@@ -74,21 +74,11 @@ const RESET_EVERYTHING: [u8; 2] = [0x7F, 0x7F];
 /// A colour-map entry as the script named it with `colorMap.define`.
 type Names = [Option<String>; ENTRIES as usize];
 
-/// A repaint the rate holds: its generation's bytes, written from the
-/// opening's state, and what later calls appended after it in call order
-/// (section 7.3: "deferred and merged to what the decoder's repaint meter
-/// allows; it never throws for rate").
-#[derive(Clone, Debug, Default)]
-struct Held {
-    bytes: Vec<u8>,
-}
-
 /// The stream as it was before a call began its first generation.
 struct Unstarted {
     state: State,
     staged: Vec<u8>,
     new_generation: bool,
-    generation_tick: Option<u64>,
     wait_tenths: u32,
 }
 
@@ -113,14 +103,10 @@ pub struct Naplps {
     changed: Changed,
     /// The names `colorMap.define` gave entries, for the budget report.
     names: Names,
-    /// A repaint the rate holds.
-    held: Option<Held>,
     /// The bytes to append at the step's end.
     staged: Vec<u8>,
     /// Whether they begin a new generation.
     new_generation: bool,
-    /// The tick of the last generation's start.
-    generation_tick: Option<u64>,
     /// The tenths of a second of WAIT written in this generation.
     wait_tenths: u32,
     tick: u64,
@@ -142,10 +128,8 @@ impl Default for Naplps {
             state: State::power_up(),
             changed: [None; ENTRIES as usize],
             names: Default::default(),
-            held: None,
             staged: Vec::new(),
             new_generation: false,
-            generation_tick: None,
             wait_tenths: 0,
             tick: 0,
             cast: cast::Cast::default(),
@@ -234,7 +218,6 @@ impl Naplps {
         size_of::<Self>()
             .saturating_add(self.language.len())
             .saturating_add(names)
-            .saturating_add(self.held.as_ref().map_or(0, |held| held.bytes.len()))
             .saturating_add(self.cast.state_bytes())
             .saturating_add(self.components.state_bytes())
     }
@@ -255,13 +238,9 @@ impl Naplps {
         }
     }
 
-    /// Appends `bytes` where the stream's next bytes go: after a held
-    /// repaint, when there is one, else to the step's output.
+    /// Appends `bytes` to the step's output.
     fn put(&mut self, bytes: &[u8]) {
-        match &mut self.held {
-            Some(held) => held.bytes.extend_from_slice(bytes),
-            None => self.staged.extend_from_slice(bytes),
-        }
+        self.staged.extend_from_slice(bytes);
     }
 
     /// What opens a generation (section 7.3, `repaint`): RESET with both
@@ -298,7 +277,6 @@ impl Naplps {
             state: self.state.clone(),
             staged: self.staged.clone(),
             new_generation: self.new_generation,
-            generation_tick: self.generation_tick,
             wait_tenths: self.wait_tenths,
         })
     }
@@ -309,7 +287,6 @@ impl Naplps {
         self.state = unstarted.state;
         self.staged = unstarted.staged;
         self.new_generation = unstarted.new_generation;
-        self.generation_tick = unstarted.generation_tick;
         self.wait_tenths = unstarted.wait_tenths;
     }
 
@@ -321,22 +298,15 @@ impl Naplps {
             self.state = state;
             self.started = true;
             self.new_generation = true;
-            self.generation_tick = Some(self.tick);
             self.wait_tenths = 0;
             self.staged.clear();
             self.put(&out);
         }
     }
 
-    /// A step begins: a repaint the rate held is let through once it allows.
-    pub(super) fn begin_step(&mut self, tick: u64) {
+    /// A step begins at `tick`.
+    pub(super) const fn begin_step(&mut self, tick: u64) {
         self.tick = tick;
-        if self.held.is_some() && self.generation_tick.is_none_or(|last| tick >= last.saturating_add(NAPLPS_REPAINT_TICKS)) {
-            let held = self.held.take().unwrap_or_default();
-            self.staged = held.bytes;
-            self.new_generation = true;
-            self.generation_tick = Some(tick);
-        }
     }
 
     /// The NAPLPS entries of the budget report (section 3.7), appended to
@@ -666,7 +636,7 @@ impl Host {
         let encoder = encoder.finish();
         // The components, painted on the stream, are painted again over
         // the new generation (work package U3).
-        let replaced = if self.naplps.held.is_some() { 0 } else { self.naplps.staged.len() };
+        let replaced = self.naplps.staged.len();
         let total = opening.len().saturating_add(encoder.out.len());
         if self.batch_bytes().saturating_sub(replaced).saturating_add(total) > self.batch_limit {
             return Err(Reply::Range("MAX_BATCH_BYTES: one step's output is full".to_owned()));
@@ -674,23 +644,20 @@ impl Host {
         if self.state_bytes().saturating_add(total) > self.state_limit {
             return Err(Reply::Range("MAX_HOST_STATE_BYTES: the host holds as much for this container as it may".to_owned()));
         }
-        let tick = self.naplps.tick;
         let naplps = &mut self.naplps;
         let mut bytes = opening;
         bytes.extend_from_slice(&encoder.out);
         naplps.wait_tenths = 0;
         naplps.note_changes(&encoder);
         naplps.state = encoder.state;
-        // Rate: a generation at most once in NAPLPS_REPAINT_TICKS; a later
-        // one is held, never thrown (section 7.3), and replaces one held.
-        if naplps.generation_tick.is_some_and(|last| tick < last.saturating_add(NAPLPS_REPAINT_TICKS)) {
-            naplps.held = Some(Held { bytes });
-        } else {
-            naplps.held = None;
-            naplps.staged = bytes;
-            naplps.new_generation = true;
-            naplps.generation_tick = Some(tick);
-        }
+        // A generation goes out in the step it is made, replacing what
+        // the step held of the old one: no count of ticks holds it
+        // (DEC-8338; TODO-7754 step 5 withdrew `NAPLPS_REPAINT_TICKS`). The
+        // decoder paces what it costs: its drawing by the drawing meter
+        // (`NAPLPS_DRAWING_WORK_PER_SECOND`), its composing by the repaint
+        // meter of REQ-7617 (section 7.3: "it never throws for rate").
+        naplps.staged = bytes;
+        naplps.new_generation = true;
         naplps.cast.send_all();
         self.naplps_repaint_components();
         Ok(Reply::Undefined)
