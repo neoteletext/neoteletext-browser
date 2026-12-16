@@ -34,7 +34,7 @@ use neoteletext_core::render::{FlashPhase, IndexBuffer, IndexFormat, RenderOptio
 use neoteletext_core::types::{CellRect, PageAddress, SubCode};
 use neoteletext_image::palette::colour_map_palette;
 use protocol::decoder::View;
-use protocol::frame::PageArea;
+use protocol::frame::{Bands, PageArea};
 use protocol::subpages::{SubPageRange, SubPageRows, SubPageStep};
 
 /// The base of a place's digits in row 0.
@@ -398,11 +398,12 @@ impl Engine {
     }
 
     /// [`Engine::render_into`], drawn over `last`, the page's last frame,
-    /// when there is one: only the rectangle of cells that changed since it
-    /// is drawn again (the engine's ANIM-4 damage repaint, which draws dot
-    /// for dot what drawing the whole page draws), and the frame says
-    /// which dots that is ([`Rendered::damage`]), so that the rest of the
-    /// page is neither compared nor sent (TODO-6563 item 3). The page's
+    /// when there is one: only the span of cells that changed since it in
+    /// each row is drawn again (the engine's ANIM-4 damage repaint, row by
+    /// row, which draws dot for dot what drawing the whole page draws), and
+    /// the frame says which dots those are ([`Rendered::damage`]), so that
+    /// the rest of the page is neither drawn, compared nor sent (TODO-6563
+    /// item 3, TODO-8375). The page's
     /// change tracker follows every frame drawn, so `last` must be the last
     /// frame drawn of it, or one the same.
     #[must_use]
@@ -434,11 +435,14 @@ impl Engine {
         let render = RenderOptions::resolved(config, reveal, phase).with_underline(false);
         // The sprites are composed into the grid's own cells, so the grid
         // compared says where they moved: the tracker is given none apart.
-        let changed = self.trackers.borrow_mut().entry(page).or_default().damage(&grid, render, None);
+        // Row by row (TODO-8375): sprites far apart cost their own cells,
+        // not the rectangle from one to the other.
+        let changed = self.trackers.borrow_mut().entry(page).or_default().damage_rows(&grid, render, None);
         indices.clear();
         let damage = if let Some(last) = last.filter(|last| last.len() == PAGE_DOTS) {
             indices.extend_from_slice(last);
-            if let Some(rect) = changed {
+            let mut damage = Bands::default();
+            for rect in changed.rects() {
                 let mut buffer = IndexBuffer { format: IndexFormat::Bits8, data: &mut indices, stride: usize::from(PAGE_WIDTH) };
                 if render_rect(&grid, rect, &GLYPHS, render, &mut buffer).is_err() {
                     // The tracker has moved on to a frame not drawn: the
@@ -446,8 +450,9 @@ impl Engine {
                     self.forget_tracker(page);
                     return None;
                 }
+                damage.add(dots_of(rect, render.row_height()));
             }
-            changed.map(|rect| dots_of(rect, render.row_height()))
+            damage
         } else {
             indices.resize(PAGE_DOTS, 0);
             let mut buffer = IndexBuffer { format: IndexFormat::Bits8, data: &mut indices, stride: usize::from(PAGE_WIDTH) };
@@ -455,7 +460,7 @@ impl Engine {
                 self.forget_tracker(page);
                 return None;
             }
-            Some(PageArea::WHOLE)
+            Bands::whole()
         };
         let palette: Vec<[u8; 3]> =
             colour_map_palette(&grid.colour_map, &grid.receiver_colours, PICTURE).iter().map(|colour| [colour.r, colour.g, colour.b]).collect();

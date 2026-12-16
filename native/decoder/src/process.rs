@@ -1014,7 +1014,7 @@ fn draw(
         let image = match before {
             None => Image::Whole,
             Some(before) if before.palette != rendered.palette || before.screen != rendered.screen => Image::Whole,
-            Some(before) => rendered.damage.and_then(|damage| changed_areas(before, &rendered, damage)).map_or(Image::Same, Image::Areas),
+            Some(before) => changed_areas(before, &rendered, &rendered.damage).map_or(Image::Same, Image::Areas),
         };
         let new_image = !matches!(image, Image::Same);
         #[cfg(feature = "links")]
@@ -1070,31 +1070,37 @@ enum Image {
 }
 
 /// The rectangles of `after` that differ from `before`, one in each band
-/// of a text row (DEC-8358), looked for only within `damage`, the engine's
-/// rectangle of the dots that may differ, and their dots, band by band;
+/// of a text row (DEC-8358), looked for only within `damage`, the dots
+/// the engine says may differ (each row's changed span, TODO-8375), and
+/// their dots, band by band;
 /// none when no dot differs (animation.md ANIM-5). Both are whole pages in
 /// the same palette and screen colour. Sprites spread over a page are so
 /// sent as a few small rectangles, not the one that holds them all.
-fn changed_areas(before: &Rendered, after: &Rendered, damage: protocol::decoder::PageArea) -> Option<(Vec<protocol::decoder::PageArea>, Vec<u8>)> {
-    if before.indices.len() != after.indices.len() || !damage.fits() {
+fn changed_areas(before: &Rendered, after: &Rendered, damage: &protocol::frame::Bands) -> Option<(Vec<protocol::decoder::PageArea>, Vec<u8>)> {
+    if before.indices.len() != after.indices.len() {
         return None;
     }
-    let left = usize::from(damage.x);
     let mut bands = protocol::frame::Bands::default();
-    for row in 0..usize::from(damage.height) {
-        let range = damage.row(row)?;
-        let (was, now) = (before.indices.get(range.clone())?, after.indices.get(range)?);
-        if was == now {
-            continue;
+    for damage in damage.areas() {
+        if !damage.fits() {
+            return None;
         }
-        let Some(first) = was.iter().zip(now).position(|(was, now)| was != now) else { continue };
-        let last = was.iter().zip(now).rposition(|(was, now)| was != now).unwrap_or(first);
-        bands.add(protocol::decoder::PageArea {
-            x: u16::try_from(left.saturating_add(first)).ok()?,
-            y: damage.y.checked_add(u16::try_from(row).ok()?)?,
-            width: u16::try_from(last.saturating_sub(first).saturating_add(1)).ok()?,
-            height: 1,
-        });
+        let left = usize::from(damage.x);
+        for row in 0..usize::from(damage.height) {
+            let range = damage.row(row)?;
+            let (was, now) = (before.indices.get(range.clone())?, after.indices.get(range)?);
+            if was == now {
+                continue;
+            }
+            let Some(first) = was.iter().zip(now).position(|(was, now)| was != now) else { continue };
+            let last = was.iter().zip(now).rposition(|(was, now)| was != now).unwrap_or(first);
+            bands.add(protocol::decoder::PageArea {
+                x: u16::try_from(left.saturating_add(first)).ok()?,
+                y: damage.y.checked_add(u16::try_from(row).ok()?)?,
+                width: u16::try_from(last.saturating_sub(first).saturating_add(1)).ok()?,
+                height: 1,
+            });
+        }
     }
     if bands.is_empty() {
         return None;
@@ -1138,7 +1144,7 @@ mod tests {
             palette: vec![[0, 0, 0], [255, 255, 255]],
             screen: 0,
             indices,
-            damage: Some(protocol::frame::PageArea::WHOLE),
+            damage: protocol::frame::Bands::whole(),
             flash: None,
             #[cfg(feature = "links")]
             links: crate::Found::default(),
@@ -1168,7 +1174,7 @@ mod tests {
     /// whose dots are as they were sends nothing.
     #[test]
     fn a_one_cell_change_sends_that_cells_rectangle() {
-        use protocol::frame::PageArea;
+        use protocol::frame::{Bands, PageArea};
         let width = usize::from(interface_core::canvas::PAGE_WIDTH);
         let before = rendered(vec![0; protocol::frame::PAGE_DOTS]);
         // The cell at column 3, row 2: 12 dots by 20 from (36, 40).
@@ -1181,15 +1187,15 @@ mod tests {
         dots[45 * width + 40] = 0;
         let after = rendered(dots);
         let cell = PageArea { x: 36, y: 40, width: 12, height: 20 };
-        let (areas, indices) = changed_areas(&before, &after, PageArea::WHOLE).unwrap();
+        let (areas, indices) = changed_areas(&before, &after, &Bands::whole()).unwrap();
         assert_eq!(areas, [cell]);
         assert_eq!(indices.len(), 240);
         assert_eq!(indices.iter().filter(|&&index| index == 1).count(), 239, "the cell's dots as drawn");
         let row = PageArea { x: 0, y: 40, width: 480, height: 20 };
-        assert_eq!(changed_areas(&before, &after, row).map(|(areas, _)| areas), Some(vec![cell]), "within the engine's damage, the same rectangle");
+        assert_eq!(changed_areas(&before, &after, &Bands::of(row)).map(|(areas, _)| areas), Some(vec![cell]), "within the engine's damage, the same rectangle");
         let elsewhere = PageArea { x: 0, y: 100, width: 480, height: 20 };
-        assert_eq!(changed_areas(&before, &after, elsewhere), None, "only the damage is compared");
-        assert_eq!(changed_areas(&after, &after, row), None, "a damage drawn as it was sends nothing");
+        assert_eq!(changed_areas(&before, &after, &Bands::of(elsewhere)), None, "only the damage is compared");
+        assert_eq!(changed_areas(&after, &after, &Bands::of(row)), None, "a damage drawn as it was sends nothing");
     }
 
     /// DEC-8358: two cells changed far apart, as two sprites moving at the
@@ -1197,7 +1203,7 @@ mod tests {
     /// band, not the rectangle from one to the other.
     #[test]
     fn changes_far_apart_send_a_rectangle_each() {
-        use protocol::frame::PageArea;
+        use protocol::frame::{Bands, PageArea};
         let width = usize::from(interface_core::canvas::PAGE_WIDTH);
         let before = rendered(vec![0; protocol::frame::PAGE_DOTS]);
         let mut dots = before.indices.clone();
@@ -1207,7 +1213,7 @@ mod tests {
                 dots[y * width + usize::from(cell.x)..y * width + usize::from(cell.x + cell.width)].fill(1);
             }
         }
-        let (areas, indices) = changed_areas(&before, &rendered(dots), PageArea::WHOLE).unwrap();
+        let (areas, indices) = changed_areas(&before, &rendered(dots), &Bands::whole()).unwrap();
         assert_eq!(areas, cells, "a rectangle a band");
         assert_eq!(indices, vec![1; 240 + 480], "only their dots");
     }
