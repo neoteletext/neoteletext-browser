@@ -685,7 +685,8 @@ pub(crate) mod tests {
         assert!(!permitted(&plain, &request(Udp, Direct, "a.example", 443)), "no UDP port given");
         assert!(!permitted(&plain, &request(Tcp, Proxy, "a.example", 443)), "no proxy given");
         let sharing = grant(None, Some(443), None);
-        assert!(permitted(&sharing, &request(Udp, Direct, "a.example", 443)));
+        // DEC-8321: on Windows no UDP socket is handed at all.
+        assert_eq!(permitted(&sharing, &request(Udp, Direct, "a.example", 443)), HANDS_UDP, "the given port, where UDP is handed");
         assert!(!permitted(&sharing, &request(Udp, Direct, "a.example", 444)), "another port");
         let proxied = grant(Some(("proxy.example", 3128)), Some(443), None);
         assert!(!permitted(&proxied, &request(Tcp, Direct, "a.example", 443)), "nothing direct with a proxy");
