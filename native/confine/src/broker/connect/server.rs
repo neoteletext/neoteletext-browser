@@ -330,12 +330,22 @@ fn log_attempt(served: &Served, request: &Request, address: Option<SocketAddr>, 
     log(&format!("local access at {}: the {} asked {transport} to {target}, {outcome}", now_seconds(), served.name));
 }
 
+/// Whether the broker hands a fetcher a UDP socket for its channel's
+/// shared HTTP/3 connection (REQ-6981). Not on Windows (TODO-7525, its
+/// decision): Winsock lets `sendto` on a connected datagram socket name
+/// another destination, and the app container's firewall does not hold a
+/// socket the unconfined broker made, so a compromised fetcher could send
+/// datagrams anywhere through it (measured in the Windows virtual machine
+/// on 3 December 2026). Without it the fetcher's channel connection is
+/// made over TCP, as with connection sharing off (REQ-6982).
+pub const HANDS_UDP: bool = !cfg!(windows);
+
 /// Whether this helper may ask for this kind of connection at all.
 fn permitted(grant: &Grant, request: &Request) -> bool {
     let kind = match (request.transport, request.purpose) {
         // UDP goes direct to its channel's own port alone, never with a
         // proxy (REQ-6981, REQ-6982).
-        (Transport::Udp, Purpose::Direct) => grant.proxy.is_none() && grant.udp_port == Some(request.port),
+        (Transport::Udp, Purpose::Direct) => HANDS_UDP && grant.proxy.is_none() && grant.udp_port == Some(request.port),
         // No UDP through a proxy, and a lookup is of no transport.
         (Transport::Udp, Purpose::Proxy | Purpose::Lookup) => false,
         // With a proxy nothing goes direct (requirement 19.10).
