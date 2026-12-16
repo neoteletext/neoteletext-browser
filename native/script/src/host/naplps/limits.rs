@@ -52,15 +52,17 @@ pub use crate::limits::MIN_BLINK_CYCLE_TENTHS;
 
 /// The ticks between two generations (section 10.6).
 pub const NAPLPS_REPAINT_TICKS: u64 = 30;
-/// The most NAPLPS bytes one callback appends (section 10.6).
-pub const NAPLPS_MAX_BYTES_PER_CALLBACK: usize = 65_536;
-// A second's NAPLPS is bounded by the renderer's work, which the decoder
-// measures and holds a channel's scripts to (`NAPLPS_DRAWING_WORK_PER_SECOND`,
-// DEC-8009 item 2); the host has no figure of it, since only drawing
-// tells what bytes cost. It replaced 262,144 bytes a second here and in
-// the decoder (`NAPLPS_MAX_BYTES_PER_SECOND`). A callback's bytes, a
-// step's output and the host's state stay bounded by the figures above
-// and `MAX_BATCH_BYTES`.
+// A callback's NAPLPS has no bound of its own (DEC-8338): it withdrew
+// `NAPLPS_MAX_BYTES_PER_CALLBACK`, 65,536 bytes, a figure from the first
+// prototype never measured against a cost (TODO-7754 calls it a proxy).
+// What a callback's bytes cost is bounded where the cost is: the step's
+// output (`MAX_BATCH_BYTES`, 256 KiB), the channel's output in a second
+// (`MAX_SCRIPT_OUTPUT_BYTES_PER_SECOND`, 1 MiB, in the decoder), the host's
+// state (`MAX_HOST_STATE_BYTES`), and the renderer's drawing work, which
+// the decoder measures and holds a channel's scripts to
+// (`NAPLPS_DRAWING_WORK_PER_SECOND`, DEC-8009 item 2), since only drawing
+// tells what bytes cost. The drawing meter replaced 262,144 bytes a
+// second here and in the decoder (`NAPLPS_MAX_BYTES_PER_SECOND`).
 /// The most pels of one `image` (section 10.6).
 pub const NAPLPS_MAX_IMAGE_PELS: usize = 16_384;
 /// The tallest `image`, in lines (DEC-7716 item 7). An image's rows are
@@ -128,8 +130,6 @@ pub const LAST_TEXT_ROW: i32 = whole(TEXT_ROWS) - 1;
 
 const _: () = assert!(CELL_DOTS * GRID_COLUMNS == CANVAS_WIDTH && CELL_LINES * (LAST_TEXT_ROW + 1) == CANVAS_HEIGHT && LAST_TEXT_ROW == 26);
 const _: () = assert!(NAPLPS_MAX_IMAGE_HEIGHT == 128);
-// One paint fits a step's output.
-const _: () = assert!(NAPLPS_MAX_BYTES_PER_CALLBACK <= crate::limits::MAX_BATCH_BYTES);
 // A painter program is one payload of a host call.
 const _: () = assert!(MAX_PAINTER_WORDS * size_of::<i32>() <= crate::limits::MAX_HOST_BYTES);
 // An image's rows of four bits a pel, each padded to a whole byte, fit one PDI.

@@ -12,7 +12,7 @@ use common::{Opens as _, assert_checks, container, ints_event, lines, opening, s
 use naplps_drawn::{Receiver, renderer_object_bytes};
 use neoteletext_script::Container;
 use neoteletext_script::host::naplps::BACKDROP_HANDLE;
-use neoteletext_script::host::naplps::limits::{MAX_OBJECT_STATE_BYTES, NAPLPS_MAX_BYTES_PER_CALLBACK};
+use neoteletext_script::host::naplps::limits::MAX_OBJECT_STATE_BYTES;
 use neoteletext_script::limits::{MAX_BATCH_BYTES, MAX_HOST_STATE_BYTES};
 use neoteletext_script::ops::PointerAction;
 use protocol::script::{Batch, ContextId, EventKind, Renderer, Step};
@@ -267,6 +267,8 @@ fn a_script_that_defines_and_places_without_end_stays_inside_the_bounds() {
 /// each call past a bound throws and the page goes on.
 #[test]
 fn a_script_that_paints_without_end_stays_inside_the_bounds() {
+    /// The withdrawn bound on one callback's NAPLPS bytes.
+    const WITHDRAWN_CALLBACK_BYTES: usize = 65_536;
     let mut container = container();
     let mut open = opening(ContextId::Page);
     open.renderer = Renderer::Naplps;
@@ -285,10 +287,13 @@ fn a_script_that_paints_without_end_stays_inside_the_bounds() {
         assert_eq!(container.stop_reason(), None, "tick {at}");
     }
     // The floods ran, at the top level and on the ticks, and the script
-    // did reach the bound on one callback's bytes. A second's drawing is
-    // the decoder's to hold, by the renderer's work (DEC-8009 item 2).
+    // appended more in a step than the withdrawn bound on one callback's
+    // bytes (`NAPLPS_MAX_BYTES_PER_CALLBACK`, 65,536; DEC-8338), within the
+    // step's output; each flood's repaint replaces what the step held
+    // before it. A second's drawing is the decoder's to hold, by the
+    // renderer's work (DEC-8009 item 2).
     assert!(floods >= 8, "{floods} floods");
-    assert!(most > NAPLPS_MAX_BYTES_PER_CALLBACK / 2, "{most}");
+    assert!(most > WITHDRAWN_CALLBACK_BYTES, "{most}");
 }
 
 /// Host-run animation through the prelude (script-api.md sections 3.9 and
@@ -323,4 +328,35 @@ nt.addEventListener("tick", () => { ticks++; if (ticks === 3) { check("part way"
         log.extend(lines(&container.step(&tick(at, u64::from(at))).unwrap()));
     }
     assert_checks(&log, 5);
+}
+
+/// DEC-8338, withdrawing `NAPLPS_MAX_BYTES_PER_CALLBACK` (65,536 bytes): one
+/// callback appends as much NAPLPS as the step's output holds
+/// (`MAX_BATCH_BYTES`), and its drawing is the decoder's drawing meter's to
+/// pace. Here 200 paints of 500 characters, about 100,000 bytes, in one
+/// callback. Before, the paints past 65,536 bytes were a `RangeError`
+/// naming `NAPLPS_MAX_BYTES_PER_CALLBACK`.
+#[test]
+fn one_callback_appends_past_sixty_four_kibibytes_within_the_steps_output() {
+    let source = script(
+        r#"
+        const n = nt.naplps;
+        let thrown = "";
+        try {
+            for (let i = 0; i < 200; i++) n.paint([{ op: "characters", text: "x".repeat(500) }]);
+        } catch (error) {
+            thrown = String(error);
+        }
+        equal("every paint is taken", thrown, "");
+        done();
+    "#,
+    );
+    let mut container = container();
+    let mut open = opening(ContextId::Page);
+    open.renderer = Renderer::Naplps;
+    container.open_with(open, source.as_bytes()).expect("the page opens");
+    let batch = container.step(&tick(0, 0)).unwrap();
+    assert_checks(&lines(&batch), 1);
+    let bytes = batch.naplps.as_ref().map_or(0, |append| append.bytes.len());
+    assert!(bytes > 200 * 500 && bytes <= MAX_BATCH_BYTES, "{bytes} bytes in the step");
 }

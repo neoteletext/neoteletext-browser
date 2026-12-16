@@ -26,8 +26,7 @@ use neoteletext_formats::picture_text::{self, PictureTextError, Stretch};
 use super::Fault;
 use super::limits::{
     CANVAS_HEIGHT, CANVAS_WIDTH, CELL_DOTS, CELL_LINES, FIRST_TEXT_ROW, GRID_COLUMNS, LAST_TEXT_ROW, MAX_MASK_DOTS, MAX_POINTS, MAX_POLYGON_VERTICES,
-    MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_BYTES_PER_CALLBACK, NAPLPS_MAX_IMAGE_HEIGHT,
-    NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
+    MAX_TEXT_CHARS, MAX_TRACE_MOVES, MAX_WAIT_TENTHS, MAX_X, MAX_Y, MIN_X, MIN_Y, NAPLPS_COLOURS, NAPLPS_MAX_IMAGE_HEIGHT, NAPLPS_MAX_IMAGE_PELS, PALETTE_BITS,
 };
 use super::program::{Paint, Words};
 
@@ -1044,7 +1043,7 @@ impl Painter {
                 // by the renderer's own reading, framed, and then every
                 // piece of state this painter tracks is forgotten, so that
                 // its next call writes the state in full.
-                let fragment = words.list(NAPLPS_MAX_BYTES_PER_CALLBACK, "NAPLPS_MAX_BYTES_PER_CALLBACK", "a raw fragment")?;
+                let fragment = words.list(crate::limits::MAX_BATCH_BYTES, "MAX_BATCH_BYTES", "a raw fragment")?;
                 let bytes: Vec<u8> = fragment.iter().map(|word| u8::try_from(*word).unwrap_or(u8::MAX)).collect();
                 let calls = |code: u8| definitions.calls(code).then_some(true);
                 let lengths = super::stream::Lengths { multi: OPERAND_BYTES, single: 1 };

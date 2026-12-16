@@ -723,7 +723,7 @@ impl Naplps {
             return Err(range("MAX_BATCH_BYTES", "one step's output has no room for the components' colours"));
         }
         self.note_changes(&outcome);
-        self.stage_owed(&outcome.out);
+        self.put(&outcome.out);
         self.state = outcome.state;
         self.components.palette = true;
         Ok(())

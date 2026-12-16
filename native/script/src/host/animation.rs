@@ -730,10 +730,10 @@ impl Host {
             return;
         }
         // The animations' NAPLPS is the host's own writing, between the
-        // callbacks: it has a callback's allowance of bytes, and the
-        // drawing it costs is held by the decoder whatever writes it
-        // (`NAPLPS_DRAWING_WORK_PER_SECOND`, DEC-8009 item 2).
-        self.naplps.begin_callback();
+        // callbacks: its bytes are held to the step's output
+        // (`MAX_BATCH_BYTES`), and the drawing it costs is held by the
+        // decoder whatever writes it (`NAPLPS_DRAWING_WORK_PER_SECOND`,
+        // DEC-8009 item 2).
         let now = self.tick;
         let mut index = 0;
         while let Some(running) = self.animations.running.get(index) {

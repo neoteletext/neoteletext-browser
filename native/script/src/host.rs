@@ -593,7 +593,6 @@ impl Host {
         };
         self.web.closing = kind == Some(EventKind::CLOSE);
         self.callback = Some((context, Callback { activation }));
-        self.naplps.begin_callback();
     }
 
     /// Ends the callback: scopes it left open are closed to new things.
