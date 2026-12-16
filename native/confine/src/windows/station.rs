@@ -16,23 +16,104 @@
 
 #![expect(unsafe_code, reason = "the Win32 calls that make a window station and a desktop (requirement 10.12, decision 52)")]
 
+use std::ffi::{CStr, c_void};
 use std::io;
 use std::ptr;
+use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{LocalFree, PSID};
+use windows_sys::Win32::Foundation::{BOOL, HANDLE, LocalFree, PSID};
+use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1,
     SE_WINDOW_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
-use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW, HDESK, HWINSTA,
-    SetProcessWindowStation, UOI_NAME,
-};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::StationsAndDesktops::{DESKTOP_CONTROL_FLAGS, HDESK, HWINSTA, UOI_NAME, USER_OBJECT_INFORMATION_INDEX};
+use windows_sys::core::PCWSTR;
 
 use super::handles::{ContainerSid, wide};
+
+/// `user32.dll`'s window station and desktop calls, found when the broker
+/// first makes a sound helper's window station, never imported. An import
+/// of `user32.dll` in a program that links this crate loads it at every
+/// start of that program, and its start fails (`STATUS_DLL_INIT_FAILED`,
+/// 0xC0000142) in a role denied the window system or its desktop: the
+/// trusted core is the broker's own program (`core/build.rs`), and
+/// confine's own tests start their test program as every role. Imported,
+/// these calls ended 13 of confine's Windows tests at their probe's start,
+/// in every role (measured in the Windows virtual machine on 16 December
+/// 2026, TODO-7641).
+struct WindowSystem {
+    /// `CreateWindowStationW`.
+    create_window_station: unsafe extern "system" fn(PCWSTR, u32, u32, *const SECURITY_ATTRIBUTES) -> HWINSTA,
+    /// `GetProcessWindowStation`.
+    process_window_station: unsafe extern "system" fn() -> HWINSTA,
+    /// `SetProcessWindowStation`.
+    set_process_window_station: unsafe extern "system" fn(HWINSTA) -> BOOL,
+    /// `CreateDesktopW`.
+    create_desktop: unsafe extern "system" fn(PCWSTR, PCWSTR, *const DEVMODEW, DESKTOP_CONTROL_FLAGS, u32, *const SECURITY_ATTRIBUTES) -> HDESK,
+    /// `CloseDesktop`.
+    close_desktop: unsafe extern "system" fn(HDESK) -> BOOL,
+    /// `CloseWindowStation`.
+    close_window_station: unsafe extern "system" fn(HWINSTA) -> BOOL,
+    /// `GetUserObjectInformationW`.
+    user_object_information: unsafe extern "system" fn(HANDLE, USER_OBJECT_INFORMATION_INDEX, *mut c_void, u32, *mut u32) -> BOOL,
+}
+
+/// The window system's calls, found once; `user32.dll` stays loaded for the
+/// broker's life.
+fn window_system() -> io::Result<&'static WindowSystem> {
+    static FOUND: OnceLock<Option<WindowSystem>> = OnceLock::new();
+    FOUND.get_or_init(find_window_system).as_ref().ok_or_else(|| io::Error::other("user32.dll or its window station calls cannot be found"))
+}
+
+/// `user32.dll` from the system folder alone, and its seven calls.
+fn find_window_system() -> Option<WindowSystem> {
+    // SAFETY: the name is a live, NUL-terminated wide string; no file handle, as
+    // the call requires; the flag searches only the system folder.
+    let library = unsafe { LoadLibraryExW(wide("user32.dll").as_ptr(), 0, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if library == 0 {
+        return None;
+    }
+    let found = |name: &CStr| {
+        // SAFETY: the module was loaded above and is never freed; the name is a
+        // NUL-terminated byte string.
+        unsafe { GetProcAddress(library, name.as_ptr().cast()) }
+    };
+    let (create_window_station, process_window_station, set_process_window_station) =
+        (found(c"CreateWindowStationW")?, found(c"GetProcessWindowStation")?, found(c"SetProcessWindowStation")?);
+    let (create_desktop, close_desktop, close_window_station, user_object_information) =
+        (found(c"CreateDesktopW")?, found(c"CloseDesktop")?, found(c"CloseWindowStation")?, found(c"GetUserObjectInformationW")?);
+    // SAFETY: each address is the function `winuser.h` declares under the name it
+    // was found by, and each type above is that declaration (as `windows-sys`
+    // declares it), with the system's calling convention.
+    unsafe {
+        Some(WindowSystem {
+            create_window_station: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(PCWSTR, u32, u32, *const SECURITY_ATTRIBUTES) -> HWINSTA,
+            >(create_window_station),
+            // `HWINSTA` is `isize`: the address's own type is the declaration's.
+            process_window_station,
+            set_process_window_station: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWINSTA) -> BOOL>(
+                set_process_window_station,
+            ),
+            create_desktop: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(PCWSTR, PCWSTR, *const DEVMODEW, DESKTOP_CONTROL_FLAGS, u32, *const SECURITY_ATTRIBUTES) -> HDESK,
+            >(create_desktop),
+            close_desktop: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HDESK) -> BOOL>(close_desktop),
+            close_window_station: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWINSTA) -> BOOL>(close_window_station),
+            user_object_information: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(HANDLE, USER_OBJECT_INFORMATION_INDEX, *mut c_void, u32, *mut u32) -> BOOL,
+            >(user_object_information),
+        })
+    }
+}
 
 /// Full access, to the container the two objects are made for
 /// (`GENERIC_ALL`).
@@ -69,29 +150,30 @@ impl Station {
     /// alone. Called with the broker's starting turn held, since it changes
     /// the broker's own window station for the moment the desktop is made.
     pub(super) fn new(sid: &ContainerSid) -> io::Result<Self> {
+        let system = window_system()?;
         // SAFETY: no name (the system names it), no flags, full access, no
         // security attributes; the handle is owned by the `Station` made below.
-        let station = unsafe { CreateWindowStationW(ptr::null(), 0, WINSTA_ALL_ACCESS, ptr::null()) };
+        let station = unsafe { (system.create_window_station)(ptr::null(), 0, WINSTA_ALL_ACCESS, ptr::null()) };
         if station == 0 {
             return Err(step("making it"));
         }
         let mut made = Self { handle: station, desktop: 0, name: Vec::new() };
-        let station_name = object_name(station)?;
+        let station_name = object_name(system, station)?;
         // SAFETY: GetProcessWindowStation takes nothing; the handle is the
         // process's own and is never closed here.
-        let own = unsafe { GetProcessWindowStation() };
+        let own = unsafe { (system.process_window_station)() };
         // SAFETY: the station was made above; the process's own is put back
         // straight after the desktop is made.
-        if unsafe { SetProcessWindowStation(station) } == 0 {
+        if unsafe { (system.set_process_window_station)(station) } == 0 {
             return Err(step("entering it to make its desktop"));
         }
         let desktop_name = wide(DESKTOP_NAME);
         // SAFETY: the name is NUL-terminated and alive; no device or mode;
         // the handle is owned by `made`.
-        let desktop = unsafe { CreateDesktopW(desktop_name.as_ptr(), ptr::null(), ptr::null(), 0, DESKTOP_ALL_ACCESS, ptr::null()) };
+        let desktop = unsafe { (system.create_desktop)(desktop_name.as_ptr(), ptr::null(), ptr::null(), 0, DESKTOP_ALL_ACCESS, ptr::null()) };
         let made_desktop = io::Error::last_os_error();
         // SAFETY: the process's own window station, read above.
-        let restored = unsafe { SetProcessWindowStation(own) } != 0;
+        let restored = unsafe { (system.set_process_window_station)(own) } != 0;
         if desktop == 0 {
             return Err(io::Error::new(made_desktop.kind(), format!("making its desktop: {made_desktop}")));
         }
@@ -113,12 +195,14 @@ impl Station {
 
 impl Drop for Station {
     fn drop(&mut self) {
+        // A station exists only once the calls were found.
+        let Ok(system) = window_system() else { return };
         // SAFETY: each handle was made by `new` and is closed once, here.
         unsafe {
             if self.desktop != 0 {
-                CloseDesktop(self.desktop);
+                (system.close_desktop)(self.desktop);
             }
-            CloseWindowStation(self.handle);
+            (system.close_window_station)(self.handle);
         }
     }
 }
@@ -130,13 +214,13 @@ fn step(what: &str) -> io::Error {
 }
 
 /// The name of the window station `object`, without its terminating NUL.
-fn object_name(object: HWINSTA) -> io::Result<Vec<u16>> {
+fn object_name(system: &WindowSystem, object: HWINSTA) -> io::Result<Vec<u16>> {
     let mut name = vec![0_u16; MOST_NAME_CHARACTERS];
     let mut needed = 0_u32;
     let bytes = u32::try_from(name.len().saturating_mul(2)).unwrap_or(0);
     // SAFETY: the buffer is `bytes` long and alive; the call writes the
     // name and how many bytes it needed into live locals.
-    if unsafe { GetUserObjectInformationW(object, UOI_NAME, name.as_mut_ptr().cast(), bytes, &raw mut needed) } == 0 {
+    if unsafe { (system.user_object_information)(object, UOI_NAME, name.as_mut_ptr().cast(), bytes, &raw mut needed) } == 0 {
         return Err(step("reading its name"));
     }
     let length = name.iter().position(|&character| character == 0).unwrap_or(name.len());
