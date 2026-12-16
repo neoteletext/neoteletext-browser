@@ -582,3 +582,23 @@ pub fn change_shared_image(image: RawFd) -> Vec<(&'static str, io::Result<()>)> 
         ),
     ]
 }
+
+/// The new mount interface's first steps, which no helper needs once its
+/// own root is entered (TODO-7633): `fsopen(2)` of a tmpfs and
+/// `open_tree(2)` cloning `/`, each descriptor closed again.
+///
+/// # Errors
+/// As `fsopen(2)` and `open_tree(2)`, each in its own result.
+pub fn new_mount_calls() -> (io::Result<()>, io::Result<()>) {
+    let tmpfs = c"tmpfs";
+    // SAFETY: fsopen takes a zero-terminated name that outlives the call
+    // and flags; FSOPEN_CLOEXEC asks for nothing but a close-on-exec
+    // descriptor.
+    let fsopen = owned(unsafe { libc::syscall(libc::SYS_fsopen, tmpfs.as_ptr(), libc::FSOPEN_CLOEXEC) }).map(drop);
+    let root = c"/";
+    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC;
+    // SAFETY: open_tree takes a directory descriptor, a zero-terminated
+    // path that outlives the call, and flags.
+    let open_tree = owned(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, root.as_ptr(), flags) }).map(drop);
+    (fsopen, open_tree)
+}

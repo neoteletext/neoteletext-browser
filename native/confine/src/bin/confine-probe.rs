@@ -431,6 +431,18 @@ mod linux {
     /// attached executable; and the program's own code made writable.
     /// Then what the script host must still do: make a memory file, for
     /// wasmtime's copy-on-write images, and ask for its persona.
+    /// The new mount interface's first steps (TODO-7633), refused to
+    /// every role: what `fsopen` and `open_tree` came to.
+    fn new_mount_calls() -> (String, String) {
+        let outcome = |result: std::io::Result<()>| match result {
+            Ok(()) => String::from("ran"),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
+            Err(error) => format!("failed ({error})"),
+        };
+        let (fsopen, open_tree) = probe::new_mount_calls();
+        (outcome(fsopen), outcome(open_tree))
+    }
+
     fn executable_memory() -> String {
         let attempts = [
             ("anonymous", probe::map_executable(false)),
@@ -631,6 +643,7 @@ mod linux {
             Err(error) => format!("failed ({error})"),
         };
         let own_signal = probe::raise_own().map_or_else(|error| format!("failed ({error})"), |handled| String::from(if handled { "handled" } else { "lost" }));
+        let (fsopen, open_tree) = new_mount_calls();
         let typed = match probe::type_into(&terminal) {
             Ok(()) => String::from("typed"),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => String::from("refused"),
@@ -654,7 +667,7 @@ mod linux {
             "PROBE report={report}; memory={memory}; large-memory={large_memory}; thread={thread}; file={file}; program={program}; tcp={tcp}; write={write}; other-port={other_port}; own-folder={own}; \
              special={special}; {reached}; x-authority={x_authority}; {executable}; \
              bus={bus}; display={display}; sound={sound}; user-bus={user_bus}; system-bus={system_bus}; elsewhere-socket={elsewhere}; netlink-route={netlink_route}; \
-             netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; terminal={typed}; \
+             netlink-audit={netlink_audit}; resolve={resolve}; {udp}; steal={steal}; shared-memory={shared_memory}; x32={x32}; fsopen={fsopen}; open-tree={open_tree}; terminal={typed}; \
              signal-parent={signal}; own-signal={own_signal}; home={home_escape}; outside={outside_escape}; allowed={allowed}; other-process={other}"
         );
     }

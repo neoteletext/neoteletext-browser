@@ -52,6 +52,17 @@ pub(super) fn seccomp(role: Role, arch: TargetArch) -> Result<(), String> {
         libc::SYS_chroot,
         libc::SYS_unshare,
         libc::SYS_setns,
+        // The new mount interface (TODO-7633), which builds a role's own
+        // root before this filter is installed and is no helper's to use
+        // afterwards: refused as defence in depth against a later mistake
+        // in the root's making or a flaw in the kernel's code for it.
+        libc::SYS_open_tree,
+        libc::SYS_move_mount,
+        libc::SYS_mount_setattr,
+        libc::SYS_fsopen,
+        libc::SYS_fsconfig,
+        libc::SYS_fsmount,
+        libc::SYS_fspick,
         // Kernel interfaces a helper has no use for.
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,

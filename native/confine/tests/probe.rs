@@ -408,6 +408,23 @@ fn no_role_makes_shared_memory() {
     assert!(made.is_empty(), "{}", made.join("\n"));
 }
 
+/// TODO-7633: no role reaches the new mount interface once confined
+/// (`fsopen`, `open_tree`, and with them `move_mount`, `mount_setattr`,
+/// `fsconfig`, `fsmount` and `fspick`): its own root is built before the
+/// filter, and afterwards a compromised helper could only use them
+/// against a later mistake in the root or a flaw in the kernel's code.
+#[test]
+fn no_role_reaches_the_new_mount_interface() {
+    let mut reached = Vec::new();
+    for role in EVERY_ROLE {
+        let line = probe(role, &[]);
+        if !line.contains("fsopen=refused;") || !line.contains("open-tree=refused;") {
+            reached.push(format!("{role}: {line}"));
+        }
+    }
+    assert!(reached.is_empty(), "{}", reached.join("\n"));
+}
+
 /// DEC-7604 item 3: the interface reads no X authority file, even one the
 /// environment names: with it, it could connect to an X server, Xwayland
 /// included, as a trusted client, which may type into and read every other
