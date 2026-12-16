@@ -8,6 +8,14 @@ use neoteletext_core::consts::COLUMNS;
 use protocol::script::batch::{MAX_SPRITE_COLUMN, MAX_SPRITE_HEIGHT, MAX_SPRITE_ROW, MAX_SPRITE_WIDTH};
 use protocol::script::teletext::CONTROL_HANDLE_BASE;
 
+/// The frames all the sprites of a page hold together: the engine core's
+/// one frame pool of a sub-page, `MAX_POOLED_FRAMES`, by name (4,009, the
+/// most one SPRITES record carries within the record frame's 8,184 bytes;
+/// DEC-8017). The decoder gives the engine every sprite of a step's
+/// declaration in one record and refuses the whole batch when their
+/// frames would pass the pool, so the host refuses the call that would
+/// pass it, naming it (DEC-8338; the limits audit's T-1).
+pub use neoteletext_core::limits::MAX_POOLED_FRAMES;
 /// The sprites of a page, the page script's and the channel script's
 /// together, are the engine core's `MAX_SPRITES`, by name: 127 after
 /// DEC-8009 item 3, the most invocations of one object type a page can

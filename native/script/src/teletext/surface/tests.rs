@@ -10,6 +10,7 @@ use super::{BITS, CLEAR, LINE, MAX_SURFACES, RECT, SET, line_pixels, mosaic_code
 use crate::host::{Host, Payload, Reply};
 use crate::ops::Op;
 use crate::teletext::NONE;
+use crate::teletext::program::MAX_PROGRAM_WORDS;
 
 /// A surface over rows `row` to `row + rows - 1`, columns `column` on,
 /// its handle.
@@ -136,6 +137,51 @@ fn a_surface_owns_its_cells() {
     type_refused(&mut host, &reply);
 }
 
+/// The plane filled with the smallest surfaces, a cell and its attribute
+/// cell, twenty a row on rows 1 to 23: `MAX_SURFACES` of them, their
+/// handles.
+fn fill_plane(host: &mut Host) -> Vec<i32> {
+    let mut handles = Vec::with_capacity(MAX_SURFACES);
+    for row in 1..=23 {
+        for column in (1..40).step_by(2) {
+            handles.push(handle(&make(host, [row, column, 1, 1], 1 + (column % 7), NONE, 0)));
+        }
+    }
+    assert_eq!(handles.len(), MAX_SURFACES);
+    handles
+}
+
+/// The limits audit's T-3 (DEC-8338): surfaces never meet, so the plane
+/// holds `MAX_SURFACES` (460) of the smallest, and every one of them is
+/// made, drawn and presented; the next is refused by name. The time each
+/// part takes is printed, the measurement `MAX_SURFACES` records.
+#[test]
+fn the_plane_holds_its_most_surfaces() {
+    let mut host = host();
+    let started = std::time::Instant::now();
+    let handles = fill_plane(&mut host);
+    let made = started.elapsed();
+    let _ = host.take_batch(1, &[]);
+    let reply = make(&mut host, [12, 2, 1, 1], 1, NONE, 0);
+    refused(&mut host, &reply, "MAX_SURFACES");
+    let started = std::time::Instant::now();
+    for surface in &handles {
+        assert_eq!(draw(&mut host, *surface, &[SET, 0, 0, 1, SET, 1, 2, 1]), Reply::Undefined);
+    }
+    let drawn = started.elapsed();
+    let started = std::time::Instant::now();
+    for surface in &handles {
+        assert_eq!(call(&mut host, Op::TT_SURFACE_PRESENT, &[*surface]), Reply::Int(1));
+    }
+    let presented = started.elapsed();
+    let _ = host.take_batch(2, &[]);
+    assert_eq!(at(&mut host, 23, 39), mosaic_code(0b10_0001));
+    println!(
+        "{MAX_SURFACES} surfaces: made and presented blank in {made:?}, drawn in {drawn:?}, presented in {presented:?}; the surfaces' bound {} bytes",
+        super::Surfaces::state_bytes()
+    );
+}
+
 #[test]
 fn bounds_refuse_before_anything_changes() {
     let mut host = host();
@@ -150,9 +196,7 @@ fn bounds_refuse_before_anything_changes() {
     }
     let reply = make(&mut host, [5, 2, 1, 1], 1, NONE, 2);
     type_refused(&mut host, &reply);
-    for row in 1..=i32::try_from(MAX_SURFACES).unwrap() {
-        assert!(matches!(make(&mut host, [row, 2, 1, 1], 1, NONE, 0), Reply::Int(_)));
-    }
+    let _ = fill_plane(&mut host);
     let _ = host.take_batch(1, &[]);
     let reply = make(&mut host, [20, 2, 1, 1], 1, NONE, 0);
     refused(&mut host, &reply, "MAX_SURFACES");
@@ -169,4 +213,28 @@ fn a_held_attribute_cell_refuses_the_surface() {
     let _ = host.take_batch(1, &[]);
     let reply = make(&mut host, [3, 2, 1, 2], 1, NONE, 0);
     refused(&mut host, &reply, "TELETEXT_ATTRIBUTE_CELL");
+}
+
+/// The limits audit's T-4 (DEC-8338): a surface program as long as one
+/// host call's payload carries, `MAX_PROGRAM_WORDS` (65,536), runs whole
+/// on a surface of the whole plane: 10,922 filled RECTs of every pixel,
+/// the dearest work a payload buys, and a SET. A word more is refused by
+/// name. The time is printed, the measurement `MAX_PROGRAM_WORDS` records.
+#[test]
+fn a_surface_program_of_a_whole_payload_runs() {
+    let mut host = host();
+    let surface = handle(&make(&mut host, [1, 1, 23, 39], 7, NONE, 0));
+    let (width, height) = (39 * 2, 23 * 3);
+    let rects = (MAX_PROGRAM_WORDS - 4) / 6;
+    let mut program: Vec<i32> = (0..rects).flat_map(|_| [RECT, 0, 0, width, height, 1]).collect();
+    program.extend([SET, 0, 0, 0]);
+    assert_eq!(program.len(), MAX_PROGRAM_WORDS);
+    let started = std::time::Instant::now();
+    assert_eq!(draw(&mut host, surface, &program), Reply::Undefined);
+    let took = started.elapsed();
+    println!("a surface program of {MAX_PROGRAM_WORDS} words, {} sub-operations of {} pixels: {took:?}", rects + 1, width * height);
+    let _ = host.take_batch(1, &[]);
+    program.push(CLEAR);
+    let reply = draw(&mut host, surface, &program);
+    refused(&mut host, &reply, "MAX_PROGRAM_WORDS");
 }

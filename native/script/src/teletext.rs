@@ -173,8 +173,10 @@ fn limit_numbers() -> Vec<(&'static str, i64)> {
         ("LIMIT_definableColours", count(TELETEXT_DEFINABLE_COLOURS)),
         ("LIMIT_maxSprites", count(MAX_SPRITES)),
         ("LIMIT_maxObjectFrames", count(sprites::limits::MAX_OBJECT_FRAMES)),
+        ("LIMIT_maxPooledFrames", count(sprites::limits::MAX_POOLED_FRAMES)),
         ("LIMIT_maxControls", count(MAX_CONTROLS)),
         ("LIMIT_maxTextChars", count(limits::MAX_TEXT_CHARS)),
+        ("LIMIT_maxIdBytes", count(limits::MAX_ID_BYTES)),
         ("LIMIT_bitmapWidth", count(BITMAP_WIDTH)),
         ("LIMIT_bitmapHeight", count(BITMAP_HEIGHT)),
     ]
