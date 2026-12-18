@@ -12,9 +12,10 @@ publish.workspace = true
 # module runs in (the owner's DEC-7693 version 2, which names it; DEC-7699
 # item 4). The runtime alone: no compiler, so no program that runs scripts
 # links one (scripts/check.sh holds Cranelift and Winch out of every
-# shipped program's tree). 51.0.1 is the current patch release of the line
-# work package 0 proved (TODO-7700, on 51.0.0).
-wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std"] }
+# shipped program's tree). 51.0.2 is the patch release of the line work
+# package 0 proved (TODO-7700, on 51.0.0) that fixes RUSTSEC-2026-0691,
+# -0692 and -0693.
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "std"] }
 # The committed snapshot after the prelude, which the build script checks
 # is the one it makes (TODO-7704 step 3).
 neoteletext-script-snapshot = { path = "../script-snapshot" }
@@ -26,7 +27,7 @@ neoteletext-script-snapshot = { path = "../script-snapshot" }
 # the snapshot after the prelude (TODO-7704 step 3). A build dependency's
 # features never reach the program's own tree (Cargo's resolver 2 and
 # later).
-wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
 # The module's SHA-256, checked against the recorded one before it is
 # compiled (TODO-7277).
 ring.workspace = true
@@ -35,7 +36,7 @@ ring.workspace = true
 # The same release with Cranelift, for the test that compiles the module
 # again and compares the result with the embedded image byte for byte
 # (DEC-7699 item 1, TODO-7701 step 7).
-wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "std"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "std"] }
 
 # The workspace's lints, except that unsafe code is denied rather than
 # forbidden: `src/image.rs` alone allows it, for the two sites plan A needs

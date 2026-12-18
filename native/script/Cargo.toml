@@ -23,7 +23,7 @@ neoteletext-script-code = { path = "../script-code" }
 # Apache-2.0 WITH LLVM-exception: the WebAssembly runtime the module runs in
 # (the owner's DEC-7693 version 2; DEC-7699 item 4), at the release and
 # with the features `neoteletext-script-code` takes: the runtime alone.
-wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "std"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "std"] }
 # HKDF-SHA-256 and ChaCha20, for a context's random sources (script-api.md
 # section 13 item 7; TODO-7279, TODO-7285 item 2).
 ring.workspace = true
