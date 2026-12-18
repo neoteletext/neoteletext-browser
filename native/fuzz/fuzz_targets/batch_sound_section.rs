@@ -5,7 +5,7 @@
 //! reader (`read_to_decoder`), then given to the decoder's
 //! `Engine::script_sound` for an open page. Whatever they are, nothing
 //! panics; a step carries no more commands than `SOUND_COMMAND_BUDGET`
-//! and no watch list past `MAX_WATCHED`; every voice operation the
+//! and no list of watched values past `MOST_WATCHED_VALUES`; every voice operation the
 //! decoder makes is one the trusted core's reader takes; and a message to
 //! a local id no start of this input gave sends nothing (the departure
 //! recorded for TODO-7831: a foreign or stale local id is dropped, not an
@@ -27,7 +27,15 @@ use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::SOUND_COMMAND_BUDGET;
 use protocol::script::batch::{SOUND_COMMANDS, SoundOperation, WatchItem, WatchTarget};
 use protocol::script::sound::StreamControl;
-use protocol::script::{Batch, ContextId, FromScriptHost, MAX_WATCHED, read_to_decoder, write_to_decoder};
+use protocol::audio::SPECTRUM_BANDS;
+use protocol::script::{Batch, ContextId, FromScriptHost, MAX_WATCH_ITEMS, MAX_WATCHED, read_to_decoder, write_to_decoder};
+
+/// The most values a context's list of watched values holds, as
+/// `Engine::script_audio_values` makes it: at most `MAX_WATCHED` watches,
+/// each one value, or ten for a channel's `"bands"` (DEC-8300 item 7).
+const MOST_WATCHED_VALUES: usize = MAX_WATCHED * SPECTRUM_BANDS;
+// The list always fits the message that carries it.
+const _: () = assert!(MOST_WATCHED_VALUES <= MAX_WATCH_ITEMS);
 
 thread_local! {
     // One engine for the whole run, as the `engine` target keeps: its page
@@ -196,7 +204,7 @@ fuzz_target!(init: { ENGINE.with(|_| ()); }, |data: &[u8]| {
             }
             for context in [ContextId::Page, ContextId::Channel] {
                 if let Some(values) = engine.script_audio_values(context) {
-                    assert!(values.values.len() <= MAX_WATCHED);
+                    assert!(values.values.len() <= MOST_WATCHED_VALUES);
                 }
             }
             let _ = engine.script_sound_state().take_refusals(usize::MAX);
