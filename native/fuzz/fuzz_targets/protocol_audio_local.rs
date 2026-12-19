@@ -11,7 +11,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use protocol::audio::{Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS, MIDI_STATUS_KINDS, MOST_AT, REAL_TIME_STATUSES};
+use protocol::audio::{
+    Audio, MAX_BANK_IMAGE, MAX_LOCAL_SETUP, MAX_LOCAL_SYSTEM_EXCLUSIVE, MAX_WATCH_SLOTS, MIDI_STATUS_KINDS, MOST_AT, REAL_TIME_STATUSES, is_local_family,
+};
 use protocol::decoder::{FromDecoder, read_from_decoder, write_to_core};
 use protocol::rules::MAX_CUE;
 use protocol::script::Refusal;
@@ -19,13 +21,6 @@ use protocol::sound::{FromSound, MOST_PERCENT, MOST_THREAD_ID, ToSound, read_fro
 
 /// The audio channels of a view.
 const CHANNELS: u8 = 4;
-/// The codec codes of the families that have a local sound (RULE-60):
-/// the synth6581 family's chip (REQ-7837), the families that play notes,
-/// and the effects (effects.md section 4); never synth7's banks, 19.
-const FAMILIES: core::ops::RangeInclusive<u8> = 12..=24;
-/// synth7's banks' codec, which is no local sound.
-#[allow(non_upper_case_globals, reason = "DEC-8236: a device's name is always lower case")]
-const synth7_BANKS: u8 = 19;
 /// The bank indexes of a sound (MIDI-57).
 const BANKS: u8 = 10;
 /// A fade's range in milliseconds (RULE-63).
@@ -43,7 +38,7 @@ fn check(audio: &Audio, from_decoder: bool) {
         }
         Audio::Local { channel, at, start, .. } => {
             assert!(*channel < CHANNELS && *at <= MOST_AT);
-            assert!(FAMILIES.contains(&start.family) && start.family != synth7_BANKS);
+            assert!(is_local_family(start.family));
             assert!(start.variant <= 2 && start.option <= 2 && start.split <= 127);
             assert!(start.gain <= 100 && FADES.contains(&start.fade_ms));
             assert!(start.setup.len() <= MAX_LOCAL_SETUP);

@@ -812,7 +812,7 @@ fn read_local(operation: u8, fields: &mut Fields<'_>) -> Result<Audio, ProtocolE
 /// trusted core's check of a decoder's start, and the instrument process's
 /// of the sound helper's (DEC-7605), are this one.
 pub(crate) fn check_instrument(family: u8, variant: u8, option: u8, split: u8) -> Result<(), ProtocolError> {
-    if !Codec::is_family_code(family) && !is_effect_code(family) && family != Codec::synth6581.code() {
+    if !is_local_family(family) {
         return Err(ProtocolError::BadValue("local family"));
     }
     if variant > MAX_VARIANT {
@@ -854,6 +854,15 @@ pub fn hold_bank(banks: &mut Vec<Vec<u8>>, image: Vec<u8>) {
         Some(first) => *first = image,
         None => banks.push(image),
     }
+}
+
+/// Whether a local sound may start with the codec `code` (RULE-60): a
+/// family that plays notes, an effect ([`EFFECT_CODECS`]) or the synth6581
+/// family's chip; never synth7's banks. [`check_instrument`] holds every
+/// start to it, and the fuzz targets check against it.
+#[must_use]
+pub fn is_local_family(code: u8) -> bool {
+    Codec::is_family_code(code) || is_effect_code(code) || code == Codec::synth6581.code()
 }
 
 /// Whether `code` is an effect's codec, built into this receiver or not.
