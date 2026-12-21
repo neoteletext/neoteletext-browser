@@ -14,8 +14,13 @@
 #                             full gate, release and feature-off tests,
 #                             licences, unused dependencies and fuzzing,
 #                             with the Linux build and tests on
-#                             $NEOTELETEXT_LINUX_HOST alongside: a push to
+#                             $NEOTELETEXT_LINUX_HOST after them: a push to
 #                             main
+# The push and full tiers first run a pre-check, then the quick steps
+# (advisories, licences, unused dependencies, the fuzz regressions replayed),
+# keep going past a failing step that nothing else needs, report every
+# failure at the end, and resume at the first step that did not pass on the
+# same tree (DEVELOPMENT.md section 9.2, TODO-8434).
 # Windows is checked by hand in the virtual machine (DEVELOPMENT.md
 # section 12.1, DEC-2358), not by a stage of this script.
 set -euo pipefail
@@ -27,6 +32,19 @@ linux_host="${NEOTELETEXT_LINUX_HOST:-foundintelquiet4060}"
 # Seconds each fuzz target runs in the full gate, after replaying every
 # input that has ever found a fault (native/fuzz/regressions/).
 fuzz_seconds="${NEOTELETEXT_FUZZ_SECONDS:-20}"
+
+# The engine's checkout, whose pinned tools the engine's full gate uses
+# ($NEOTELETEXT_ENGINE names another).
+engine_checkout="${NEOTELETEXT_ENGINE:-$HOME/devel/neoteletext-renderer-teletext}"
+
+# What the pre-check looks for before anything long starts (TODO-8434,
+# DEVELOPMENT.md section 9.2). A build here and the Linux half's together
+# hold the push steps' debug output (about 40 GB on 18 December 2026) and the
+# full steps' builds: the floor is the build machine's 25 GB.
+disk_floor_gb=25
+readonly REQUIRED_CHECKOUTS=(engine="$engine_checkout")
+readonly REQUIRED_FILES=("$engine_checkout/tools")
+readonly REQUIRED_HOST_TOOLS=(cmake ninja)
 
 # What the gates read.
 readonly CHECKED_PATHS=(native scripts .githooks rust-toolchain.toml)
@@ -731,8 +749,10 @@ needless_compiles() {
     grep -E '^ +Compiling ' | grep -vE "$COUNTED_PACKAGE_COMPILE" || true
 }
 
-# What the push gate adds: every feature shape, and the tests.
-check_shapes_and_tests() {
+# What the push gate adds: every feature shape, and the tests. Each is a
+# step of its own (run_step), so that a failure in one leaves the others
+# running and a rerun on the same tree starts at the one that failed.
+check_feature_shapes() {
     # Hyperlinks are a feature on by default; the browser must build without
     # them too (hyperlinks.md).
     step "native: Clippy with hyperlinks, typing and the phone keyboard compiled out, warnings as errors"
@@ -749,34 +769,38 @@ check_shapes_and_tests() {
     step "native: Clippy with only: phone-keyboard"
     (cd native && cargo clippy --quiet -p interface-core -p protocol -p neoteletext -p neoteletext-interface -p neoteletext-keyboard --all-targets \
         --no-default-features --features "interface-core/phone-keyboard,protocol/phone-keyboard,neoteletext/phone-keyboard,neoteletext-interface/phone-keyboard,neoteletext-keyboard/phone-keyboard" -- -D warnings)
-    check_dependency_trees
-    check_microcontroller_builds
-    # Requirement 14.3 (REQ-783, DEC-2354): the advisory check runs at every
-    # push, not only on the way to main, so a crate yanked or found unsafe
-    # stops the work while it is fresh.
-    step "native, native/tuf: advisories"
-    (cd native && cargo deny check advisories)
-    (cd native/tuf && cargo deny check advisories)
+}
+
+check_native_tests() {
     step "native: tests"
     (cd native && cargo nextest run --workspace --hide-progress-bar --status-level fail --final-status-level fail)
     step "native/tuf: tests"
     (cd native/tuf && cargo nextest run --workspace --hide-progress-bar --status-level fail --final-status-level fail)
+}
+
+check_build_number() {
     # REQ-7047's tests that run Cargo: in a worktree of their own, so that
     # neither this checkout's count nor its build lock is touched (TODO-7049).
     step "native: the development build's count and --version (REQ-7047)"
     scripts/test-build-number.sh HEAD
+}
+
+check_ignored_tests() {
     # DEVELOPMENT.md section 9.2: a pass says nothing of a test that is
     # ignored, so the gate says
     # which ones, each with what would make it run.
     step "the tests that have not run: each ignored test and its reason (DEVELOPMENT.md section 9.2)"
     git grep -n -A1 -F '#[ignore' -- 'native/*.rs'
-    # A build with nothing changed must build nothing it need not. A build
-    # script that watched files that do not exist once rebuilt the crates
-    # under it on every Cargo run, which cost each step of this gate
-    # minutes. One package is built again by design: the trusted core's,
-    # whose build script runs on every development compile to count it
-    # (REQ-7047 item 1), and Cargo compiles again the package whose script
-    # ran. That one line is expected; any other fails the step.
+}
+
+# A build with nothing changed must build nothing it need not. A build
+# script that watched files that do not exist once rebuilt the crates
+# under it on every Cargo run, which cost each step of this gate
+# minutes. One package is built again by design: the trusted core's,
+# whose build script runs on every development compile to count it
+# (REQ-7047 item 1), and Cargo compiles again the package whose script
+# ran. That one line is expected; any other fails the step.
+check_nothing_rebuilt() {
     step "native: a build with nothing changed builds nothing but the trusted core's package (REQ-7047)"
     local built others
     built="$(cd native && cargo nextest run --workspace --no-run 2>&1)" || fail "the build failed:
@@ -814,7 +838,7 @@ feature_list() {
     printf '%s' "$list"
 }
 
-linux_steps() {
+linux_half() {
     step "Linux on $linux_host: native, Clippy and tests, and the script engine's module rebuilt"
     need_host
     need_host_tool cmake "the script engine's wasi-libc build needs it; the system's package cmake"
@@ -833,6 +857,13 @@ linux_steps() {
         (cd native && cargo clippy --quiet --workspace --all-targets -- -D warnings && cargo test --quiet --workspace \\
             && cargo clippy --quiet --workspace --all-targets --no-default-features -- -D warnings)
         (cd native/tuf && cargo clippy --quiet --workspace --all-targets -- -D warnings && cargo test --quiet --workspace)"
+}
+
+# The Linux half runs after the local half, never alongside it: its timed
+# tests (the launcher's deadlines of 5 and 15 seconds) failed on 18 December
+# 2026 while the local half fuzzed on the same disk (TODO-8433, TODO-8434).
+linux_steps() {
+    run_step linux commit linux_half
 }
 
 # libFuzzer's options for a target whose inputs must reach past its
@@ -864,25 +895,57 @@ fuzz_options() {
     esac
 }
 
-check_fuzz() {
-    # The browser's fuzz targets, and the updater workspace's (The Update
-    # Framework's metadata through `tough`, the update host's responses).
+# The browser's fuzz workspaces, and the updater workspace's (The Update
+# Framework's metadata through `tough`, the update host's responses).
+readonly FUZZ_FOLDERS=(native/fuzz native/tuf/fuzz)
+
+# What a target is fuzzed from: its committed regressions, which every input
+# that ever found a fault is in, and its committed seeds where it has any
+# (script_js starts from the security review's hostile scripts), never the
+# ignored corpus folders an earlier run left (TODO-8434).
+fuzz_committed_inputs() {
+    local target="$1"
+    mkdir -p "regressions/$target"
+    printf '%s\n' "regressions/$target"
+    if [[ -d "seeds/$target" ]]; then printf '%s\n' "seeds/$target"; fi
+}
+
+# Replays every committed regression of every target, once, in minutes: the
+# targets are built, then each runs its inputs and nothing more (libFuzzer's
+# -runs=0), writing any new input to a folder of the run's own.
+check_fuzz_replay() {
     local folder
-    for folder in native/fuzz native/tuf/fuzz; do
+    for folder in "${FUZZ_FOLDERS[@]}"; do
+        step "$folder: every fuzz target builds and replays its committed regressions"
+        (
+            cd "$folder"
+            local target log inputs
+            cargo "+$FUZZ_NIGHTLY" fuzz build
+            mkdir -p target
+            for target in $(cargo "+$FUZZ_NIGHTLY" fuzz list); do
+                log="target/fuzz-replay-$target.log"
+                mapfile -t inputs < <(fuzz_committed_inputs "$target")
+                cargo "+$FUZZ_NIGHTLY" fuzz run "$target" "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" -- \
+                    -runs=0 -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") >"$log" 2>&1 ||
+                    { tail -40 "$log"; fail "fuzz target $target fails on a committed regression ($folder/regressions/$target, seeds/$target)"; }
+            done
+        )
+    done
+}
+
+check_fuzz() {
+    local folder
+    for folder in "${FUZZ_FOLDERS[@]}"; do
         step "$folder: Clippy, then $fuzz_seconds seconds a target after its regressions"
         (
             cd "$folder"
             cargo "+$FUZZ_NIGHTLY" clippy --quiet --all-targets -- -D warnings
-            local target log seeds
+            local target log inputs
             for target in $(cargo "+$FUZZ_NIGHTLY" fuzz list); do
-                mkdir -p "corpus/$target" "regressions/$target"
-                log="target/fuzz-$target.log"
                 mkdir -p target
-                # A target's committed seeds, where it has any (script_js
-                # starts from the security review's hostile scripts).
-                seeds=""
-                [[ ! -d "seeds/$target" ]] || seeds="seeds/$target"
-                cargo "+$FUZZ_NIGHTLY" fuzz run "$target" "corpus/$target" "regressions/$target" $seeds -- \
+                log="target/fuzz-$target.log"
+                mapfile -t inputs < <(fuzz_committed_inputs "$target")
+                cargo "+$FUZZ_NIGHTLY" fuzz run "$target" "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" -- \
                     -max_total_time="$fuzz_seconds" -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") >"$log" 2>&1 ||
                     { tail -40 "$log"; fail "fuzz target $target found a fault; its input is in $folder/artifacts/$target/"; }
                 printf '%s: %s\n' "$target" "$(grep '^Done' "$log")"
@@ -947,7 +1010,6 @@ $hits"
 # are linked from its checkout ($NEOTELETEXT_ENGINE, as worktrees of the
 # engine link them); at another version, the engine's gate says so and
 # fails.
-engine_checkout="${NEOTELETEXT_ENGINE:-$HOME/devel/neoteletext-renderer-teletext}"
 engine_check="native/target/engine-check"
 check_engine_gate() {
     step "the engine's own full gate at its pinned commit (requirement 2.3)"
@@ -978,29 +1040,68 @@ check_release_identity() {
 $said"
 }
 
-commit_steps() { check_compiles; }
-push_steps() { check_shapes_and_tests; }
-full_steps() {
-    check_engine_safe
-    check_engine_gate
-    step "native: documentation tests"
-    (cd native && cargo test --quiet --workspace --doc)
-    step "native: release tests"
-    (cd native && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
-    step "native: tests with hyperlinks compiled out"
-    (cd native && cargo nextest run --workspace --no-default-features --hide-progress-bar --status-level fail --final-status-level fail)
-    step "native: licences, advisories and sources"
+check_advisories_and_licences() {
+    # Requirement 14.3 (REQ-783, DEC-2354): the advisory check runs at every
+    # push, not only on the way to main, so a crate yanked or found unsafe
+    # stops the work while it is fresh; the licences and sources are checked
+    # with it, as one command does all three.
+    step "native, native/tuf: advisories, licences and sources"
     (cd native && cargo deny check)
     (cd native/tuf && cargo deny check)
+}
+check_unused_dependencies() {
     step "native: no unused dependencies"
     (cd native && cargo machete)
     (cd native/tuf && cargo machete)
-    check_release_identity
-    check_script_engine_rebuilds
-    check_script_engine_upstream
+}
+
+# The cheap checks first (TODO-8434): a fault they find costs minutes, not
+# the hours the builds and tests take.
+quick_steps() {
+    run_step deny - check_advisories_and_licences
+    run_step machete - check_unused_dependencies
+    run_step fuzz-replay - check_fuzz_replay
+}
+commit_steps() { check_compiles; }
+# Each step needs the commit steps, which compile everything clean; the
+# tests do not need the other shapes, nor the shapes the tests.
+push_steps() {
+    run_step shapes commit check_feature_shapes
+    run_step trees commit check_dependency_trees
+    run_step microcontrollers commit check_microcontroller_builds
+    run_step tests commit check_native_tests
+    run_step build-number commit check_build_number
+    run_step ignored-tests - check_ignored_tests
+    run_step nothing-rebuilt tests check_nothing_rebuilt
+}
+check_documentation_tests() {
+    step "native: documentation tests"
+    (cd native && cargo test --quiet --workspace --doc)
+}
+check_release_tests() {
+    step "native: release tests"
+    (cd native && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
+}
+check_no_hyperlink_tests() {
+    step "native: tests with hyperlinks compiled out"
+    (cd native && cargo nextest run --workspace --no-default-features --hide-progress-bar --status-level fail --final-status-level fail)
+}
+check_tuf_release_tests() {
     step "native/tuf: release tests"
     (cd native/tuf && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
-    check_fuzz
+}
+# Fuzzing ends before the Linux half's timed tests begin (linux_steps).
+full_steps() {
+    run_step engine-safe - check_engine_safe
+    run_step engine-gate - check_engine_gate
+    run_step doc-tests commit check_documentation_tests
+    run_step release-tests commit check_release_tests
+    run_step no-hyperlinks commit check_no_hyperlink_tests
+    run_step release-identity - check_release_identity
+    run_step engine-module-rebuild commit check_script_engine_rebuilds
+    run_step engine-module-upstream - check_script_engine_upstream
+    run_step tuf-release-tests commit check_tuf_release_tests
+    run_step fuzz commit,fuzz-replay check_fuzz
 }
 
 gate_main "$@"

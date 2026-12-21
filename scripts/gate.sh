@@ -1,5 +1,5 @@
 # Copied by neoteletext-common gates/sync; change it there, not here.
-# neoteletext-common gates at d6a1518abb1762002a7f7c59b1c1a666a86a499c
+# neoteletext-common gates at afe4a05e1e5d4371c856f4309fd27b2a54ce84d3
 # The gate machinery every neoteletext repository shares (DEVELOPMENT.md
 # section 9). A
 # repository's scripts/check.sh sets its own steps and sources its copy of
@@ -16,7 +16,18 @@
 # and, where it has them:
 #   push_steps      what a push of the work branch adds: shapes and tests
 #   full_steps      what a push to main adds, on this machine
-#   linux_steps     the full gate's steps on $linux_host, run alongside
+#   linux_steps     the full gate's steps on $linux_host, run after the
+#                   rest of the full gate, never alongside it
+# and, where it has them (TODO-8434, DEVELOPMENT.md section 9.2):
+#   quick_steps     the cheap checks (advisories, licences, unused
+#                   dependencies, replay of the fuzz regressions), run first
+#   REQUIRED_CHECKOUTS (name=path), REQUIRED_FILES, REQUIRED_ENV,
+#   REQUIRED_HOST_PATHS, REQUIRED_HOST_TOOLS, DISK_PATHS, disk_floor_gb,
+#   PUSH_USES_HOST (true where a push's steps reach the Linux host) and
+#   precheck_more (which calls gap): what the pre-check looks for
+#   HOST_ENV        names of environment variables passed to the Linux half
+# A tiered step is declared `run_step ID AFTER FUNCTION [ARGUMENT]...`, AFTER
+# the comma-separated IDs it needs to have passed, or -.
 # then calls gate_main "$@".
 
 # The folder of neoteletext-common, whose gates/ this file is copied from.
@@ -35,8 +46,11 @@ common_git() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE git -C "$common
 # bracket stands where a name would meet its extension.
 readonly DELETED_DOCUMENT_NAMES='(^|[^-A-Za-z0-9_])(INPUT|SERVER|CHANNEL|gates|rdm|applications)\\*\.md'
 
+# Where a failing tiered step's message is kept for the summary at the end.
+step_failure_file=""
 fail() {
     printf '\nFAILED: %s\n' "$*" >&2
+    if [[ -n "$step_failure_file" ]]; then printf '%s\n' "${*%%$'\n'*}" >"$step_failure_file"; fi
     exit 1
 }
 
@@ -78,15 +92,34 @@ local_runtime_dir() {
 # included, and of the gate's own, CARGO_BUILD_JOBS alone, so that the two
 # halves of the gate can share the machine.
 on_host() {
+    local pair prefix=""
+    host_environment
     if [[ "$linux_host" == local ]]; then
         local runtime
         runtime="$(local_runtime_dir)" || exit 1
         (cd "$HOME" && env -i HOME="$HOME" USER="${USER:-}" LANG="${LANG:-C.UTF-8}" PATH=/usr/local/bin:/usr/bin:/bin \
-            XDG_RUNTIME_DIR="$runtime" ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} bash -c "$1")
+            XDG_RUNTIME_DIR="$runtime" ${CARGO_BUILD_JOBS:+CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
+            "${host_pairs[@]+"${host_pairs[@]}"}" bash -c "$1")
     else
+        for pair in "${host_pairs[@]+"${host_pairs[@]}"}"; do
+            prefix+="export ${pair%%=*}=$(printf '%q' "${pair#*=}"); "
+        done
         # shellcheck disable=SC2029 # the command is expanded here on purpose
-        ssh -o BatchMode=yes "$linux_host" "$1"
+        ssh -o BatchMode=yes "$linux_host" "$prefix$1"
     fi
+}
+# The variables the Linux half is given, as NAME=value, in host_pairs: the
+# half runs with a reduced environment, and a variable it needs but was not
+# given failed a gate four hours in (TODO-8434). Local, the half is given
+# NEOTELETEXT_COMMON, this machine's neoteletext-common; every host is given
+# those of HOST_ENV that are set here, whose values must hold there.
+host_environment() {
+    local name
+    host_pairs=()
+    if [[ "$linux_host" == local ]]; then host_pairs+=("NEOTELETEXT_COMMON=$common"); fi
+    for name in "${HOST_ENV[@]+"${HOST_ENV[@]}"}"; do
+        if [[ -n "${!name+x}" ]]; then host_pairs+=("$name=${!name}"); fi
+    done
 }
 # A path on the Linux host, relative to its home folder, as rsync names it.
 host_path() {
@@ -252,49 +285,237 @@ $loose"
     fi
 }
 
-push_gate() {
+# Tiered steps (TODO-8434). The push and full gates run their steps with
+# run_step, which keeps going after a failure where the steps after it do not
+# need it, reports every failure at the end, and records each pass against
+# the tree it ran on, so that a rerun on that tree starts at the first step
+# that did not pass. Only run_step writes a pass; a changed tree is another
+# key, which every earlier pass fails to match.
+step_pass_dir="$git_dir/gate-step-passes"
+step_key=""
+unpassed_steps=()
+failed_steps=()
+failure_messages=()
+blocked_steps=()
+
+# run_step ID AFTER FUNCTION [ARGUMENT]...: AFTER is the comma-separated IDs
+# of the steps this one needs to have passed, or -. The function runs in a
+# subshell under errexit, so a fail ends the step and not the gate.
+run_step() {
+    local id="$1" after="$2" dep started status
+    shift 2
+    end_step
+    if [[ "$after" != - ]]; then
+        for dep in ${after//,/ }; do
+            if [[ " ${unpassed_steps[*]-} " == *" $dep "* ]]; then
+                printf '\n== %s: not run, as %s did not pass\n' "$id" "$dep"
+                unpassed_steps+=("$id")
+                blocked_steps+=("$id (needs $dep)")
+                return 0
+            fi
+        done
+    fi
+    if [[ -n "$step_key" && -f "$step_pass_dir/$id" && "$(cat "$step_pass_dir/$id")" == "$step_key" ]]; then
+        printf '\n== %s: passed earlier on this tree, not run again\n' "$id"
+        return 0
+    fi
+    started=$SECONDS
+    step_failure_file="$git_dir/gate-failure-$$"
+    rm -f "$step_failure_file"
+    set +e
+    (
+        set -e
+        step_name=""
+        "$@"
+        end_step
+    )
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 ]]; then
+        if [[ -n "$step_key" ]]; then
+            mkdir -p "$step_pass_dir"
+            printf '%s\n' "$step_key" >"$step_pass_dir/$id"
+        fi
+        step_times+="$((SECONDS - started))	$id"$'\n'
+    else
+        unpassed_steps+=("$id")
+        failed_steps+=("$id")
+        failure_messages+=("$id: $(cat "$step_failure_file" 2>/dev/null || echo "exit status $status")")
+        printf '\n== %s FAILED; the steps that do not need it go on\n' "$id"
+    fi
+    rm -f "$step_failure_file"
+    step_failure_file=""
+}
+# Every failure and every step not run, at the end, then the gate fails.
+report_steps() {
+    local line
+    end_step
+    [[ "${#failed_steps[@]}" -gt 0 ]] || return 0
+    printf '\n== the %s gate FAILED\n' "$mode"
+    for line in "${failure_messages[@]}"; do printf '   failed:  %s\n' "$line"; done
+    for line in "${blocked_steps[@]+"${blocked_steps[@]}"}"; do printf '   not run: %s\n' "$line"; done
+    printf 'Passes already recorded on this tree are kept: run the gate again to resume at the failed steps.\n'
+    exit 1
+}
+
+# One gate at a time on a machine (TODO-8434): two at once starved a timed
+# test of its processor, and it failed after 4,764 seconds. A directory is
+# the lock, as mkdir is atomic and macOS has no flock; it names the process
+# holding it, and one whose process has gone is taken over. A gate the
+# holder starts (the browser's full gate runs the engine's) is let in by the
+# NEOTELETEXT_GATE_HOLDER the holder exports.
+gate_lock="${NEOTELETEXT_GATE_LOCK:-$HOME/.neoteletext-gate.lock}"
+release_gate_lock() {
+    [[ "$(cat "$gate_lock/pid" 2>/dev/null)" != "$$" ]] || rm -rf "$gate_lock"
+}
+take_gate_lock() {
+    local holder
+    if [[ -n "${NEOTELETEXT_GATE_HOLDER:-}" && "$(cat "$gate_lock/pid" 2>/dev/null)" == "$NEOTELETEXT_GATE_HOLDER" ]] &&
+        kill -0 "$NEOTELETEXT_GATE_HOLDER" 2>/dev/null; then
+        return 0
+    fi
+    until mkdir "$gate_lock" 2>/dev/null; do
+        holder="$(cat "$gate_lock/pid" 2>/dev/null || true)"
+        # A holder that has made its folder but not yet written its process.
+        [[ -n "$holder" ]] || { sleep 1; holder="$(cat "$gate_lock/pid" 2>/dev/null || true)"; }
+        if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
+            fail "another gate is running on this machine (process $holder: $(cat "$gate_lock/what" 2>/dev/null)); one gate runs at a time, so that timed tests do not compete for the processor and the disk. Run this one when it ends"
+        fi
+        rm -rf "$gate_lock"
+    done
+    printf '%s\n' "$$" >"$gate_lock/pid"
+    printf '%s %s\n' "$(pwd -P)" "$mode" >"$gate_lock/what"
+    export NEOTELETEXT_GATE_HOLDER=$$
+    trap release_gate_lock EXIT
+}
+
+# A fuzz target's working corpus, made empty: a target is fuzzed from what is
+# committed (its regressions and seeds) and nothing a run before left in an
+# ignored corpus folder, which once made a gate find a fault in inputs that
+# are not part of the code under test (TODO-8434). Prints the folder.
+fuzz_work_corpus() {
+    local folder="$1/target/fuzz-work/$2"
+    rm -rf "$folder"
+    mkdir -p "$folder"
+    printf '%s' "$folder"
+}
+
+# The pre-check (TODO-8434): everything the gate needs, found in about a
+# minute, before anything long starts. It lists every gap and stops.
+# The floor: a check script's disk_floor_gb, else NEOTELETEXT_DISK_FLOOR_GB,
+# else 15 GB (DEVELOPMENT.md section 12).
+floor_gb() { printf '%s' "${disk_floor_gb:-${NEOTELETEXT_DISK_FLOOR_GB:-15}}"; }
+gaps=()
+gap() { gaps+=("$*"); }
+precheck() {
+    local entry name path variable free_kb
+    gaps=()
+    if [[ ! -f gates/gate.sh && ! -d "$common/.git" ]]; then
+        gap "neoteletext-common is needed at $common (NEOTELETEXT_COMMON names another)"
+    fi
+    for entry in "${REQUIRED_CHECKOUTS[@]+"${REQUIRED_CHECKOUTS[@]}"}"; do
+        name="${entry%%=*}"
+        path="${entry#*=}"
+        [[ -e "$path/.git" ]] || gap "the sibling checkout $name is missing at $path"
+    done
+    for path in "${REQUIRED_FILES[@]+"${REQUIRED_FILES[@]}"}"; do
+        [[ -e "$path" ]] || gap "the reference file $path is missing"
+    done
+    for variable in "${REQUIRED_ENV[@]+"${REQUIRED_ENV[@]}"}"; do
+        [[ -n "${!variable:-}" ]] || gap "the environment variable $variable is not set"
+    done
+    # DEVELOPMENT.md section 12: a build host keeps more than 15 GB free; a
+    # repository whose builds are larger names its own floor.
+    for path in "${DISK_PATHS[@]-.}"; do
+        free_kb="$(df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+        if [[ -z "$free_kb" ]]; then
+            gap "cannot read the free disk space of $path"
+        elif [[ "$free_kb" -lt $(($(floor_gb) * 1024 * 1024)) ]]; then
+            gap "$path has $((free_kb / 1024 / 1024)) GB free, under the floor of $(floor_gb) GB"
+        fi
+    done
+    # The Linux host is looked for only by a gate that will reach it: a full
+    # gate, and a push where the repository's quick steps run there. A push
+    # of the browser needs no Linux host, and an unreachable one must not
+    # stop it.
+    if defined linux_steps && [[ "$mode" == full || "${PUSH_USES_HOST:-}" == true ]]; then precheck_host; fi
+    if defined precheck_more; then precheck_more; fi
+    [[ "${#gaps[@]}" -eq 0 ]] && return 0
+    printf '\n== the pre-check found %d gap(s); nothing has been run:\n' "${#gaps[@]}" >&2
+    printf '   %s\n' "${gaps[@]}" >&2
+    exit 1
+}
+precheck_host() {
+    local path tool
+    if [[ "$linux_host" == local ]]; then
+        [[ "$(uname -s)" == Linux ]] || { gap "the Linux host is local, but this machine runs $(uname -s)"; return 0; }
+        (local_runtime_dir) >/dev/null 2>&1 || gap "the Linux host is local, but its runtime folder (XDG_RUNTIME_DIR) is missing or not this user's"
+    elif ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$linux_host" true 2>/dev/null; then
+        gap "$linux_host is unreachable"
+        return 0
+    fi
+    for path in "${REQUIRED_HOST_PATHS[@]+"${REQUIRED_HOST_PATHS[@]}"}"; do
+        on_host "test -e $path" || gap "$path is missing on $linux_host"
+    done
+    for tool in "${REQUIRED_HOST_TOOLS[@]+"${REQUIRED_HOST_TOOLS[@]}"}"; do
+        # shellcheck disable=SC2016 # $HOME and $PATH are the host's
+        on_host 'PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH command -v '"$tool"' >/dev/null 2>&1' || gap "$tool is not installed on $linux_host"
+    done
+    # shellcheck disable=SC2016 # $HOME is the host's
+    if ! on_host 'test "$(df -Pk "$HOME" | awk "NR == 2 { print \$4 }")" -ge '"$(($(floor_gb) * 1024 * 1024))"; then
+        gap "$linux_host has less than $(floor_gb) GB free"
+    fi
+}
+
+# What a tiered gate does before its steps: the lock, the pre-check, and the
+# key its passes are recorded under, the commit and the checked inputs'
+# hash. Passes of another key are forgotten.
+begin_tiered() {
+    take_gate_lock
+    precheck
+    step_key="$(git rev-parse HEAD) $tree"
+    if [[ "$(cat "$step_pass_dir/.key" 2>/dev/null)" != "$step_key" ]]; then
+        rm -rf "$step_pass_dir"
+        mkdir -p "$step_pass_dir"
+        printf '%s\n' "$step_key" >"$step_pass_dir/.key"
+    fi
+}
+
+commit_stage() {
     if passed commit "$tree"; then
         printf '\n== the commit gate passed on this tree: skipped\n'
-    else
-        check_gate_copy
-        check_no_skipping
-        commit_steps
+        return 0
     fi
+    check_gate_copy
+    check_no_skipping
+    commit_steps
+}
+
+# The quick steps first, so that a fault they find costs minutes and not the
+# hours the builds and tests take (TODO-8434).
+push_gate() {
+    if defined quick_steps; then quick_steps; fi
+    run_step commit - commit_stage
     if defined push_steps; then push_steps; fi
 }
 
 full_gate() {
-    local linux_log="$git_dir/gate-linux.log" linux_pid="" loose
-    if defined linux_steps; then
-        # step_name is cleared so that the background's first step does not
-        # time the step running here when it started. Separate commands, as
-        # bash ignores set -e inside all but the last of an && list.
-        (
-            step_name=""
-            linux_steps
-            end_step
-        ) >"$linux_log" 2>&1 &
-        linux_pid=$!
-        printf '\n== the steps on %s run alongside, logged in %s\n' "$linux_host" "$linux_log"
-    fi
+    local loose
     if passed push "$tree"; then
         printf '\n== the push gate passed on this tree: skipped\n'
     else
         push_gate
     fi
     if defined full_steps; then full_steps; fi
-    if [[ -n "$linux_pid" ]]; then
-        step "waiting for the steps on $linux_host"
-        if ! wait "$linux_pid"; then
-            cat "$linux_log"
-            fail "the steps on $linux_host failed"
-        fi
-        cat "$linux_log"
-    fi
+    # After the rest, not alongside it: a timed test on the Linux half would
+    # compete with the fuzzing here for the processor (TODO-8433).
+    if defined linux_steps; then linux_steps; fi
     step "the gate changed nothing that is committed"
     loose="$(git status --porcelain --untracked-files=no)"
-    [[ -z "$loose" ]] || fail "running the gate changed committed files, so what passed is not what is committed:
-$loose"
+    if [[ -n "$loose" ]]; then
+        failed_steps+=(unchanged)
+        failure_messages+=("unchanged: running the gate changed committed files, so what passed is not what is committed: $loose")
+    fi
 }
 
 gate_main() {
@@ -310,13 +531,17 @@ gate_main() {
     commit) commit_gate ;;
     push)
         clean_head "$@"
+        begin_tiered
         push_gate
+        report_steps
         record_pass push
         stamp commit "$tree"
         ;;
     full)
         clean_head "$@"
+        begin_tiered
         full_gate
+        report_steps
         record_pass full
         stamp push "$tree"
         stamp commit "$tree"
