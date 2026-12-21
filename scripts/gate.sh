@@ -1,5 +1,5 @@
 # Copied by neoteletext-common gates/sync; change it there, not here.
-# neoteletext-common gates at afe4a05e1e5d4371c856f4309fd27b2a54ce84d3
+# neoteletext-common gates at fc6c31d53f80a09fd73c63b47bfe0dcc442f4bdd
 # The gate machinery every neoteletext repository shares (DEVELOPMENT.md
 # section 9). A
 # repository's scripts/check.sh sets its own steps and sources its copy of
@@ -468,12 +468,14 @@ precheck_host() {
 }
 
 # What a tiered gate does before its steps: the lock, the pre-check, and the
-# key its passes are recorded under, the commit and the checked inputs'
-# hash. Passes of another key are forgotten.
+# key its passes are recorded under, the checked inputs' hash, as a tier's
+# pass is. Not the commit: a reworded or rebased commit of the same inputs
+# would otherwise run again from its first step. Passes of another key are
+# forgotten.
 begin_tiered() {
     take_gate_lock
     precheck
-    step_key="$(git rev-parse HEAD) $tree"
+    step_key="$tree"
     if [[ "$(cat "$step_pass_dir/.key" 2>/dev/null)" != "$step_key" ]]; then
         rm -rf "$step_pass_dir"
         mkdir -p "$step_pass_dir"

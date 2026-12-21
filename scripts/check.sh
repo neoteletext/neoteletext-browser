@@ -910,6 +910,21 @@ fuzz_committed_inputs() {
     if [[ -d "seeds/$target" ]]; then printf '%s\n' "seeds/$target"; fi
 }
 
+# Runs a fuzz target that `cargo fuzz build` built, as `cargo fuzz run` would
+# (cargo-fuzz 0.13.2: the same binary, artifact prefix and ASAN_OPTIONS,
+# traced on 22 December 2026) but without its cargo build and cargo run.
+# Those two compile the core again for every target, as its build script
+# reruns on every build to count builds (REQ-7047): 47 seconds a target, 85
+# minutes for the browser's targets, to replay inputs that take under one.
+# Arguments: the target, then libFuzzer's options and the corpus folders.
+run_fuzz_target() {
+    local target="$1" host
+    shift
+    host="$(rustc "+$FUZZ_NIGHTLY" -vV | sed -n 's/^host: //p')"
+    mkdir -p "artifacts/$target"
+    ASAN_OPTIONS=detect_odr_violation=0 "target/$host/release/$target" -artifact_prefix="$PWD/artifacts/$target/" "$@"
+}
+
 # Replays every committed regression of every target, once, in minutes: the
 # targets are built, then each runs its inputs and nothing more (libFuzzer's
 # -runs=0), writing any new input to a folder of the run's own.
@@ -925,8 +940,8 @@ check_fuzz_replay() {
             for target in $(cargo "+$FUZZ_NIGHTLY" fuzz list); do
                 log="target/fuzz-replay-$target.log"
                 mapfile -t inputs < <(fuzz_committed_inputs "$target")
-                cargo "+$FUZZ_NIGHTLY" fuzz run "$target" "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" -- \
-                    -runs=0 -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") >"$log" 2>&1 ||
+                run_fuzz_target "$target" -runs=0 -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") \
+                    "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" >"$log" 2>&1 ||
                     { tail -40 "$log"; fail "fuzz target $target fails on a committed regression ($folder/regressions/$target, seeds/$target)"; }
             done
         )
@@ -940,13 +955,14 @@ check_fuzz() {
         (
             cd "$folder"
             cargo "+$FUZZ_NIGHTLY" clippy --quiet --all-targets -- -D warnings
+            cargo "+$FUZZ_NIGHTLY" fuzz build
+            mkdir -p target
             local target log inputs
             for target in $(cargo "+$FUZZ_NIGHTLY" fuzz list); do
-                mkdir -p target
                 log="target/fuzz-$target.log"
                 mapfile -t inputs < <(fuzz_committed_inputs "$target")
-                cargo "+$FUZZ_NIGHTLY" fuzz run "$target" "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" -- \
-                    -max_total_time="$fuzz_seconds" -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") >"$log" 2>&1 ||
+                run_fuzz_target "$target" -max_total_time="$fuzz_seconds" -timeout=10 -rss_limit_mb=2048 $(fuzz_options "$target") \
+                    "$(fuzz_work_corpus "$PWD" "$target")" "${inputs[@]}" >"$log" 2>&1 ||
                     { tail -40 "$log"; fail "fuzz target $target found a fault; its input is in $folder/artifacts/$target/"; }
                 printf '%s: %s\n' "$target" "$(grep '^Done' "$log")"
             done
