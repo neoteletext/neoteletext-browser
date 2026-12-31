@@ -14,7 +14,8 @@
 //! - `measure` gives one finite, non-negative width a string;
 //! - `wrap` gives pairs of offsets in order, each on a code-unit boundary
 //!   and inside the text, each line no wider than the width when measured
-//!   by `measure` with the same options, unless it is a single character;
+//!   by `measure` with the same options, unless it is a single letter,
+//!   its marks with it, which `wrap` never parts;
 //! - a refused call changes nothing the host holds: the budget report is
 //!   the same before and after it.
 #![no_main]
@@ -46,6 +47,15 @@ const TAGS: [&str; 9] = ["en", "de", "ru", "el", "he", "ar", "ja", "pl", "xx"];
 /// fraction, a cell, the teletext row, the ReGIS screen, past them, and
 /// what is no number.
 const WIDTHS: [f64; 12] = [0.0, -1.0, 0.25, 1.0, 1.5, 7.0, 40.0, 41.0, 960.0, 961.0, f64::NAN, f64::INFINITY];
+
+/// How many letters a line holds, each with the marks written over it: the
+/// combining marks U+0300 to U+036F and the four kana voicing marks, which
+/// `wrap` keeps with the letter before them even past the width (the
+/// wrapper's `attached`). A mark that starts the line counts as a letter.
+fn letters(line: &str) -> usize {
+    let mark = |character: char| matches!(character, '\u{300}'..='\u{36F}' | '\u{3099}' | '\u{309A}' | '\u{FF9E}' | '\u{FF9F}');
+    line.chars().enumerate().filter(|(index, character)| *index == 0 || !mark(*character)).count()
+}
 
 /// Reads the input a piece at a time; past its end every read is zero.
 struct Bytes<'a>(&'a [u8]);
@@ -265,7 +275,7 @@ fuzz_target!(|data: &[u8]| {
                             assert!(at <= start && start <= end && end <= units, "the line {start} to {end} after {at} in {units} units");
                             assert!(!pairs.contains(&start) && !pairs.contains(&end), "a line's end inside a surrogate pair");
                             let line = slice16(&text, start, end);
-                            if line.chars().count() > 1 {
+                            if letters(&line) > 1 {
                                 let document = with_options(format!("\"strings\":[{}]", quoted(&line)));
                                 if let Reply::Bytes(measured) = host.call(context, Op::TEXT_MEASURE.number(), &[], Payload::Text(document.as_bytes())) {
                                     let measured = measured.as_chunks::<8>().0.first().map_or(0.0, |bytes| f64::from_le_bytes(*bytes));
