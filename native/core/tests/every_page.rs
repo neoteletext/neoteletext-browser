@@ -274,6 +274,7 @@ const BROKER_PREFIX: &str = "neoteletext: ";
 const STARTED_AFTER: &str = " started confined: ";
 const DECODER: &str = "decoder";
 const SCRIPT_HOST: &str = "script host";
+const WEB_CLIENT: &str = "web client";
 
 /// The fixture channel the test writes, served beside the channels: an
 /// empty page, and a page whose 24 rows are white.
@@ -829,7 +830,9 @@ fn started(line: &str) -> Option<&str> {
 /// The helpers one browser has started, against what one tab of one
 /// channel starts: each helper once, but for the script host, which may
 /// start for each page (a channel's scripts run in one, started when its
-/// first context opens, `scripts.rs`), and the decoder, which is started
+/// first context opens, `scripts.rs`), the web client, which goes with the
+/// script host it serves (one that ends by itself is logged as a fault,
+/// which no healthy run writes), and the decoder, which is started
 /// again with twice the room each time its store fills, from its first
 /// size to its most (decision 47). Anything more is a restart.
 #[derive(Default)]
@@ -841,7 +844,7 @@ impl Starts {
     fn allowed(helper: &str, pages: usize) -> usize {
         match helper {
             DECODER => 1 + usize::try_from((protocol::decoder::MAX_STORE_PAGES / protocol::decoder::FIRST_STORE_PAGES).ilog2()).unwrap(),
-            SCRIPT_HOST => pages,
+            SCRIPT_HOST | WEB_CLIENT => pages,
             _ => 1,
         }
     }
