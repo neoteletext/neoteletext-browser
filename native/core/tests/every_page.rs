@@ -11,8 +11,12 @@
 //! - **Reached** ([`every_page_is_reached_from_its_channels_start_page`]):
 //!   the browser is started once for each channel, at its start page, and
 //!   every other page is reached in the same tab as a viewer reaches it,
-//!   typing its address into the address field. A page reached so is shown
-//!   from what the channel already gave, its bundle `index.t42` among it
+//!   by the three digits of its number, typed on the page before it. (A
+//!   page whose own script keeps the digits is left by starting the
+//!   browser again at the start page. An address typed into the address
+//!   field would open the channel afresh, REQ-7164 item 4, as the first
+//!   pass does.) A
+//!   page reached by its number is shown from what the channel already gave, its bundle `index.t42` among it
 //!   (the engine's REQ-508, the browser's REQ-703), so this pass catches a
 //!   bundle whose copy of a page differs from the page's own file: the
 //!   ReGIS demonstration channel's of 13 December 2026, which held every
@@ -196,11 +200,15 @@ const WATCH_TICKS: u64 = 3 * TICKS_PER_SECOND;
 const CONTENT_WITHIN_TICKS: u64 = 10 * TICKS_PER_SECOND;
 /// How often the window is captured meanwhile.
 const CAPTURE_EVERY_TICKS: u64 = TICKS_PER_SECOND / 2;
-/// Between Control-L, which puts the focus in the address field, and the
-/// address typed into it: the interface acts on a key at its next frame,
-/// and nothing it writes says it has; six ticks are six frames at the
-/// display's 60 a second.
-const FOCUS_TICKS: u64 = 6;
+/// How long a page asked for by its number has to arrive before the page
+/// left is taken to have kept the digits: a page of a channel on the same
+/// machine arrives within a second, and a digit waits less than that for
+/// the next.
+const KEYED_WITHIN: Duration = Duration::from_secs(8);
+/// Between the typist's keyboard, a new one each time, reaching the
+/// compositor and its first key: a key pressed at once is lost, and with
+/// it the number's first digit. Six frames at the display's 60 a second.
+const KEYBOARD_TICKS: u64 = 6;
 /// A ceiling on a page's arrival in the window from the browser's start,
 /// or from its address being typed. On foundintelquiet4060 at a load
 /// average of 120, on 13 December 2026, the first frame of a page came 7.6
@@ -327,6 +335,8 @@ impl Page {
 #[derive(Clone, Debug)]
 struct Expectation {
     content: bool,
+    /// It has a script of its own, which may take the digits typed on it.
+    scripted: bool,
     why: String,
 }
 
@@ -476,32 +486,42 @@ fn flood(image: &Image, x: usize, y: usize) -> Area {
 /// What a page's file and its scripts say of its content.
 fn expectation(folder: &Path, number: u16, script: Option<&str>) -> Expectation {
     if let Some(script) = script {
-        return Expectation { content: true, why: format!("its channel gives it a script of its own, {script}") };
+        return Expectation { content: true, scripted: true, why: format!("its channel gives it a script of its own, {script}") };
     }
     let Some(file) = page_file(folder, number) else {
-        return Expectation { content: false, why: String::from("it has no page file and no script of its own") };
+        return Expectation { content: false, scripted: false, why: String::from("it has no page file and no script of its own") };
     };
     let bytes = std::fs::read(&file).unwrap();
     if file.extension().is_some_and(|extension| format!(".{}", extension.to_string_lossy()) == TTI_EXTENSION)
         && bytes.split(|&byte| byte == b'\n').any(|line| line.starts_with(TTI_SCRIPT_COMMAND.as_bytes()))
     {
-        return Expectation { content: true, why: format!("its page file {} names a script of its own", file.display()) };
+        return Expectation { content: true, scripted: true, why: format!("its page file {} names a script of its own", file.display()) };
     }
     match decoder::snapshot::draw(number, FIRST_SUB_PAGE, &bytes) {
         Ok(snapshot) => match snapshot.image {
-            SnapshotImage::Regis(_) => Expectation { content: true, why: format!("its page file {} holds a ReGIS picture", file.display()) },
+            SnapshotImage::Regis(_) => Expectation { content: true, scripted: false, why: format!("its page file {} holds a ReGIS picture", file.display()) },
             SnapshotImage::Frame { palette, screen, indices } => {
                 let screen = palette.get(usize::from(screen)).copied();
                 let row_dots = usize::from(CELL_HEIGHT) * usize::from(PAGE_WIDTH);
                 let body = indices.get(usize::from(FIRST_BODY_ROW) * row_dots..(usize::from(LAST_BODY_ROW) + 1) * row_dots).unwrap_or_default();
                 if body.iter().any(|&index| palette.get(usize::from(index)).copied() != screen) {
-                    Expectation { content: true, why: format!("the engine draws its page file {} with something in rows 1 to 23", file.display()) }
+                    Expectation {
+                        content: true,
+                        scripted: false,
+                        why: format!("the engine draws its page file {} with something in rows 1 to 23", file.display()),
+                    }
                 } else {
-                    Expectation { content: false, why: format!("the engine draws nothing in rows 1 to 23 of its page file {}", file.display()) }
+                    Expectation {
+                        content: false,
+                        scripted: false,
+                        why: format!("the engine draws nothing in rows 1 to 23 of its page file {}", file.display()),
+                    }
                 }
             }
         },
-        Err(refusal) => Expectation { content: false, why: format!("the engine drew no snapshot of its page file {}: {refusal:?}", file.display()) },
+        Err(refusal) => {
+            Expectation { content: false, scripted: false, why: format!("the engine drew no snapshot of its page file {}: {refusal:?}", file.display()) }
+        }
     }
 }
 
@@ -673,17 +693,10 @@ impl Worker {
         Image::from_ppm(&output.stdout)
     }
 
-    /// Types `address` into the browser's address field and goes to it,
-    /// as a person does: Control-L, the address, Return.
-    fn type_address(&self, address: &str) {
-        let pause = (ticks(FOCUS_TICKS).as_millis()).to_string();
-        let output = self
-            .command(TYPIST)
-            .args(["-M", "ctrl", "-k", "l", "-m", "ctrl", "-s", &pause, address, "-k", "Return"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
+    /// Types the number of page `number`, as a viewer does on the page open.
+    fn type_number(&self, number: u16) {
+        let pause = ticks(KEYBOARD_TICKS).as_millis().to_string();
+        let output = self.command(TYPIST).args(["-s", &pause, &format!("{number:03X}")]).stdin(Stdio::null()).stderr(Stdio::piped()).output().unwrap();
         assert!(output.status.success(), "{TYPIST} failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -718,7 +731,7 @@ impl Worker {
     /// window, then for [`WATCH_TICKS`], capturing the window until `shown`
     /// holds of a capture or [`CONTENT_WITHIN_TICKS`] pass when `content`
     /// is looked for.
-    fn watch(&self, browser: &mut Browser, began: Instant, number: u16, content: bool, shown: &dyn Fn(&Image) -> bool) -> Step {
+    fn watch(&self, browser: &mut Browser, began: Instant, within: Duration, number: u16, content: bool, shown: &dyn Fn(&Image) -> bool) -> Step {
         let mut step = Step { lines: Vec::new(), arrived_after: None, shown: false, last: None, took: Duration::ZERO };
         let arrival = format!(" of page {number:03X} of channel ");
         let mut arrived: Option<Instant> = None;
@@ -736,7 +749,7 @@ impl Worker {
                     step.last = Some(image);
                     next_capture = Some(now + ticks(CAPTURE_EVERY_TICKS));
                 }
-            } else if now >= began + ARRIVAL_WITHIN {
+            } else if now >= began + within {
                 break;
             }
             if browser.ended_by_itself.is_none()
@@ -859,19 +872,22 @@ fn expected(line: &str) -> bool {
         || EXPECTED_PARTS.iter().any(|(part, _)| line.starts_with(BROKER_PREFIX) && line.contains(part))
 }
 
+/// The lines of `step` no healthy run writes, each once with its count.
+fn unexpected(step: &Step) -> Vec<String> {
+    let mut lines: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in step.lines.iter().filter(|line| !expected(line)) {
+        *lines.entry(line).or_default() += 1;
+    }
+    lines.into_iter().map(|(line, count)| format!("a line no healthy run writes, {count} times: {line}")).collect()
+}
+
 /// Why the watch of `page` failed, beside its helpers' starts.
 fn faults(step: &Step, page: &Page, browser: &Browser) -> Vec<String> {
     let mut faults = Vec::new();
     if let Some(status) = &browser.ended_by_itself {
         faults.push(format!("the browser ended by itself: {status}"));
     }
-    let mut unexpected: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in step.lines.iter().filter(|line| !expected(line)) {
-        *unexpected.entry(line).or_default() += 1;
-    }
-    for (line, count) in unexpected {
-        faults.push(format!("a line no healthy run writes, {count} times: {line}"));
-    }
+    faults.extend(unexpected(step));
     match step.arrived_after {
         None if browser.ended_by_itself.is_none() => faults.push(format!("the page never reached the window within {ARRIVAL_WITHIN:?}")),
         Some(_) if page.expectation.content && !step.shown => {
@@ -907,7 +923,7 @@ fn write_fixture(folder: &Path) {
 fn fixture_page(worker: &Worker, programs: &Path, fixture: &str, page: &Page, shown: &dyn Fn(&Image) -> bool) -> Step {
     let began = Instant::now();
     let mut browser = worker.browser(programs, &format!("{fixture}{:03X}", page.number), true);
-    let step = worker.watch(&mut browser, began, page.number, page.expectation.content, shown);
+    let step = worker.watch(&mut browser, began, ARRIVAL_WITHIN, page.number, page.expectation.content, shown);
     let mut found = faults(&step, page, &browser);
     found.extend(Starts::default().count(&step, 1));
     let (after, outlived) = browser.end();
@@ -1035,7 +1051,7 @@ impl Run {
         self.pace();
         let began = Instant::now();
         let mut browser = worker.browser(&self.programs, &self.address(&page), self.local);
-        let step = worker.watch(&mut browser, began, page.number, page.expectation.content, &self.shown());
+        let step = worker.watch(&mut browser, began, ARRIVAL_WITHIN, page.number, page.expectation.content, &self.shown());
         let mut found = faults(&step, &page, &browser);
         found.extend(Starts::default().count(&step, 1));
         let (after, outlived) = browser.end();
@@ -1048,14 +1064,14 @@ impl Run {
     }
 
     /// The reached pass's channel: one browser at its start page, then
-    /// every other page typed into its address field in the same tab. A
+    /// every other page asked for by its number in the same tab. A
     /// browser that ends by itself is started again at the start page.
     fn reach(&self, worker: &Worker, channel: Channel) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
         let start = channel.pages.iter().find(|page| page.number == channel.start).cloned().unwrap_or_else(|| Page {
             channel: channel.name.clone(),
             number: channel.start,
-            expectation: Expectation { content: false, why: String::from("it is the start page, which this run does not judge") },
+            expectation: Expectation { content: false, scripted: false, why: String::from("it is the start page, which this run does not judge") },
         });
         let mut rest: VecDeque<Page> = channel.pages.into_iter().filter(|page| page.number != channel.start).collect();
         while !rest.is_empty() || outcomes.is_empty() {
@@ -1064,12 +1080,13 @@ impl Run {
             let mut browser = worker.browser(&self.programs, &format!("{}{}/", self.base, channel.name), self.local);
             let mut starts = Starts::default();
             let mut pages = 1;
-            let step = worker.watch(&mut browser, began, start.number, start.expectation.content, &self.shown());
+            let step = worker.watch(&mut browser, began, ARRIVAL_WITHIN, start.number, start.expectation.content, &self.shown());
             let mut found = faults(&step, &start, &browser);
             found.extend(starts.count(&step, pages));
             let (arrived_after, took) = (step.arrived_after, step.took);
             let mut last = (step, Outcome { page: start.clone(), from: None, faults: found, arrived_after, took });
             let mut from = start.number;
+            let mut from_scripted = start.expectation.scripted;
             if browser.ended_by_itself.is_some() {
                 // It ends at its start page: the rest cannot be reached.
                 for page in rest.drain(..) {
@@ -1080,29 +1097,48 @@ impl Run {
             while browser.ended_by_itself.is_none()
                 && let Some(page) = rest.pop_front()
             {
+                self.pace();
+                let began = Instant::now();
+                worker.type_number(page.number);
+                pages += 1;
+                let within = if from_scripted && from != start.number { KEYED_WITHIN } else { ARRIVAL_WITHIN };
+                let mut step = worker.watch(&mut browser, began, within, page.number, page.expectation.content, &self.shown());
+                if step.arrived_after.is_none() && browser.ended_by_itself.is_none() && within == KEYED_WITHIN {
+                    // The page left kept the digits, as a page of keys may:
+                    // what the digits did there is that page's, and this
+                    // page is reached from the start page of a new browser.
+                    last.1.faults.extend(unexpected(&step));
+                    last.0.lines.append(&mut step.lines);
+                    rest.push_front(page);
+                    break;
+                }
                 // The page before is kept once the browser is known to be
                 // alive past it.
                 self.keep(&last.0, &last.1, &[]);
-                outcomes.push(last.1);
-                self.pace();
-                let began = Instant::now();
-                worker.type_address(&self.address(&page));
-                pages += 1;
-                let step = worker.watch(&mut browser, began, page.number, page.expectation.content, &self.shown());
+                record(&mut outcomes, last.1);
                 let mut found = faults(&step, &page, &browser);
                 found.extend(starts.count(&step, pages));
                 let (arrived_after, took) = (step.arrived_after, step.took);
                 last = (step, Outcome { page, from: Some(from), faults: found, arrived_after, took });
                 from = last.1.page.number;
+                from_scripted = last.1.page.expectation.scripted;
             }
             let (after, outlived) = browser.end();
             if outlived {
                 last.1.faults.push(format!("processes of the browser were still writing {ENDED_WITHIN:?} after it was ended"));
             }
             self.keep(&last.0, &last.1, &after);
-            outcomes.push(last.1);
+            record(&mut outcomes, last.1);
         }
         outcomes
+    }
+}
+
+/// Adds `outcome`, but a start page's only once unless it failed: a channel
+/// is started again after each page that keeps the digits typed on it.
+fn record(outcomes: &mut Vec<Outcome>, outcome: Outcome) {
+    if outcome.from.is_some() || outcomes.is_empty() || !outcome.faults.is_empty() {
+        outcomes.push(outcome);
     }
 }
 

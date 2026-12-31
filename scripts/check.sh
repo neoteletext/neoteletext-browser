@@ -874,14 +874,14 @@ EVERY_PAGE_CHANNELS="neoteletext-every-page-channels"
 # helper's error line or restart, a crash, or a page that stays blank when
 # its page file says it should not. In the full gate only: it starts the
 # browser once for each of about 1,400 pages, then once for each channel,
-# whose other pages it reaches in one tab by typing their addresses with
+# whose other pages it reaches in one tab by typing their numbers with
 # wtype, as a viewer reaches them (TODO-8076). The two passes run one after
 # the other, so their browsers do not double.
 every_page_step() {
     step "Linux on $linux_host: the release browser over every page of every channel (REQ-8058)"
     need_host_tool sway "the real browser runs under a private headless sway (DEVELOPMENT.md section 12.3); the system's package sway"
     need_host_tool grim "the page's window is captured with it; the system's package grim"
-    need_host_tool wtype "the pass that reaches pages from their channel's start page types their addresses with it; the system's package wtype"
+    need_host_tool wtype "the pass that reaches pages from their channel's start page types their numbers with it; the system's package wtype"
     local tool
     for tool in pipewire pipewire-pulse wireplumber pw-cli wpctl; do
         need_host_tool "$tool" "the browser's sound helper plays into a private PipeWire; the system's packages pipewire, pipewire-pulse and wireplumber"
