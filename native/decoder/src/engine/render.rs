@@ -293,6 +293,12 @@ impl Engine {
 
     /// The grid of `stored`, a sub-page of `page`, as `view` draws it.
     pub(super) fn compose(&self, page: u16, stored: &StoredPage, view: View) -> Grid {
+        self.compose_with_clock(page, stored, view, self.latest_clock())
+    }
+
+    /// [`Engine::compose`] with `clock` in row 0's last columns; with none,
+    /// the page's own header's there.
+    pub(super) fn compose_with_clock(&self, page: u16, stored: &StoredPage, view: View, clock: Option<[u8; CLOCK_BYTES]>) -> Grid {
         let address = stored.key.address;
         let config = self.decoder.config();
         let magazine = self.decoder.magazine_data(address.magazine);
@@ -306,7 +312,7 @@ impl Engine {
                 view.subpage.map(|_| stored.key.subcode.value()),
                 view.place.filter(|_| view.subpage == Some(stored.key.subcode.value())),
             ),
-            clock: self.latest_clock(),
+            clock,
             mix: view.mix,
             row24: receiver.map(ReceiverRow::codes),
             ..DisplayOptions::default()

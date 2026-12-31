@@ -16,18 +16,21 @@
 //! image, and with every concealed cell revealed it must show no glyph the
 //! original shows in no cell; a page that fails is refused, never stored.
 
-use neoteletext_core::acq::StoredPage;
+use neoteletext_core::acq::{MagazineData, StoredPage};
 use neoteletext_core::config::ParityPolicy;
 use neoteletext_core::consts::{
-    CODE_MASK_7BIT, COLUMNS, HEADER_DISPLAY_COLUMN, MODE_DIACRITIC_MASK, MODE_DRCS_CHARACTER, MODE_G0_LEVEL_25, MODE_G0_NO_DIACRITIC, MODE_G1, MODE_G2,
-    MODE_G3_LEVEL_15, MODE_G3_LEVEL_25, ROW_ADDRESS_BASE, SPACE, STORED_ROWS,
+    CLOCK_BYTES, CLOCK_COLUMN, CODE_MASK_7BIT, COLUMNS, DATA_START, DESIGNATION_LEVEL_35_DATA, DESIGNATION_PAGE_DATA, HEADER_DISPLAY_COLUMN,
+    MODE_COLUMN_RESERVED_1, MODE_DIACRITIC_MASK, MODE_DRCS_CHARACTER, MODE_G0_LEVEL_25, MODE_G0_NO_DIACRITIC, MODE_G1, MODE_G2, MODE_G3_LEVEL_15,
+    MODE_G3_LEVEL_25, PACKET_MAGAZINE_ENHANCEMENT, PACKET_PAGE_ENHANCEMENT, ROW_ADDRESS_BASE, SPACE, STORED_ROWS, TRIPLETS_PER_PACKET,
 };
+use neoteletext_core::ecc::{hamming84, has_odd_parity};
 use neoteletext_core::fsm::PageState;
 use neoteletext_core::level1::{Glyph, Grid};
 use neoteletext_core::limits::SUBCODE_ANY;
-use neoteletext_core::packet::Packet;
+use neoteletext_core::packet::{Packet, PageFormat, Triplet, decode_address, encode};
 use neoteletext_core::render::{FlashPhase, IndexBuffer, IndexFormat, RenderOptions, render_screen};
 use neoteletext_core::types::{PageAddress, SubCode};
+use neoteletext_formats::encode::packed_line_of;
 use neoteletext_formats::page::{EnhancementPacket, FastextLink, PageFile};
 use neoteletext_image::palette::colour_map_palette;
 use protocol::decoder::{SnapshotImage, SnapshotRefusal, View};
@@ -38,6 +41,8 @@ use super::{ALL_ROWS, Engine, PAGE_DOTS, PICTURE};
 
 /// The bytes of a teletext packet.
 const PACKET_BYTES: usize = neoteletext_core::consts::PACKET_BYTES;
+/// The bytes of a triplet, Hamming 24/18 coded (EN 300 706 clause 8.3).
+const TRIPLET_BYTES: usize = 3;
 /// The Fastext keys a stored X/27/0 carries: links 0 to 5 (EN 300 706
 /// clause 9.6.1, Table 15), as the engine's page writer copies them.
 const FASTEXT_KEYS: usize = 6;
@@ -53,6 +58,13 @@ const fn writes_character(mode: u8) -> bool {
 /// The mode a blanked triplet takes: a G0 character with no diacritical
 /// mark, whose data is then a space.
 const BLANK_MODE: u8 = MODE_G0_NO_DIACRITIC;
+
+/// What a triplet that arrived damaged is written as: the reserved column
+/// mode 00100 (EN 300 706 clause 12.3.4), which the engine passes over as
+/// it does a damaged one, neither drawing nor moving the position
+/// (REQ-L25-052, its decision E.46). A triplet of zeros is not that: it is
+/// a black foreground at column 0.
+const NO_EFFECT: Triplet = Triplet { address: 0, mode: MODE_COLUMN_RESERVED_1, data: 0 };
 
 /// A snapshot drawn: the sub-page drawn, its image, and its blanked
 /// source.
@@ -80,7 +92,7 @@ impl Engine {
         let address = PageAddress::from_mpp(page).ok_or(SnapshotRefusal::NoSuchSubPage)?;
         let store = self.decoder.store();
         let subcode = if sub == SUBCODE_ANY { store.first_subpage(address).ok_or(SnapshotRefusal::NoSuchSubPage)? } else { SubCode::new(sub) };
-        let stored = *store.get(address, subcode).filter(|stored| stored.state == PageState::Complete).ok_or(SnapshotRefusal::NoSuchSubPage)?;
+        let mut stored = *store.get(address, subcode).filter(|stored| stored.state == PageState::Complete).ok_or(SnapshotRefusal::NoSuchSubPage)?;
         let drawn = subcode.value();
         // Reveal off whatever any view says, steady flash, no gradual
         // painting: the still as the page area would show it at rest.
@@ -88,9 +100,18 @@ impl Engine {
         self.set_paint_gradually(false);
         let view = View { page, subpage: Some(drawn), ..View::default() };
         self.set_view(view);
-        let original = self.compose(page, &stored, view);
-        let blanked = blank_concealed(&stored, &original, false, |candidate| self.compose(page, candidate, view));
-        let check = self.compose(page, &blanked, view);
+        // The still shows the clock of the latest header of any page, which
+        // the page's own packets do not hold (the engine's decision E.121):
+        // it is written into the page's header, so that the source, drawn
+        // again alone, gives this image, and its concealed characters are
+        // blanked as the page's own are.
+        if let Some(clock) = self.latest_clock() {
+            set_clock(&mut stored, clock);
+        }
+        let compose = |candidate: &StoredPage| self.compose_with_clock(page, candidate, view, None);
+        let original = compose(&stored);
+        let blanked = blank_concealed(&stored, &original, false, compose);
+        let check = compose(&blanked);
         if render(&check, self.config()) != render(&original, self.config()) || !shows_nothing_hidden(&check, &original) {
             return Err(SnapshotRefusal::Rejected);
         }
@@ -108,7 +129,13 @@ impl Engine {
             return Err(SnapshotRefusal::PictureFailed);
         }
         let mut source = Vec::new();
-        neoteletext_formats::encode::encode_page(&page_file(&blanked), &mut |packet: Packet| source.extend_from_slice(&packet.bytes));
+        let magazine = self.decoder.magazine_data(blanked.key.address.magazine);
+        let mut file = page_file(&blanked);
+        magazine_packets(&blanked, &magazine, &mut file);
+        neoteletext_formats::encode::encode_page(&file, &mut |mut packet: Packet| {
+            keep_damage(&mut packet, &blanked, &magazine);
+            source.extend_from_slice(&packet.bytes);
+        });
         if source.len() > MAX_SNAPSHOT_BYTES {
             return Err(SnapshotRefusal::TooLarge);
         }
@@ -172,7 +199,7 @@ pub(super) fn blank_concealed(stored: &StoredPage, original: &Grid, strict: bool
             };
             let mut candidate = blanked;
             if let Some(slot) = candidate.enhancements.get_mut(designation).and_then(|row| row.get_mut(index)) {
-                *slot = Some(neoteletext_core::packet::Triplet { mode: BLANK_MODE, data: SPACE, ..triplet });
+                *slot = Some(Triplet { mode: BLANK_MODE, data: SPACE, ..triplet });
             }
             let tried = compose(&candidate);
             let writes_hidden = original
@@ -213,8 +240,21 @@ pub(super) fn blank_concealed(stored: &StoredPage, original: &Grid, strict: bool
 fn level1_glyphs(stored: &StoredPage, compose: &impl Fn(&StoredPage) -> Grid) -> Vec<Vec<Glyph>> {
     let mut plain = *stored;
     plain.enhancements_present = 0;
-    plain.enhancements.fill([None; neoteletext_core::consts::TRIPLETS_PER_PACKET]);
+    plain.enhancements.fill([None; TRIPLETS_PER_PACKET]);
     compose(&plain).cells.iter().map(|row| row.iter().map(|cell| cell.glyph).collect()).collect()
+}
+
+/// The header clock `clock` in `page`'s own row 0, as the engine draws it:
+/// a byte that fails parity is a space (its decision E.8).
+fn set_clock(page: &mut StoredPage, clock: [u8; CLOCK_BYTES]) {
+    for (column, byte) in (CLOCK_COLUMN..COLUMNS).zip(clock) {
+        set_space(page, 0, column);
+        if has_odd_parity(byte)
+            && let Some(cell) = page.cells.get_mut(0).and_then(|codes| codes.get_mut(column))
+        {
+            *cell = byte;
+        }
+    }
 }
 
 /// A space, which has odd parity as it is (0x20 has one bit set), in
@@ -230,7 +270,8 @@ pub(super) fn set_space(page: &mut StoredPage, row: usize, column: usize) {
 /// A page file of a stored sub-page, as the engine's page writer takes
 /// one: its rows as 7-bit codes (a byte that failed parity as a space, the
 /// engine's decision E.8), its control bits, its X/26 packets and its
-/// X/27/0 links. TODO-6913 asks the engine for this as a function of its
+/// X/27/0 links; a triplet that arrived damaged is written as
+/// [`NO_EFFECT`]. TODO-6913 asks the engine for this as a function of its
 /// own, which `neottx convert` has privately.
 pub(super) fn page_file(page: &StoredPage) -> PageFile {
     let mut file = PageFile { address: page.key.address, subcode: page.key.subcode, ..PageFile::default() };
@@ -254,7 +295,7 @@ pub(super) fn page_file(page: &StoredPage) -> PageFile {
         if page.enhancements_present & 1_u16.checked_shl(bit).unwrap_or(0) != 0 {
             let mut packet = EnhancementPacket { designation: code, triplets: Default::default() };
             for (slot, triplet) in packet.triplets.iter_mut().zip(triplets) {
-                *slot = triplet.unwrap_or_default();
+                *slot = triplet.unwrap_or(NO_EFFECT);
             }
             let _ = file.enhancements.push(packet);
         }
@@ -276,10 +317,9 @@ pub(super) fn page_file(page: &StoredPage) -> PageFile {
 /// their decoded fields as the engine's page writer does: a link that was
 /// uncorrectable is written as no link (page validity 00).
 fn page_packets(page: &StoredPage, file: &mut PageFile) {
-    use neoteletext_core::consts::{COMPOSITIONAL_LINKS, DESIGNATION_LEVEL_35_DATA, DESIGNATION_LINKS_LEVEL_25, DESIGNATION_PAGE_DATA, LINK_NULL_PAGE};
-    use neoteletext_core::packet::{CompositionalLink, PageFormat, encode};
+    use neoteletext_core::consts::{COMPOSITIONAL_LINKS, DESIGNATION_LINKS_LEVEL_25, LINK_NULL_PAGE};
+    use neoteletext_core::packet::CompositionalLink;
     use neoteletext_core::types::PageNumber;
-    use neoteletext_formats::encode::packed_line_of;
     use neoteletext_formats::page::PageFunction;
     let push_line = |file: &mut PageFile, packet: &Packet| {
         if let Some(line) = packed_line_of(packet) {
@@ -303,6 +343,59 @@ fn page_packets(page: &StoredPage, file: &mut PageFile) {
         let format = data.format.unwrap_or(basic);
         push_line(file, &encode::page_enhancement(magazine, designation, format, &data.fields));
         file.function = Some(PageFunction { function: format.function, coding: format.coding });
+    }
+}
+
+/// The magazine's packets M/29/0 and M/29/4, whose Colour Map, default
+/// colours and designations the page is drawn with where its own X/28 gives
+/// none (the engine's decision E.44), added to `file`, so that its source
+/// drawn again alone is drawn with them too.
+fn magazine_packets(page: &StoredPage, magazine: &MagazineData, file: &mut PageFile) {
+    for (fields, designation) in [(magazine.data, DESIGNATION_PAGE_DATA), (magazine.level35, DESIGNATION_LEVEL_35_DATA)] {
+        let Some(fields) = fields else { continue };
+        if let Some(line) = packed_line_of(&encode::magazine_enhancement(page.key.address.magazine, designation, &fields)) {
+            let _ = file.raw_packets.push(line);
+        }
+    }
+}
+
+/// Makes damaged again, in a packet X/28 or M/29 written from decoded
+/// fields, the triplets that arrived so. The writer writes a field group
+/// that did not arrive as zeros, a black Colour Map among them, where the
+/// engine draws a damaged one from the next source (its decision E.44).
+fn keep_damage(packet: &mut Packet, page: &StoredPage, magazine: &MagazineData) {
+    let Ok(address) = decode_address(packet) else { return };
+    let Some(designation) = packet.data().first().copied().and_then(hamming84) else { return };
+    let basic = Some(PageFormat { function: 0, coding: 0 });
+    let (format, fields) = match (address.number, designation) {
+        (PACKET_PAGE_ENHANCEMENT, DESIGNATION_PAGE_DATA) => (page.page_data.and_then(|data| data.format), page.page_data.map(|data| data.fields)),
+        (PACKET_PAGE_ENHANCEMENT, DESIGNATION_LEVEL_35_DATA) => {
+            (page.page_data_level35.and_then(|data| data.format), page.page_data_level35.map(|data| data.fields))
+        }
+        (PACKET_MAGAZINE_ENHANCEMENT, DESIGNATION_PAGE_DATA) => (basic, magazine.data),
+        (PACKET_MAGAZINE_ENHANCEMENT, DESIGNATION_LEVEL_35_DATA) => (basic, magazine.level35),
+        _ => return,
+    };
+    let Some(fields) = fields else { return };
+    // EN 300 706 Table 4: triplet 1 holds the page function and coding and
+    // the designations, triplet 2 the rest of the designations, triplets 2
+    // to 13 the colour words, and triplet 13 the default colours.
+    let (first, second, last) = (format.is_none(), format.is_some() && fields.designations.is_none(), fields.colours.is_none());
+    let third = fields.colour_words.is_none() && !second && !last;
+    for (triplet, damaged) in [(1, first), (2, second), (3, third), (TRIPLETS_PER_PACKET, last)] {
+        if damaged {
+            damage(packet, triplet);
+        }
+    }
+}
+
+/// Changes two bits of `packet`'s triplet `number`, counted from 1, which
+/// its Hamming 24/18 code detects and cannot correct (EN 300 706 clause
+/// 8.3).
+fn damage(packet: &mut Packet, number: usize) {
+    let start = number.saturating_sub(1).saturating_mul(TRIPLET_BYTES).saturating_add(DATA_START).saturating_add(1);
+    if let Some(byte) = packet.bytes.get_mut(start) {
+        *byte ^= 0b11;
     }
 }
 
