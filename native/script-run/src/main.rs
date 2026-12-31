@@ -442,6 +442,9 @@ fn once(options: &Options, arguments: &[String]) -> (Result<Status, Failure>, Ve
         if let (NetworkMode::Record(path), Some(bytes)) = (&options.network, find(&made, RECORDING)) {
             write_file(path, bytes)?;
         }
+        if status == Status::Broken {
+            return Err(Failure { status, message: message.unwrap_or_else(|| "a message between the browser's processes was refused".into()) });
+        }
         if status == Status::Stopped {
             return Err(Failure { status, message: message.unwrap_or_else(|| "the script was stopped".into()) });
         }

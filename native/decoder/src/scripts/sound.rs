@@ -555,7 +555,11 @@ impl Keeper {
                     match Stream::read(&feeder.buffer) {
                         Ok(stream) => {
                             let object = feeder.buffer.get(..stream.header_bytes).unwrap_or_default().to_vec();
-                            let label = String::from_utf8_lossy(stream.label).chars().filter(|c| !c.is_control()).collect();
+                            // A label longer than a script may be told
+                            // is a stream the decoder cannot tell of.
+                            let Some(label) = crate::engine::script_sound::told_label(stream.label) else {
+                                return self.stream_failed(FetchFailure::Status, engine, out);
+                            };
                             feeder.head = Some(Head {
                                 object,
                                 packet_bytes: stream.packet_bytes,

@@ -27,7 +27,7 @@ use neoteletext_rules::table::{
 };
 use protocol::audio::{Audio, MAX_WATCH_SLOTS, WatchSlot};
 use protocol::decoder::FromDecoder;
-use protocol::rules::RulesOpen;
+use protocol::rules::{PageSub, RulesOpen};
 use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
 use protocol::script::{AudioValues, ContextId, Refusal, SoundReport};
 
@@ -614,18 +614,27 @@ impl Engine {
         }
         if !told && self.script_audio.changed {
             let Some(page) = self.rules.open() else { return };
-            let mut open = self.script_audio.table.clone().filter(|table| table.page == page).unwrap_or(RulesOpen {
-                page,
-                generation: 0,
-                interest: 0,
-                watch: Vec::new(),
-                wheel: Vec::new(),
-                keys: Vec::new(),
-            });
-            self.extend_watch(&mut open);
-            produced.push(FromDecoder::RulesOpen(open));
+            produced.push(FromDecoder::RulesOpen(self.scripts_open(page)));
         }
         self.script_audio.changed = false;
+    }
+
+    /// The request that tells the scripts' changed watch list for `page`
+    /// by itself: the table's last request for the page with the scripts'
+    /// slots after its own, or with no table a request of generation 0
+    /// that asks for no input (RULE-50) and carries their slots alone
+    /// (DEC-8053).
+    fn scripts_open(&mut self, page: PageSub) -> RulesOpen {
+        let mut open = self.script_audio.table.clone().filter(|table| table.page == page).unwrap_or(RulesOpen {
+            page,
+            generation: 0,
+            interest: 0,
+            watch: Vec::new(),
+            wheel: Vec::new(),
+            keys: Vec::new(),
+        });
+        self.extend_watch(&mut open);
+        open
     }
 
     /// Gives `open`, the table's request, the scripts' metered slots after
@@ -648,26 +657,19 @@ impl Engine {
         slots
     }
 
-    /// For a host that evaluates no rule table, the standalone runner:
-    /// when the scripts' watch lists changed, the watch list the sound
-    /// helper is to meter, which is theirs alone (section 3.5.7), as
-    /// [`Self::merge_script_watch`] gives it after a table's none; else
-    /// `None`. An empty list tells the sound helper to meter nothing.
-    pub fn script_watch_alone(&mut self) -> Option<Vec<WatchSlot>> {
+    /// For a host that evaluates no rule table, the standalone runner
+    /// (REQ-8058 part 1, TODO-8055): when the scripts' watch lists
+    /// changed, the message the decoder's rule step would tell the trusted
+    /// core for `page`, made by the same code as
+    /// [`Self::merge_script_watch`]'s, so that the runner writes and
+    /// reads what the browser's decoder writes; else `None`. The sound
+    /// helper's report of it comes back as the trusted core gives it,
+    /// `ToDecoder::Metered`, through [`Engine::rule_message`].
+    pub fn script_watch_told(&mut self, page: PageSub) -> Option<FromDecoder> {
         if !core::mem::take(&mut self.script_audio.changed) {
             return None;
         }
-        Some(self.scripts_watch(MAX_WATCH_SLOTS))
-    }
-
-    /// For the same host: the sound helper's metered report of that list
-    /// (RULE-33 item 4), the values a step then reads (section 3.5.8). A
-    /// report of another length than the list told is dropped, as the
-    /// trusted core drops it.
-    pub fn script_metered_alone(&mut self, values: &[u8]) {
-        if values.len() == self.script_audio.told.len() {
-            self.script_audio.metered = values.to_vec();
-        }
+        Some(FromDecoder::RulesOpen(self.scripts_open(page)))
     }
 
     /// Splits the sound helper's metered report of the merged list: the

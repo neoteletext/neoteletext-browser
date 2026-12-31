@@ -188,3 +188,19 @@ fn a_sending_that_breaks_its_totals_across_parts_leaves_no_links() {
     assert_eq!(held([&c[0], &c[1]]), Some((0, 2)), "a sound sending");
     assert_eq!(held([&c[0], &d[1]]), None, "page 101 twice");
 }
+
+/// REQ-8058: an `LK` line for a page that cannot be typed, as the engine
+/// reads one in hexadecimal, is no link: the trusted core's reader refused
+/// it and the decoder ended. A typed page's line is kept.
+#[test]
+fn a_number_link_to_a_page_that_cannot_be_typed_is_dropped() {
+    let mut file = PageFile::new();
+    for number in [0x1AF, 0x150] {
+        let destination = link_destination(b"200", &mut file.link_text).unwrap();
+        assert!(file.number_links.push(NumberLink { number: PageAddress::from_mpp(number).unwrap(), destination, line: 0 }));
+    }
+    file.address = PageAddress::from_mpp(PAGE).unwrap();
+    let mut lines = Lines::default();
+    lines.read(&file);
+    assert_eq!(lines.get(PAGE, 0).unwrap().numbers.iter().map(|link| link.number).collect::<Vec<_>>(), [0x150]);
+}

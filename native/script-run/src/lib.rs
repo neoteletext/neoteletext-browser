@@ -20,7 +20,10 @@
 //! - [`run`]: the stepped loop;
 //! - [`report`]: the budget, the times and the counts, as text and JSON;
 //! - [`expect`]: the kept results (`--expect`, `--bless`);
-//! - [`worker`]: a run from the files given to the files made.
+//! - [`worker`]: a run from the files given to the files made;
+//! - [`wire`]: the browser's process boundaries, every message a run's
+//!   step makes cross one written and read back by the protocol crate's
+//!   own writers and readers (REQ-8058 part 1).
 //!
 //! A script, its manifest, a page file, an input script and a network
 //! file are all untrusted. Every bound is a named constant in [`limits`].
@@ -57,6 +60,7 @@ pub mod run;
 pub mod screen;
 pub mod sound;
 pub mod sound_service;
+pub mod wire;
 pub mod worker;
 
 /// How a run ended, as the process's exit status (section 16).
@@ -73,11 +77,16 @@ pub enum Status {
     Refused = 3,
     /// Bad arguments or files.
     Usage = 4,
+    /// A message between two of the browser's processes was refused by
+    /// its writer or its reader, or something happened that in the
+    /// browser ends a helper and starts it again or is a helper's error
+    /// line (REQ-8058 part 1): the page would fail in the browser.
+    Broken = 5,
 }
 
 impl Status {
     /// Every status, in the order of their codes.
-    pub const ALL: [Self; 5] = [Self::Matched, Self::Differed, Self::Stopped, Self::Refused, Self::Usage];
+    pub const ALL: [Self; 6] = [Self::Matched, Self::Differed, Self::Stopped, Self::Refused, Self::Usage, Self::Broken];
 
     /// The exit status.
     #[must_use]

@@ -1223,6 +1223,23 @@ mod key_asks {
         assert_eq!(told_keys(&table), [ask(KeyKind::Character, u32::from('a'), 0, 0), KeyAsk { key: None, mods_mask: control, mods_value: control }]);
     }
 
+    // REQ-8058: a trigger whose modifier value has a bit its mask does
+    // not compare matches no key (RULE-9) and asks for none; the trusted
+    // core's reader refuses such an ask, and the decoder, which checks
+    // what it writes with that reader, refused its own `RulesOpen` and
+    // ended at every opening of the page.
+    #[test]
+    fn a_trigger_that_matches_no_key_asks_for_none() {
+        let (shift, control) = (1, 2);
+        let builder = Builder::new(OPEN);
+        let said = builder.report(None);
+        let table = builder
+            .rule(on_key('a', false), &[], std::slice::from_ref(&said))
+            .rule(Trigger::Key { keys: keys_under(&[Key::of(KeyKind::Character, u32::from('b'))], shift, shift | control), repeat: false }, &[], &[said])
+            .table;
+        assert_eq!(told_keys(&table), [ask(KeyKind::Character, u32::from('a'), 0, 0)]);
+    }
+
     // REQ-7037 item 2: a `key_up` trigger names its keys as a `key`
     // trigger does.
     #[test]

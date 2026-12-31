@@ -67,7 +67,12 @@ fn keep_log(logs: &mut Vec<ChannelLog>, line: &neoteletext_formats::log::LogLine
         LogLevel::Warning => interface_core::console::Level::Warning,
         LogLevel::Information => interface_core::console::Level::Info,
     };
-    logs.push(ChannelLog { level, page: page.map(PageAddress::mpp), text: line.text.to_owned() });
+    // A log line of a page file's page that is no channel page (the
+    // engine reads `PN` in hexadecimal, reserved pages among them) is told
+    // with no page: the trusted core's reader refuses any other, which
+    // ended the decoder (REQ-8058).
+    let page = page.map(PageAddress::mpp).filter(|page| interface_core::channel::is_channel_page(*page));
+    logs.push(ChannelLog { level, page, text: line.text.to_owned() });
 }
 
 impl Engine {

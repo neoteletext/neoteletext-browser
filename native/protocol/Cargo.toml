@@ -30,6 +30,11 @@ timed-test = []
 # other process links the broker's types or the engine's proxy reader
 # through this crate.
 broker-rules = ["dep:confine", "dep:neoteletext-web"]
+# The makers of every message as its producer can make it, and the check
+# that its receiver takes it back (REQ-8058 part 4(b)): for the protocol
+# crate's own property test and the fuzz target `produced_messages`; no
+# program of the browser turns it on.
+produced = []
 
 [dependencies]
 # The broker's grant and judge of a helper's connections, which

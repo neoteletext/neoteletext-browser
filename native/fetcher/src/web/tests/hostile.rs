@@ -277,6 +277,74 @@ fn a_body_that_ends_early_fails_in_each_framing() {
     }
 }
 
+/// REQ-8058: an answer whose status no script's answer may carry, past
+/// 599 or an interim 101 the client asked for no upgrade with, fails as a
+/// breach of the protocol, and the web client's pipe to the trusted core
+/// stands for the next answer. On the code before, the pipe's writer
+/// refused the head, its thread ended, and no answer came again.
+#[test]
+fn an_answer_of_a_status_no_script_may_see_fails_and_the_pipe_stands() {
+    let port = raw_server(|mut socket| {
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        let answer: &[u8] = if head.starts_with(b"GET /a/600 ") {
+            b"HTTP/1.1 600 Beyond\r\nContent-Length: 0\r\n\r\n"
+        } else if head.starts_with(b"GET /a/101 ") {
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: other\r\n\r\n"
+        } else {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+        };
+        let _ = socket.write_all(answer);
+    });
+    let mut client = Client::new(&format!("http://site.test:{port}/a/"));
+    for status in ["600", "101"] {
+        assert_eq!(failure(&client.get(&format!("http://site.test:{port}/a/{status}"))), Reason::Protocol, "{status}");
+        assert_eq!(client.get(&format!("http://site.test:{port}/a/x")).text(), "hello", "after {status}");
+    }
+    client.finish().unwrap();
+}
+
+/// REQ-8058: an HTTP/2 field value with whitespace at its edges, which
+/// RFC 9113 section 8.2.1 calls malformed and the h2 crate passes on, is
+/// given without it (RFC 9110 section 5.5), as HTTP/1.1's parser gives
+/// one. On the code before, the pipe's writer refused the head, and no
+/// answer came again.
+#[test]
+fn an_http2_field_value_is_given_without_its_edge_whitespace() {
+    const END_STREAM: u8 = 0x1;
+    let mut fields = vec![STATUS_200];
+    fields.extend(literal("x-edge", b" padded\t", false));
+    let answer = frame(HEADERS, END_HEADERS | END_STREAM, 1, &fields);
+    let port = h2_server(Vec::new(), move |stream| {
+        // The answer goes once the request's stream is open: after the
+        // client's first HEADERS frame (RFC 9113 section 5.1).
+        let mut header = [0_u8; FRAME_HEADER_BYTES];
+        loop {
+            if stream.read_exact(&mut header).is_err() {
+                return;
+            }
+            let mut payload = vec![0_u8; usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2])];
+            if stream.read_exact(&mut payload).is_err() {
+                return;
+            }
+            if header[3] == HEADERS {
+                break;
+            }
+        }
+        let _ = stream.write_all(&answer);
+        let _ = stream.flush();
+        std::thread::sleep(SHORT);
+    });
+    let mut client = short_client(&format!("https://localhost:{port}"));
+    let outcome = client.get(&format!("https://localhost:{port}/a/x"));
+    let head = outcome.head.unwrap_or_else(|| panic!("no head: {:?}", outcome.failed));
+    assert_eq!(head.headers.iter().find(|(name, _)| name == "x-edge").map(|(_, value)| value.as_slice()), Some(&b"padded"[..]));
+    client.finish().unwrap();
+}
+
 /// A body that never ends, read by a script that makes no room: no more
 /// than the first room crosses the pipe, the memory stays flat, and an
 /// abort ends it at once. All the body's events are on the pipe before
@@ -673,6 +741,9 @@ const INITIAL_WINDOW_SIZE: u16 = 0x4;
 /// HPACK's static table entry 8, `:status: 200` (RFC 7541 appendix A),
 /// as an indexed field (section 6.1).
 const STATUS_200: u8 = 0x88;
+/// A frame's header: length, type, flags and stream (RFC 9113 section
+/// 4.1).
+const FRAME_HEADER_BYTES: usize = 9;
 /// The client preface (RFC 9113 section 3.4).
 const PREFACE_BYTES: usize = 24;
 
@@ -704,9 +775,13 @@ fn literal(name: &str, value: &[u8], indexed: bool) -> Vec<u8> {
     out
 }
 
+/// A connection a server both reads and writes.
+trait Duplex: Read + Write {}
+impl<T: Read + Write> Duplex for T {}
+
 /// An HTTP/2 server over TLS that reads the client's preface, writes its
 /// own `settings` frame, then runs `script` on the connection.
-fn h2_server(settings: Vec<u8>, script: impl Fn(&mut dyn Write) + Send + Sync + 'static) -> u16 {
+fn h2_server(settings: Vec<u8>, script: impl Fn(&mut dyn Duplex) + Send + Sync + 'static) -> u16 {
     let (certificate, key) = certificate();
     let mut config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(vec![certificate], key).unwrap();
     config.alpn_protocols = vec![b"h2".to_vec()];

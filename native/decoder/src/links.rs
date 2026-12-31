@@ -162,7 +162,13 @@ impl Lines {
         let mut lines = if replace { LinkLines::default() } else { self.held.remove(&key).unwrap_or_default() };
         lines.text.extend(texts.filter_map(|link| Some((link.row, link.column, link.length, target(&link.destination, &address)?))));
         lines.text.truncate(MAX_TEXT_LINKS);
-        lines.numbers.extend(numbers.filter_map(|link| Some(NumberLink { number: link.number.mpp(), target: target(&link.destination, &address)? })));
+        // A number link is followed when its number is typed, so only a
+        // page that can be typed has one (TR 100 287 clause 10.1): the
+        // engine reads an `LK` line's page in hexadecimal, and the trusted
+        // core's reader refuses any other, which ended the decoder
+        // (REQ-8058).
+        let keyable = |link: &neoteletext_formats::page::NumberLink| interface_core::channel::page_index(link.number.mpp()).is_some();
+        lines.numbers.extend(numbers.filter(keyable).filter_map(|link| Some(NumberLink { number: link.number.mpp(), target: target(&link.destination, &address)? })));
         lines.numbers.truncate(MAX_NUMBER_LINKS);
         for mut line in keys.take(LINK_LINES.saturating_sub(lines.keys.len())) {
             // A key's address leaves its record for the text the key keeps.

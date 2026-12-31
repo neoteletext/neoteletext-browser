@@ -955,6 +955,12 @@ full_steps() {
     (cd native && cargo test --quiet --workspace --doc)
     step "native: release tests"
     (cd native && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
+    # REQ-8058 part 4(a): scripts generated from neoteletext-common's
+    # declarations of the script API, run by the standalone runner with
+    # every process boundary encoded; ignored in the push gate's debug run.
+    step "native: the script API's generated scripts, in release (REQ-8058)"
+    (cd native && cargo nextest run --release -p neoteletext-script-run --run-ignored only -E 'test(generated_scripts_call_every_member_cleanly)' \
+        --hide-progress-bar --status-level fail --final-status-level fail)
     step "native: tests with hyperlinks compiled out"
     (cd native && cargo nextest run --workspace --no-default-features --hide-progress-bar --status-level fail --final-status-level fail)
     step "native: licences, advisories and sources"
