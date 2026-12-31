@@ -206,8 +206,8 @@ fn keys_are_given_as_the_browser_gives_them_by_the_manifests_claims() {
     assert_eq!(read.items, vec![(at(0), event(EventKind::KeyDown, "a")), (at(0) + KEY_HOLD_TICKS, event(EventKind::KeyUp, "a"))]);
 }
 
-/// A focused field in a page `render --keys` presses keys on (Hackaday
-/// page 102's search field, TODO-7967): the letters type into it, and
+/// A focused field in a page `render --keys` presses keys on (a search
+/// page's field, TODO-7967): the letters type into it, and
 /// `ArrowLeft`, which the page names, moves its caret, so the next letter
 /// goes before the last. Before, the letters reached the page only as
 /// keydowns, which a field does not type from, so the field stayed empty

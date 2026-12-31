@@ -512,8 +512,8 @@ impl Core {
     /// section 9), whose key in the channel file is exact, so the script
     /// fetched with the page is not its own (script-api.md section 12.1;
     /// TODO-7850); or a page that arrived in another file, as a channel's
-    /// `index.t42` brings every page, so that the old Hackaday channel's
-    /// soundboard 113 ran no script. The open page is told the decoder by
+    /// `index.t42` brings every page, so that one channel's
+    /// soundboard, page 113, ran no script. The open page is told the decoder by
     /// the typing state, which a build without input has not.
     ///
     /// Asked by the page's decoder, which alone reads the page's file, and

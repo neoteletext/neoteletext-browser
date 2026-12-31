@@ -92,7 +92,7 @@ pub const SECOND_TIME_BUDGET: Duration = Duration::from_millis(500);
 /// the share when (B + R) / (B + R + W) <= B / W, that is when
 /// R <= B * B / (W - B): 500 ms with today's figures, ten times the
 /// callback figure and enough for a first render of 300 ms (REQ-7744's
-/// measured Hackaday pages). It replaces `START_TIME_LIMIT` (1 s) and
+/// measured archive pages). It replaces `START_TIME_LIMIT` (1 s) and
 /// `CLOSE_TIME_LIMIT` (50 ms) as stopping rules; to be measured on oldvga
 /// with B in the final pass (DEC-7693, DEC-7699).
 pub const RUNAWAY_TIME_LIMIT: Duration = runaway_limit();

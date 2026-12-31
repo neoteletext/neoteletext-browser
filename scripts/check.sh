@@ -864,8 +864,8 @@ linux_half() {
 
 # The channels' built folders the real browser opens every page of, on the
 # Linux host (REQ-8058 part 3): each channel's `dist/<name>/` under its
-# short name, the Hackaday channel's `dist/hackaday-streams/` inside its
-# `hackaday/`. The test's own documentation (native/core/tests/every_page.rs)
+# short name, a channel's stream files, `dist/<name>-streams/`, inside its
+# `<name>/`. The test's own documentation (native/core/tests/every_page.rs)
 # says how to make it.
 EVERY_PAGE_CHANNELS="neoteletext-every-page-channels"
 

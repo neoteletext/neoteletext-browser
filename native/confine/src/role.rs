@@ -40,7 +40,7 @@ pub const DECODER_PICTURE_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 /// twice what the web client holds of request bodies at most
 /// (`fetcher`'s `MAX_HELD_BODY_BYTES`, about 256 MiB), which leaves the other
 /// half for its connections, its jar and the answers it is passing on.
-/// Measured on macOS (6 December 2026): the Hackaday channel's pages
+/// Measured on macOS (6 December 2026): an archive channel's pages
 /// fetching through it peaked at a footprint of 5.9 MiB; not yet
 /// measured on Linux (TODO-7601 common step 3).
 pub const WEB_CLIENT_MEMORY_BYTES: usize = 512 * 1024 * 1024;

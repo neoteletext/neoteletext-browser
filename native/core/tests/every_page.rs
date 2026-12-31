@@ -78,8 +78,8 @@
 //!   built folder under its short name, as a channel repository's
 //!   `npm run build` writes it in `dist/<name>/` (for example
 //!   `rsync -a ~/devel/neoteletext-channel-regisdemo/dist/ <folder>/`;
-//!   the Hackaday channel's `dist/hackaday-streams/` goes inside its
-//!   `hackaday/`, as its README says it is served). A folder with a
+//!   a channel's stream files, built beside it in `dist/<name>-streams/`,
+//!   go inside its `<name>/`, as its README says they are served). A folder with a
 //!   `channel.ttx` is a channel; the conformance suite of REQ-8058 part 2
 //!   joins the run as one more such folder. It is served on this computer,
 //!   so the run needs no network.

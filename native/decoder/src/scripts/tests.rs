@@ -1271,7 +1271,7 @@ fn a_page_opened_again_has_no_sprite_of_an_earlier_visit() {
 /// Section 12.3 and 12.1: a page of sub-pages has a page file, which
 /// holds its sub-pages and no sub-page 0, so the channel file's script
 /// for its bare number makes no blank JavaScript page: one would be shown
-/// in place of the sub-pages (the old Hackaday channel's page 121, opened
+/// in place of the sub-pages (such a page of a real channel, opened
 /// by its address, showed only its header). A page with no file at all is
 /// still made blank.
 #[test]

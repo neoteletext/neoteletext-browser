@@ -43,9 +43,9 @@ neoteletext-script-run render: play a NeoTeletext page with no browser, and keep
   neoteletext-script-run render WHERE [options]
 
 WHERE is the page:
-  a channel's folder on this computer         ~/channels/hackaday
-  a page in it, by its three-digit number      ~/channels/hackaday/127
-  a channel on the web, or one of its pages    https://example.com/hackaday/127
+  a channel's folder on this computer         ~/channels/news
+  a page in it, by its three-digit number      ~/channels/news/127
+  a channel on the web, or one of its pages    https://example.com/news/127
   a page file or a script                      ~/channels/demo/100.tti
 With no page number, the channel's first page.
 

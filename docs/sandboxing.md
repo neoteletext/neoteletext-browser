@@ -569,9 +569,9 @@ The security review of 3 December 2026 found that only the script host ran under
 
 | Helper | Heaviest honest load run | Peak footprint | Bound |
 |---|---|---|---|
-| Decoder | a full page store, 4,096 sub-pages of 24 filled rows (4.7 MB of pages); the converted Hackaday channel whole (347 pages), the old Hackaday channel's 392 pages as one stream, the demo site and the component demo | 20.2 MiB; 13 to 16 MiB for the channels | 512 MiB |
+| Decoder | a full page store, 4,096 sub-pages of 24 filled rows (4.7 MB of pages); an archive channel converted to files whole (347 pages), an older archive channel's 392 pages as one stream, the demo site and the component demo | 20.2 MiB; 13 to 16 MiB for the channels | 512 MiB |
 | Decoder converting a picture | a 73-megapixel JPEG of 30 MB (12,185 by 5,972 pixels); a 24-megapixel PNG of 30 MB; 24- and 12-megapixel JPEGs | 436.5 MiB; 149.8, 127.0 and 103.5 MiB | 1 GiB |
-| Web client | the 23 Hackaday cases of the script benchmark set whose data is one file, fetched through the real web client from a server of the channel on this computer | 4.4 to 5.9 MiB | 512 MiB |
+| Web client | the 23 archive channel cases of the script benchmark set whose data is one file, fetched through the real web client from a server of the channel on this computer | 4.4 to 5.9 MiB | 512 MiB |
 | Script host | the 57 cases of the script benchmark set, run confined (the runner's worker, which holds the page's decoding as well as its scripts, a script host's confinement and bound); the script host's own process tests, the hostile scripts among them | 9.5 to 40.1 MiB; 4.7 to 46.8 MiB | 128 MiB then; 256 MiB since 16 December 2026 |
 
 These are macOS's footprints. Linux's `RLIMIT_DATA` counts every private writable mapping, written or not, so the same load counts for more against it; Linux and Windows are not measured here (TODO-7601 common step 3). The ReGIS and NAPLPS pictures of a channel's pages were not drawn in the decoder runs, which gave it pages but showed none.
