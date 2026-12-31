@@ -26,6 +26,12 @@
 //! engine's settings are left as a browser's are at first: drawings
 //! paint gradually and nothing is reduced, so a snapshot is the page at
 //! that tick, part painted where the browser's would be.
+//!
+//! What the decoder would write to the trusted core, and what the trusted
+//! core and the sound helper would write to it, crosses the [`Wire`] as
+//! it would cross the browser's pipes (REQ-8058 part 1): the sound
+//! keeper's asks and their answers, the scripts' watch list, the pictures
+//! and a teletext page's frame at each snapshot. A refusal is a [`Halt::Broken`].
 
 use decoder::scripts::rates::{Rates, output_bytes};
 use decoder::scripts::sound::Keeper;
@@ -36,14 +42,17 @@ use neoteletext_core::limits::SUBCODE_ANY;
 use neoteletext_core::types::SoundName;
 use neoteletext_image::palette::Rgba;
 use neoteletext_image::raster::{Raster, png};
-use protocol::decoder::View;
+use protocol::decoder::script::{ScriptOrder, ScriptReport};
+use protocol::decoder::{FromDecoder, MAX_WHOLE, ToDecoder, View};
 use protocol::regis::RegisPicture;
+use protocol::rules::PageSub;
 use protocol::script::batch::Batch;
 use protocol::script::{ContextId, Level, Renderer};
 
 use crate::channel_files::ChannelFiles;
 use crate::limits::{MAX_SOUND_ROUNDS, tick_due_us};
 use crate::sound_service::{Served, SoundService};
+use crate::wire::{Broken, Wire};
 
 /// Microseconds in a millisecond, for the engine's audio clock.
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
@@ -56,6 +65,29 @@ pub struct Declared {
     pub sounds: Vec<SoundName>,
     /// Whether it may play a stream.
     pub stream: bool,
+}
+
+/// Why a step's work on the page ended the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// What the decoder fails a script host for: the scripts stop, and the
+    /// browser goes on.
+    Stopped(String),
+    /// What in the browser ends a helper (REQ-8058 part 1).
+    Broken(Broken),
+}
+
+impl From<Broken> for Halt {
+    fn from(broken: Broken) -> Self {
+        Self::Broken(broken)
+    }
+}
+
+/// The sound keeper's failure to write what it asks of the trusted core:
+/// in the browser the decoder's loop returns the error, and the decoder
+/// ends and is started again.
+fn keeper_broke(error: &protocol::ProtocolError) -> Broken {
+    Broken(format!("the decoder to the trusted core: the decoder's sound keeper refuses its own message: {error}"))
 }
 
 /// The page and sub-page a run has open.
@@ -154,14 +186,24 @@ impl Screen {
     /// it asks nothing more and no stream has room for more: everything
     /// within the step, so that a run is the same every time.
     ///
+    /// Each ask, as the trusted core reads it from the decoder, and each
+    /// answer, as the decoder reads it from the trusted core, crosses
+    /// `wire`.
+    ///
     /// # Errors
-    /// When the keeper cannot write an ask, or keeps asking past
-    /// [`MAX_SOUND_ROUNDS`].
-    fn serve(&mut self, mut written: Vec<u8>, files: &mut dyn ChannelFiles) -> Result<(), String> {
+    /// Broken when the keeper cannot write an ask, or a reader refuses an
+    /// ask or an answer; stopped when it keeps asking past
+    /// [`MAX_SOUND_ROUNDS`], the runner's own bound.
+    fn serve(&mut self, mut written: Vec<u8>, files: &mut dyn ChannelFiles, wire: &mut Wire) -> Result<(), Halt> {
         for _ in 0..MAX_SOUND_ROUNDS {
             let mut answers = Vec::new();
-            for ask in SoundService::asks(&written) {
-                answers.extend(self.service.answer(ask, files));
+            for message in wire.written_to_core(&written)? {
+                // The keeper writes only its asks; anything else is the
+                // trusted core's to drop, as it drops a report it does not
+                // take from this page.
+                if let FromDecoder::Script(ScriptReport::Sound(ask)) = message {
+                    answers.extend(self.service.answer(ask, files));
+                }
             }
             answers.extend(self.service.pump(files));
             if answers.is_empty() {
@@ -169,10 +211,13 @@ impl Screen {
             }
             written.clear();
             for answer in answers {
-                self.keeper.answered(answer, &mut self.engine, &mut written).map_err(|error| format!("the sound keeper: {error}"))?;
+                let order = ToDecoder::Script(ScriptOrder::Sound(answer));
+                wire.to_decoder(&order)?;
+                let ToDecoder::Script(ScriptOrder::Sound(answer)) = order else { continue };
+                self.keeper.answered(answer, &mut self.engine, &mut written).map_err(|error| keeper_broke(&error))?;
             }
         }
-        Err(format!("MAX_SOUND_ROUNDS: the sound keeper asked more than {MAX_SOUND_ROUNDS} times in one step"))
+        Err(Halt::Stopped(format!("MAX_SOUND_ROUNDS: the sound keeper asked more than {MAX_SOUND_ROUNDS} times in one step")))
     }
 
     /// The scripts' sound at the tick, as the decoder's loop brings it:
@@ -181,12 +226,12 @@ impl Screen {
     ///
     /// # Errors
     /// As [`Self::serve`].
-    pub fn sound_tick(&mut self, files: &mut dyn ChannelFiles) -> Result<(), String> {
+    pub fn sound_tick(&mut self, files: &mut dyn ChannelFiles, wire: &mut Wire) -> Result<(), Halt> {
         let now_ms = self.engine.now_us().checked_div(MICROSECONDS_PER_MILLISECOND).unwrap_or(0);
         self.engine.tick_audio(now_ms);
         let mut written = Vec::new();
-        self.keeper.feed(&mut self.engine, &mut written).map_err(|error| format!("the sound keeper: {error}"))?;
-        self.serve(written, files)
+        self.keeper.feed(&mut self.engine, &mut written).map_err(|error| keeper_broke(&error))?;
+        self.serve(written, files, wire)
     }
 
     /// What was served of the scripts' sound files since the last call.
@@ -222,10 +267,22 @@ impl Screen {
     /// file) as the browser feeds a fetched one of the media type
     /// `application/x-teletext-t42`, so that the picture records beside
     /// its rows are read and drawn, its ReGIS or NAPLPS picture included;
-    /// a TTI file as pages.
-    pub fn page_file(&mut self, bytes: &[u8], packets: bool) {
+    /// a TTI file as pages. It reaches the decoder as the trusted core
+    /// gives it a fetched file: whole, or in pieces of at most
+    /// [`MAX_WHOLE`] that more follow.
+    ///
+    /// # Errors
+    /// When the trusted core's writer or the decoder's reader refuses a
+    /// piece.
+    pub fn page_file(&mut self, bytes: &[u8], packets: bool, wire: &mut Wire) -> Result<(), Broken> {
+        let pieces = bytes.len().div_ceil(MAX_WHOLE).max(1);
+        for (index, piece) in bytes.chunks(MAX_WHOLE).enumerate() {
+            let more = index.saturating_add(1) < pieces;
+            wire.to_decoder(&ToDecoder::Whole { packets, pushed: false, more, bytes: piece.to_vec() })?;
+        }
         self.engine.feed_whole(packets, false, bytes);
         self.engine.finish();
+        Ok(())
     }
 
     /// What the page files fed say of their scripts: each sub-page's page
@@ -291,15 +348,17 @@ impl Screen {
     /// does. `draws` is false for a batch that draws nothing: a close's.
     ///
     /// # Errors
-    /// What the decoder fails a script host for: a rate passed, or a
-    /// batch it refuses whole.
-    pub fn apply(&mut self, tick: u64, batch: &Batch, draws: bool, files: &mut dyn ChannelFiles) -> Result<(), String> {
-        self.rates.count(tick, batch).map_err(|passed| format!("{}: the scripts passed a rate the decoder holds", passed.0))?;
+    /// Stopped for what the decoder fails a script host for: a rate
+    /// passed, or a batch it refuses whole. Broken for what ends the
+    /// decoder: a report or a sound keeper's ask its writer or the trusted
+    /// core's reader refuses.
+    pub fn apply(&mut self, tick: u64, batch: &Batch, draws: bool, files: &mut dyn ChannelFiles, wire: &mut Wire) -> Result<(), Halt> {
+        self.rates.count(tick, batch).map_err(|passed| Halt::Stopped(format!("{}: the scripts passed a rate the decoder holds", passed.0)))?;
         self.output_bytes = self.output_bytes.saturating_add(u64::try_from(output_bytes(batch)).unwrap_or(u64::MAX));
         if draws {
             let at = self.at();
             let designate = !self.designated && at.designation.is_some();
-            self.engine.apply_script(at, batch, designate).map_err(|refused| format!("the decoder refused the batch: {}", refused.0))?;
+            self.engine.apply_script(at, batch, designate).map_err(|refused| Halt::Stopped(format!("the decoder refused the batch: {}", refused.0)))?;
             if batch.teletext_rows.is_some() || batch.teletext_enhancement.is_some() || batch.teletext_settings.is_some() {
                 self.designated = true;
             }
@@ -310,6 +369,18 @@ impl Screen {
             // most the bound a batch's watch section carries.
             if let Some(wheel) = batch.watch.as_ref().and_then(|watch| watch.wheel.as_ref()) {
                 self.wheel = wheel.iter().copied().take(protocol::script::batch::MAX_WHEEL_THINGS).collect();
+            }
+            // What the decoder then tells the trusted core of the batch
+            // (`decoder::scripts`), for the open page.
+            let page = PageSub::new(at.page, at.sub);
+            for label in batch.labels.iter().flatten() {
+                wire.to_core(&FromDecoder::Script(ScriptReport::Label { page, handle: label.handle, label: label.label.clone() }))?;
+            }
+            if let Some(title) = &batch.title {
+                wire.to_core(&FromDecoder::Script(ScriptReport::Title { page, title: title.clone() }))?;
+            }
+            if let Some(target) = &batch.navigate {
+                wire.to_core(&FromDecoder::Script(ScriptReport::Navigate { page, target: target.clone() }))?;
             }
         }
         // The decoder's own order (`decoder::scripts`): the keeper takes
@@ -322,10 +393,13 @@ impl Screen {
             let mut written = Vec::new();
             self.keeper
                 .operations(operations, &is_declared, &may_stream, self.place.page, &mut self.engine, &mut written)
-                .map_err(|error| format!("the sound keeper: {error}"))?;
+                .map_err(|error| keeper_broke(&error))?;
             let keeper = &self.keeper;
             self.engine.script_sound(self.place.page, operations, &|handle| keeper.generation_of(handle));
-            self.serve(written, files)?;
+            self.serve(written, files, wire)?;
+        }
+        for line in batch.log.iter().flatten() {
+            wire.to_core(&FromDecoder::Script(ScriptReport::Log { level: line.level, context: line.context, text: line.text.clone() }))?;
         }
         Ok(())
     }
@@ -375,25 +449,52 @@ impl Screen {
         self.engine.take_sounds()
     }
 
-    /// What the mixer refused of a script's device, or what the render
-    /// budget's ladder did to it, for the scripts' next step (section
-    /// 3.5.10, event 25), as the sound helper reports it to the decoder.
-    pub fn sound_refused(&mut self, channel: u8, device: u16, what: protocol::script::Refusal) {
-        self.engine.script_device_refused(channel, device, what);
+    /// The page as the rule step names it.
+    const fn page_sub(&self) -> PageSub {
+        PageSub::new(self.place.page, self.place.subcode)
     }
 
-    /// The watch list the mixer is to meter, when the scripts' lists
-    /// changed (section 3.5.7): theirs alone, since the runner evaluates
-    /// no rule table.
-    pub fn watch_changed(&mut self) -> Option<Vec<protocol::audio::WatchSlot>> {
-        self.engine.script_watch_alone()
+    /// When the scripts' lists changed (section 3.5.7), the request the
+    /// decoder's rule step tells the trusted core with their watch list:
+    /// the page's, of generation 0, since the runner evaluates no rule
+    /// table (DEC-8053). Gives it as the trusted core read it.
+    ///
+    /// # Errors
+    /// When the decoder's writer or the trusted core's reader refuses it.
+    pub fn watch_changed(&mut self, wire: &mut Wire) -> Result<Option<protocol::rules::RulesOpen>, Broken> {
+        let Some(told) = self.engine.script_watch_told(self.page_sub()) else { return Ok(None) };
+        wire.to_core(&told)?;
+        Ok(match told {
+            FromDecoder::RulesOpen(open) => Some(open),
+            _ => None,
+        })
     }
 
-    /// The mixer's metered report of that list, which the scripts' next
-    /// step reads, as the trusted core gives the decoder the sound
-    /// helper's (RULE-33 item 4).
-    pub fn metered(&mut self, values: &[u8]) {
-        self.engine.script_metered_alone(values);
+    /// The sound helper's metered report of that list, as the trusted
+    /// core gives it to the decoder (RULE-33 item 4) and the decoder's
+    /// rule step takes it: the values the scripts' next step reads.
+    ///
+    /// # Errors
+    /// When the trusted core's writer or the decoder's reader refuses it.
+    pub fn metered(&mut self, values: Vec<u8>, wire: &mut Wire) -> Result<(), Broken> {
+        let told = ToDecoder::Metered { page: self.page_sub(), values };
+        wire.to_decoder(&told)?;
+        // A message of the rule step's is never given back.
+        let _ = self.engine.rule_message(told);
+        Ok(())
+    }
+
+    /// What the sound helper refused of a script's device, or what the
+    /// render budget's ladder did to it, for the scripts' next step
+    /// (section 3.5.10, event 25), as the trusted core gives it to the
+    /// decoder.
+    ///
+    /// # Errors
+    /// When the trusted core's writer or the decoder's reader refuses it.
+    pub fn refused(&mut self, audio_channel: u8, device: u16, what: protocol::script::Refusal, wire: &mut Wire) -> Result<(), Broken> {
+        wire.to_decoder(&ToDecoder::SoundRefused { audio_channel, device, what })?;
+        self.engine.script_device_refused(audio_channel, device, what);
+        Ok(())
     }
 
     /// What a step tells the scripts of their sound: each context's
@@ -436,32 +537,50 @@ impl Screen {
 
     /// Paints the tick, as the decoder's loop does after the scripts'
     /// batch: the animation is brought to the tick, and the picture the
-    /// decoder would send, if it changed, is laid over the one kept.
-    pub fn paint(&mut self) {
+    /// decoder would send, if it changed, is sent to the trusted core as
+    /// the decoder sends it and laid over the one kept as read there.
+    ///
+    /// # Errors
+    /// When the decoder's writer or the trusted core's reader refuses a
+    /// picture.
+    pub fn paint(&mut self, wire: &mut Wire) -> Result<(), Broken> {
         let now = self.engine.now_us();
         let showing = [self.place.page];
         self.engine.animation_step(&showing, now);
         let _ = self.engine.take_animated(&showing);
         let (regis, naplps) = self.engine.take_pictures(self.place.page, Some(self.place.subcode), now);
         for drawn in [regis, naplps].into_iter().flatten() {
-            self.lay(&drawn.picture);
-            for part in &drawn.more {
-                self.lay(part);
+            let (page, sub) = (drawn.page, drawn.sub);
+            let first = FromDecoder::Regis { page, sub, picture: drawn.picture, pick: drawn.pick };
+            let parts = drawn.more.into_iter().map(|picture| FromDecoder::Regis { page, sub, picture, pick: None });
+            for message in core::iter::once(first).chain(parts) {
+                wire.to_core(&message)?;
+                if let FromDecoder::Regis { picture, .. } = &message {
+                    self.lay(picture);
+                }
             }
         }
+        Ok(())
     }
 
     /// The page as a PNG, as painted at the tick: the ReGIS or NAPLPS
     /// picture the decoder has sent, or the teletext page rendered.
     ///
+    /// A teletext page's frame is sent to the trusted core as the decoder
+    /// sends a whole one.
+    ///
     /// # Errors
-    /// When the decoder has nothing of the page to draw, or the
-    /// PNG writer refuses the picture.
-    pub fn snapshot(&mut self) -> Result<Vec<u8>, String> {
+    /// Broken when the decoder's writer or the trusted core's reader
+    /// refuses the frame; otherwise why there is no picture: the decoder
+    /// has nothing of the page to draw, or the PNG writer refuses it.
+    pub fn snapshot(&mut self, wire: &mut Wire) -> Result<Result<Vec<u8>, String>, Broken> {
         let shown = if let Some(picture) = &self.picture {
             picture.clone()
         } else {
-            let rendered = self.engine.render_at(self.place.page, self.engine.now_us()).ok_or("the decoder holds nothing of the page to draw")?;
+            let Some(rendered) = self.engine.render_at(self.place.page, self.engine.now_us()) else {
+                return Ok(Err("the decoder holds nothing of the page to draw".to_owned()));
+            };
+            wire.frame(self.place.page, &rendered.palette, rendered.screen, &rendered.indices)?;
             Shown { width: PAGE_WIDTH, indices: rendered.indices, palette: rendered.palette }
         };
         let raster = Raster {
@@ -470,6 +589,6 @@ impl Screen {
             indices: shown.indices,
             palette: shown.palette.iter().map(|[r, g, b]| Rgba { r: *r, g: *g, b: *b, a: u8::MAX }).collect(),
         };
-        png(&raster).map_err(|error| format!("the PNG writer refused the picture: {error:?}"))
+        Ok(png(&raster).map_err(|error| format!("the PNG writer refused the picture: {error:?}")))
     }
 }

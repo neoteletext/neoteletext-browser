@@ -371,11 +371,13 @@ const fn nothing_asked(page: PageSub) -> RulesOpen {
 /// and a table that names more than [`MAX_KEY_ASKS`] keys each ask for
 /// every key. The list is of the table as written: a rule's rows, its
 /// condition and whether it is enabled do not change it, so the keys a
-/// page has do not move while it is open.
+/// page has do not move while it is open. A trigger whose modifier value
+/// has a bit its mask does not compare matches no key (RULE-9: a key
+/// matches when the modifiers under the mask equal the value), so it
+/// asks for none: the engine's table reader takes the two bytes as they
+/// are, and the trusted core's reader refuses such an ask, so telling it
+/// would end the decoder at every opening of the page (REQ-8058).
 fn key_asks(table: &Table, index: &Index) -> Vec<KeyAsk> {
-    // A trigger whose modifier value has a bit its mask does not compare
-    // matches no key (RULE-9), so it names none; told, it would make the
-    // message one the protocol refuses (TODO-7207).
     let matchable = |keys: &KeyMatch| keys.mods_value & !keys.mods_mask == 0;
     let named = table.rules.iter().flat_map(|rule| rule.triggers.iter()).filter_map(|trigger| trigger.keys().copied()).filter(matchable).flat_map(|keys| {
         let ask = move |key| KeyAsk { key, mods_mask: keys.mods_mask, mods_value: keys.mods_value };

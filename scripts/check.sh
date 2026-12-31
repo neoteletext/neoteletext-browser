@@ -181,6 +181,7 @@ readonly FILE_ALLOWANCES=(
     native/script-run/src/live.rs
     native/script-run/src/main.rs
     native/script-run/tests/components.rs
+    native/script-run/tests/generated_scripts.rs
     native/script-run/tests/live.rs
     native/script-run/tests/naplps_components.rs
     native/script-run/tests/program.rs
@@ -1118,6 +1119,14 @@ check_release_tests() {
     step "native: release tests"
     (cd native && cargo nextest run --workspace --release --hide-progress-bar --status-level fail --final-status-level fail)
 }
+# REQ-8058 part 4(a): scripts generated from neoteletext-common's
+# declarations of the script API, run by the standalone runner with every
+# process boundary encoded; ignored in the push gate's debug run.
+check_generated_scripts() {
+    step "native: the script API's generated scripts, in release (REQ-8058)"
+    (cd native && cargo nextest run --release -p neoteletext-script-run --run-ignored only -E 'test(generated_scripts_call_every_member_cleanly)' \
+        --hide-progress-bar --status-level fail --final-status-level fail)
+}
 check_no_hyperlink_tests() {
     step "native: tests with hyperlinks compiled out"
     (cd native && cargo nextest run --workspace --no-default-features --hide-progress-bar --status-level fail --final-status-level fail)
@@ -1132,6 +1141,7 @@ full_steps() {
     run_step engine-gate - check_engine_gate
     run_step doc-tests commit check_documentation_tests
     run_step release-tests commit check_release_tests
+    run_step generated-scripts release-tests check_generated_scripts
     run_step no-hyperlinks commit check_no_hyperlink_tests
     run_step release-identity - check_release_identity
     run_step engine-module-rebuild commit check_script_engine_rebuilds

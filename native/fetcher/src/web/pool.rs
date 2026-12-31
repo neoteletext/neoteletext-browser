@@ -246,6 +246,12 @@ fn request(outgoing: &Outgoing<'_>, http2: bool) -> Result<hyper::Request<Sent>,
     builder.body(Sent(outgoing.body.clone())).map_err(|_| Reason::Request)
 }
 
+/// The first and last status of an answer a script may be given: the
+/// Fetch standard's Response constructor's range, which the pipe's reader
+/// holds the web client to (`protocol::web`).
+const FIRST_ANSWER_STATUS: u16 = 200;
+const LAST_ANSWER_STATUS: u16 = 599;
+
 /// The answer's head, held to the web client's limits: hyper bounds the
 /// head's bytes and count as it reads; each name and value is bounded
 /// here, and an HTTP/1.1 answer with both `Content-Length` and
@@ -263,13 +269,27 @@ fn head(parts: &hyper::http::response::Parts) -> Result<(u16, String, Vec<Header
         if name.len() > MAX_HEADER_NAME_BYTES || value.len() > MAX_HEADER_VALUE_BYTES || total > MAX_RESPONSE_HEAD {
             return Err(Reason::TooLarge);
         }
-        headers.push((name.to_owned(), value.to_vec()));
+        // A field value excludes the whitespace at its edges (RFC 9110
+        // section 5.5). HTTP/1.1's parser strips it; an HTTP/2 peer may
+        // send it, which RFC 9113 section 8.2.1 calls malformed, and the
+        // pipe's reader refuses such a value, so a server's answer once
+        // broke the web client's pipe to the trusted core (REQ-8058).
+        headers.push((name.to_owned(), value.trim_ascii().to_vec()));
     }
     let has = |name: &str| headers.iter().any(|(header, _)| header == name);
     if parts.version < hyper::Version::HTTP_2 && has("content-length") && has("transfer-encoding") {
         return Err(Reason::Protocol);
     }
+    // The statuses a script's answer may carry: an interim answer is not
+    // an answer (RFC 9110 section 15.2; hyper gives a 101 its caller
+    // asked for no upgrade with), and the Fetch standard's Response holds
+    // its status to 200 to 599. A server's other status once broke the
+    // web client's pipe to the trusted core, whose reader refuses it, and
+    // every answer after it was lost (REQ-8058).
     let status = parts.status.as_u16();
+    if !(FIRST_ANSWER_STATUS..=LAST_ANSWER_STATUS).contains(&status) {
+        return Err(Reason::Protocol);
+    }
     let phrase = if parts.version >= hyper::Version::HTTP_2 {
         ""
     } else {

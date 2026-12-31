@@ -13,7 +13,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-protocol = { path = "../protocol" }
+# With the makers of every message as its producer can make it, for
+# produced_messages (REQ-8058 part 4(b)).
+protocol = { path = "../protocol", features = ["produced"] }
 interface-core = { path = "../interface-core" }
 draw-raster = { path = "../draw-raster" }
 decoder = { path = "../decoder", package = "neoteletext-decoder" }
@@ -816,6 +818,13 @@ bench = false
 [[bin]]
 name = "script_mosaic_surface"
 path = "fuzz_targets/script_mosaic_surface.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "produced_messages"
+path = "fuzz_targets/produced_messages.rs"
 test = false
 doc = false
 bench = false

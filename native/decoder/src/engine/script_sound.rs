@@ -18,10 +18,23 @@ use neoteletext_audio::record::{
 use neoteletext_audio::sound_file::{Refusal, check_sounds};
 use neoteletext_audio::{MAX_RECORD, ttau};
 use protocol::audio::MAX_SOUND_SAMPLES;
-use protocol::script::sound::{LoadedSound, SCRIPT_HANDLES, SCRIPT_STREAM_HANDLE};
+use protocol::script::sound::{LoadedSound, MAX_SOUND_LABEL_BYTES, SCRIPT_HANDLES, SCRIPT_STREAM_HANDLE};
 
 use super::{AUDIO_ARENA, Engine};
 use crate::voice_sink::Outbox;
+
+/// A sound's label as a script is told it (section 3.5): its bytes read
+/// as UTF-8, each malformed sequence a replacement character, its control
+/// characters left out; none when that is longer than the script link
+/// carries. The engine bounds a label's bytes as written (`MAX_LABEL`) but
+/// not its encoding, and each malformed byte grows to three: a label so
+/// grown, or one of control characters alone, made the decoder refuse its
+/// own step, whose reader holds a label to plain text of at most
+/// [`MAX_SOUND_LABEL_BYTES`] (REQ-8058).
+pub(crate) fn told_label(raw: &[u8]) -> Option<String> {
+    let label: String = String::from_utf8_lossy(raw).chars().filter(|character| !character.is_control()).collect();
+    (label.len() <= MAX_SOUND_LABEL_BYTES).then_some(label)
+}
 
 /// The bytes of a tag's head in an OBJECT: its number and its length.
 const TAG_HEAD: usize = 2;
@@ -154,7 +167,7 @@ impl Engine {
             if kind == TYPE_OBJECT {
                 let Ok(Record::Object(object)) = parse(record) else { return Err(damaged) };
                 let duration = u64::from(object.samples).saturating_mul(MILLISECONDS).checked_div(u64::from(object.rate_hz)).unwrap_or(0);
-                let label = String::from_utf8_lossy(object.label.unwrap_or_default()).chars().filter(|c| !c.is_control()).collect();
+                let label = told_label(object.label.unwrap_or_default()).filter(|label| !label.is_empty()).ok_or(damaged)?;
                 if object.codec.is_some_and(|codec| !codec.is_bank()) {
                     milliseconds = milliseconds.saturating_add(duration);
                     let (codec, variant, local) = kinds.iter().find(|(file_handle, _)| *file_handle == own).map_or((0, 0, false), |(_, kind)| *kind);
@@ -251,5 +264,24 @@ impl Engine {
             music: None,
         };
         self.audio.rule_command(&control, &mut Outbox::new(&mut self.sounds, &mut self.heard));
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::{MAX_SOUND_LABEL_BYTES, told_label};
+
+    /// The replacement character's bytes in UTF-8 (U+FFFD).
+    const REPLACEMENT_BYTES: usize = 3;
+
+    /// REQ-8058: a label is told plain and within the script link's bound,
+    /// or not at all; a malformed byte is told as a replacement character.
+    #[test]
+    fn a_label_is_told_within_its_bound_or_not_at_all() {
+        assert_eq!(told_label(b"kick\x07 drum").as_deref(), Some("kick drum"));
+        assert_eq!(told_label(b"\x01\x02").as_deref(), Some(""));
+        let fits = MAX_SOUND_LABEL_BYTES / REPLACEMENT_BYTES;
+        assert_eq!(told_label(&vec![0xFF; fits]).map(|label| label.len()), Some(fits * REPLACEMENT_BYTES));
+        assert_eq!(told_label(&vec![0xFF; fits + 1]), None);
     }
 }

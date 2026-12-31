@@ -59,6 +59,19 @@ fn a_channels_log_lines_are_taken_with_their_page() {
     assert!(engine.take_logs().is_empty(), "taken once");
 }
 
+/// REQ-8058: a log line of a page that is no channel page, as a page
+/// file's hexadecimal `PN` can name (page 1FF is reserved in every
+/// magazine, Annex A.10), is told with no page: the trusted core's reader
+/// refused the page, and the decoder ended. A channel page's keeps it.
+#[test]
+fn a_log_line_of_a_reserved_page_is_told_without_it() {
+    let mut engine = Engine::new();
+    engine.feed(b"PN,1FF00\nLG,W,Reserved\nOL,1,Page\nPN,1AF00\nLG,W,Hexadecimal\nOL,1,Page\n");
+    engine.finish();
+    let pages: Vec<(Option<u16>, String)> = engine.take_logs().into_iter().map(|log| (log.page, log.text)).collect();
+    assert_eq!(pages, [(None, "Reserved".to_owned()), (Some(0x1AF), "Hexadecimal".to_owned())]);
+}
+
 /// DEC-7716 item 8, DEC-7792 item 8: a pushed record of a picture type
 /// retired with the screens before 960 by 540 is refused, and the
 /// developer console told once for each type which conversion makes it

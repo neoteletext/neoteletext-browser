@@ -11,17 +11,31 @@
 //! mixer ([`Speaker`]), its log lines to the log, and what the scripts
 //! asked of the network goes to the [`Network`], whose answers are given
 //! before the next step.
+//!
+//! Every message that crosses a process boundary in the browser crosses
+//! the [`Wire`] (REQ-8058 part 1): the script link, through the decoder's
+//! own end of it, the web client's requests and answers, the decoder's
+//! messages to the trusted core, the trusted core's to the decoder and the
+//! sound helper's both ways. A refusal on it ends the run with status 5,
+//! [`Status::Broken`], naming the boundary, the message and the error, as
+//! does anything that in the browser is a helper's error line.
 
 use core::fmt::Write as _;
 use core::time::Duration;
 use std::time::Instant;
 
 use neoteletext_script::{Engine, InProcess, LinkError, ScriptLink, Settings, TimeLimits, Watchdog};
+use protocol::audio::Audio;
+use protocol::decoder::script::{ChannelFacts, ScriptOrder, ScriptReport, SourcePiece};
+use protocol::decoder::{FromDecoder, ToDecoder, View};
+use protocol::rules::PageSub;
 use protocol::script::batch::Batch;
+use protocol::script::link::Asked;
 use protocol::script::{
-    ContextFlags, ContextId, ContextOpen, Event, EventKind, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_STEP_EVENTS, MAX_STEP_FAULTS, MAX_WATCHED_PAINTINGS,
-    Renderer, SEED_BYTES, Step, StepFlags,
+    ContextFlags, ContextId, ContextOpen, Event, EventKind, FailReason, Level, MAX_CYCLE_ENDS, MAX_SOUND_REPORTS, MAX_SOURCE_PIECE_BYTES, MAX_STEP_EVENTS,
+    MAX_STEP_FAULTS, MAX_WATCHED_PAINTINGS, Renderer, SEED_BYTES, Step, StepFlags,
 };
+use protocol::sound::{FromSound, ToSound};
 
 use crate::args::{Command, Options, Stop};
 use crate::blobs::{Blob, find};
@@ -33,8 +47,9 @@ use crate::input::{InputScript, Item, POINTER_ACTION_MASK};
 use crate::limits::{DEFAULT_PAGE, FIXED_EPOCH_SECONDS, MAX_RUN_LOG_BYTES, SILENCE_HOLD_TICKS, SILENCE_PEAK};
 use crate::network::Network;
 use crate::report::{Budget, Report, Times, budget_file, sha256};
-use crate::screen::{DEFAULT_LANGUAGE, Declared, Place, Screen};
-use crate::sound::Speaker;
+use crate::screen::{DEFAULT_LANGUAGE, Declared, Halt, Place, Screen};
+use crate::sound::{Speaker, VIEW};
+use crate::wire::{Broken, Wire};
 use crate::{Failure, Status};
 use decoder::scripts::manifest::{self, Manifest};
 use neoteletext_script::limits::MAX_POINTER_OBJECTS;
@@ -370,9 +385,71 @@ struct Running {
     link: InProcess,
     screen: Screen,
     speaker: Speaker,
+    wire: Wire,
     log: Log,
     budgets: Vec<(ContextId, Budget)>,
     stopped: Option<String>,
+    /// What broke at a process boundary: the run ends with status 5.
+    broken: Option<Broken>,
+}
+
+/// The voice operations the decoder's engine gave, as the decoder sends
+/// each to the trusted core and the trusted core passes it to the sound
+/// helper, given to the mixer; what of a script's the mixer refuses is the
+/// scripts' to hear of, as the sound helper reports it and the trusted
+/// core tells the decoder.
+fn voiced(screen: &mut Screen, speaker: &mut Speaker, wire: &mut Wire, sounds: Vec<Audio>) -> Result<(), Broken> {
+    for audio in sounds {
+        let audio = FromDecoder::Audio(audio);
+        wire.to_core(&audio)?;
+        let FromDecoder::Audio(audio) = audio else { continue };
+        let audio = ToSound::Audio { channel: VIEW, audio };
+        wire.to_sound(&audio)?;
+        let ToSound::Audio { audio, .. } = audio else { continue };
+        if let Some((audio_channel, device, what)) = speaker.voice(audio) {
+            wire.from_sound(&FromSound::LocalRefused { channel: VIEW, audio_channel, device, what })?;
+            screen.refused(audio_channel, device, what, wire)?;
+        }
+    }
+    Ok(())
+}
+
+/// What the trusted core tells the decoder as the page opens, before its
+/// scripts: the page opened, its view, the pages shown, that its sound is
+/// heard, the channel's facts and the page's query.
+fn page_told(wire: &mut Wire, options: &Options, subject: &Subject, place: Place) -> Result<(), Broken> {
+    let facts = ChannelFacts {
+        channel_url: options.channel_url.clone(),
+        channel_title: subject.channel.as_ref().map(|channel| channel.title.clone()).unwrap_or_default(),
+        from_disk: subject.from_disk,
+        epoch_seconds: FIXED_EPOCH_SECONDS,
+        zone_minutes: 0,
+    };
+    for message in [
+        ToDecoder::Opened(Some(place.page)),
+        ToDecoder::SoundHeard(true),
+        ToDecoder::View(View { page: place.page, subpage: Some(place.subcode), ..View::default() }),
+        ToDecoder::Showing(vec![place.page]),
+        ToDecoder::Script(ScriptOrder::Channel(facts)),
+        ToDecoder::Script(ScriptOrder::PageQuery(options.query.clone())),
+    ] {
+        wire.to_decoder(&message)?;
+    }
+    Ok(())
+}
+
+/// A script as the trusted core gives it to the decoder: in pieces of at
+/// most [`MAX_SOURCE_PIECE_BYTES`], with its name and the page it is for
+/// (section 12.5).
+fn source_told(wire: &mut Wire, level: ContextId, place: Place, (name, source): &Script<'_>) -> Result<(), Broken> {
+    let total = u32::try_from(source.len()).map_err(|_| Broken(format!("{name}: a script longer than a source piece's length can say")))?;
+    let mut offset = 0_u32;
+    for piece in source.chunks(MAX_SOURCE_PIECE_BYTES) {
+        let page = PageSub::new(place.page, place.subcode);
+        wire.to_decoder(&ToDecoder::Script(ScriptOrder::Source(SourcePiece { level, page, name: name.clone(), total, offset, bytes: piece.to_vec() })))?;
+        offset = offset.saturating_add(u32::try_from(piece.len()).unwrap_or(u32::MAX));
+    }
+    Ok(())
 }
 
 impl Running {
@@ -430,20 +507,121 @@ impl Running {
         Some(Item::Event(event))
     }
 
-    /// The voice operations the decoder's engine gave since the last
-    /// call, given to the mixer; what of a script's it refuses is the
-    /// scripts' to hear of.
-    fn voices(&mut self) {
-        for audio in self.screen.take_sounds() {
-            if let Some((channel, device, what)) = self.speaker.voice(audio) {
-                self.screen.sound_refused(channel, device, what);
+    /// Something broke at a process boundary: the run ends.
+    fn broke(&mut self, tick: u64, broken: Broken) {
+        self.log.runner(tick, &format!("broken: {broken}"));
+        self.broken.get_or_insert(broken);
+    }
+
+    /// A step's work on the page ended the run, as `halt` says.
+    fn halted(&mut self, tick: u64, halt: Halt) {
+        match halt {
+            Halt::Stopped(why) => {
+                self.log.runner(tick, &format!("stopped: {why}"));
+                self.stopped.get_or_insert(why);
             }
+            Halt::Broken(broken) => self.broke(tick, broken),
         }
-        // After the voice operations, as the decoder's watch list follows
-        // its batch to the sound helper.
-        if let Some(slots) = self.screen.watch_changed() {
-            self.speaker.watch(slots);
+    }
+
+    /// The voice operations the decoder's engine gave since the last
+    /// call ([`voiced`]), then the scripts' watch list when it changed, as
+    /// the decoder tells it after the batch's sound and the trusted core
+    /// passes it to the sound helper (RULE-33 item 2).
+    fn voices(&mut self, tick: u64) {
+        let sounds = self.screen.take_sounds();
+        let told = voiced(&mut self.screen, &mut self.speaker, &mut self.wire, sounds).and_then(|()| {
+            let Some(open) = self.screen.watch_changed(&mut self.wire)? else { return Ok(()) };
+            let watch = ToSound::Audio { channel: VIEW, audio: Audio::Watch(open.watch) };
+            self.wire.to_sound(&watch)?;
+            if let ToSound::Audio { audio: Audio::Watch(slots), .. } = watch {
+                self.speaker.watch(slots);
+            }
+            Ok(())
+        });
+        if let Err(broken) = told {
+            self.broke(tick, broken);
         }
+    }
+
+    /// What the mixer reported of the tick just rendered, as the sound
+    /// helper tells it to the trusted core: its metered values, which the
+    /// trusted core gives the decoder for the scripts' next step (section
+    /// 3.5.8), and its refusals. Its error lines break the run: local
+    /// sounds stopped for overrunning their time (RULE-62), and the
+    /// instruments failed.
+    fn sound_reports(&mut self, tick: u64) {
+        let taken = (|| {
+            for report in self.speaker.reports() {
+                self.wire.from_sound(&report)?;
+                match report {
+                    FromSound::Metered { values, .. } => self.screen.metered(values, &mut self.wire)?,
+                    FromSound::LocalRefused { audio_channel, device, what, .. } => self.screen.refused(audio_channel, device, what, &mut self.wire)?,
+                    FromSound::LocalOverrun { count, .. } => {
+                        return Err(Broken(format!("the sound helper: its local sounds overran their time and were stopped ({count} times; RULE-62)")));
+                    }
+                    // The trusted core's own, or a cue, which it gives a
+                    // page's rule table and which the runner has none for.
+                    FromSound::Sounding(_)
+                    | FromSound::Spent { .. }
+                    | FromSound::RenderShare { .. }
+                    | FromSound::CueHeard { .. }
+                    | FromSound::OutputThread { .. } => {}
+                }
+            }
+            self.speaker.instruments_failed().map_or(Ok(()), |why| Err(Broken(format!("the sound helper: {why}"))))
+        })();
+        if let Err(broken) = taken {
+            self.broke(tick, broken);
+        }
+    }
+
+    /// The scripts stopped for good: the script host says FAILED for each
+    /// context it held, and the decoder reports the stop to the trusted
+    /// core.
+    fn failed(&mut self, tick: u64, reason: FailReason, text: &str) {
+        let held: Vec<ContextId> =
+            [ContextId::Channel, ContextId::Page].into_iter().filter(|context| self.budgets.iter().any(|(open, _)| open == context)).collect();
+        let told = self.wire.failed(&held, reason, text).and_then(|()| {
+            let text = text.chars().filter(|character| !character.is_control()).take(protocol::script::MAX_LOG_CHARS).collect();
+            self.wire.to_core(&FromDecoder::Script(ScriptReport::Stopped { reason, text }))
+        });
+        if let Err(broken) = told {
+            self.broke(tick, broken);
+        }
+    }
+
+    /// One step through the link, as the decoder asks it and the script
+    /// host answers it; then its batch taken in.
+    fn step(&mut self, tick: u64, step: &Step, files: &mut dyn ChannelFiles) -> Duration {
+        let sequence = step.sequence;
+        let step = match self.wire.step(step) {
+            Ok(step) => step,
+            Err(broken) => {
+                self.broke(tick, broken);
+                return Duration::ZERO;
+            }
+        };
+        let stepped = Instant::now();
+        let answered = self.link.step(step);
+        let took = stepped.elapsed();
+        match answered {
+            Ok(batch) => match self.wire.batch(batch, Asked::Step(sequence)) {
+                Ok(batch) => self.take(tick, &batch, true, files),
+                Err(broken) => self.broke(tick, broken),
+            },
+            // The container stopped for good: the script host says so.
+            Err(LinkError::Stopped(reason, text)) => {
+                let error = LinkError::Stopped(reason, text.clone());
+                self.stopped.get_or_insert_with(|| error.to_string());
+                self.log.runner(tick, &format!("stopped: {error}"));
+                self.failed(tick, reason, &text);
+            }
+            // The script host's library refused the step as its reader
+            // would: in the browser the link breaks and the script host ends.
+            Err(error) => self.broke(tick, Broken(format!("the decoder to the script host: the script host refused step {sequence}: {error}"))),
+        }
+        took
     }
 
     /// What was served of the scripts' sound files, in the log.
@@ -463,11 +641,10 @@ impl Running {
     /// The scripts' sound at the tick: the receiver's clock, and the
     /// stream fed and answered.
     fn sound_tick(&mut self, tick: u64, files: &mut dyn ChannelFiles) {
-        if let Err(why) = self.screen.sound_tick(files) {
-            self.log.runner(tick, &format!("stopped: {why}"));
-            self.stopped.get_or_insert(why);
+        if let Err(halt) = self.screen.sound_tick(files, &mut self.wire) {
+            self.halted(tick, halt);
         }
-        self.voices();
+        self.voices(tick);
         self.served(tick);
     }
 
@@ -475,11 +652,10 @@ impl Running {
     fn take(&mut self, tick: u64, batch: &Batch, draws: bool, files: &mut dyn ChannelFiles) {
         // The decoder's side of the step: a batch it refuses, or a rate
         // passed, fails the scripts as it does in the browser.
-        if let Err(why) = self.screen.apply(tick, batch, draws, files) {
-            self.log.runner(tick, &format!("stopped: {why}"));
-            self.stopped.get_or_insert(why);
+        if let Err(halt) = self.screen.apply(tick, batch, draws, files, &mut self.wire) {
+            self.halted(tick, halt);
         }
-        self.voices();
+        self.voices(tick);
         self.served(tick);
         if let Some(verdicts) = &batch.verdicts {
             // One letter an event: C its default was cancelled, h a
@@ -514,7 +690,13 @@ impl Running {
             if let Some(reason) = state.stopped
                 && self.stopped.is_none()
             {
-                self.stopped = Some(format!("the {} context was stopped: {reason:?}", context_name(state.context)));
+                let why = format!("the {} context was stopped: {reason:?}", context_name(state.context));
+                self.stopped = Some(why.clone());
+                // A container stopped during a step answered it; the
+                // script host then says FAILED (`script-host`).
+                if draws {
+                    self.failed(tick, reason, &why);
+                }
             }
         }
         for (context, budget) in &mut self.budgets {
@@ -527,10 +709,14 @@ impl Running {
     }
 }
 
-/// Opens one context; a refusal is status 3, a stop status 2.
-fn open(running: &mut Running, open: ContextOpen, source: &[u8]) -> Result<(), Failure> {
+/// Opens one context, its script given to the decoder by the trusted
+/// core and the opening sent through the link; a refusal is status 3, a
+/// stop status 2, a refusal at a boundary status 5.
+fn open(running: &mut Running, open: &ContextOpen, script: &Script<'_>, place: Place) -> Result<(), Failure> {
     let context = open.context;
-    running.link.open(open, source).map_err(|error| match error {
+    source_told(&mut running.wire, context, place, script)?;
+    let (open, source) = running.wire.open(open, script.1)?;
+    running.link.open(open, &source).map_err(|error| match error {
         LinkError::Stopped(..) => Failure { status: Status::Stopped, message: format!("the {} script: {error}", context_name(context)) },
         LinkError::Refused(_) | LinkError::Context(_) => Failure::refused(format!("the {} script: {error}", context_name(context))),
     })?;
@@ -555,12 +741,14 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     // the manifests claim, once they are read.
     let written_input = find(blobs, INPUT).map(crate::input::parse).transpose().map_err(Failure::usage)?;
     // The page file, in the decoder's engine, read by its readers.
+    let mut wire = Wire::new();
     let mut screen = Screen::new(subject.place, &options.channel_url);
     if let Some((bytes, packets)) = &subject.page_file {
-        screen.page_file(bytes, *packets);
+        screen.page_file(bytes, *packets, &mut wire)?;
     }
     screen.settle_subpage();
     let place = screen.place();
+    page_told(&mut wire, options, &subject, place)?;
     let in_page_file =
         screen.script_names().into_iter().rev().find(|(page, subcode, _)| (*page, *subcode) == (place.page, place.subcode)).and_then(|(_, _, name)| name);
     if subject.channel.as_ref().is_some_and(|channel| channel.scripts_ignored) {
@@ -630,10 +818,9 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
         }
     }
     let mut speaker = Speaker::new(rendering);
-    for audio in screen.take_sounds() {
-        // The page's own sounds: none is a script's to be told of.
-        let _ = speaker.voice(audio);
-    }
+    // The page's own sounds: none is a script's to be told of.
+    let sounds = screen.take_sounds();
+    voiced(&mut screen, &mut speaker, &mut wire, sounds)?;
 
     // The scripts, through the one link.
     let engine = Engine::new().map_err(|stop| Failure { status: Status::Stopped, message: format!("the script engine could not start: {stop}") })?;
@@ -647,16 +834,17 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     } else {
         Settings { time: TimeLimits::unhurried(), watchdog: None }
     };
-    let mut running = Running { link: InProcess::new(engine, settings), screen, speaker, log: Log::default(), budgets: Vec::new(), stopped: None };
+    let mut running =
+        Running { link: InProcess::new(engine, settings), screen, speaker, wire, log: Log::default(), budgets: Vec::new(), stopped: None, broken: None };
     // The channel context first, then the page's (section 3.1); the
     // channel context is told the renderer of the page as the decoder
     // then holds it.
     if let (Some(script), Some(manifest)) = (&channel_script, &channel_manifest) {
         let told = held.unwrap_or(Renderer::Teletext);
-        open(&mut running, opening(ContextId::Channel, manifest, options, &subject, place, told, level, script), script.1)?;
+        open(&mut running, &opening(ContextId::Channel, manifest, options, &subject, place, told, level, script), script, place)?;
     }
     if let (Some(script), Some(manifest)) = (&page_script, &page_manifest) {
-        open(&mut running, opening(ContextId::Page, manifest, options, &subject, place, renderer, level, script), script.1)?;
+        open(&mut running, &opening(ContextId::Page, manifest, options, &subject, place, renderer, level, script), script, place)?;
     }
     let language = page_manifest.as_ref().and_then(|manifest| manifest.language.clone()).unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned());
     running.screen.open(renderer, &language);
@@ -701,8 +889,14 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
             dropped = dropped.saturating_add(u64::try_from(items.len()).unwrap_or(u64::MAX));
             closing = items.iter().any(|item| matches!(item, Item::Close));
         } else if !hidden || shown_again {
+            // Each answer as the web client writes it and the script host
+            // reads it, and the decoder told it came (DEC-7939).
             for answer in network.answers(tick) {
-                running.link.network(answer);
+                let told = running.wire.answer(&answer).and_then(|()| running.wire.to_decoder(&ToDecoder::Script(ScriptOrder::NetworkAnswered)));
+                match told {
+                    Ok(()) => running.link.network(answer),
+                    Err(broken) => running.broke(tick, broken),
+                }
             }
             let (mut step, lost, closes) = step_of(sequence, page_tick, &items, first_event.take());
             let room = MAX_SOUND_REPORTS.saturating_sub(step.sound.len());
@@ -728,22 +922,13 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
                     _ => {}
                 }
             }
-            let stepped = Instant::now();
-            let answered = running.link.step(step);
-            times.push(stepped.elapsed());
+            times.push(running.step(tick, &step, outside));
             sequence = sequence.wrapping_add(1);
             page_tick = page_tick.saturating_add(1);
-            match answered {
-                Ok(batch) => running.take(tick, &batch, true, outside),
-                Err(error) => {
-                    running.stopped.get_or_insert_with(|| error.to_string());
-                    running.log.runner(tick, &format!("stopped: {error}"));
-                }
-            }
             // The tab is hidden: as the decoder does it, one more step
             // that is no tick, the last before the pause, carrying the
             // release of every key held, marked as not seen (section 4.7).
-            if hides && running.stopped.is_none() {
+            if hides && running.stopped.is_none() && running.broken.is_none() {
                 let releases: Vec<Event> = held_keys.drain(..).take(MAX_STEP_EVENTS).map(|name| decoder::scripts::events::lost_release(&name)).collect();
                 events = events.saturating_add(u64::try_from(releases.len()).unwrap_or(u64::MAX));
                 let pause = Step {
@@ -754,44 +939,43 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
                     ..Step::default()
                 };
                 sequence = sequence.wrapping_add(1);
-                match running.link.step(pause) {
-                    Ok(batch) => running.take(tick, &batch, true, outside),
-                    Err(error) => {
-                        running.stopped.get_or_insert_with(|| error.to_string());
-                        running.log.runner(tick, &format!("stopped: {error}"));
-                    }
-                }
+                running.step(tick, &pause, outside);
                 hidden = true;
             } else if shown_again {
                 hidden = false;
             }
             for message in running.link.take_requests() {
-                network.request(tick, message);
+                match running.wire.request(&message) {
+                    Ok(()) => network.request(tick, message),
+                    Err(broken) => running.broke(tick, broken),
+                }
             }
             network.serve(outside);
         } else {
             dropped = dropped.saturating_add(u64::try_from(items.len()).unwrap_or(u64::MAX));
         }
-        running.screen.paint();
+        if let Err(broken) = running.screen.paint(&mut running.wire) {
+            running.broke(tick, broken);
+        }
         let (block, peak) = running.speaker.tick();
         if rendering && let Err(why) = outside.sound(block) {
             return Err(Failure::usage(format!("the sound could not be kept: {why}")));
         }
-        // What the mixer metered of the tick just rendered: the scripts'
+        // What the mixer reported of the tick just rendered: the scripts'
         // watched values at the next step (section 3.5.8).
-        if let Some(values) = running.speaker.metered() {
-            running.screen.metered(&values);
-        }
+        running.sound_reports(tick);
         if snapshot_ticks.binary_search(&tick).is_ok() {
-            match running.screen.snapshot() {
-                Ok(png) => files.push((snapshot_name(tick), png)),
-                Err(why) => running.log.runner(tick, &format!("no snapshot: {why}")),
+            match running.screen.snapshot(&mut running.wire) {
+                Ok(Ok(png)) => files.push((snapshot_name(tick), png)),
+                Ok(Err(why)) => running.log.runner(tick, &format!("no snapshot: {why}")),
+                Err(broken) => running.broke(tick, broken),
             }
         }
         if options.is_frame_tick(tick) {
-            match running.screen.snapshot() {
-                Ok(png) => outside.frame(frames, &png).map_err(|why| Failure::usage(format!("a picture could not be kept: {why}")))?,
-                Err(why) => running.log.runner(tick, &format!("no picture: {why}")),
+            match running.screen.snapshot(&mut running.wire) {
+                Ok(Ok(png)) => outside.frame(frames, &png).map_err(|why| Failure::usage(format!("a picture could not be kept: {why}")))?,
+                Ok(Err(why)) => running.log.runner(tick, &format!("no picture: {why}")),
+                Err(broken) => running.broke(tick, broken),
             }
             frames = frames.saturating_add(1);
         }
@@ -807,7 +991,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
         if stops {
             running.log.runner(tick, if options.stop == Stop::Silent { "stopped: the page fell silent" } else { "stopped: the input has all been given" });
         }
-        if closing || running.stopped.is_some() || stops {
+        if closing || running.stopped.is_some() || running.broken.is_some() || stops {
             break;
         }
     }
@@ -815,10 +999,30 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     // one handling of `close`; what that staged is the last batch.
     let memory = running.link.container().map_or((0, 0), |container| container.memory());
     for context in [ContextId::Page, ContextId::Channel] {
+        // Through the link while it stands: a close it asks is answered
+        // by exactly one batch (section 11.2).
+        let asked = match running.wire.close(context) {
+            Ok(asked) => asked,
+            Err(broken) => {
+                running.broke(ticks_run, broken);
+                false
+            }
+        };
         running.link.close(context);
         let staged = match running.link.container() {
             Some(container) => Some(container.drain(sequence)),
             None => running.link.take_closing(sequence),
+        };
+        let staged = if asked {
+            match running.wire.batch(staged.unwrap_or_else(|| Batch::new(sequence)), Asked::Close(context)) {
+                Ok(batch) => Some(batch),
+                Err(broken) => {
+                    running.broke(ticks_run, broken);
+                    None
+                }
+            }
+        } else {
+            staged
         };
         if let Some(batch) = staged {
             // A close's batch draws nothing; its sound stops are carried out.
@@ -826,7 +1030,13 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
         }
     }
 
-    let status = if running.stopped.is_some() { Status::Stopped } else { Status::Matched };
+    let status = if running.broken.is_some() {
+        Status::Broken
+    } else if running.stopped.is_some() {
+        Status::Stopped
+    } else {
+        Status::Matched
+    };
     let budgets: Vec<(&'static str, Budget)> = running.budgets.iter().map(|(context, budget)| (context_name(*context), budget.clone())).collect();
     files.push((LOG_FILE.to_owned(), core::mem::take(&mut running.log.text).into_bytes()));
     files.push((BUDGET_FILE.to_owned(), budget_file(&budgets)));
@@ -838,7 +1048,7 @@ pub fn run(options: &Options, blobs: &[Blob], mut network: Box<dyn Network>, out
     }
     let report = Report {
         status,
-        message: running.stopped.clone().unwrap_or_default(),
+        message: running.broken.as_ref().map(|broken| broken.0.clone()).or_else(|| running.stopped.clone()).unwrap_or_default(),
         seed: options.seed.clone(),
         ticks: ticks_run,
         renderer: renderer_name(renderer),

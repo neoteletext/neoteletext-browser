@@ -86,7 +86,8 @@ The page runs as fast as the computer allows, not in real time, and its sound is
 would make it, with nothing dropped for want of time. Scripts run confined, as the browser runs them;
 --unconfined runs them in this process, for a system that refuses the sandbox.
 
-Exit status: 0 done, 2 the page's script was stopped, 3 it was refused, 4 bad arguments or files.
+Exit status: 0 done, 2 the page's script was stopped, 3 it was refused, 4 bad arguments or files,
+5 a message between the browser's processes was refused: the page would fail in the browser.
 ";
 
 /// Which of the two commands.

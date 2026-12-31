@@ -7,6 +7,8 @@
 use super::*;
 use neoteletext_rules::table::{CLASS_NOTE, SOUND_LEVEL, SOUND_LOCAL, SOUND_PLAYING, SPACE_SOUND, SPACE_SYNTH};
 use protocol::audio::Audio;
+use protocol::decoder::{FromDecoder, ToDecoder};
+use protocol::rules::PageSub;
 use protocol::script::batch::{SoundOperation, WatchItem, WatchTarget};
 use protocol::script::{ContextId, Refusal, SoundReport};
 
@@ -264,13 +266,15 @@ fn a_channels_bands_are_ten_slots_and_ten_values() {
     let bands = WatchItem { target: WatchTarget::Channel(2), space: SPACE_BANDS, b: 0, c: 0, d: 0 };
     let level = WatchItem { target: WatchTarget::Channel(1), space: SPACE_SOUND, b: SOUND_LEVEL, c: 0, d: 0 };
     let _ = apply(&mut engine, &[SoundOperation::Watch { context: ContextId::Page, items: vec![level, bands, bands] }]);
-    let slots = engine.script_watch_alone().expect("the list changed");
+    let page = PageSub::new(PAGE, 0);
+    let Some(FromDecoder::RulesOpen(open)) = engine.script_watch_told(page) else { panic!("the list changed") };
+    let slots = open.watch;
     let kinds: Vec<(u8, u8, u8)> = slots.iter().map(|slot| (slot.channel, slot.kind, slot.part)).collect();
     let mut expected = vec![(1, neoteletext_rules::table::WATCH_LEVEL, 0)];
     expected.extend((0..SPECTRUM_BANDS).map(|band| (2, WATCH_BANDS, u8::try_from(band).unwrap())));
     assert_eq!(kinds, expected, "the level, then channel 2's ten bands once");
     let metered: Vec<u8> = (0..=10).map(|value| value * 10).collect();
-    engine.script_metered_alone(&metered);
+    let _ = engine.rule_message(ToDecoder::Metered { page, values: metered });
     let mut values = vec![0];
     values.extend((1..=10).map(|value| value * 10));
     values.extend((1..=10).map(|value| value * 10));

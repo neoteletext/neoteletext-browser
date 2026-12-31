@@ -18,12 +18,8 @@
 //! folder, and nowhere else. Everything is answered at once, in the step
 //! it was asked in, so a run is the same every time.
 
-use std::io::Cursor;
-
 use neoteletext_core::types::SoundName;
 use neoteletext_web::url::Url;
-use protocol::decoder::script::ScriptReport;
-use protocol::decoder::{FromDecoder, read_from_decoder};
 use protocol::script::sound::{
     FetchFailure, MAX_SOUND_FILE_BYTES, MAX_SOUND_PIECE_BYTES, MAX_STREAM_FILE_BYTES, MAX_STREAM_PIECE_BYTES, SoundAnswer, SoundAsk, SoundPiece,
 };
@@ -84,21 +80,6 @@ impl SoundService {
     /// What was served since the last call.
     pub fn take_served(&mut self) -> Served {
         core::mem::take(&mut self.served)
-    }
-
-    /// The asks among what the keeper wrote for the trusted core. What is
-    /// not a sound ask is not the keeper's to write, and is ignored; so
-    /// is anything after bytes that do not read.
-    #[must_use]
-    pub fn asks(written: &[u8]) -> Vec<SoundAsk> {
-        let mut input = Cursor::new(written);
-        let mut asks = Vec::new();
-        while let Ok(Some(message)) = read_from_decoder(&mut input) {
-            if let FromDecoder::Script(ScriptReport::Sound(ask)) = message {
-                asks.push(ask);
-            }
-        }
-        asks
     }
 
     /// The answers to one ask.

@@ -47,6 +47,8 @@ pub mod library;
 pub mod links;
 pub mod local_access;
 pub mod picture;
+#[cfg(any(test, feature = "produced"))]
+pub mod produced;
 pub mod regis;
 pub mod rules;
 pub mod script;
