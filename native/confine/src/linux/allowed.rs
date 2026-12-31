@@ -474,6 +474,14 @@ fn restricted(role: Role, rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result
     Ok(())
 }
 
+/// The two roles' that write files: the mode of a file they have open, by
+/// which the trusted core keeps its files the user's alone and the updater
+/// gives a program its mode; the deny-list refuses it to every other role
+/// (`seccomp`'s `file_attributes`, TODO-8324). Missing here, it ended the
+/// trusted core, and the browser with it, at the second page of a history
+/// already begun.
+const FILE_WRITERS_ONLY: &[libc::c_long] = &[libc::SYS_fchmod];
+
 /// The allow-list for `role` (TODO-8323): every call of [`EVERY_ROLE`] and
 /// the role's own, the restricted calls with their arguments, and every
 /// call of `refused`, the deny-list's, so that it answers as before; any
@@ -484,7 +492,8 @@ pub(super) fn allow_list(role: Role, arch: TargetArch, refused_by_the_deny_list:
     let own: &[libc::c_long] = match role {
         Role::Sound => SOUND_ONLY,
         Role::Script => SCRIPT_ONLY,
-        Role::Decoder | Role::Instruments | Role::Network | Role::Interface | Role::Core | Role::Updater => &[],
+        Role::Core | Role::Updater => FILE_WRITERS_ONLY,
+        Role::Decoder | Role::Instruments | Role::Network | Role::Interface => &[],
     };
     let mut always: Vec<i64> = EVERY_ROLE.iter().chain(own).map(|&syscall| number(syscall)).collect();
     #[cfg(target_arch = "x86_64")]

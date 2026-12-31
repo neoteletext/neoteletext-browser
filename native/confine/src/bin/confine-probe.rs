@@ -693,7 +693,15 @@ mod linux {
         let write = std::fs::write("/tmp/neoteletext-confine-probe", b"x").map_or("refused", |()| "wrote");
         let other_port = std::net::TcpStream::connect_timeout(&"127.0.0.1:10".parse().unwrap(), CONNECT_WAIT)
             .map_or_else(|error| if error.kind() == ErrorKind::PermissionDenied { "refused" } else { "no listener" }, |_| "connected");
-        let own = writable.as_ref().map_or("none", |folder| std::fs::write(folder.join("probe"), b"x").map_or("refused", |()| "wrote"));
+        // Written and then made the user's alone by its open file, as the
+        // trusted core keeps its files and the updater gives a program its
+        // mode.
+        let own = writable.as_ref().map_or("none", |folder| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let kept = std::fs::File::create(folder.join("probe"))
+                .and_then(|mut file| std::io::Write::write_all(&mut file, b"x").and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600))));
+            kept.map_or("refused", |()| "wrote")
+        });
         let special = special_files(writable.as_deref());
         let reached = reach(sibling);
         let x_authority = x_authority_file.map_or("none", |file| std::fs::read(file).map_or("refused", |_| "read"));
