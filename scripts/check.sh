@@ -862,7 +862,17 @@ linux_half() {
 # The Linux half runs after the local half, never alongside it: its timed
 # tests (the launcher's deadlines of 5 and 15 seconds) failed on 18 December
 # 2026 while the local half fuzzed on the same disk (TODO-8433, TODO-8434).
+#
+# On the Linux host itself (linux_host local) there is no half to run: the
+# local steps have already run Clippy in both shapes, the tests of both
+# workspaces and the script engine's module rebuild on this tree and this
+# machine (the steps commit, shapes, tests, doc-tests and
+# engine-module-rebuild; DEC-8450 item 2).
 linux_steps() {
+    if [[ "$linux_host" == local ]]; then
+        printf '\n== the Linux steps are the local ones: this machine is the Linux host\n'
+        return 0
+    fi
     run_step linux commit linux_half
 }
 
@@ -1022,8 +1032,9 @@ $hits"
 # in a clone of the bare
 # copy, native/target/engine-check, never in a working tree of the
 # engine, and the clone keeps the engine gate's record of what passed, so
-# the step takes seconds until the pin moves. The engine's pinned tools
-# are linked from its checkout ($NEOTELETEXT_ENGINE, as worktrees of the
+# the step takes seconds until the pin moves. It does not run at all when
+# the engine's checkout records a full gate passed on the same tree. The
+# engine's pinned tools are linked from its checkout ($NEOTELETEXT_ENGINE, as worktrees of the
 # engine link them); at another version, the engine's gate says so and
 # fails.
 engine_check="native/target/engine-check"
@@ -1031,6 +1042,15 @@ check_engine_gate() {
     step "the engine's own full gate at its pinned commit (requirement 2.3)"
     local engine revision
     engine_fetch
+    # The engine's own full gate may have passed on this machine on exactly
+    # this tree, its check script and gate machinery among it: hours not run
+    # again (DEC-8450 item 1). Only the engine's gate writes that record.
+    local tree
+    tree="$(engine_git ls-tree "$revision" -- . | git hash-object --stdin)"
+    if full_gate_passed_in "$engine_checkout" "$tree"; then
+        printf 'the engine full gate passed on this machine at the tree of %s; not run again\n' "$revision"
+        return 0
+    fi
     check_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$engine_check" "$@"; }
     [[ -d "$engine_check/.git" ]] || env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git init --quiet "$engine_check"
     check_git cat-file -e "$revision^{commit}" 2>/dev/null || check_git fetch --quiet "$(pwd -P)/$engine_copy" "$revision"
