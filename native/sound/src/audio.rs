@@ -422,6 +422,10 @@ pub struct Mixers {
     /// told before any sound (`ToSound::TotalHeld`; REQ-5524, DEC-7904 item
     /// 14), and the least total until then.
     total_held: u64,
+    /// The device was opened again with a buffer of another size, and what
+    /// the resampler had left of a block then is still to be passed over
+    /// ([`Mixers::line_up`]).
+    lining_up: bool,
     /// The samples mixed since the mixers were made: the mix's clock.
     mixed: u64,
     /// The underruns the output device has reported, counted by its
@@ -470,6 +474,7 @@ impl Mixers {
             links: BTreeMap::new(),
             anchors: BTreeMap::new(),
             total_held: protocol::audio::LEAST_TOTAL_HELD_SAMPLES,
+            lining_up: false,
             mixed: 0,
             underruns: Arc::new(AtomicU32::new(0)),
             underruns_seen: 0,
@@ -510,6 +515,19 @@ impl Mixers {
     #[must_use]
     pub const fn delay_frames(&self) -> usize {
         self.limiter.lookahead()
+    }
+
+    /// The device was opened again with a buffer of another size: from the
+    /// first buffer at which what is left of the last block is silence, the
+    /// blocks begin where the device's buffers do (TODO-8451). The usual
+    /// buffer, 480 frames, is no whole number of blocks and leaves 0, 32,
+    /// 64 or 96 samples over by how many were filled. The small buffer is
+    /// two blocks, so the same samples stayed over for as long as it was in
+    /// use, and 64 or 96 of them pushed every note past the end of the
+    /// buffer that should have held it: a whole buffer later, 5.33
+    /// milliseconds.
+    pub const fn line_up(&mut self) {
+        self.lining_up = true;
     }
 
     /// The views with a local sound open (RULE-97).
@@ -768,6 +786,9 @@ impl Mixers {
         // TODO-8086).
         let deadline = buffer_deadline(Instant::now(), out.len(), self.rate_hz);
         let mut cue_heard = false;
+        if self.lining_up {
+            self.lining_up = !self.resampler.skip_silence_left();
+        }
         let Self { resampler, channels, mixed, .. } = self;
         // Nothing plays or is about to, and the lock is held, so nothing
         // starts before the buffer is filled: its blocks are silence, and

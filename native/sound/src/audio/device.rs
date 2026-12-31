@@ -135,8 +135,8 @@ impl Speaker {
     /// Puts `stream`, opened by [`Self::opener`] with a buffer of `size`, in
     /// place of the one playing: between two buffers, the mixers and every
     /// voice in them kept as they are, so no instrument is reset, and the
-    /// next buffer goes on from where the last ended. Running if the device
-    /// ran.
+    /// next buffer goes on from where the last ended, but for silence left
+    /// of a block ([`Mixers::line_up`]). Running if the device ran.
     ///
     /// # Errors
     /// When the new stream will not start; the device is then stopped.
@@ -145,6 +145,7 @@ impl Speaker {
         // filled by both.
         self.stream = stream;
         self.size = size;
+        self.mixers.lock().unwrap_or_else(PoisonError::into_inner).line_up();
         if self.playing
             && let Err(error) = self.stream.play()
         {

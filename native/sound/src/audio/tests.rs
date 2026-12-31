@@ -596,6 +596,61 @@ fn the_device_runs_on_until_the_resampler_and_the_limiter_have_let_the_last_soun
     assert!(tail.len() >= delay && tail[..delay].iter().all(|&sample| sample == 8_000), "the frames held back go out: {tail:?}");
 }
 
+/// The frames of the usual device buffer and of the small one at 48 kHz.
+const USUAL: usize = buffer::USUAL_DEVICE_FRAMES as usize;
+const SMALL: usize = buffer::LOCAL_DEVICE_FRAMES as usize;
+/// More usual buffers than leave each remainder of a block once.
+const USUAL_BUFFERS: usize = BLOCK_SAMPLES / 32 + 1;
+
+/// One device buffer of `frames` at 48 kHz.
+fn buffer_of(mixers: &Mutex<Mixers>, frames: usize) -> Vec<i16> {
+    let mut data = vec![0_i16; frames];
+    render(mixers, &mut data, 1, &mut vec![0; frames]);
+    data
+}
+
+/// TODO-8451 (REQ-6535): a sound begun after the device was opened again
+/// with the small buffer is heard at the same place in that buffer however
+/// many usual buffers were filled before. On the code before, it came up
+/// to 96 samples later, by their number, which put a key's note in the
+/// buffer after.
+#[test]
+fn a_sound_begins_at_the_same_place_in_the_small_buffer_whatever_was_filled_before_it() {
+    let places: Vec<Option<usize>> = (0..USUAL_BUFFERS)
+        .map(|filled| {
+            let mixers = Mutex::new(Mixers::new(MIX_RATE_HZ));
+            for _ in 0..filled {
+                buffer_of(&mixers, USUAL);
+            }
+            mixers.lock().unwrap().line_up();
+            play(&mixers, 1, 8_000);
+            buffer_of(&mixers, SMALL).iter().position(|&sample| sample != 0)
+        })
+        .collect();
+    assert!(places[0].is_some(), "the sound is in its first buffer");
+    assert!(places.iter().all(|place| *place == places[0]), "where the sound begins, by the usual buffers before it: {places:?}");
+}
+
+/// The other half of it: nothing heard is passed over. A sound playing
+/// when the device is opened again goes on sample for sample.
+#[test]
+fn a_sound_playing_when_the_device_is_opened_again_loses_nothing() {
+    let [kept, lined_up] = [false, true].map(|line_up| {
+        let mixers = Mutex::new(Mixers::new(MIX_RATE_HZ));
+        play(&mixers, 1, 8_000);
+        let mut heard = buffer_of(&mixers, USUAL);
+        if line_up {
+            mixers.lock().unwrap().line_up();
+        }
+        for _ in 0..USUAL_BUFFERS {
+            heard.extend(buffer_of(&mixers, SMALL));
+        }
+        heard
+    });
+    assert!(kept.iter().any(|&sample| sample != 0));
+    assert_eq!(kept, lined_up);
+}
+
 /// TODO-7757 step 5 (RULE-109, RULE-33 item 3): what the audio thread
 /// reports waits in the mixers and the queue carries only the word that it
 /// waits, so with more reports made than the queue has room for before the

@@ -184,6 +184,20 @@ impl Resampler {
         self.held.get(self.whole.saturating_sub(before)..self.length).is_some_and(|unplayed| unplayed.iter().any(|&sample| sample != 0))
     }
 
+    /// Passes over what is left of the last block, if all of it is silence,
+    /// so that the next output sample is a block's first: whether nothing
+    /// is left. At a device of another rate the blocks' edges move against
+    /// the device's buffers all the time, so there is nothing to line up.
+    pub fn skip_silence_left(&mut self) -> bool {
+        if self.passes && self.holds_sound() {
+            return false;
+        }
+        if self.passes {
+            self.whole = self.length;
+        }
+        true
+    }
+
     /// The output sample at the position.
     fn value(&self) -> i32 {
         if self.passes {
