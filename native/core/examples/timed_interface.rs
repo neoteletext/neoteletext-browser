@@ -1,6 +1,7 @@
 //! A stand-in for the interface process, for the timed test between the
 //! browser's real processes (`tests/timed_processes.rs`; neoteletext-common's
-//! `docs/page-rules.md` RULE-66, REQ-6535). Built only with the feature
+//! `docs/page-rules.md` RULE-66, REQ-6535), on a page whose script takes
+//! the key (DEC-8074). Built only with the feature
 //! `timed-test`, and never shipped: the test puts it where the broker
 //! looks for the interface, so that the broker, the trusted core, the
 //! decoder, the sound helper and its instrument process run as they
@@ -10,7 +11,8 @@
 //! reports the page the trusted core shows as opened and visible, waits
 //! until the core says keys go to that page, and then presses the key A,
 //! holding each press a moment, at random phases of the decoder's tick and
-//! of the output device's buffer. It reads everything the core sends, so
+//! of the output device's buffer. The page's script claims the key, so the
+//! trusted core says keys go to the page once the script's claim is in. It reads everything the core sends, so
 //! that the core never waits on a full pipe. After the last key it ends,
 //! and the browser ends with it. The interface's own part of the path,
 //! reading the key from the system, is not timed: the test's clock starts
@@ -31,7 +33,8 @@ use protocol::{ToCore, ToInterface, read_from_core, write_to_core};
 #[path = "../tests/latency_rules/mod.rs"]
 mod latency_rules;
 
-/// The key the page plays its note on (the reference channel's page 800).
+/// The key the page plays its note on (the test channel's pages 800 and
+/// 801, `tests/script_synthesizer`).
 const KEY: char = 'a';
 /// How long the core may take to show the page and to say keys go to it.
 const READY_WITHIN: Duration = Duration::from_secs(30);
@@ -41,12 +44,12 @@ const READY_WITHIN: Duration = Duration::from_secs(30);
 /// small buffer (RULE-97).
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long each key is held, longer than RULE-65's 45 milliseconds to the
-/// level's report, so that the note is still sounding when its level is
-/// checked.
+/// level's meter segment, so that the note is still sounding when its
+/// level is checked.
 const HOLD: Duration = Duration::from_millis(100);
 /// The silence after a key is let go, so that the note has ended and its
 /// metered level fallen below the meter's lowest segment before the next
-/// key, whose `becomes` rule then fires again.
+/// key, whose segment the page's script then draws again.
 const REST: Duration = Duration::from_millis(250);
 /// The random part of the rest, longer than a tick of the decoder's clock
 /// (16.7 milliseconds) and than a device buffer (5.3 at 256 frames), so

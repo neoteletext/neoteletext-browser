@@ -15,9 +15,11 @@ pub const KEYS: usize = 200;
 /// device buffer of 480 frames (10 milliseconds), RULE-64's last row.
 pub const SOUND_MOST: Duration = Duration::from_millis(17);
 pub const SOUND_MEDIAN: Duration = Duration::from_millis(9);
-/// RULE-65: the report of a `becomes` rule on the metered level, which a
-/// meter segment's `show` stands for, at most 45 milliseconds after the
-/// key and 30 in the median.
+/// RULE-65: the meter segment shown for the metered level, at most 45
+/// milliseconds after the key and 30 in the median: the report of a
+/// `becomes` rule on the level in the test between threads, and since
+/// DEC-8074 the decoder's drawing of the segment a page's script shows in
+/// the test between the real processes.
 pub const LEVEL_MOST: Duration = Duration::from_millis(45);
 pub const LEVEL_MEDIAN: Duration = Duration::from_millis(30);
 /// The keys the stand-in interface presses before the timed ones, which

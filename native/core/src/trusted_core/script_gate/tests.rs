@@ -182,6 +182,71 @@ fn point(x: u32, y: u32) -> Point {
     Point { column: x / 12, row: y / 20, pixels: Some((x, y)), mods: 0 }
 }
 
+/// The trusted core's last word to the interface on the open page's
+/// program, among what it was sent since last asked.
+fn last_view(viewer: &mut Viewer) -> Option<ScriptView> {
+    viewer.interface().iter().rev().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None })
+}
+
+/// Section 4.6 as the owner revised it on 13 December 2026: the badge
+/// says the page takes keys only for a claim of keys or text, never for
+/// the pointer or the wheel alone, and says whether a script has the
+/// network from its manifest's claim, as the decoder reported it.
+#[test]
+fn only_keys_or_text_are_told_as_taken_with_whether_the_script_has_the_network() {
+    let told = |keys: &[&str], text: bool, pointer: PointerClaim, wheel: bool, network: bool| {
+        let mut viewer = Viewer::new();
+        let claims = ScriptClaims { page: open_page(), running: true, network, text, pointer, wheel, keys: keys.iter().map(|key| (*key).to_owned()).collect() };
+        viewer.report(ScriptReport::Claims(claims));
+        let view = last_view(&mut viewer).unwrap();
+        assert_eq!((view.run, view.late), (ScriptRun::Running, false));
+        (view.keys, view.text, view.network)
+    };
+    assert_eq!(told(&["a"], false, PointerClaim::None, false, false), (true, false, false), "a key");
+    assert_eq!(told(&[], true, PointerClaim::None, false, true), (true, true, true), "text, with the network");
+    assert_eq!(told(&["a"], false, PointerClaim::Move, true, true), (true, false, true), "a key beside the pointer and the wheel");
+    assert_eq!(told(&[], false, PointerClaim::Move, false, false), (false, false, false), "the pointer alone");
+    assert_eq!(told(&[], false, PointerClaim::Press, false, true), (false, false, true), "presses alone, with the network");
+    assert_eq!(told(&[], false, PointerClaim::None, true, false), (false, false, false), "the wheel alone");
+    assert_eq!(told(&["NoSuchKey"], false, PointerClaim::Press, true, false), (false, false, false), "a name that is no key is no key");
+}
+
+/// Section 4.6's stop hint, as the owner revised it: the interface is
+/// told the program runs long once its script host has owed a step's
+/// answer for `STEP_DEADLINE`, the trusted core's own measure of a step
+/// the page goes on without, and told so no longer once the host
+/// answers. The gate's deadline is that moment, so the word is not late.
+#[test]
+fn a_program_is_told_as_running_long_while_its_host_owes_a_step_past_the_deadline() {
+    let mut viewer = Viewer::new();
+    viewer.claims(&["a"], false, PointerClaim::None, false);
+    assert!(!last_view(&mut viewer).unwrap().late);
+    let channel = viewer.channel();
+    let mut stepped = Vec::new();
+    let step = protocol::script::Step { sequence: 1, tick: 1, flags: protocol::script::StepFlags { tick: true, ..Default::default() }, ..Default::default() };
+    write_to_host(&mut stepped, &ToScriptHost::Step(Box::new(step))).unwrap();
+    let Some(DecoderOutput::ToHost(asked)) = read_decoder_output(&mut stepped.as_slice()).unwrap() else { panic!("not the script link's") };
+    let asked_at = Instant::now();
+    viewer.core.script_asked(channel, DECODER, &asked);
+    viewer.core.script_gate_tick(Instant::now()).unwrap();
+    assert!(viewer.interface().iter().all(|message| !matches!(message, ToInterface::Script(view) if view.late)), "a step just asked is not late");
+    let due = viewer.core.script_gate_due_at().expect("the moment it runs long is a deadline");
+    assert!(due >= asked_at + STEP_DEADLINE && due <= Instant::now() + STEP_DEADLINE, "{:?}", due.saturating_duration_since(asked_at));
+    viewer.core.script_gate_tick(due).unwrap();
+    let view = last_view(&mut viewer).unwrap();
+    assert!(view.late && view.keys && view.run == ScriptRun::Running, "{view:?}");
+    assert_eq!(viewer.core.script_gate_due_at(), None, "said once, nothing more to time");
+    // The host answers: the program is in time again.
+    let mut batch = Vec::new();
+    let answer = protocol::script::Batch { sequence: 1, ..protocol::script::Batch::default() };
+    protocol::script::write_to_decoder(&mut batch, &FromScriptHost::Batch(Box::new(answer))).unwrap();
+    let Some(said) = protocol::script::relay::read_host_output(&mut batch.as_slice()).unwrap() else { panic!("no message") };
+    let generation = viewer.core.generation;
+    viewer.core.script_said(channel, generation, said);
+    viewer.core.script_gate_tick(due).unwrap();
+    assert!(!last_view(&mut viewer).unwrap().late);
+}
+
 /// Section 4.6 ("Which keys a script may claim"; DEC-7282 item 4): a
 /// manifest's names become the page's key asks, each compared under the
 /// modifiers that make a key the browser's own, and a name no script is
@@ -193,7 +258,7 @@ fn a_manifests_keys_become_the_pages_asks_and_never_a_key_of_the_browsers() {
     viewer.claims(&["a", "1", "ArrowLeft", "Escape", "F11", "BrowserBack", "Control", "NoSuchKey", "ab", "a"], true, PointerClaim::None, false);
     let sent = viewer.interface();
     let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
-    assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, holds: true, text: true }));
+    assert_eq!(view, Some(ScriptView { channel: viewer.channel(), page: PAGE, run: ScriptRun::Running, keys: true, text: true, network: false, late: false }));
     let typing = sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None }).unwrap();
     assert!(typing.on && typing.keys && typing.secure && !typing.wheel && !typing.asks, "{typing:?}");
     let character =
@@ -348,7 +413,7 @@ fn a_stopped_scripts_keys_take_their_defaults_at_once() {
         sent.iter().filter_map(|message| if let ToInterface::KeyDefault(default) = message { Some(default.code) } else { None }).collect();
     assert_eq!(defaults, [KeyCode::Character('1'), KeyCode::Character('2')]);
     let view = sent.iter().find_map(|message| if let ToInterface::Script(view) = message { Some(*view) } else { None });
-    assert_eq!(view, Some(ScriptView { channel, page: PAGE, run: ScriptRun::Stopped, holds: false, text: false }));
+    assert_eq!(view, Some(ScriptView { channel, page: PAGE, run: ScriptRun::Stopped, keys: false, text: false, network: false, late: false }));
     let typing = sent.iter().rev().find_map(|message| if let ToInterface::Typing(typing) = message { Some(typing.clone()) } else { None }).unwrap();
     assert!(!typing.on && !typing.keys && typing.asked == KeyAsks::default(), "every key is the viewer's again: {typing:?}");
     // The defaults come before the word that the keys are the viewer's.
@@ -379,7 +444,7 @@ fn the_viewers_own_key_stops_a_pages_program() {
         "the decoder hears why: {told:?}"
     );
     let sent = viewer.interface();
-    assert!(sent.iter().any(|message| matches!(message, ToInterface::Script(view) if view.run == ScriptRun::Stopped && !view.holds)), "{sent:?}");
+    assert!(sent.iter().any(|message| matches!(message, ToInterface::Script(view) if view.run == ScriptRun::Stopped && !view.keys)), "{sent:?}");
     assert!(sent.iter().any(|message| matches!(message, ToInterface::Typing(typing) if !typing.on)), "{sent:?}");
     viewer.key(Action::Press, KeyCode::Character('a'), 0, Some("a"));
     viewer.input(Intent::Mouse { action: MouseAction::Press, button: 0, at: point(100, 100) });
@@ -571,7 +636,7 @@ fn a_scripts_title_names_its_page_in_the_page_list_and_nowhere_else() {
 #[test]
 fn a_program_that_stops_while_no_page_is_reported_open_is_told_as_stopped() {
     let views = |sent: &[ToInterface]| -> Vec<(ScriptRun, bool)> {
-        sent.iter().filter_map(|message| if let ToInterface::Script(view) = message { Some((view.run, view.holds)) } else { None }).collect()
+        sent.iter().filter_map(|message| if let ToInterface::Script(view) = message { Some((view.run, view.keys)) } else { None }).collect()
     };
     let mut viewer = Viewer::new();
     viewer.claims(&["a"], false, PointerClaim::None, false);

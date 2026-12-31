@@ -20,26 +20,31 @@ use crate::controls::FastextKey;
 use crate::theme::{Colour, FIELD_INK, INSECURE};
 
 /// The words of the trusted indications of a page's program, each in this
-/// one place (section 4.6: "The wording is the owner's"; the owner
-/// accepted the specification's recommendation on 22 November 2026,
-/// TODO-7314, and changes them here after seeing them).
+/// one place (section 4.6: "The wording is the owner's"). The owner chose
+/// these on 13 December 2026, replacing the words accepted on 22 November
+/// 2026 (TODO-7314).
 pub mod words {
-    /// While a script's page holds any key, text or the pointer, the
-    /// badge says where what the viewer types can go: these words, then
-    /// the channel's host as the trusted strip names it (section 4.6,
-    /// DEC-7282 item 5: "Keys go to host").
-    pub const KEYS_GO_TO: &str = "Keys go to";
+    /// While a script's page claims keys or typed text (section 4.6).
+    /// The pointer and the wheel alone are not keys, and say nothing.
+    pub const TAKES_KEYS: &str = "Page takes keys";
+    /// Beside it when a script of the page has the network (its
+    /// manifest's `network`, section 3.1), before the channel's host as
+    /// the trusted strip names it: what a script hears it can send.
+    pub const CAN_SEND_TO: &str = "can send them to";
     /// Beside it while the script claims typed text (section 4.6: "a text
     /// claim shows a typing indication as well").
     pub const TYPING: &str = "Typing";
-    /// Beside it on a plain connection, in the warning colour.
+    /// Beside it, in the warning colour, when a script that takes keys has
+    /// the network and the channel is served over plain `http:`.
     pub const NOT_SECURE: &str = "Not secure";
-    /// While a page's program runs (section 4.6: "The strip also shows
-    /// that a page's script is running"), with the browser's own key that
-    /// stops it, which no page can claim, on macOS.
-    pub const RUNNING_COMMAND: &str = "Page program running \u{00B7} Command-. stops it";
+    /// Always while a page's program runs (section 4.6: "The strip also
+    /// shows that a page's script is running").
+    pub const PROGRAM: &str = "Page program";
+    /// Beside it only while the program runs long, with the browser's own
+    /// key that stops it, which no page can claim, on macOS.
+    pub const STOP_HINT_COMMAND: &str = "Command-. stops it";
     /// The same away from macOS, where the browser's key is Control.
-    pub const RUNNING_CONTROL: &str = "Page program running \u{00B7} Control-. stops it";
+    pub const STOP_HINT_CONTROL: &str = "Control-. stops it";
     /// When a page's program has stopped, by its limits or by the viewer
     /// (section 3.1: "The trusted strip shows that the page's program
     /// stopped, with reload"), on macOS.
@@ -154,10 +159,18 @@ pub struct ScriptView {
     pub page: u16,
     /// Whether its program runs or has stopped.
     pub run: ScriptRun,
-    /// The program is given a key, typed text or the pointer.
-    pub holds: bool,
+    /// The program is given a key or typed text. The pointer and the
+    /// wheel are not counted: they say nothing in the badge.
+    pub keys: bool,
     /// It is given typed text.
     pub text: bool,
+    /// A script of the page has the network (its manifest's `network`),
+    /// so what it is given it can send.
+    pub network: bool,
+    /// The program runs long: its script host has owed an answer for the
+    /// time a step's answer is waited for (the trusted core's
+    /// `STEP_DEADLINE`), so the badge shows the key that stops it.
+    pub late: bool,
 }
 
 /// What the browser keeps of the open page's program.
@@ -220,14 +233,15 @@ impl Browser {
     /// screen has the strip shown as a key of the browser's own does, so
     /// that the indication is seen (section 18: "full-screen page-only
     /// mode must end or show the indication when a script starts holding
-    /// keys"). Returns whether the window needs drawing.
+    /// keys"); so has one that starts to run long, so that the key that
+    /// stops it is seen. Returns whether the window needs drawing.
     pub fn set_script_view(&mut self, view: ScriptView, now: u64) -> bool {
         let before = self.scripts.view.replace(view);
         if before == Some(view) {
             return false;
         }
         let was = before.filter(|old| (old.channel, old.page) == (view.channel, view.page)).unwrap_or_default();
-        if (view.holds && !was.holds) || (view.run != was.run && view.run != ScriptRun::None) {
+        if (view.keys && !was.keys) || (view.late && !was.late) || (view.run != was.run && view.run != ScriptRun::None) {
             self.full_screen_key(now);
         }
         true
@@ -267,19 +281,25 @@ impl Browser {
             return Some((true, alloc::vec![(String::from(stopped), FIELD_INK)]));
         }
         let mut parts = Vec::new();
-        if view.holds {
-            parts.push((format!("{} {}", words::KEYS_GO_TO, self.strip.identity), FIELD_INK));
+        if view.keys {
+            parts.push((String::from(words::TAKES_KEYS), FIELD_INK));
+            if view.network {
+                parts.push((format!("{} {}", words::CAN_SEND_TO, self.strip.identity), FIELD_INK));
+            }
             if view.text {
                 parts.push((String::from(words::TYPING), FIELD_INK));
             }
-            // For as long as the badge says keys go to the channel, it
-            // says when the channel's connection is a plain one, by the
-            // strip's own word on it (TODO-7407).
-            if !self.strip.encrypted {
+            // Keys that can leave over a plain connection, by the strip's
+            // own word on it: a file on this computer and the browser's
+            // own pages are not plain `http:`.
+            if view.network && !self.strip.encrypted && !self.strip.local && !self.strip.built_in {
                 parts.push((String::from(words::NOT_SECURE), INSECURE));
             }
         }
-        parts.push((String::from(if command { words::RUNNING_COMMAND } else { words::RUNNING_CONTROL }), FIELD_INK));
+        parts.push((String::from(words::PROGRAM), FIELD_INK));
+        if view.late {
+            parts.push((String::from(if command { words::STOP_HINT_COMMAND } else { words::STOP_HINT_CONTROL }), FIELD_INK));
+        }
         Some((false, parts))
     }
 

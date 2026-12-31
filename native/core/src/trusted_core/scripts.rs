@@ -234,6 +234,25 @@ impl Core {
         }
     }
 
+    /// When the program of `channel` counts as running long, if its script
+    /// host owes an answer: [`STEP_DEADLINE`] after the host began on the
+    /// oldest step or close it owes (`Silence::working_since`), the time
+    /// after which the page already goes on without the answer. The
+    /// trusted strip then shows the key that stops the program
+    /// (script-api.md section 4.6). It is what the trusted core already
+    /// keeps of the host, so a script cannot make it say otherwise; a
+    /// callback that long is on its way to the script host's interrupt
+    /// (`INTERRUPT_TIME_LIMIT`, DEC-8035) and the runaway bound
+    /// (REQ-7744 item 3).
+    #[cfg_attr(
+        not(any(all(test, unix), feature = "interaction")),
+        expect(dead_code, reason = "read by the gate of a script's page (`script_gate.rs`), which a build without typing has none of")
+    )]
+    pub(super) fn script_late_at(&self, channel: u32) -> Option<Instant> {
+        let host = self.scripts.hosts.get(&channel)?;
+        host.silence.working_since()?.checked_add(STEP_DEADLINE)
+    }
+
     /// The decoder of `channel` reported whether a context of its scripts
     /// has the network (section 11.1: "it relays the network kinds only
     /// for a context the decoder reported with `network: true` and only

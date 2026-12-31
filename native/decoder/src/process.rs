@@ -868,6 +868,13 @@ fn script_outcome(engine: &mut Engine, outcome: &crate::scripts::Outcome, drawin
     report(engine, &outcome.arrived, output)?;
     let pages = changed_pages(engine, drawing.showing, drawing.shown_clock, output)?;
     draw(engine, &pages, now, drawing.sent, drawing.spare, drawing.flashing, output)?;
+    // RULE-65, for a page's script (DEC-8074): when the decoder wrote the
+    // pages a script's batch changed, which is the tick a meter segment
+    // the script drew is shown in.
+    #[cfg(feature = "timed-test")]
+    if !outcome.arrived.is_empty() && !pages.is_empty() {
+        protocol::timed_test::mark("decoder", "script-drew", Instant::now(), format_args!("{}", pages.len()));
+    }
     draw_regis(engine, drawing.showing, drawing.sent, now, output)?;
     say_missing(engine, drawing.showing, now, drawing.missing, output)
 }
@@ -1095,7 +1102,15 @@ fn changed_area(before: &Rendered, after: &Rendered, damage: protocol::decoder::
 /// channel's records for its input found.
 fn send_sounds(engine: &mut Engine, output: &mut Output<'_>) -> Result<(), ProtocolError> {
     for audio in engine.take_sounds() {
+        // RULE-66, for a page's script (DEC-8074): when the decoder wrote
+        // a script's local sound's MIDI message.
+        #[cfg(feature = "timed-test")]
+        let note = if let protocol::audio::Audio::LocalMidi { status, data1, .. } = &audio { Some((*status, *data1)) } else { None };
         write_to_core(output, &FromDecoder::Audio(audio))?;
+        #[cfg(feature = "timed-test")]
+        if let Some((status, data1)) = note {
+            protocol::timed_test::mark("decoder", "local-midi", Instant::now(), format_args!("{status:02X} {data1}"));
+        }
     }
     #[cfg(feature = "interaction")]
     {
