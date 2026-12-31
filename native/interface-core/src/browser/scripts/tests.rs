@@ -47,8 +47,8 @@ fn typing() -> TypingView {
     TypingView { channel: KEY.channel, page: KEY.page, on: true, secure: true, refused: false, cursor: None, round_trip_us: None, wheel: false, keys: true }
 }
 
-fn view(run: ScriptRun, holds: bool, text: bool) -> ScriptView {
-    ScriptView { channel: KEY.channel, page: KEY.page, run, holds, text, reveal: false }
+fn view(run: ScriptRun, keys: bool, text: bool) -> ScriptView {
+    ScriptView { channel: KEY.channel, page: KEY.page, run, keys, text, reveal: false, network: false, late: false }
 }
 
 /// A browser whose open page's program runs and is given every key the
@@ -179,53 +179,122 @@ fn a_script_pages_keys_are_held_to_what_a_script_may_be_given() {
     assert_eq!(target(&live, named("F11"), 0, None), Some(KEY));
 }
 
-/// Sections 3.1 and 4.6 (DEC-7282 items 5 and 6): what the trusted badge
-/// says in each state of a page's program, in the words kept in one
-/// place, with the host as the trusted strip names it and nothing a page
-/// wrote.
+/// Section 4.6 as the owner revised it on 13 December 2026, row "Keys go
+/// to host": a script that takes keys or text and has no network is said
+/// only to take the keys, with no host and no "Not secure", even on a
+/// plain connection; the old badge said "Keys go to" the host.
 #[test]
-fn the_badge_says_what_a_pages_program_does() {
+fn a_script_without_the_network_is_said_only_to_take_the_keys() {
     let mut browser = browser();
-    assert_eq!(badge(&browser), "", "no program, nothing said");
-    // It runs and is given nothing.
-    browser.set_script_view(view(ScriptRun::Running, false, false), NOW);
-    assert_eq!(badge(&browser), words::RUNNING_CONTROL);
-    // It holds keys or the pointer.
+    assert!(!browser.strip.encrypted, "the fixture's channel is on a plain connection");
     browser.set_script_view(view(ScriptRun::Running, true, false), NOW);
     browser.set_typing(typing(), NOW);
-    let said = badge(&browser);
+    assert_eq!(badge(&browser), "Page takes keys \u{b7} Page program");
+    browser.set_script_view(view(ScriptRun::Running, true, true), NOW);
+    assert_eq!(badge(&browser), "Page takes keys \u{b7} Typing \u{b7} Page program", "a text claim says Typing, as before");
+}
+
+/// The same row: a script that takes keys and has the network is said
+/// to be able to send them to the channel's host, as the trusted strip
+/// names it.
+#[test]
+fn a_script_with_the_network_is_said_to_be_able_to_send_the_keys_to_the_host() {
+    let mut browser = browser();
+    browser.strip.encrypted = true;
+    browser.strip.identity = "adventure.example".into();
     let identity = browser.strip.identity.clone();
-    assert!(said.starts_with(&alloc::format!("{} {identity}", words::KEYS_GO_TO)) && said.ends_with(words::RUNNING_CONTROL), "{said}");
-    // The fixture's channel is on a plain connection: said for as long
-    // as the badge says keys go to it, whoever has the keys just then
-    // (TODO-7407).
-    assert!(!said.contains(words::TYPING) && said.contains(words::NOT_SECURE), "{said}");
+    browser.set_script_view(ScriptView { network: true, ..view(ScriptRun::Running, true, false) }, NOW);
+    browser.set_typing(typing(), NOW);
+    assert_eq!(badge(&browser), alloc::format!("Page takes keys \u{b7} can send them to {identity} \u{b7} Page program"));
+    browser.set_script_view(ScriptView { network: true, ..view(ScriptRun::Running, true, true) }, NOW);
+    assert_eq!(badge(&browser), alloc::format!("Page takes keys \u{b7} can send them to {identity} \u{b7} Typing \u{b7} Page program"));
+    // The address field having the keys, or the typing state, changes
+    // nothing of it.
+    let said = badge(&browser);
     browser.start_editing();
-    assert_eq!(badge(&browser), said, "the address field having the keys changes nothing of it");
+    assert_eq!(badge(&browser), said);
     browser.stop_editing();
     browser.set_typing(TypingView { on: false, keys: false, ..typing() }, NOW);
-    assert_eq!(badge(&browser), said, "nor does the typing state");
+    assert_eq!(badge(&browser), said);
+}
+
+/// Row "Shown for a pointer-only claim": a program given neither keys
+/// nor text, whether it has the pointer, the wheel or the network, says
+/// nothing of keys, only that it runs.
+#[test]
+fn a_program_given_no_keys_says_nothing_of_keys() {
+    let mut browser = browser();
+    assert_eq!(badge(&browser), "", "no program, nothing said");
+    for network in [false, true] {
+        browser.set_script_view(ScriptView { network, ..view(ScriptRun::Running, false, false) }, NOW);
+        assert_eq!(badge(&browser), "Page program", "network {network}");
+    }
+}
+
+/// Row "Not secure": said only when the script that takes keys has the
+/// network and the channel is plain `http:`; not for a script without
+/// the network, an encrypted channel, a file on this computer or the
+/// browser's own page.
+#[test]
+fn not_secure_is_said_only_for_keys_that_can_leave_over_plain_http() {
+    let mut browser = browser();
     browser.set_typing(typing(), NOW);
-    // It is given typed text.
-    browser.set_script_view(view(ScriptRun::Running, true, true), NOW);
-    assert!(badge(&browser).contains(words::TYPING), "{}", badge(&browser));
-    // Over an encrypted connection.
+    let says_not_secure = |browser: &mut Browser, network: bool| {
+        browser.set_script_view(ScriptView { network, ..view(ScriptRun::Running, true, false) }, NOW);
+        badge(browser).contains(words::NOT_SECURE)
+    };
+    assert!(!says_not_secure(&mut browser, false), "plain, no network");
+    assert!(says_not_secure(&mut browser, true), "plain, with the network");
+    browser.strip.identity = "adventure.example".into();
+    let identity = browser.strip.identity.clone();
+    assert_eq!(badge(&browser), alloc::format!("Page takes keys \u{b7} can send them to {identity} \u{b7} Not secure \u{b7} Page program"));
     browser.strip.encrypted = true;
-    assert!(!badge(&browser).contains(words::NOT_SECURE), "{}", badge(&browser));
+    assert!(!says_not_secure(&mut browser, true), "encrypted");
     browser.strip.encrypted = false;
-    // It stopped: nothing is the page's any more.
-    browser.set_script_view(view(ScriptRun::Stopped, false, false), NOW);
-    browser.set_typing(TypingView { on: false, keys: false, ..typing() }, NOW);
-    assert_eq!(badge(&browser), words::STOPPED_CONTROL);
-    // The word on another page says nothing of this one.
-    browser.set_script_view(ScriptView { page: 0x101, ..view(ScriptRun::Running, true, false) }, NOW);
-    assert_eq!(badge(&browser), "");
-    // On macOS the browser's key is Command.
+    browser.strip.local = true;
+    assert!(!says_not_secure(&mut browser, true), "a file on this computer");
+    browser.strip.local = false;
+    browser.strip.built_in = true;
+    assert!(!says_not_secure(&mut browser, true), "the browser's own page");
+    browser.strip.built_in = false;
+    browser.set_script_view(ScriptView { network: true, ..view(ScriptRun::Running, false, false) }, NOW);
+    assert_eq!(badge(&browser), "Page program", "no keys, so none can leave");
+}
+
+/// Row "Page program running": the small "Page program" mark always
+/// while a program runs, and the key that stops it only while it runs
+/// long (the trusted core's `late`); Command on macOS, Control elsewhere.
+#[test]
+fn the_program_mark_is_always_shown_and_the_stop_key_only_while_the_program_runs_long() {
+    let mut browser = browser();
+    browser.set_script_view(view(ScriptRun::Running, false, false), NOW);
+    assert_eq!(badge(&browser), "Page program");
+    browser.set_script_view(ScriptView { late: true, ..view(ScriptRun::Running, false, false) }, NOW);
+    assert_eq!(badge(&browser), "Page program \u{b7} Control-. stops it");
+    browser.set_script_view(ScriptView { late: true, ..view(ScriptRun::Running, true, false) }, NOW);
+    browser.set_typing(typing(), NOW);
+    assert_eq!(badge(&browser), "Page takes keys \u{b7} Page program \u{b7} Control-. stops it");
+    browser.set_script_view(view(ScriptRun::Running, true, false), NOW);
+    assert_eq!(badge(&browser), "Page takes keys \u{b7} Page program", "the hint goes when the program is back in time");
     let mut mac = browser_on(true);
     mac.set_script_view(view(ScriptRun::Running, false, false), NOW);
-    assert_eq!(badge(&mac), words::RUNNING_COMMAND);
+    assert_eq!(badge(&mac), "Page program");
+    mac.set_script_view(ScriptView { late: true, ..view(ScriptRun::Running, false, false) }, NOW);
+    assert_eq!(badge(&mac), "Page program \u{b7} Command-. stops it");
+}
+
+/// Row "Page program stopped": unchanged, on each platform; and the
+/// word on another page says nothing of this one.
+#[test]
+fn a_stopped_program_says_so_with_the_key_that_reloads() {
+    let mut browser = browser();
+    browser.set_script_view(view(ScriptRun::Stopped, false, false), NOW);
+    assert_eq!(badge(&browser), "Page program stopped \u{b7} Control-R reloads");
+    browser.set_script_view(ScriptView { page: 0x101, ..view(ScriptRun::Running, true, false) }, NOW);
+    assert_eq!(badge(&browser), "");
+    let mut mac = browser_on(true);
     mac.set_script_view(view(ScriptRun::Stopped, false, false), NOW);
-    assert_eq!(badge(&mac), words::STOPPED_COMMAND);
+    assert_eq!(badge(&mac), "Page program stopped \u{b7} Command-R reloads");
 }
 
 /// Section 4.2's table: the default action of a key a script let through
@@ -332,10 +401,11 @@ fn escape_is_a_scripts_only_when_its_manifest_names_it() {
 }
 
 /// Section 18 (TODO-7285 item 6): a page that fills the screen has the
-/// strip, with its indication, shown when its program starts to hold the
-/// keys and when it stops, as a key of the browser's own shows it.
+/// strip, with its indication, shown when its program starts to take the
+/// keys, when it starts to run long (so that the key that stops it is
+/// seen) and when it stops, as a key of the browser's own shows it.
 #[test]
-fn full_screen_shows_the_strip_when_a_program_takes_the_keys_or_stops() {
+fn full_screen_shows_the_strip_when_a_program_takes_the_keys_runs_long_or_stops() {
     let mut browser = browser();
     assert!(browser.toggle_full_screen(NOW));
     let later = NOW + 60_000;
@@ -345,7 +415,11 @@ fn full_screen_shows_the_strip_when_a_program_takes_the_keys_or_stops() {
     let later = later + 60_000;
     assert!(!browser.full_screen_strip(later));
     browser.set_script_view(view(ScriptRun::Running, true, false), later);
-    assert!(browser.full_screen_strip(later + 1), "it holds the keys");
+    assert!(browser.full_screen_strip(later + 1), "it takes the keys");
+    let later = later + 60_000;
+    assert!(!browser.full_screen_strip(later));
+    browser.set_script_view(ScriptView { late: true, ..view(ScriptRun::Running, true, false) }, later);
+    assert!(browser.full_screen_strip(later + 1), "it runs long");
     let later = later + 60_000;
     browser.set_script_view(view(ScriptRun::Stopped, false, false), later);
     assert!(browser.full_screen_strip(later + 1), "it stopped");

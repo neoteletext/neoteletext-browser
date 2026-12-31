@@ -123,6 +123,21 @@ impl Silence {
         *self = Self::default();
     }
 
+    /// Since when the script host has been working on the oldest thing
+    /// asked and not yet answered: from when it was asked, or from the
+    /// host's last answer when that is later, since a script host takes
+    /// what it is given in order. None while nothing is owed, and while an
+    /// opening is still under way, whose process start and compiling are
+    /// no script's time.
+    #[must_use]
+    pub fn working_since(&self) -> Option<std::time::Instant> {
+        if self.opening.is_some() {
+            return None;
+        }
+        let oldest = *self.asked.front()?;
+        Some(self.heard.map_or(oldest, |heard| heard.max(oldest)))
+    }
+
     /// When the script host is taken for hung, if it owes anything.
     #[must_use]
     pub fn hung_at(&self) -> Option<std::time::Instant> {

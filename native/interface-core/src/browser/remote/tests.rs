@@ -443,7 +443,8 @@ fn reveal_on_a_picture_page_is_the_programs_when_it_claims_it() {
         assert_eq!(asked(&mut browser), [], "{language:?}: no program claims Reveal");
         assert_eq!(drawn(&mut browser), (Some(DIM), Some(DIM), false), "{language:?}");
 
-        let view = ScriptView { channel: KEY.channel, page: KEY.page, run: ScriptRun::Running, holds: true, text: false, reveal: true };
+        let view =
+            ScriptView { channel: KEY.channel, page: KEY.page, run: ScriptRun::Running, keys: true, text: false, reveal: true, network: false, late: false };
         browser.set_script_view(view, NOW);
         assert_eq!(asked(&mut browser), [Output::PageControl(PageControl::Reveal), Output::PageControl(PageControl::Reveal)], "{language:?}");
         assert_eq!(drawn(&mut browser), (Some(WHITE), Some(DIM), false), "{language:?}: live, never lit");

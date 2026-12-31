@@ -46,12 +46,13 @@ pub struct KeyDefault {
     pub typed: Option<char>,
 }
 
-/// Only a program that runs holds anything, and one given text or the
-/// Reveal control holds.
+/// Only a program that runs takes keys, has the network or runs long, and
+/// one given text or the Reveal control takes keys.
 fn check_view(view: &ScriptView) -> Result<(), ProtocolError> {
-    let holds_rightly = !view.holds || view.run == ScriptRun::Running;
-    let given_rightly = !(view.text || view.reveal) || view.holds;
-    if holds_rightly && given_rightly { Ok(()) } else { Err(ProtocolError::BadValue("script view")) }
+    let running = view.run == ScriptRun::Running;
+    let running_rightly = running || !(view.keys || view.network || view.late);
+    let given_rightly = !(view.text || view.reveal) || view.keys;
+    if running_rightly && given_rightly { Ok(()) } else { Err(ProtocolError::BadValue("script view")) }
 }
 
 pub(crate) fn push_view(payload: &mut Vec<u8>, view: &ScriptView) -> Result<(), ProtocolError> {
@@ -62,7 +63,7 @@ pub(crate) fn push_view(payload: &mut Vec<u8>, view: &ScriptView) -> Result<(), 
         ScriptRun::Running => RUN_RUNNING,
         ScriptRun::Stopped => RUN_STOPPED,
     };
-    payload.extend_from_slice(&[run, u8::from(view.holds), u8::from(view.text), u8::from(view.reveal)]);
+    payload.extend_from_slice(&[run, u8::from(view.keys), u8::from(view.text), u8::from(view.reveal), u8::from(view.network), u8::from(view.late)]);
     Ok(())
 }
 
@@ -78,9 +79,11 @@ pub(crate) fn read_view(fields: &mut Fields<'_>) -> Result<ScriptView, ProtocolE
         channel: key.channel,
         page: key.page,
         run,
-        holds: fields.flag("script holds")?,
+        keys: fields.flag("script keys")?,
         text: fields.flag("script text")?,
         reveal: fields.flag("script reveal")?,
+        network: fields.flag("script network")?,
+        late: fields.flag("script late")?,
     };
     check_view(&view)?;
     Ok(view)
@@ -129,17 +132,24 @@ mod tests {
 
     const KEY: PageKey = PageKey { channel: 7, page: 0x1A0 };
 
+    fn view(run: ScriptRun, keys: bool, text: bool) -> ScriptView {
+        ScriptView { channel: KEY.channel, page: KEY.page, run, keys, text, reveal: false, network: false, late: false }
+    }
+
     /// Sections 3.1, 4.1 and 4.6 (TODO-7294): the trusted core's word on a
     /// page's program, a key's default and the stop intent are read back
     /// as they were written.
     #[test]
     fn the_script_messages_round_trip() {
         let views = [
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: false, text: false, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: false, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: true, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: false, text: false, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: false, reveal: true },
+            view(ScriptRun::None, false, false),
+            view(ScriptRun::Running, false, false),
+            ScriptView { network: true, late: true, ..view(ScriptRun::Running, false, false) },
+            view(ScriptRun::Running, true, true),
+            ScriptView { network: true, ..view(ScriptRun::Running, true, false) },
+            ScriptView { late: true, ..view(ScriptRun::Running, true, true) },
+            ScriptView { reveal: true, ..view(ScriptRun::Running, true, false) },
+            view(ScriptRun::Stopped, false, false),
         ];
         for view in views {
             let mut wire = Vec::new();
@@ -159,26 +169,26 @@ mod tests {
         assert_eq!(read_from_interface(&mut wire.as_slice()).unwrap(), Some(ToCore::StopScripts));
     }
 
-    /// Section 4.6: a program that does not run holds nothing, so a word
-    /// that says a stopped program holds the keys is refused both ways,
-    /// and a functional code that names no key is no key's default.
+    /// Section 4.6: a program that does not run takes no keys, has no
+    /// network and does not run long, so a word that says so of a stopped
+    /// program is refused both ways, and a functional code that names no
+    /// key is no key's default.
     #[test]
     fn a_script_view_that_cannot_be_is_refused() {
         for view in [
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Stopped, holds: true, text: false, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::None, holds: true, text: false, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: true, reveal: false },
-            ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: false, text: false, reveal: true },
+            view(ScriptRun::Stopped, true, false),
+            view(ScriptRun::None, true, false),
+            view(ScriptRun::Running, false, true),
+            ScriptView { reveal: true, ..view(ScriptRun::Running, false, false) },
+            ScriptView { network: true, ..view(ScriptRun::Stopped, false, false) },
+            ScriptView { late: true, ..view(ScriptRun::Stopped, false, false) },
+            ScriptView { late: true, ..view(ScriptRun::None, false, false) },
         ] {
             assert!(write_to_interface(&mut Vec::new(), &ToInterface::Script(view)).is_err(), "{view:?}");
         }
         let mut wire = Vec::new();
-        write_to_interface(
-            &mut wire,
-            &ToInterface::Script(ScriptView { channel: 7, page: 0x1A0, run: ScriptRun::Running, holds: true, text: false, reveal: false }),
-        )
-        .unwrap();
-        let run = wire.len() - 4;
+        write_to_interface(&mut wire, &ToInterface::Script(view(ScriptRun::Running, true, false))).unwrap();
+        let run = wire.len() - 6;
         wire[run] = RUN_STOPPED;
         assert!(read_from_core(&mut wire.as_slice()).is_err());
         let unnamed = KeyDefault { key: KEY, code: KeyCode::Functional(u32::MAX - 1), typed: None };

@@ -98,6 +98,14 @@ impl Held<'_> {
     fn holds(&self) -> bool {
         self.asks.text || !self.asks.keys.is_empty() || self.claims.pointer != PointerClaim::None || self.claims.wheel || self.controls.any()
     }
+
+    /// Whether the script is given a key or typed text, which the trusted
+    /// strip says (section 4.6); the pointer and the wheel alone say
+    /// nothing. The Reveal and the Hold control are claimed as keys and
+    /// given as keys, so they count (DEC-8267, DEC-8300 item 2).
+    fn takes_keys(&self) -> bool {
+        self.asks.text || !self.asks.keys.is_empty() || self.controls.any()
+    }
 }
 
 impl Core {
@@ -146,8 +154,8 @@ impl Core {
     }
 
     /// What the trusted indications say of the program of the active
-    /// tab's open page (sections 3.1 and 4.6).
-    fn script_view(&self) -> Option<ScriptView> {
+    /// tab's open page at `now` (sections 3.1 and 4.6).
+    fn script_view(&self, now: Instant) -> Option<ScriptView> {
         // The page open in the active tab; and while the trusted core is
         // told of none (between a tab chosen and its page reported open
         // again), the page the interface was last told of, so that a
@@ -162,10 +170,14 @@ impl Core {
             ScriptState::Stopped(_) => ScriptRun::Stopped,
         };
         let held = self.script_held(key);
-        let holds = held.as_ref().is_some_and(Held::holds);
+        let keys = held.as_ref().is_some_and(Held::takes_keys);
         let text = held.as_ref().is_some_and(|held| held.asks.text);
+        // What the manifests claim (section 3.1's `network`), the decoder's
+        // report of them, as the gate reads every claim.
+        let network = held.as_ref().is_some_and(|held| held.claims.network);
+        let late = run == ScriptRun::Running && self.script_late_at(key.channel).is_some_and(|late| now >= late);
         let reveal = held.as_ref().is_some_and(|held| held.controls.reveal);
-        Some(ScriptView { channel: key.channel, page: key.page, run, holds, text, reveal })
+        Some(ScriptView { channel: key.channel, page: key.page, run, keys, text, reveal, network, late })
     }
 
     /// Takes a default action no script cancelled: a key's goes to the
@@ -267,9 +279,11 @@ impl Core {
     }
 
     /// When the gate has timed work: the deadline of the oldest answer
-    /// waited for.
+    /// waited for, and when the open page's program starts to run long,
+    /// for the trusted strip to say so then.
     pub(super) fn script_gate_due_at(&self) -> Option<Instant> {
-        self.script_gate.input.due_at()
+        let late = self.script_gate.told.filter(|view| view.run == ScriptRun::Running && !view.late).and_then(|view| self.script_late_at(view.channel));
+        [self.script_gate.input.due_at(), late].into_iter().flatten().min()
     }
 
     /// The gate's work after every event and at its deadlines: an answer
@@ -297,7 +311,7 @@ impl Core {
             self.script_gate.input.forget_channels(&running, now);
         }
         self.script_log_claims();
-        let view = self.script_view();
+        let view = self.script_view(now);
         if view != self.script_gate.told {
             self.script_gate.told = view;
             // A page left has nothing said of it: the next page's word,

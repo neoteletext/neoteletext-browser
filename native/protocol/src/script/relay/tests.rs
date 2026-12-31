@@ -228,3 +228,32 @@ fn a_script_host_is_hung_only_after_a_long_silence_while_it_owes_an_answer() {
     silence.forget();
     assert_eq!(silence.hung_at(), None);
 }
+
+/// script-api.md section 4.6, as the owner revised it on 13 December
+/// 2026: the trusted strip shows the key that stops a page's program
+/// only while the program runs long, which the trusted core reads from
+/// what it already keeps of its script host: since when the host has
+/// been at the oldest thing it owes. An opening's time is no script's,
+/// and an answer moves the start to the next thing owed.
+#[test]
+fn a_script_host_works_on_what_it_owes_from_its_last_answer_and_never_during_an_opening() {
+    let began = std::time::Instant::now();
+    let at = |milliseconds: u64| began + Duration::from_millis(milliseconds);
+    let mut silence = Silence::default();
+    assert_eq!(silence.working_since(), None, "nothing is owed");
+    silence.opening(at(0));
+    silence.asked(at(10));
+    assert_eq!(silence.working_since(), None, "the host is still starting");
+    silence.answered(at(900));
+    assert_eq!(silence.working_since(), None, "nothing is owed after the answer");
+    silence.asked(at(1_000));
+    silence.asked(at(1_016));
+    assert_eq!(silence.working_since(), Some(at(1_000)));
+    silence.answered(at(1_400));
+    assert_eq!(silence.working_since(), Some(at(1_400)), "the next step waited for the one before it");
+    silence.answered(at(1_401));
+    silence.asked(at(2_000));
+    assert_eq!(silence.working_since(), Some(at(2_000)), "asked after the last answer");
+    silence.forget();
+    assert_eq!(silence.working_since(), None);
+}
