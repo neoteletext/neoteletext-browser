@@ -43,16 +43,17 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "file access: a test (DEC-7471 item 1)")]
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod latency_rules;
+mod private_session;
 mod reference_channel;
 use latency_rules::{KEYS, LEVEL_MEDIAN, LEVEL_MOST, SOUND_MEDIAN, SOUND_MOST, WARM_UP_KEYS};
+use private_session::Session;
 use reference_channel::{Killed, Site, build, cargo};
 
 /// The programs timed, built with the marks: the broker and trusted core,
@@ -71,42 +72,12 @@ const SITE: &str = "neoteletext-site";
 const PAGE: &str = "800";
 /// The address the fetcher may reach, as `--allow-local-ips` gives it.
 const LOCAL: &str = "127.0.0.1";
-/// The private sound server's programs.
-const SOUND_SERVER_TOOLS: [&str; 5] = ["pipewire", "pipewire-pulse", "wireplumber", "pw-cli", "wpctl"];
-/// `PipeWire`'s socket in its runtime folder (`PW_DEFAULT_REMOTE`).
-const PIPEWIRE_SOCKET: &str = "pipewire-0";
-/// `PulseAudio`'s socket in its runtime folder, where `pipewire-pulse`
-/// listens and the `PulseAudio` client looks (`pulse-client.conf(5)`).
-const PULSE_SOCKET: &str = "pulse/native";
-/// The null sink, the private server's one output: it plays nothing
-/// anywhere, and the server's graph paces it as a device would be.
-const NULL_SINK: &str = "{ factory.name=support.null-audio-sink node.name=timed node.description=timed media.class=Audio/Sink object.linger=true \
-                         audio.position=[FL FR] audio.rate=48000 }";
-const NULL_SINK_NAME: &str = ". timed";
-/// `WirePlumber`'s profile with every hardware monitor off, so that the
-/// private server never opens the computer's sound card, a Bluetooth
-/// device or a camera (`wireplumber.conf`'s `main` profile features).
-const WIREPLUMBER_PROFILE: &str = "wireplumber.profiles = {\n  main = {\n    hardware.audio = disabled\n    hardware.bluetooth = disabled\n    \
-                                   hardware.video-capture = disabled\n  }\n}\n";
 /// The Wayland display's name in the runtime folder, where the broker
 /// looks for one (`confine::display`).
 const WAYLAND: &str = "wayland-0";
-/// The longest path of a local socket (`sun_path` is 108 bytes with its
-/// terminating zero, unix(7)).
-const MOST_SOCKET_PATH: usize = 107;
-/// A ceiling on each step of the private sound server's start, which takes
-/// well under a second.
-const SOUND_SERVER_WITHIN: Duration = Duration::from_secs(20);
-/// How often the sound server is asked meanwhile.
-const POLL: Duration = Duration::from_millis(50);
 /// A ceiling on the browser's whole run: the stand-in's keys take about a
 /// minute and a quarter, at most 30 seconds to be ready, and the start.
 const FINISHED_WITHIN: Duration = Duration::from_secs(300);
-/// The runtime folder's mode: its owner's alone, as the XDG base directory
-/// specification asks of `XDG_RUNTIME_DIR`.
-const RUNTIME_MODE: u32 = 0o700;
-/// Where the private sound server's programs are looked for.
-const SEARCH_PATH: &str = "/usr/bin:/bin";
 /// How the decoder's and the trusted core's `local-midi` marks begin for a
 /// note-on: its status byte on the first MIDI channel, in hexadecimal
 /// (the page's note-on, `site/src/terminal/synthesizer.rs`).
@@ -129,24 +100,14 @@ const CONFINED: [&str; 5] = [
     "neoteletext-sound: the instrument process is confined",
 ];
 
-/// The private runtime folder, removed with the test.
-struct Runtime(PathBuf);
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The folders of one run.
 struct Folders {
     /// The programs, where the broker finds its helpers.
     programs: PathBuf,
-    /// A home of the test's own, with every XDG folder in it.
-    home: PathBuf,
-    /// The private runtime folder: the sound server's socket, the stand-in
-    /// display's and the broker's own.
-    runtime: Runtime,
+    /// The private session: a home of the test's own and the runtime
+    /// folder, holding the sound server's sockets, the stand-in display's
+    /// and the broker's own.
+    session: Session,
     /// What the browser said.
     log: PathBuf,
 }
@@ -155,37 +116,15 @@ impl Folders {
     fn new() -> Self {
         let run = Path::new(env!("CARGO_TARGET_TMPDIR")).join("timed-processes");
         let _ = std::fs::remove_dir_all(&run);
-        let (programs, home) = (run.join("programs"), run.join("home"));
-        for folder in [&programs, &home] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
+        let programs = run.join("programs");
+        std::fs::create_dir_all(&programs).unwrap();
         // Under the person's runtime folder, where a socket's path is short
         // and the helpers' private roots mount it back (`confine`'s
         // `runtime.rs`); a folder of the test's own, not the person's
         // sound server's.
         let person = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).expect("XDG_RUNTIME_DIR names the runtime folder the test's own goes in");
-        let runtime = person.join(format!("neoteletext-timed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&runtime);
-        std::fs::DirBuilder::new().mode(RUNTIME_MODE).create(&runtime).unwrap();
-        let runtime = Runtime(runtime);
-        for socket in [PIPEWIRE_SOCKET, PULSE_SOCKET, WAYLAND] {
-            let path = runtime.0.join(socket);
-            assert!(path.as_os_str().len() <= MOST_SOCKET_PATH, "{} is too long for a socket", path.display());
-        }
-        Self { programs, home, runtime, log: run.join("browser.log") }
-    }
-
-    /// `command` with only the environment the test gives it: this home,
-    /// its XDG folders and the private runtime folder.
-    fn environment<'a>(&self, command: &'a mut Command) -> &'a mut Command {
-        command
-            .env_clear()
-            .env("PATH", SEARCH_PATH)
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", self.home.join(".config"))
-            .env("XDG_DATA_HOME", self.home.join(".local/share"))
-            .env("XDG_STATE_HOME", self.home.join(".local/state"))
-            .env("XDG_RUNTIME_DIR", &self.runtime.0)
+        let session = Session::new(&run.join("home"), &person.join(format!("neoteletext-timed-{}", std::process::id())), &[WAYLAND]);
+        Self { programs, session, log: run.join("browser.log") }
     }
 }
 
@@ -222,60 +161,6 @@ fn programs(folders: &Folders) -> PathBuf {
     }
     assert!(ordinary.status().unwrap().success(), "the ordinary programs did not build");
     built
-}
-
-/// Asks `wpctl status` of the private server until `found` holds of its
-/// answer, within [`SOUND_SERVER_WITHIN`].
-fn until_status(folders: &Folders, what: &str, found: impl Fn(&str) -> bool) {
-    let deadline = Instant::now() + SOUND_SERVER_WITHIN;
-    loop {
-        let status = folders.environment(&mut Command::new("wpctl")).arg("status").stderr(Stdio::null()).output().unwrap();
-        if status.status.success() && found(&String::from_utf8_lossy(&status.stdout)) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the private sound server: {what} within {SOUND_SERVER_WITHIN:?}");
-        std::thread::sleep(POLL);
-    }
-}
-
-/// Waits for `program`'s socket `name` in the private runtime folder,
-/// within [`SOUND_SERVER_WITHIN`].
-fn until_socket(folders: &Folders, program: &str, name: &str) {
-    let socket = folders.runtime.0.join(name);
-    let deadline = Instant::now() + SOUND_SERVER_WITHIN;
-    while !socket.exists() {
-        assert!(Instant::now() < deadline, "the private {program} made no socket {name} within {SOUND_SERVER_WITHIN:?}");
-        std::thread::sleep(POLL);
-    }
-}
-
-/// The private `PipeWire`, with its `PulseAudio` server, `WirePlumber` to
-/// link the sound helper's stream, and a null sink as its one output, the
-/// default. The `PulseAudio` server's socket is there before the browser
-/// starts, as the sound helper's own root mounts back only the sockets it
-/// finds at its start (`confine`'s `runtime.rs`).
-fn sound_server(folders: &Folders) -> [Killed; 3] {
-    for tool in SOUND_SERVER_TOOLS {
-        assert!(Command::new(tool).arg("--version").output().is_ok(), "the test needs PipeWire's {tool}, which is not installed");
-    }
-    let profile = folders.home.join(".config/wireplumber/wireplumber.conf.d");
-    std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(profile.join("50-timed-test.conf"), WIREPLUMBER_PROFILE).unwrap();
-    let start = |program: &str| {
-        let child = folders.environment(&mut Command::new(program)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        Killed::new(child)
-    };
-    let pipewire = start("pipewire");
-    until_socket(folders, "PipeWire", PIPEWIRE_SOCKET);
-    let pulse = start("pipewire-pulse");
-    until_socket(folders, "pipewire-pulse", PULSE_SOCKET);
-    let wireplumber = start("wireplumber");
-    until_status(folders, "WirePlumber answers", |_| true);
-    let made = folders.environment(&mut Command::new("pw-cli")).args(["create-node", "adapter", NULL_SINK]).output().unwrap();
-    assert!(made.status.success(), "the null sink was not made: {}", String::from_utf8_lossy(&made.stderr));
-    // The default sink is marked `*` in the list.
-    until_status(folders, "the null sink is the default output", |status| status.lines().any(|line| line.contains('*') && line.contains(NULL_SINK_NAME)));
-    [pipewire, pulse, wireplumber]
 }
 
 /// One of the timed test's marks: the process, what it marks, the
@@ -329,13 +214,13 @@ fn median_ms(mut microseconds: Vec<u64>) -> String {
 fn a_key_sounds_and_lights_its_level_within_the_budgets_between_the_real_processes() {
     let folders = Folders::new();
     let built = programs(&folders);
-    let _sound_server = sound_server(&folders);
-    let _display = UnixListener::bind(folders.runtime.0.join(WAYLAND)).unwrap();
+    let _sound_server = folders.session.sound_server();
+    let _display = UnixListener::bind(folders.session.runtime().join(WAYLAND)).unwrap();
     let (site, _site_said) = Site::start(&built.join(format!("{SITE}{}", std::env::consts::EXE_SUFFIX)));
     let address = format!("http://{LOCAL}:{}/terminal/{PAGE}", site.port);
 
     let mut browser = Command::new(folders.programs.join(BROKER));
-    folders.environment(&mut browser).env("WAYLAND_DISPLAY", WAYLAND);
+    folders.session.environment(&mut browser).env("WAYLAND_DISPLAY", WAYLAND);
     browser.args(["--no-keychain", &format!("--allow-local-ips={LOCAL}"), &address]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut browser = browser.spawn().unwrap();
     let said = BufReader::new(browser.stderr.take().unwrap());
