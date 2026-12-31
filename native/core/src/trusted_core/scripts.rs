@@ -245,7 +245,7 @@ impl Core {
     /// (`INTERRUPT_TIME_LIMIT`, DEC-8035) and the runaway bound
     /// (REQ-7744 item 3).
     #[cfg_attr(
-        not(any(all(test, unix), feature = "interaction")),
+        not(feature = "interaction"),
         expect(dead_code, reason = "read by the gate of a script's page (`script_gate.rs`), which a build without typing has none of")
     )]
     pub(super) fn script_late_at(&self, channel: u32) -> Option<Instant> {
