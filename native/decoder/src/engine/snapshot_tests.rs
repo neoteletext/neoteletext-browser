@@ -5,12 +5,13 @@
 
 use neoteletext_core::charset::to_unicode;
 use neoteletext_core::consts::{
-    ATTRIBUTE_CONCEAL, COLUMNS, MODE_DISPLAY_ATTRIBUTES, MODE_G0_LEVEL_25, MODE_SET_ACTIVE_POSITION, MODE_TERMINATION, ROW_ADDRESS_BASE, ROW_ADDRESS_LAST,
+    ATTRIBUTE_CONCEAL, COLOUR_WORDS, COLUMNS, MODE_DISPLAY_ATTRIBUTES, MODE_G0_LEVEL_25, MODE_SET_ACTIVE_POSITION, MODE_TERMINATION, ROW_ADDRESS_BASE,
+    ROW_ADDRESS_LAST,
 };
 use neoteletext_core::level1::{Glyph, Grid};
 use neoteletext_core::limits::SUBCODE_ANY;
-use neoteletext_core::packet::{Packet, Triplet};
-use neoteletext_core::types::{PageAddress, SubCode};
+use neoteletext_core::packet::{Packet, PageFormat, Triplet, encode};
+use neoteletext_core::types::{DefaultColourFields, Designations, PageAddress, PresentationFields, Rgb12, SubCode};
 use neoteletext_formats::page::{EnhancementPacket, PageFile};
 use neoteletext_web::records::naplps_objects::{NaplpsObject, ObjectKind};
 use neoteletext_web::records::regis::RegisRecord;
@@ -292,6 +293,102 @@ fn the_source_drawn_again_gives_the_same_image() {
         let second = draw(PAGE, SUBCODE_ANY, &first.source).unwrap();
         assert_eq!(frame(&first.image), frame(&second.image));
         assert_eq!(first.source, second.source, "blanking is settled after once");
+    }
+}
+
+/// REQ-6885 item 4's first property when another page's header came later:
+/// the still shows that header's clock (the engine's decision E.121), so
+/// its source, drawn again alone, must show it too. On the code before, the
+/// source kept its own page's clock (TODO-8427).
+#[test]
+fn a_source_drawn_again_shows_the_clock_of_a_later_header() {
+    let header = |clock: &[u8; 8]| {
+        let mut codes = row(b"");
+        codes[COLUMNS - clock.len()..].copy_from_slice(clock);
+        codes
+    };
+    let mut bytes = packets(0, &[(0, header(b"12:34:56")), (1, row(b"PAGE"))], &[]);
+    let other = PageAddress::from_mpp(PAGE + 1).unwrap();
+    let mut file = PageFile { address: other, subcode: SubCode::new(0), ..PageFile::default() };
+    file.set_row(0, &header(b"21:43:07"));
+    file.rows_present |= 1;
+    neoteletext_formats::encode::encode_page(&file, &mut |packet: Packet| bytes.extend_from_slice(&packet.bytes));
+    let first = draw(PAGE, SUBCODE_ANY, &bytes).unwrap();
+    let own = draw(PAGE, SUBCODE_ANY, &packets(0, &[(0, header(b"12:34:56")), (1, row(b"PAGE"))], &[])).unwrap();
+    assert_ne!(first.image, own.image, "the later header's clock is shown");
+    let second = draw(PAGE, first.sub, &first.source).unwrap();
+    assert_eq!(second.image, first.image, "the same image with reveal off");
+}
+
+/// The same property when an X/26 triplet arrived damaged: the engine
+/// passes over it (its decision E.46), so the source must not hold one that
+/// draws. On the code before, it held a triplet of zeros, a black foreground
+/// from column 0, and drawn again row 5 lost its text (TODO-8427).
+#[test]
+fn a_damaged_triplet_leaves_nothing_that_draws() {
+    let [position, attributes] = at(5, 3);
+    let mut bytes = packets(0, &[(5, row(b"PLAIN TEXT"))], &[position, attributes, attributes]);
+    // Packet X/26 is the one with the triplets' designation; its second
+    // triplet's three bytes follow the address, the designation and the
+    // first triplet's. Two bits changed cannot be corrected (clause 8.3).
+    let x26 = (0..bytes.len() / 42).map(|index| index * 42).find(|&start| bytes[start..start + 3] == packets(0, &[], &[position])[42..45]).unwrap();
+    bytes[x26 + 6] ^= 0x03;
+    let first = draw(PAGE, SUBCODE_ANY, &bytes).unwrap();
+    let second = draw(PAGE, first.sub, &first.source).unwrap();
+    assert_eq!(second.image, first.image, "the same image with reveal off");
+}
+
+/// The same property for the page's X/28/0 and its magazine's M/29/0 (EN
+/// 300 706 clause 9.4.2, the engine's decision E.44): the still is drawn
+/// with the magazine's Colour Map where the page has none, or one that
+/// arrived damaged, so the source must hold the magazine's packet and leave
+/// the damage as it was. On the code before, it held neither (TODO-8427).
+#[test]
+fn the_colour_map_of_the_magazine_is_kept_with_the_page() {
+    let words = |red: u8| Some([Rgb12::new(red, 3, 9); COLOUR_WORDS]);
+    let fields = |red| PresentationFields {
+        designations: Some(Designations { default: 0, second: 0x7F }),
+        side_panels: None,
+        colour_words: words(red),
+        // The screen and rows in entry 0 of CLUT 2.
+        colours: Some(DefaultColourFields { screen: 16, row: 16, black_background_substitution: true, remapping: 0 }),
+    };
+    let magazine = address().magazine;
+    let m29 = encode::magazine_enhancement(magazine, 0, &fields(15));
+    let x28 = encode::page_enhancement(magazine, 0, PageFormat { function: 0, coding: 0 }, &fields(6));
+    let mut damaged = x28;
+    // Triplet 5, within the colour words alone.
+    damaged.bytes[3 + 4 * 3] ^= 0b11;
+    let page = packets(0, &[(5, row(b"PLAIN TEXT"))], &[]);
+    let (header, rest) = page.split_at(42);
+    let plain = draw(PAGE, SUBCODE_ANY, &page).unwrap();
+    for own in [&[][..], &x28.bytes[..], &damaged.bytes[..]] {
+        for with_magazine in [false, true] {
+            let before = if with_magazine { &m29.bytes[..] } else { &[] };
+            let bytes = [header, before, own, rest].concat();
+            let first = draw(PAGE, SUBCODE_ANY, &bytes).unwrap();
+            assert_eq!(first.image == plain.image, own.is_empty() && !with_magazine, "the packets are drawn with");
+            let second = draw(PAGE, first.sub, &first.source).unwrap();
+            assert_eq!(second.image, first.image, "the same image with reveal off");
+        }
+    }
+}
+
+/// The four inputs with which the fuzz target `decoder_snapshot` found
+/// these (TODO-8427): the source of each, drawn again, gives the same image.
+#[test]
+fn the_inputs_the_fuzzer_found_draw_again_the_same() {
+    for input in [
+        &include_bytes!("../../../fuzz/regressions/decoder_snapshot/crash-926870f26f7b3d48f2309c1ea4a478bdfb3fade6")[..],
+        &include_bytes!("../../../fuzz/regressions/decoder_snapshot/crash-570ef06c18515bf116fe27a4ecd1714f1f51424d")[..],
+        &include_bytes!("../../../fuzz/regressions/decoder_snapshot/crash-8da3ffbc67bb30113ef34870225a03544a990f90")[..],
+        &include_bytes!("../../../fuzz/regressions/decoder_snapshot/crash-46b6b22c4d6e35a261a223b95b09214557f1fad8")[..],
+    ] {
+        // As the target reads its input: the place, then the bytes.
+        let (place, bytes) = input.split_first_chunk::<4>().unwrap();
+        let page = PAGE | (u16::from_be_bytes([place[0], place[1]]) & 0x7FF);
+        let first = draw(page, u16::from_be_bytes([place[2], place[3]]) & SUBCODE_ANY, bytes).unwrap();
+        assert_eq!(draw(page, first.sub, &first.source).unwrap().image, first.image);
     }
 }
 
