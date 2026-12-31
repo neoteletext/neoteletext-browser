@@ -1893,6 +1893,7 @@ dependencies = [
  "neoteletext-input",
  "neoteletext-instruments",
  "neoteletext-rules",
+ "neoteletext-script-run",
  "neoteletext-script-snapshot",
  "neoteletext-secret-store",
  "neoteletext-sound",

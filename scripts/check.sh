@@ -141,6 +141,7 @@ readonly FILE_ALLOWANCES=(
     native/core/src/trusted_core/viewer_state.rs
     native/core/src/viewer_keys/tests.rs
     native/core/tests/confined_core.rs
+    native/core/tests/every_page.rs
     native/core/tests/process_list.rs
     native/core/tests/script_read_grant.rs
     native/core/tests/timed_processes.rs
@@ -858,6 +859,40 @@ linux_half() {
         (cd native && cargo clippy --quiet --workspace --all-targets -- -D warnings && cargo test --quiet --workspace \\
             && cargo clippy --quiet --workspace --all-targets --no-default-features -- -D warnings)
         (cd native/tuf && cargo clippy --quiet --workspace --all-targets -- -D warnings && cargo test --quiet --workspace)"
+    every_page_step
+}
+
+# The channels' built folders the real browser opens every page of, on the
+# Linux host (REQ-8058 part 3): each channel's `dist/<name>/` under its
+# short name, the Hackaday channel's `dist/hackaday-streams/` inside its
+# `hackaday/`. The test's own documentation (native/core/tests/every_page.rs)
+# says how to make it.
+EVERY_PAGE_CHANNELS="neoteletext-every-page-channels"
+
+# The release browser, headless under a private sway, over every page of
+# every channel served on the host itself (REQ-8058 part 3): it fails on a
+# helper's error line or restart, a crash, or a page that stays blank when
+# its page file says it should not. In the full gate only: it starts the
+# browser once for each of about 1,400 pages, then once for each channel,
+# whose other pages it reaches in one tab by typing their addresses with
+# wtype, as a viewer reaches them (TODO-8076). The two passes run one after
+# the other, so their browsers do not double.
+every_page_step() {
+    step "Linux on $linux_host: the release browser over every page of every channel (REQ-8058)"
+    need_host_tool sway "the real browser runs under a private headless sway (DEVELOPMENT.md section 12.3); the system's package sway"
+    need_host_tool grim "the page's window is captured with it; the system's package grim"
+    need_host_tool wtype "the pass that reaches pages from their channel's start page types their addresses with it; the system's package wtype"
+    local tool
+    for tool in pipewire pipewire-pulse wireplumber pw-cli wpctl; do
+        need_host_tool "$tool" "the browser's sound helper plays into a private PipeWire; the system's packages pipewire, pipewire-pulse and wireplumber"
+    done
+    # shellcheck disable=SC2016 # $HOME is the host's, expanded there
+    on_host 'test -f "$HOME/'"$EVERY_PAGE_CHANNELS"'/home/channel.ttx"' ||
+        fail "$linux_host has no channels' built folders in ~/$EVERY_PAGE_CHANNELS; native/core/tests/every_page.rs says how to make them"
+    # shellcheck disable=SC2016 # $HOME is the host's, expanded there
+    on_host 'set -e; . ~/.cargo/env; cd neoteletext-browser-check/native
+        NEOTELETEXT_EVERY_PAGE_CHANNELS="$HOME/'"$EVERY_PAGE_CHANNELS"'" cargo test --quiet --locked --release -p neoteletext --test every_page -- \
+            --ignored --test-threads=1'
 }
 
 # The Linux half runs after the local half, never alongside it: its timed

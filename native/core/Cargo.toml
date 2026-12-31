@@ -93,6 +93,10 @@ instruments.workspace = true
 # The stand-in broker the hostile-interface harness starts the core
 # against (finding F-98).
 confine = { workspace = true, features = ["test-support"] }
+# The standalone runner's local server of a folder, with the media types
+# script-api.md section 12.2 asks for: the real browser over every page
+# (tests/every_page.rs, REQ-8058) serves the channels' built folders with it.
+neoteletext-script-run = { path = "../script-run" }
 
 # The timed test between the real processes' stand-in for the interface
 # (tests/timed_processes.rs, page-rules.md RULE-66): built with the
