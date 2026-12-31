@@ -48,9 +48,13 @@ const CHILD: &str = "LAUNCHER_TEST_FAULT_CHILD";
 /// be asked to end.
 #[cfg(any(unix, windows))]
 const RUNNING_CHILD: &str = "LAUNCHER_TEST_RUNNING_CHILD";
-/// How long processes asked or made to end are given to be gone.
+/// How long processes asked or made to end are given to be gone: a ceiling,
+/// since each wait ends as soon as they are. What it tells apart is a
+/// process that ends and one that never does (the test broker and its helper
+/// live an hour), so it need only outlast a loaded machine's delays: 5
+/// seconds did not in a full gate of 18 December 2026 (TODO-8433).
 #[cfg(any(unix, windows))]
-const GONE_WITHIN: Duration = Duration::from_secs(5);
+const GONE_WITHIN: Duration = Duration::from_mins(1);
 
 /// The platform's signer for tests: on Linux the real one with a test
 /// key; elsewhere a check of the test broker's appended signature, since
