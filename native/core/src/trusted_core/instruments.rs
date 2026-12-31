@@ -16,7 +16,7 @@
 //! so a private tab's sound is never heard beside an ordinary tab's of the
 //! same channel.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use confine::broker::Helper;
 use protocol::console::Level;
@@ -56,6 +56,9 @@ struct InstrumentProcess {
 #[derive(Default)]
 pub(super) struct InstrumentProcesses {
     processes: Vec<InstrumentProcess>,
+    /// Those the sound helper was asked to let go, by the broker's number,
+    /// ended once it says it has.
+    leaving: VecDeque<(u32, Helper)>,
 }
 
 impl InstrumentProcesses {
@@ -63,6 +66,31 @@ impl InstrumentProcesses {
     /// processes with it.
     pub(super) fn forget(&mut self) {
         self.processes.clear();
+        self.leaving.clear();
+    }
+
+    /// `helper` serves no view any more: it is ended once the sound helper
+    /// has let its pipes go, which would otherwise read their end as a
+    /// failure and say the page's sound was stopped. A sound helper that
+    /// never answers keeps [`MAX_INSTRUMENT_PROCESSES`] of them at most.
+    fn leave(&mut self, link: u32, helper: Helper) {
+        self.leaving.push_back((link, helper));
+        if self.leaving.len() > MAX_INSTRUMENT_PROCESSES
+            && let Some((_, oldest)) = self.leaving.pop_front()
+        {
+            end_aside(oldest);
+        }
+    }
+
+    /// The sound helper let instrument process `link` go: it is ended. A
+    /// number not asked for is passed over, as the sound helper is not
+    /// trusted.
+    pub(super) fn unlinked(&mut self, link: u32) {
+        if let Some(at) = self.leaving.iter().position(|(leaving, _)| *leaving == link)
+            && let Some((_, helper)) = self.leaving.remove(at)
+        {
+            end_aside(helper);
+        }
     }
 }
 
@@ -118,13 +146,60 @@ impl Core {
     }
 
     /// View `channel`'s sound is gone: it leaves its instrument process,
-    /// which is ended when it was the identity's last view.
+    /// which is let go and ended when it was the identity's last view.
     pub(super) fn instruments_view_gone(&mut self, channel: u32) {
         let Some(at) = self.instruments.processes.iter_mut().position(|process| process.views.remove(&channel)) else { return };
         if self.instruments.processes.get(at).is_some_and(|process| process.views.is_empty()) {
             let process = self.instruments.processes.remove(at);
             self.tell_sound(&ToSound::Unlink { link: process.link });
-            end_aside(process.helper);
+            self.instruments.leave(process.link, process.helper);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test")]
+mod tests {
+    use super::super::test_support::{ended_soon, sleeping_helper, test_core};
+    use super::*;
+
+    /// The output of instrument process `link`, whose one view is gone.
+    fn left(core: &mut Core, link: u32) -> std::fs::File {
+        const VIEW: u32 = 7;
+        let (helper, output) = sleeping_helper(confine::Role::Instruments);
+        let identity = Identity { address: None, file: Some(VIEW), private: false };
+        core.instruments.processes.push(InstrumentProcess { identity, helper, link, views: BTreeSet::from([VIEW]) });
+        core.instruments_view_gone(VIEW);
+        assert!(core.instruments.processes.is_empty(), "no new view is routed to it");
+        output
+    }
+
+    /// The process was ended as soon as the sound helper had been written
+    /// to, so the helper could read its end before the message, and said
+    /// that the page's sound had failed and was stopped.
+    #[test]
+    fn a_process_is_ended_once_the_sound_helper_has_let_it_go() {
+        let mut core = test_core();
+        let kept = left(&mut core, 1);
+        assert!(!ended_soon(kept.try_clone().unwrap()), "it runs until the sound helper answers");
+        core.instruments.unlinked(2);
+        assert_eq!(core.instruments.leaving.len(), 1, "a number not asked for ends nothing");
+        let output = left(&mut core, 2);
+        core.instruments.unlinked(2);
+        assert!(ended_soon(output), "it is ended at the answer");
+    }
+
+    /// A sound helper that never answers holds no more of them than the
+    /// browser allows to serve.
+    #[test]
+    fn processes_never_let_go_are_bounded() {
+        let mut core = test_core();
+        let first = left(&mut core, 0);
+        for link in 1..=u32::try_from(MAX_INSTRUMENT_PROCESSES).unwrap() {
+            let (helper, _) = sleeping_helper(confine::Role::Instruments);
+            core.instruments.leave(link, helper);
+        }
+        assert_eq!(core.instruments.leaving.len(), MAX_INSTRUMENT_PROCESSES);
+        assert!(ended_soon(first), "the oldest is ended");
     }
 }

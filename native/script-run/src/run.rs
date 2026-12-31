@@ -566,7 +566,8 @@ impl Running {
                     | FromSound::Spent { .. }
                     | FromSound::RenderShare { .. }
                     | FromSound::CueHeard { .. }
-                    | FromSound::OutputThread { .. } => {}
+                    | FromSound::OutputThread { .. }
+                    | FromSound::Unlinked { .. } => {}
                 }
             }
             self.speaker.instruments_failed().map_or(Ok(()), |why| Err(Broken(format!("the sound helper: {why}"))))

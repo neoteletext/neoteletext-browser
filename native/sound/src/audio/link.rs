@@ -351,6 +351,13 @@ impl Link {
         Silences { late: self.late.load(Ordering::Relaxed), held_back: self.held_back.load(Ordering::Relaxed) }
     }
 
+    /// The process is about to be ended, its identity's last view gone:
+    /// nothing more plays through the link, and its end is no failure to
+    /// report.
+    pub fn let_go(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
     fn fail(&self, why: &str) {
         if !self.failed.swap(true, Ordering::Relaxed) {
             eprintln!("neoteletext-sound: the instrument process failed ({why}): local sounds are silent");

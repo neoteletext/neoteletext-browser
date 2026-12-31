@@ -40,6 +40,8 @@ const KIND_TOTAL_HELD: u8 = 13;
 /// The sound helper's output thread, which the broker may give real-time
 /// precedence (DEC-8106).
 const KIND_OUTPUT_THREAD: u8 = 14;
+/// The answer to [`KIND_UNLINK`].
+const KIND_UNLINKED: u8 = 15;
 
 /// The highest thread number Linux gives: `PID_MAX_LIMIT`, 4,194,304 on a
 /// 64-bit kernel (`include/linux/threads.h`). A thread number is never 0.
@@ -125,8 +127,9 @@ pub enum ToSound {
         /// its pipes on the sound helper's channel to the broker.
         link: u32,
     },
-    /// The instrument process `link` was ended, its identity's last view
-    /// gone: the sound helper lets its pipes go.
+    /// The instrument process `link` is to be ended, its identity's last view
+    /// gone: the sound helper lets its pipes go, answers
+    /// [`FromSound::Unlinked`], and only then is the process ended.
     Unlink {
         /// The broker's number for it.
         link: u32,
@@ -230,6 +233,13 @@ pub enum FromSound {
     OutputThread {
         /// The thread's number, as `gettid(2)` gave it in the helper.
         thread: u32,
+    },
+    /// The instrument process `link` is let go, as [`ToSound::Unlink`]
+    /// asked: its end is no failure from here, and the trusted core may
+    /// end it.
+    Unlinked {
+        /// The broker's number for it.
+        link: u32,
     },
 }
 
@@ -370,6 +380,10 @@ pub fn write_from_sound(out: &mut dyn Write, message: &FromSound) -> Result<(), 
             payload.extend_from_slice(&thread.to_be_bytes());
             KIND_OUTPUT_THREAD
         }
+        FromSound::Unlinked { link } => {
+            payload.extend_from_slice(&link.to_be_bytes());
+            KIND_UNLINKED
+        }
     };
     write_frame(out, kind, &payload)
 }
@@ -407,6 +421,7 @@ pub fn read_from_sound(input: &mut dyn Read) -> Result<Option<FromSound>, Protoc
             check_thread(thread)?;
             FromSound::OutputThread { thread }
         }
+        KIND_UNLINKED => FromSound::Unlinked { link: fields.u32()? },
         other => return Err(ProtocolError::UnknownKind(other)),
     };
     fields.end()?;

@@ -41,7 +41,7 @@ use crate::sound::{FromSound, MOST_PERCENT, MOST_THREAD_ID, RenderShare, ToSound
 /// The kinds of [`ToSound`], numbered as [`make_to_sound`] makes them.
 pub(super) const TO_SOUND_KINDS: usize = 6;
 /// The kinds of [`FromSound`], numbered as [`make_from_sound`] makes them.
-pub(super) const FROM_SOUND_KINDS: usize = 8;
+pub(super) const FROM_SOUND_KINDS: usize = 9;
 
 /// The voice operations a decoder makes, which [`audio`] draws among: all
 /// but the trusted core's own three.
@@ -312,6 +312,7 @@ pub(super) fn make_from_sound(kind: usize, source: &mut Source<'_>) -> Option<Fr
             share: RenderShare { used_percent: byte_up_to(source, MOST_PERCENT), fair_percent: byte_up_to(source, MOST_PERCENT) },
         },
         7 => FromSound::OutputThread { thread: u32::try_from(source.within(1, u64::from(MOST_THREAD_ID))).unwrap_or(MOST_THREAD_ID) },
+        8 => FromSound::Unlinked { link: source.u32() },
         _ => return None,
     })
 }
@@ -341,5 +342,6 @@ pub(super) const fn from_sound_kind(message: &FromSound) -> usize {
         FromSound::LocalRefused { .. } => 5,
         FromSound::RenderShare { .. } => 6,
         FromSound::OutputThread { .. } => 7,
+        FromSound::Unlinked { .. } => 8,
     }
 }

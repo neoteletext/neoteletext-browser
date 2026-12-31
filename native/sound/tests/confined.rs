@@ -62,6 +62,11 @@ fn a_tone_plays_through_the_confined_sound_helper() {
     let played = started.elapsed();
     assert!(played >= Duration::from_millis(800) && played < WAIT, "the device consumed the second in real time: {played:?}");
     std::thread::sleep(HELD_SILENT);
+    // An instrument process it is told to let go is answered for, so that
+    // the trusted core may end it.
+    write_to_sound(&mut input, &ToSound::Unlink { link: 9 }).unwrap();
+    input.flush().unwrap();
+    assert_eq!(next_sounding(&mut output), Some(FromSound::Unlinked { link: 9 }));
     write_to_sound(&mut input, &ToSound::Close).unwrap();
     input.flush().unwrap();
     assert!(process.wait().unwrap().success());

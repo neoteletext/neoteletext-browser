@@ -340,9 +340,11 @@ fn take(
             Err(reason) => eprintln!("neoteletext-sound: channel {channel}: no instrument process, so no local sounds: {reason}"),
         },
         Wake::Core(Some(ToSound::Unlink { link })) => {
-            if let Some(link) = links.forget(link) {
-                speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).detach(&link);
+            if let Some(held) = links.forget(link) {
+                speaker.mixers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).detach(&held);
+                held.let_go();
             }
+            tell(output, &FromSound::Unlinked { link })?;
         }
         Wake::Core(Some(ToSound::Audio { channel, audio: operation })) => {
             if trace && !matches!(operation, protocol::audio::Audio::Samples { .. } | protocol::audio::Audio::StreamSamples { .. }) {
